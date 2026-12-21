@@ -12,6 +12,8 @@ const restoreBit = 0x80000000u32;
 // The bounded backtracker's visited bits: 32 KB, RE2's figure. States x positions within this many
 // bits are answered by the backtracker (when groups are wanted), others by the Pike VM.
 const backtrackBudget = 262144usize;
+// The rest of a text of at least this many bytes is searched for a prefix by core's `findFrom`
+const shortScan = 256usize;
 
 // A step to take in an epsilon closure: explore a state, or put a slot back
 struct Frame {
@@ -70,8 +72,13 @@ struct Pike {
   /// again with an empty cache. The states of one that did not are kept, since they depend
   /// only on the pattern.
   pub fn rearm(self: &mut) {
-    var k = 0usize;
-    while k < dfas.len() { (&mut dfas[k]).rearm(); k = k + 1; }
+    // the forward and the reverse cache, once a search has used a DFA
+    if dfas.len() == 2 { (&mut dfas[0usize]).rearm(); (&mut dfas[1usize]).rearm(); }
+  }
+
+  /// Whether this scratch has used a lazy DFA and none of its caches has given up (for tests).
+  pub fn dfaLive(self: &) bool {
+    dfas.len() == 2 && (&dfas[0usize]).ready && !(&dfas[0usize]).failed && !(&dfas[1usize]).failed
   }
 
   fn lenOf(self: &Pike, w: usize) usize { if w == 0 { len0 } else { len1 } }
@@ -440,8 +447,29 @@ fn wordCharBefore(text: &Array[u8], at: usize) bool {
 // core's 'findFrom' (a vectorised scan for the prefix's rarest byte, then a compare), which
 // reads bytes, so text need not be valid UTF-8.
 fn findPrefix(text: &Array[u8], from: usize, prefix: &Array[u8]) usize {
-  match (text as &str).findFrom(prefix as &str, from) {
-    case let Some(i) { i }
-    case is None { noPos }
+  let m = prefix.len;
+  if text.len < m { return noPos; }
+  // A short rest of the text (a line a Searcher is asked about) is scanned for the first byte of
+  // the prefix: core's `findFrom` first looks for the prefix's rarest byte, which pays only on a
+  // long text (on 'ERROR' in 132000 short lines, it cost 15% of a search)
+  if from <= text.len && text.len - from >= shortScan {
+    match (text as &str).findFrom(prefix as &str, from) {
+      case let Some(i) { return i; }
+      case is None { return noPos; }
+    }
   }
+  let last = text.len - m;
+  let first = i32.from(prefix[0]);
+  let base = text as *u8;
+  var i = from;
+  while i <= last {
+    let hit = libc.memchr(base + i, first, last - i + 1);
+    if hit == null { return noPos; }
+    i = (hit as usize) - (base as usize);
+    var k = 1usize;
+    while k < m && text[i + k] == prefix[k] { k = k + 1; }
+    if k == m { return i; }
+    i = i + 1;
+  }
+  noPos
 }
