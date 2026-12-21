@@ -47,6 +47,10 @@
 //!   or divided by an i64 (toward zero).
 //! - `==  !=  <  <=  >  >=` compare as the nanoseconds do. `d.abs()`, `d.isZero()` and
 //!   `d.isNegative()` do what they say.
+//! - Text: `Duration.parse("1h30m")` reads a length from a config, an environment variable or a command
+//!   line (the units `ns us µs ms s m h d`, largest first, decimals allowed, exact or refused), and
+//!   `out <- d` or `String() <- d` writes the one form that reads back as the same value (`1h30m`,
+//!   `250ms`, `1.5s`). A refusal is a [`DurationError`] with a [`DurationErrorKind`] and a byte `position`.
 //!
 //! `Duration()` is zero too, and is the spelling a field's or a parameter's default takes, since a
 //! default must be a constant and a call is not one: `pub timeout Duration = Duration();`. Likewise
@@ -199,9 +203,257 @@ const nsPerSecond = 1000000000i64;
 const nsPerMinute = 60000000000i64;
 const nsPerHour = 3600000000000i64;
 
+/// Why a text could not be read as a [`Duration`].
+pub enum DurationErrorKind {
+  /// No text, or only a sign.
+  Empty;
+  /// Where a number should start, something that is not a number (a space, a sign, a point with no digit on a side of it).
+  BadNumber;
+  /// A number with no unit after it (only a plain `0` needs none).
+  NoUnit;
+  /// A unit that is not one of `ns us µs ms s m h d`.
+  UnknownUnit;
+  /// A unit that is not smaller than the one before it: they go largest first, each once.
+  UnitOrder;
+  /// An amount that is not a whole number of nanoseconds, such as `0.5ns`.
+  TooPrecise;
+  /// A length past `i64` nanoseconds either way.
+  Overflow;
+}
+
+/// Why a text could not be read as a [`Duration`]: what was wrong and the byte it points at.
+pub struct DurationError is Error {
+  /// What went wrong.
+  pub kind: DurationErrorKind;
+  /// The byte offset in the text that the kind points at: 0 for `Empty`; for `BadNumber`, `UnitOrder`,
+  /// `TooPrecise` and `Overflow`, the first byte of the number; for `UnknownUnit`, the first byte of the
+  /// unit; for `NoUnit`, where the unit should start.
+  pub position: usize;
+
+  /// Writes one line for a person, such as `duration: unknown unit, at offset 1`.
+  pub fn toText(self: &, out: &uni TextOut) {
+    out <- "duration: ";
+    match kind {
+      case is Empty { out <- "no duration in the text"; }
+      case is BadNumber { out <- "not a number"; }
+      case is NoUnit { out <- "a number with no unit"; }
+      case is UnknownUnit { out <- "unknown unit"; }
+      case is UnitOrder { out <- "units must go from largest to smallest, each once"; }
+      case is TooPrecise { out <- "not a whole number of nanoseconds"; }
+      case is Overflow { out <- "longer than a Duration can hold"; }
+    }
+    match kind {
+      case is Empty { }
+      case is BadNumber { out <- ", at offset ", position; }
+      case is NoUnit { out <- ", at offset ", position; }
+      case is UnknownUnit { out <- ", at offset ", position; }
+      case is UnitOrder { out <- ", at offset ", position; }
+      case is TooPrecise { out <- ", at offset ", position; }
+      case is Overflow { out <- ", at offset ", position; }
+    }
+  }
+}
+
+fn durationFailure(kind: DurationErrorKind, position: usize) Result[Duration, DurationError] {
+  Err[Duration, DurationError](DurationError(kind, position))
+}
+
+fn isDigit(c: u8) bool { c >= '0' && c <= '9' }
+
+// A whole number and a fraction of width digits, as `whole.fraction` with no trailing zeros in the fraction
+fn writeScaled(out: &uni TextOut, whole: u64, frac: u64, width: u32) {
+  out <- whole;
+  if frac == 0u64 { return; }
+  var f = frac;
+  var w = width;
+  while f % 10u64 == 0u64 { f = f / 10u64; w = w - 1u32; }
+  out <- ".";
+  var p = 1u64;
+  var k = 1u32;
+  while k < w { p = p * 10u64; k = k + 1u32; }
+  while p > 0u64 {
+    out <- (f / p) % 10u64;
+    p = p / 10u64;
+  }
+}
+
+// The unit in the bytes from..to as (size in ns, rank ns 0 up to d 6, a, m) where size is 10^a * m;
+// size 0 when the bytes are no unit
+fn unitSize(b: &Array[u8], from: usize, to: usize) (u64, u32, u32, u64) {
+  let n = to - from;
+  let c0 = b[from];
+  if n == 1usize {
+    if c0 == 's' { return (1000000000u64, 3u32, 9u32, 1u64); }
+    if c0 == 'm' { return (60000000000u64, 4u32, 10u32, 6u64); }
+    if c0 == 'h' { return (3600000000000u64, 5u32, 11u32, 36u64); }
+    if c0 == 'd' { return (86400000000000u64, 6u32, 11u32, 864u64); }
+    return (0u64, 0u32, 0u32, 0u64);
+  }
+  let c1 = b[from + 1usize];
+  if n == 2usize {
+    if c0 == 'n' && c1 == 's' { return (1u64, 0u32, 0u32, 1u64); }
+    if c0 == 'u' && c1 == 's' { return (1000u64, 1u32, 3u32, 1u64); }
+    if c0 == 'm' && c1 == 's' { return (1000000u64, 2u32, 6u32, 1u64); }
+  }
+  // µs: the two bytes of U+00B5, then an s
+  if n == 3usize && c0 == 194u8 && c1 == 181u8 && b[from + 2usize] == 's' {
+    return (1000u64, 1u32, 3u32, 1u64);
+  }
+  (0u64, 0u32, 0u32, 0u64)
+}
+
+// The fraction F (k digits, no trailing zero) of a unit of 10^a * m ns, as whole nanoseconds:
+// F * 10^a * m / 10^k. None when that is not a whole number.
+fn fractionNanos(f: u64, k: u32, a: u32, m: u64) Option[u64] {
+  if k <= a {
+    var scale = 1u64;
+    var i = k;
+    while i < a { scale = scale * 10u64; i = i + 1u32; }
+    return Some[u64](f * m * scale);
+  }
+  // m is at most 864, and F does not end in 0: more than 6 digits past the zeros is never whole
+  if k - a > 6u32 { return None[u64]; }
+  var d = 1u64;
+  var i = a;
+  while i < k { d = d * 10u64; i = i + 1u32; }
+  let r = (f % d) * m;
+  if r % d != 0u64 { return None[u64]; }
+  Some[u64]((f / d) * m + r / d)
+}
+
 /// A signed length of time, in nanoseconds
 pub struct Duration {
   ns: i64 = 0i64;
+
+  /// Reads a duration from text such as `1h30m`, `250ms` or `-1.5s`, exactly.
+  ///
+  /// The grammar: an optional `+` or `-`, then one or more number-unit pairs with no spaces. A unit is one
+  /// of `ns us µs ms s m h d` (`µs` is `us`; a day is 24 hours) and is everything from the number to the
+  /// next digit, sign, point, space or the end. Units go largest first and each at most once: `1h30m` is
+  /// read, `30m1h` is refused. A number is digits, or digits, a point and digits. A plain `0`, with an
+  /// optional sign, is the only number that needs no unit. An amount that is not a whole number of
+  /// nanoseconds is refused, never rounded. The most negative and the most positive `i64` nanoseconds are
+  /// read. ISO 8601 (`PT1H30M`) is not.
+  ///
+  /// The error kinds are `Empty`, `BadNumber`, `NoUnit`, `UnknownUnit`, `UnitOrder`, `TooPrecise` and
+  /// `Overflow`; `position` is the byte the kind points at. What `toText` writes is read back as the
+  /// same value.
+  pub fn parse(text: &str) Result[Duration, DurationError] {
+    let b: &Array[u8] = text;
+    let n = b.len();
+    var i = 0usize;
+    var neg = false;
+    if n > 0usize && (b[0usize] == '+' || b[0usize] == '-') {
+      neg = b[0usize] == '-';
+      i = 1usize;
+    }
+    if i >= n { return durationFailure(DurationErrorKind.Empty, 0usize); }
+    let signLen = i;
+    let limit = if neg { 9223372036854775808u64 } else { 9223372036854775807u64 };
+    var total = 0u64;
+    var lastRank = 99u32;
+    while i < n {
+      let numStart = i;
+      if !isDigit(b[i]) { return durationFailure(DurationErrorKind.BadNumber, numStart); }
+      var whole = 0u64;
+      var wholeOver = false;
+      while i < n && isDigit(b[i]) {
+        let dg = u64.from(b[i]) - 48u64;
+        if whole > (0xFFFFFFFFFFFFFFFFu64 - dg) / 10u64 { wholeOver = true; } else { whole = whole * 10u64 + dg; }
+        i = i + 1usize;
+      }
+      var frac = 0u64;
+      var fracDigits = 0u32;
+      var fracOver = false;
+      if i < n && b[i] == '.' {
+        i = i + 1usize;
+        if i >= n || !isDigit(b[i]) { return durationFailure(DurationErrorKind.BadNumber, numStart); }
+        var fracEnd = i;
+        while fracEnd < n && isDigit(b[fracEnd]) { fracEnd = fracEnd + 1usize; }
+        // Trailing zeros add nothing
+        var last = fracEnd;
+        while last > i && b[last - 1usize] == '0' { last = last - 1usize; }
+        var j = i;
+        while j < last {
+          if fracDigits >= 18u32 { fracOver = true; } else {
+            frac = frac * 10u64 + (u64.from(b[j]) - 48u64);
+            fracDigits = fracDigits + 1u32;
+          }
+          j = j + 1usize;
+        }
+        i = fracEnd;
+      }
+      // The unit: up to the next digit, sign, point, space or the end
+      let unitStart = i;
+      while i < n && !isDigit(b[i]) && b[i] != '+' && b[i] != '-' && b[i] != '.' && b[i] != ' ' {
+        i = i + 1usize;
+      }
+      if i == unitStart {
+        // No unit: only the text "0", with its sign, may go without one
+        if unitStart == n && unitStart == signLen + 1usize && whole == 0u64 {
+          return Ok[Duration, DurationError](Duration(0i64));
+        }
+        return durationFailure(DurationErrorKind.NoUnit, unitStart);
+      }
+      let u = unitSize(b, unitStart, i);
+      let size = u.0;
+      let rank = u.1;
+      let a = u.2;
+      let m = u.3;
+      if size == 0u64 { return durationFailure(DurationErrorKind.UnknownUnit, unitStart); }
+      if rank >= lastRank { return durationFailure(DurationErrorKind.UnitOrder, numStart); }
+      lastRank = rank;
+      if fracOver { return durationFailure(DurationErrorKind.TooPrecise, numStart); }
+      var fracNs = 0u64;
+      if fracDigits > 0u32 {
+        match fractionNanos(frac, fracDigits, a, m) {
+          case let Some(v) { fracNs = v; }
+          case is None { return durationFailure(DurationErrorKind.TooPrecise, numStart); }
+        }
+      }
+      if wholeOver || whole > limit / size { return durationFailure(DurationErrorKind.Overflow, numStart); }
+      let part = whole * size + fracNs;
+      if part > limit - total { return durationFailure(DurationErrorKind.Overflow, numStart); }
+      total = total + part;
+    }
+    if !neg { return Ok[Duration, DurationError](Duration(i64.from(total))); }
+    if total == 9223372036854775808u64 {
+      return Ok[Duration, DurationError](Duration(-9223372036854775807i64 - 1i64));
+    }
+    Ok[Duration, DurationError](Duration(0i64 - i64.from(total)))
+  }
+
+  /// Writes the duration as text, in one form: `0s` for none; below a second the largest of `ms`, `us`
+  /// and `ns` that gives 1 or more (`250ms`, `1.5us`, `7ns`); from a second up the hours, minutes and
+  /// seconds that are not zero (`1h30m`, `1m1.5s`, `36h`). Decimals have no trailing zeros, there are
+  /// never days or `µs`, and a negative has a leading `-`. `parse` reads it back as the same value.
+  pub fn toText(self: &, out: &uni TextOut) {
+    let negative = ns < 0i64;
+    // The length without its sign, safe for the most negative value
+    let mag = if negative { u64.from(0i64 - (ns + 1i64)) + 1u64 } else { u64.from(ns) };
+    if negative { out <- "-"; }
+    if mag == 0u64 { out <- "0s"; return; }
+    if mag < 1000000000u64 {
+      if mag >= 1000000u64 {
+        writeScaled(out, mag / 1000000u64, mag % 1000000u64, 6u32);
+        out <- "ms";
+      } else if mag >= 1000u64 {
+        writeScaled(out, mag / 1000u64, mag % 1000u64, 3u32);
+        out <- "us";
+      } else {
+        out <- mag;
+        out <- "ns";
+      }
+      return;
+    }
+    let h = mag / 3600000000000u64;
+    let rest = mag % 3600000000000u64;
+    let mi = rest / 60000000000u64;
+    let secNs = rest % 60000000000u64;
+    if h > 0u64 { out <- h; out <- "h"; }
+    if mi > 0u64 { out <- mi; out <- "m"; }
+    if secNs > 0u64 { writeScaled(out, secNs / 1000000000u64, secNs % 1000000000u64, 9u32); out <- "s"; }
+  }
 
   /// No time.
   pub fn zero() Duration {Duration(0i64)}
