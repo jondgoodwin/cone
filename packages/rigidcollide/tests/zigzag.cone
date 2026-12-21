@@ -206,7 +206,72 @@ fn edgeMismatches(ridge: i32) i32 {
   bad
 }
 
+fn same(a: Vec3, b: Vec3) bool { (a - b).length() < 0.00001 }
+
+fn corner(t: Tri, e: usize) Vec3 { if e == 0usize { t.a } else if e == 1usize { t.b } else { t.c } }
+
+fn facing(t: Tri) Vec3 { (t.b - t.a).cross(t.c - t.a).normalize() }
+
+// On the uneven field, whose cells are not planar, each flag against the triangle found by looking through all of
+// them for the one that holds both ends of the edge (the wrong triangle of the neighbour cell has other normals)
+fn testEdgesUneven(zig: bool) {
+  // flat and tilted cells on the left (their edges are inactive), creased and twisted ones on the right
+  var hs = List[f32]();
+  var j = 0u32;
+  while j <= Cells {
+    var i = 0u32;
+    while i <= Cells {
+      var h = 0.1 * f32.from(j);
+      if i >= 3u32 { h = h + 0.3 * f32.from(i - 2u32) * (1. + f32.from((i * 3u32 + j * 5u32) % 3u32)); }
+      hs.push(h);
+      i = i + 1u32;
+    }
+    j = j + 1u32;
+  }
+  let f = if zig { Prim.heightfieldZigzag(hs, Cells + 1u32, Cells + 1u32, 1., 1., Vec3(0., 0., 0.)) }
+    else { Prim.heightfield(hs, Cells + 1u32, Cells + 1u32, 1., 1., Vec3(0., 0., 0.)) };
+  var ids = List[u32]();
+  var tris = List[Tri]();
+  var flags = EdgeMasks();
+  concaveTriangles(&f, Aabb3(Vec3(-100., -100., -100.), Vec3(100., 100., 100.)), &uni ids, &uni tris, &uni flags);
+  var bad = 0;
+  var inactive = 0;
+  var k = 0usize;
+  while k < tris.len() {
+    let t = *tris[k];
+    var e = 0usize;
+    while e < 3usize {
+      let a = corner(t, e);
+      let b = corner(t, (e + 1usize) % 3usize);
+      var partner = -1;
+      var m = 0usize;
+      while m < tris.len() {
+        let u = *tris[m];
+        var hasA = false;
+        var hasB = false;
+        var c = 0usize;
+        while c < 3usize {
+          if same(corner(u, c), a) { hasA = true; }
+          if same(corner(u, c), b) { hasB = true; }
+          c = c + 1usize;
+        }
+        if m != k && hasA && hasB { partner = i32.from(m); }
+        m = m + 1usize;
+      }
+      let want = partner < 0 || facing(t).dot(facing(*tris[usize.from(u32.from(partner))])) < 0.996;
+      if !want { inactive = inactive + 1; }
+      if (*flags[k]).has(e) != want { bad = bad + 1; }
+      e = e + 1usize;
+    }
+    k = k + 1usize;
+  }
+  expectInt(bad, 0, "every edge flag of the uneven field is the one its neighbouring triangle gives");
+  expectBool(inactive > 0, true, "and some edges are inactive, so the check bites");
+}
+
 fn testEdges() {
+  testEdgesUneven(true);
+  testEdgesUneven(false);
   expectInt(edgeMismatches(0), 0, "on a flat patch of a zigzag field no edge is active");
   expectInt(edgeMismatches(1), 0, "a ridge along z: only the edges on it are active, in cells of both parities");
   expectInt(edgeMismatches(2), 0, "a ridge along x: only the edges on it are active, in cells of both parities");
