@@ -380,7 +380,16 @@ pub struct Regex {
 
   /// A [`Searcher`] for this pattern, which keeps its working storage between searches. Use one
   /// when you make many searches with the same pattern, such as one for each line of a file.
-  pub fn searcher(self: &'a Regex) Searcher['a] { Searcher(self, Pike.start(&prog, 0), Pike.start(&prog, 0), Pike.start(&prog, 0), false, false, false) }
+  pub fn searcher(self: &'a Regex) Searcher['a] {
+    Searcher(self, self.searcherPike(self.isSlots()), self.searcherPike(2), self.searcherPike(prog.slots))
+  }
+
+  // The scratch of one kind of search of a Searcher: the lazy DFA is used from `searcherMinText` bytes
+  fn searcherPike(self: &, nslots: usize) Pike {
+    var p = Pike.start(&prog, nslots);
+    p.minText = searcherMinText;
+    p
+  }
 
   /// The matches, left to right, none overlapping. After an empty match the search
   /// moves on one character, and an empty match right after another match is skipped.
@@ -518,26 +527,23 @@ pub struct Regex {
 /// ```
 pub struct Searcher['a] {
   re: &'a Regex;
-  // The scratch of each kind of search, made at its first use: isMatch keeps `isSlots` slots,
+  // The scratch of each kind of search, made with the Searcher (no test on each call; the arrays
+  // and the DFAs are made at the first search that needs them): isMatch keeps `isSlots` slots,
   // find and findFrom 2, captures and capturesFrom all of the pattern's
   forIs: Pike;
   forFind: Pike;
   forCaps: Pike;
-  madeIs: bool;
-  madeFind: bool;
-  madeCaps: bool;
 
   /// Whether the pattern matches anywhere in the text, as `Regex.isMatch`
   pub fn isMatch(self: &uni, text: &str) bool {
     let r = re;
-    if !madeIs { forIs = Pike.start(&r.prog, r.isSlots()); forIs.minText = searcherMinText; madeIs = true; }
     forIs.rearm();
     r.isMatchIn(&mut forIs, text)
   }
 
   /// Whether the searches of `isMatch` and of `find` have each used the lazy DFA and none of its
   /// caches has given up on a text (the DFA is answering again after a text that filled it). For tests.
-  pub fn dfaLive(self: &uni) bool { madeIs && madeFind && forIs.dfaLive() && forFind.dfaLive() }
+  pub fn dfaLive(self: &uni) bool { forIs.dfaLive() && forFind.dfaLive() }
 
   /// The first match, as `Regex.find`
   pub fn find(self: &uni, text: &str) Option[Match] { self.findFrom(text, 0) }
@@ -545,7 +551,6 @@ pub struct Searcher['a] {
   /// The first match that begins at or after byte `from`, as `Regex.findFrom`
   pub fn findFrom(self: &uni, text: &str, from: usize) Option[Match] {
     let r = re;
-    if !madeFind { forFind = Pike.start(&r.prog, 2); forFind.minText = searcherMinText; madeFind = true; }
     forFind.rearm();
     r.findIn(&mut forFind, text, from)
   }
@@ -556,7 +561,6 @@ pub struct Searcher['a] {
   /// The first match that begins at or after byte `from`, with its groups, as `Regex.capturesFrom`
   pub fn capturesFrom(self: &uni, text: &'a str, from: usize) Option[Captures['a]] {
     let r = re;
-    if !madeCaps { forCaps = Pike.start(&r.prog, r.prog.slots); forCaps.minText = searcherMinText; madeCaps = true; }
     forCaps.rearm();
     r.capturesIn(&mut forCaps, text, from)
   }
