@@ -6,7 +6,6 @@ mod searcher;
 import testing use *;
 import collections use *;
 import regex;
-import time use *;
 
 fn built(pat: &str) regex.Regex {
   match regex.Regex.parse(pat) {
@@ -101,23 +100,6 @@ fn run(pat: &str) {
   same(&re, &uni s, "2026-11-05 ERROR 1 2027-01-01 WARN 2", pat);
 }
 
-// How long n isMatch calls on the text take through a Regex, and through a Searcher
-fn timeRegex(re: &regex.Regex, text: &str, n: usize) i64 {
-  let t0 = Instant.now();
-  var hits = 0usize;
-  var k = 0usize;
-  while k < n { if re.find(text).isTrue() { hits = hits + 1; } k = k + 1; }
-  t0.elapsed().micros()
-}
-
-fn timeSearcher(s: &uni regex.Searcher['a], text: &'a str, n: usize) i64 {
-  let t0 = Instant.now();
-  var hits = 0usize;
-  var k = 0usize;
-  while k < n { if s.find(text).isTrue() { hits = hits + 1; } k = k + 1; }
-  t0.elapsed().micros()
-}
-
 fn main() i32 {
   run("(?P<year>[0-9]{4})-(?P<month>[0-9]{2})-(?P<day>[0-9]{2})");
   run("ERROR|WARN");
@@ -150,9 +132,11 @@ fn main() i32 {
   same(&hard, &uni s, hardText.view(), "hard text again");
   same(&hard, &uni s, ordinary.view(), "ordinary after the hard text again");
 
-  // The DFA is in use again: 100 ordinary texts through the Searcher take less than through the Regex
-  let t1 = timeRegex(&hard, ordinary.view(), 3000);
-  let t2 = timeSearcher(&uni s, ordinary.view(), 3000);
-  expectBool(t2 * 2 < t1, true, "the Searcher is over twice as fast as the Regex on a short text after a hard one");
+  // The DFA is in use again: the hard text made it give up, and an ordinary text after it is
+  // searched by the DFA (its cache was reset), for each kind of search
+  s.find(ordinary.view());
+  expectBool(s.dfaLive(), true, "the DFA is used again after the hard text (find)");
+  s.isMatch(ordinary.view());
+  expectBool(s.dfaLive(), true, "the DFA is used again after the hard text (isMatch and find)");
   done()
 }
