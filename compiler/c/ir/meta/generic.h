@@ -36,6 +36,10 @@ GenVarDclNode *genericValueParmOf(INode *node);
 // one is the parameter's own use, which is fine; arithmetic over one is not
 // supported (ErrorGenValueArith), checked where the array type is lowered
 int genericMentionsValueParm(INode *node);
+
+// The method of an argument type that meets a trait's method, or NULL (row 1409, lifeInstanceLend)
+struct FnDclNode *genericTraitMethodOf(INode *argtype, struct FnDclNode *traitmeth);
+struct FnDclNode *genericArityMethodOf(INode *binding, uint32_t wanted);
 // Does this generic take a value parameter?
 int genericHasValueParm(GenericInfo *info);
 // A generic type alias is refused a value parameter (ErrorGenValueParm), after

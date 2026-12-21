@@ -54,6 +54,8 @@ StructNode *newStructNode(Name *namesym) {
     snode->callsig = NULL;
     snode->latewhere = NULL;
     snode->instfrom = NULL;
+    snode->instgeneric = NULL;
+    snode->instargs = NULL;
     snode->instmeth = NULL;
     snode->instdepth = 0;
     snode->memlazy = 0;
@@ -263,6 +265,8 @@ INode *cloneStructNode(CloneState *cstate, StructNode *node) {
     newnode->lifecycle = NULL;
     newnode->latewhere = NULL;
     newnode->instfrom = NULL;
+    newnode->instgeneric = NULL;
+    newnode->instargs = NULL;
     newnode->instmeth = NULL;
     newnode->instdepth = 0;
     newnode->memlazy = 0;
