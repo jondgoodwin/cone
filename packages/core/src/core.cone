@@ -540,6 +540,26 @@ pub struct @opaque str {
     count
   }
 
+  /// Checks that the bytes are UTF-8 (RFC 3629: no overlong form, no surrogate, nothing above U+10FFFF, nothing cut off; NUL is a character like any other)
+  /// and gives them as text, a view of the same bytes with no copy: `str.fromUtf8(bytes)`.
+  ///
+  /// The error's `at` is the index of the first byte that is not part of a well-formed character. For the owning form, see `String.fromUtf8`.
+  /// Prefer this to `bytes as &str`, which checks nothing.
+  pub fn fromUtf8(b: &Array[u8]) Result[&str, Utf8Error] {
+    let bad = utf8BadAt(b);
+    if bad == b.len { Ok[&str, Utf8Error](b as &str) }
+    else { Err[&str, Utf8Error](Utf8Error(bad)) }
+  }
+
+  /// How many bytes the well-formed character starting at byte `at` takes (1 to 4), or 0 when there is none there: the bytes at `at`
+  /// are not well-formed UTF-8, or `at` is not before the end. For code that walks bytes as text while doing something else with them.
+  pub fn utf8Width(b: &Array[u8], at: usize) usize {
+    if at >= b.len { return 0usize; }
+    if b[at] < 0x80u8 { return 1usize; }
+    let w = strCharWidth(b, at);
+    if w == 1usize { 0usize } else { w }
+  }
+
   /// Gives the byte at index; an index past the end is a program error.
   pub fn `[]`(self: &, index: usize) u8 inline {
     let b: &Array[u8] = self;
@@ -3403,6 +3423,42 @@ fn strRareIndex(n: &Array[u8]) usize inline {
 // ASCII whitespace as Rust's is_ascii_whitespace has it
 fn strIsSpace(b: u8) bool inline {
   b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 0x0Cu8
+}
+
+/// Why bytes are not text: they are not well-formed UTF-8. Given by `str.fromUtf8` and `String.fromUtf8`.
+pub struct Utf8Error is Error {
+  /// The index of the first byte that is not part of a well-formed character.
+  pub at: usize;
+
+  /// Writes the error's text: "the bytes are not UTF-8 at byte 12".
+  pub fn toText(self: &, out: &uni TextOut) {
+    out <- "the bytes are not UTF-8 at byte ";
+    out <- at;
+  }
+}
+
+// The index of the first byte of b that is not part of a well-formed UTF-8 character, or b.len when all of it is.
+// ASCII, which most text is, goes eight bytes at a time: the eight read are tested for a high bit together.
+fn utf8BadAt(b: &Array[u8]) usize {
+  let n = b.len;
+  let p = b as *u8;
+  var i = 0usize;
+  while i < n {
+    var ascii = false;
+    if i + 8usize <= n {
+      let q = p + i;
+      let any = *q | *(q + 1usize) | *(q + 2usize) | *(q + 3usize) | *(q + 4usize) | *(q + 5usize) | *(q + 6usize) | *(q + 7usize);
+      ascii = (any & 0x80u8) == 0u8;
+    }
+    if ascii { i = i + 8usize; }
+    else if b[i] < 0x80u8 { i = i + 1usize; }
+    else {
+      let w = strCharWidth(b, i);
+      if w == 1usize { return i; }
+      i = i + w;
+    }
+  }
+  n
 }
 
 // A UTF-8 continuation byte: 10xxxxxx
