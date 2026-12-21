@@ -388,6 +388,57 @@ fn show(what: &str, s: &Seen) {
   printStr("\n");
 }
 
+// An HTTP/1.1 client (a raw socket) that sends GET /hang, waits until the handler is in it, then leaves: mode 0 resets,
+// 1 closes, 2 half-closes (and then reads what the server sends). Answers ten times the milliseconds from its act until
+// the handler's group was cancelled (-1: not within 2 s), plus, for a half-close, 1 if its read ended and 0 if it hung
+fn letGo(s: aio.Socket) {}
+
+actor Leaver {
+  pub async fn run(self, port: u16, mode: u32, var done: Sender[i64]) {
+    var ms = -1i64;
+    var ended = 1i64;
+    match await aio.connect(SocketAddr.localhost(port)) {
+      case var Ok(sock) {
+        let req = "GET /hang HTTP/1.1\r\nHost: h\r\n\r\n";
+        var b = IoBuf(req.len());
+        b.append(req);
+        let w = await sock.write(b);
+        var waits = 0u32;
+        while hanging.load() == 0u64 && waits < 500u32 {
+          let z = await aio.sleep(Duration.fromMillis(10i64));
+          waits = waits + 1u32;
+        }
+        let z2 = await aio.sleep(Duration.fromMillis(200i64));   // the handler is parked in its wait
+        let t0 = Instant.now();
+        if mode != 2u32 {
+          if mode == 0u32 {sock.reset();} else {letGo(sock);}
+          var loops = 0u32;
+          while cancelled.load() == 0u64 && loops < 400u32 {
+            let z = await aio.sleep(Duration.fromMillis(5i64));
+            loops = loops + 1u32;
+          }
+          if cancelled.load() != 0u64 {ms = (Instant.now() - t0).millis();}
+        } else {
+          let c = await sock.closeWrite();
+          var loops = 0u32;
+          while cancelled.load() == 0u64 && loops < 400u32 {
+            let z = await aio.sleep(Duration.fromMillis(5i64));
+            loops = loops + 1u32;
+          }
+          if cancelled.load() != 0u64 {ms = (Instant.now() - t0).millis();}
+          let r = await sock.readIn(IoBuf(65536usize), IoLimits.until(Instant.now() + Duration.fromSeconds(5i64)));
+          match r {
+            case let Ok(x) {ended = 1i64;}
+            case let Err(e) {ended = if e.isTimedOut() {0i64} else {1i64};}
+          }
+        }
+      }
+      case let Err(e) {}
+    }
+    done.send(ms * 10i64 + ended);
+  }
+}
+
 // A raw HTTP/1.0 request, read to the connection's end: whether it saw a 103, and a 200
 actor Old {
   pub async fn run(self, port: u16, var done: Sender[u64]) {
@@ -478,6 +529,24 @@ fn run(h2: bool) {
     let old = Old();
     old.run(port, otx.clone());
     printStr("HTTP/1.0 gets a 200 first, no 103: "); printStr(yes((orx.recv() || 0u64) == 1u64)); printStr("\n");
+    // a client that leaves while its handler works cancels the handler's group at once (as Go's server does)
+    var mode = 0u32;
+    while mode < 3u32 {
+      hanging.store(0u64);
+      cancelled.store(0u64);
+      var ltx: Sender[i64];
+      var lrx: Receiver[i64];
+      ltx, lrx = Channel[i64].make();
+      let lv = Leaver();
+      lv.run(port, mode, ltx);
+      let got = lrx.recv() || -1i64;
+      let ms = if got < 0i64 {-1i64} else {got / 10i64};
+      printStr(if mode == 0u32 {"HTTP/1.1 client resets"} else if mode == 1u32 {"HTTP/1.1 client closes"} else {"HTTP/1.1 client half-closes"});
+      printStr(": handler's group cancelled within 100 ms "); printStr(yes(ms >= 0i64 && ms < 100i64));
+      if mode == 2u32 {printStr(", its read ended "); printStr(yes(got % 10i64 == 1i64));}
+      printStr("\n");
+      mode = mode + 1u32;
+    }
   } else {
     var gone = ask("GET", "/hang", 0usize);
     gone.cancelAfter = true;

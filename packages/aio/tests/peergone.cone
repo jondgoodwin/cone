@@ -1,0 +1,89 @@
+// How a busy program learns that its peer has gone (the package's header, "Learning that the peer has gone"): a read
+// kept pending beside the work ends at once, with no write, when the peer resets (an error), closes or half-closes
+// (Ok, zero bytes). Both kinds of read, read(buf) and read(), each for the three acts, over loopback. The Watcher is
+// the header's example, with a number for what it learned. The answer comes within a second of the act (the read
+// does not wait for a deadline: its own is 20 s, so a read that did not end would be a TimedOut here).
+// The bytes the peer sent just before a reset are not asserted: Windows drops them and Linux returns them first.
+
+mod peergone;
+
+import testing use *;
+import stdio use *;
+import time use Duration, Instant;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import iobuf use IoBuf;
+import iocore use SocketAddr, IoError;
+import actors;
+import aio use Socket, IoLimits;
+
+fn socketOf(r: Result[Socket, IoError]) Socket {
+  var res = r;
+  var s = Socket.none();
+  match &uni res {
+    case var &uni Ok(ok) {s <-> *ok;}
+    case let &uni Err(e) {panic("socketOf: the operation failed");}
+  }
+  s
+}
+
+actor Watcher {
+  pub async fn watch(self, sock: Socket, anyRead: bool, var left: OneshotSender[u64]) {
+    let lim = IoLimits.until(Instant.now() + Duration.fromSeconds(20i64));
+    let r = if anyRead {await sock.readIn(lim)} else {await sock.readIn(IoBuf(64usize), lim)};
+    match r {
+      case let Ok(b) {left.send(if b.len() == 0usize {1u64} else {3u64});}    // closed or half-closed (keep b's bytes if len > 0)
+      case let Err(e) {left.send(if e.isTimedOut() {4u64} else {2u64});}      // reset
+    }
+  }
+}
+
+fn letGo(s: Socket) {}
+
+// mode 0: the peer resets, 1: closes, 2: half-closes. Answers what the Watcher learned, and how many ms it took
+actor Pair {
+  pub async fn run(self, mode: u32, anyRead: bool, var learned: OneshotSender[u64], var acted: OneshotSender[u64]) {
+    let ls = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+    let port = match await ls.localAddr() {
+      case let Ok(a) {a.port()}
+      case let Err(e) {panic("localAddr", "", 0u32)}
+    };
+    var client = socketOf(await aio.connect(SocketAddr.localhost(port)));
+    let srv = socketOf(await ls.accept());
+    let w = Watcher();
+    w.watch(srv, anyRead, learned);
+    let z = await aio.sleep(Duration.fromMillis(200i64));      // the read is pending
+    acted.send(1u64);
+    if mode == 0u32 {client.reset();} else if mode == 1u32 {letGo(client);} else {let c = await client.closeWrite();}
+    let z2 = await aio.sleep(Duration.fromMillis(1500i64));    // a half-closed client stays open until the answer is in
+  }
+}
+
+fn learn(mode: u32, anyRead: bool, what: &str, want: u64) {
+  var ltx: OneshotSender[u64];
+  var lrx: OneshotReceiver[u64];
+  ltx, lrx = Oneshot[u64].make();
+  var atx: OneshotSender[u64];
+  var arx: OneshotReceiver[u64];
+  atx, arx = Oneshot[u64].make();
+  let p = Pair();
+  p.run(mode, anyRead, ltx, atx);
+  let a = arx.recv();
+  let t0 = Instant.now();
+  let l = lrx.recv() || 0u64;
+  let m = (Instant.now() - t0).millis();
+  expectUInt(l, want, what);
+  expect(m < 1000i64, "...within a second of the peer's act");
+}
+
+fn main() i32 {
+  initAll();
+  learn(0u32, false, "read(buf): a reset is an error", 2u64);
+  learn(1u32, false, "read(buf): a close is zero bytes", 1u64);
+  learn(2u32, false, "read(buf): a half-close is zero bytes", 1u64);
+  learn(0u32, true, "read(): a reset is an error", 2u64);
+  learn(1u32, true, "read(): a close is zero bytes", 1u64);
+  learn(2u32, true, "read(): a half-close is zero bytes", 1u64);
+  actors.waitUntilIdleFor(Duration.fromSeconds(5i64));
+  finalAll();
+  done()
+}

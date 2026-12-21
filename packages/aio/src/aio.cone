@@ -58,6 +58,34 @@
 //! (tests/manual.cone, the reference manual's example, is a server and this
 //! client, run.)
 //!
+//! Learning that the peer has gone while you work. A program that is busy
+//! keeps one read pending beside its work (`sock.read()` or `read(buf)`),
+//! started on an actor of its own. The read ends at once, with no write
+//! needed, when the peer resets (an Err, the system's reset error), when it
+//! closes, and when it only half-closes (an Ok with a zero-length buffer: the
+//! last two are not told apart, and the peer of a half-close may still be
+//! waiting for a reply). A write is no test: on Windows an empty write to a
+//! half-closed peer answers Ok. The read takes any bytes the peer sends: keep
+//! them, they are the peer's next message. After a reset, Windows has dropped
+//! the bytes the peer sent just before it, and Linux returns them first. A
+//! program that finishes first ends its read with `cancelRead`.
+//!
+//! ```cone
+//! actor Watcher {
+//!   pub async fn watch(self, sock: Socket, var left: OneshotSender[u64]) {
+//!     let r = await sock.read();                // no buffer held while idle
+//!     match r {
+//!       case let Ok(b) {left.send(if b.len() == 0usize {1u64} else {3u64});}   // closed or half-closed (keep b's bytes if there are any)
+//!       case let Err(e) {left.send(2u64);}      // reset
+//!     }
+//!   }
+//! }
+//! // the working actor starts a Watcher, works, and looks at its oneshot between
+//! // steps; when it is done first, it calls sock.cancelRead()
+//! ```
+//!
+//! (tests/peergone.cone runs this for each of the three acts.)
+//!
 //! What there is:
 //!
 //! ```text
