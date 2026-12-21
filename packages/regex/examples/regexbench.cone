@@ -11,7 +11,8 @@
 // p2-is p2-find p3-find p3-caps p4-find p4-caps p5-is p5-find p6-find u1-find u2-find u3-find (the Unicode classes) compile
 // adv64k adv1m, and p7-find (no twin: 4 MiB of random a and b against `[ab]*a[ab]{12}`, a
 // pattern that needs 2^13 lazy-DFA states, to show the cache budget at work). An optional
-// third argument is the lazy DFA's cache budget in bytes (0: the Pike VM answers). An '-is' row asks isMatch of each line of the corpus in turn;
+// third argument is the lazy DFA's cache budget in bytes (0: the Pike VM answers), and a fourth, `searcher`, makes the '-is' and
+// '-lcaps' rows ask through one Searcher kept over the lines. An '-is' row asks isMatch of each line of the corpus in turn;
 // '-find' every match of the whole corpus; '-caps' every match's groups.
 
 mod regexbench;
@@ -177,14 +178,17 @@ fn built(pat: &str) regex.Regex {
   }
 }
 
-fn isRow(re: &regex.Regex, text: &str, out: &uni RowOut) {
+// 'kept': ask through one Searcher kept over the lines, not through the Regex
+fn isRow(re: &'a regex.Regex, text: &'a str, out: &uni RowOut, kept: bool) {
+  var s = re.searcher();
   var pos = 0usize;
   var n = 0u64;
   var yes = 0u64;
   while pos < text.len() {
     var e = pos;
     while e < text.len() && text[e] != '\n' { e = e + 1usize; }
-    if re.isMatch(text.slice(pos, e)) { yes = yes + 1u64; }
+    if kept { if s.isMatch(text.slice(pos, e)) { yes = yes + 1u64; } }
+    else if re.isMatch(text.slice(pos, e)) { yes = yes + 1u64; }
     n = n + 1u64;
     pos = e + 1usize;
   }
@@ -193,14 +197,16 @@ fn isRow(re: &regex.Regex, text: &str, out: &uni RowOut) {
 }
 
 // the groups of the first match in each line, the line cut out as its own text
-fn lcapsRow(re: &regex.Regex, text: &str, out: &uni RowOut) {
+fn lcapsRow(re: &'a regex.Regex, text: &'a str, out: &uni RowOut, kept: bool) {
+  var s = re.searcher();
   var pos = 0usize;
   var n = 0u64;
   var h = 0u64;
   while pos < text.len() {
     var e = pos;
     while e < text.len() && text[e] != '\n' { e = e + 1usize; }
-    match re.captures(text.slice(pos, e)) {
+    let line = text.slice(pos, e);
+    match if kept { s.captures(line) } else { re.captures(line) } {
       case let Some(c) {
         n = n + 1u64;
         var i = 0usize;
@@ -392,11 +398,13 @@ fn main() i32 {
         case is Err { printStr("budget is not a number\n"); return 2i32; }
       }
     }
+    // an optional fourth argument, `searcher`: the '-is' and '-lcaps' rows ask through one Searcher
+    let kept = args.len() > 3usize && args[3usize].view() == "searcher";
     let t0 = Instant.now();
     var rep = 0;
     while rep < reps {
-      if row.endsWith("-is") { isRow(&re, text.view(), &uni out); }
-      else if row.endsWith("-lcaps") { lcapsRow(&re, text.view(), &uni out); }
+      if row.endsWith("-is") { isRow(&re, text.view(), &uni out, kept); }
+      else if row.endsWith("-lcaps") { lcapsRow(&re, text.view(), &uni out, kept); }
       else if row.endsWith("-caps") { capsRow(&re, text.view(), &uni out); }
       else { findRow(&re, text.view(), &uni out); }
       rep = rep + 1;
