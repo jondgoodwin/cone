@@ -80,7 +80,7 @@ const last = scopes => scopes[scopes.length - 1];
     const tok = catToks.find(t => t.line === c.line && t.start <= col && col < t.start + t.text.length);
     const got = tok ? last(tok.scopes) : '(none)';
     console.log('  ' + (got === c.scope ? 'ok  ' : 'FAIL') + ' line ' + String(c.line).padEnd(3) + JSON.stringify(c.text).padEnd(22) +
-      'got ' + got + (got === c.scope ? '' : '  should be ' + c.scope));
+      'got ' + got + '  should be ' + c.scope);
     if (got !== c.scope) failed++;
   }
 
