@@ -270,10 +270,12 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
 
   // The peer has sent its last byte. A request that waits in the queue for an actor is given up (as Go's
   // server does, a client that has gone is not answered): it no longer counts against maxPending, and on
-  // HTTP/1.1 the connection ends. A request a handler already has may still be answered, except on HTTP/1.1 a
-  // response whose body is being walked and whose request is whole and taken (no request byte is owed): the
-  // client's end of its stream is its leaving, so the walk's group is cancelled now (as an HTTP/2 reset does), not
-  // when a write of the next piece fails, which a feed with rare events may not reach for hours (row 1121)
+  // HTTP/1.1 the connection ends. A request a handler already has may still be answered on HTTP/2, but not on
+  // HTTP/1.1 when the request is whole and taken (no request byte is owed): the client's end of its stream is its
+  // leaving, whether it closed or only half-closed (as Go's server does), so a handler's group, or the walk of a
+  // response body, is cancelled now (as an HTTP/2 reset does), not when a write of the next piece fails, which a feed
+  // with rare events may not reach for hours (row 1121), nor when the handler's own wait ends (row 1642). A client
+  // that half-closes and still waits for its reply loses it
   fn peerLeft(self: &uni, sc: &uni C, host: ExchangeHost) {
     let h2 = sc.isHttp2();
     var gone = List[u32]();
@@ -284,9 +286,11 @@ struct ServerExchanges[C: httpconn.ServerProto] is Move {
           match streams.get(k) {
             case let Some(r) {
               // (a streamed request body is owed while its end has not come, or what came is unread)
-              var left = r.walking && !h2 && !(r.streamed && (!r.bodyEnd || !r.chunks.isEmpty()));
+              var left = (r.walking || r.state == stHanded) && !h2 && !(r.streamed && (!r.bodyEnd || !r.chunks.isEmpty()));
               // MUTANT: the walk of a response left to run until a write fails
               #if #defined("MUT_NO_WALK_LEFT") {left = false;}
+              // MUTANT: a running handler left to work on
+              #if #defined("MUT_NO_HANDED_LEFT") {if !r.walking {left = false;}}
               if r.state == stQueued || r.state == stFresh || left {gone.push(*k);}
             }
             else {}

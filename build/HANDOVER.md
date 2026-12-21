@@ -1,0 +1,5 @@
+# HANDOVER row 1642 lane 5322 (PR #2551, branch lane-5322-peer-gone, head a5c28b744)
+Done: peerLeft fix (+MUT_NO_HANDED_LEFT), responder.cone Leaver tests, aio guide + aio tests/peergone, all in PR. Windows at head: responder, peergone, actorhttp 86/86, aio 102/102, httpclient 23/23 (build/pkg2-*-5322.log), test/run.py 3240 pass (suite-5322-1.log, after merge). Master proof: build/resp-master5322b.log; mutant: build/resp-mut5322.log.
+Left: Linux run at head (build/linux-5322-head.log) shows actorhttp `resbody` FAILED ("every buffer home: NO", line 'past the length'); the pre-merge Linux run (linux-5322.log, e401b79) passed 3/3. Find out: rerun on Linux once (linuxq "a5c28b744e83dcf93f8b3d9e41959ded0a6772bb|actorhttp") and also on origin/master without my change to see if resbody is flaky/merged-in; if my peerLeft change causes it (a handler's response stream on a client-closed connection), fix.
+Also: delays in ms are not printed by tests (yes/no within 100 ms); the reset case already passed on master (so mutant fails only close/half-close).
+Then update result.json (outcome pr), ask the quality check again if code changes.
