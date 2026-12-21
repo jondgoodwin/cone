@@ -3150,6 +3150,18 @@ contains = [
   "declare modulex_y.z",
   "declare modulex.y_z",
 ]
+
+# '.1' is read on each symbol's own lines: '--allmethods' adds core's constant 'string.1'
+[[scenario.module_collision.check]]
+name = "the-first-symbol-is-not-renamed"
+target = "symbols"
+within = "modulex_y.z"
+excludes = [".1"]
+
+[[scenario.module_collision.check]]
+name = "the-second-symbol-is-not-renamed"
+target = "symbols"
+within = "modulex.y_z"
 excludes = [".1"]
 
 # -------- parse stage --------
@@ -3549,8 +3561,13 @@ matches = [
 name = "debug-gives-a-described-function-its-real-subroutine-type"
 target = "preir"
 matches = [
-  { pattern = "!DISubroutineType\\(types: ", count = 4 },
-  { pattern = "^!\\d+ = !\\{!\\d+, !\\d+, !\\d+\\}$", count = 1 },
+  # '--allmethods' puts core's described functions in the output too, so the test's own are named: they
+  # are the ones of its file (!2), and each has a type. Their type lists: 'twice' returns an i64 and
+  # takes an i64 and an f64 (the first two entries are one type), 'main' returns nothing and takes nothing ({null}), and the C 'main' is described with an empty list
+  { pattern = "^!\\d+ = distinct !DISubprogram\\(name: \"\\w+\", linkageName: \"[\\w.]+\", scope: !2, file: !2, line: \\d+, type: !\\d+, ", count = 4 },
+  { pattern = "^!\\d+ = !\\{(!\\d+), \\1, !\\d+\\}$", count = 1 },
+  { pattern = "^!\\d+ = !\\{null\\}$", count = 1 },
+  { pattern = "^!\\d+ = !\\{\\}$", count = 1 },
   # 'mix' returns f64 and takes an f64, an i64, a Point and a &str: five entries
   { pattern = "^!\\d+ = !\\{!\\d+, !\\d+, !\\d+, !\\d+, !\\d+\\}$", count = 1 },
 ]
@@ -5047,8 +5064,9 @@ name = "debug-describes-a-virtual-reference-as-an-object-and-a-vtable-of-slots"
 target = "preir"
 matches = [
   { pattern = "name: \"&<Shape\", file: !\\d+, size: 128, align: 64, elements: ", count = 1 },
-  { pattern = "name: \"object\", file: !\\d+, baseType: !\\d+, size: 64, align: 64\\)", count = 1 },
-  { pattern = "name: \"vtable\", file: !\\d+, baseType: !\\d+, size: 64, align: 64, offset: 64\\)", count = 1 },
+  # of the test's own file (!2, the compile unit's): '--allmethods' adds core's '&<Error', of core's file
+  { pattern = "name: \"object\", file: !2, baseType: !\\d+, size: 64, align: 64\\)", count = 1 },
+  { pattern = "name: \"vtable\", file: !2, baseType: !\\d+, size: 64, align: 64, offset: 64\\)", count = 1 },
   { pattern = "tag: DW_TAG_pointer_type, baseType: null, size: 64, align: 64", count = 1 },
   { pattern = "name: \"Shape vtable\", file: !\\d+, size: 192, align: 64, elements: ", count = 1 },
   { pattern = "name: \"area\", file: !\\d+, baseType: !\\d+, size: 64, align: 64\\)", count = 1 },

@@ -129,8 +129,9 @@ actor App is HttpHandler {
     }
     if path.view() == "/drop" {
       drop1(req);
+      // the limit only turns a hang into a failure: far longer than a busy machine could need
       var waits = 0u32;
-      while gate.load() == 0u64 && waits < 1500u32 {
+      while gate.load() == 0u64 && waits < 6000u32 {
         let z = await aio.sleep(Duration.fromMillis(10i64));
         waits = waits + 1u32;
       }
@@ -504,12 +505,28 @@ fn run(h2: bool) {
   show("limit within", &exchange(port, h2, ask("POST", "/limit", 1000usize)));
   show("taken twice", &exchange(port, h2, ask("POST", "/twice", 100usize)));
 
+  // The handler drops its request, then answers once the client has queued all 16 MiB, which is not when the server has
+  // read it. Over HTTP/1.1 the server may then fail the connection (more than 256 KiB left unread) and close it after
+  // the reply, so the client sees the reply and then the close, or the close alone. Both are what the docs promise;
+  // HTTP/2 only has the reply, and the next request on its connection works. The client never stalls in either.
   var d = ask("POST", "/drop", 16777216usize);
   d.again = true;
+  d.waitMillis = 60000i64;
   gate.store(0u64);
+  let dropStart = Instant.now();
   let never = exchange(port, h2, d);
-  show("never read", &never);
-  printStr("  next on the connection: "); printUInt(u64.from(never.second)); printStr("\n");
+  let dropMillis = (Instant.now() - dropStart).millis();
+  let answered = never.status == 200u16 && never.body.view() == "the client sent it all" && never.ended && never.second == 200u16;
+  let closedAfter = !h2 && never.failed && !never.ended && never.second == 0u16 &&
+    (never.status == 0u16 || (never.status == 200u16 && never.body.view() == "the client sent it all"));
+  if (answered || closedAfter) && dropMillis < 55000i64 {
+    printStr("never read: the client was answered, or the connection closed after the reply\n");
+  } else {
+    printStr("never read: WRONG, status "); printUInt(u64.from(never.status));
+    printStr(" body '"); printStr(never.body.view()); printStr("' ended "); printStr(yes(never.ended));
+    printStr(" failed "); printStr(yes(never.failed)); printStr(" next "); printUInt(u64.from(never.second));
+    printStr(" after "); printUInt(u64.from(dropMillis)); printStr(" ms\n");
+  }
   var ig = ask("POST", "/ignore", 3000usize);
   ig.again = true;
   let ignored = exchange(port, h2, ig);
