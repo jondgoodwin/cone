@@ -1803,6 +1803,29 @@ def find_vcvars() -> str | None:
     return None
 
 
+BUILD_TOOLS_URL = "https://aka.ms/vs/17/release/vs_BuildTools.exe"
+BUILD_TOOLS_ARGS = "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+
+
+def require_linker(find=None) -> None:
+    """On Windows, stop before anything is compiled when there is no Microsoft
+    linker to be had: the message names the Build Tools and where to get them,
+    as Linux's 'no cc or gcc' does. `find` stands in for find_vcvars."""
+    if not IS_WINDOWS:
+        return
+    inherited = shutil.which("link.exe")
+    if inherited and is_msvc_linker(inherited):
+        return
+    if (find or find_vcvars)() is None:
+        raise CongoError(
+            "no linker: Congo links with Microsoft's C++ Build Tools, which are not installed.\n"
+            "Download Microsoft's installer, " + BUILD_TOOLS_URL + ",\n"
+            "and run it once from an administrator prompt with these arguments:\n"
+            f"    {BUILD_TOOLS_ARGS}\n"
+            "(where winget is present: winget install Microsoft.VisualStudio.2022.BuildTools"
+            f" --override \"{BUILD_TOOLS_ARGS}\"). Then run congo again.")
+
+
 def is_msvc_linker(tool: str) -> bool:
     """Git for Windows ships a coreutils link.exe, which is not a linker at all,
     so an inherited link.exe is trusted only when it says it is Microsoft's."""
@@ -3219,6 +3242,8 @@ def refuse_host(pkg: Package, host: str | None = None) -> None:
 def build(pkg: Package, mode: str, session: Session | None = None) -> Path:
     """Build pkg and everything it imports; return the executable, or for a
     library its object."""
+    if pkg.output != "library":
+        require_linker()
     if session is None:
         session = Session(open_registry(), build_folder(pkg, mode), mode)
     restore(pkg, session.registry)
@@ -5057,6 +5082,7 @@ def prepare_package(pkg: Package, mode: str, shared: Path | None,
     its tests and examples are built in; or None, with the failure counted in
     `tally`, where the package does not build."""
     say("Testing", f"{pkg.label()} ({pkg.root})")
+    require_linker()
     # The package under test is found first, under its own name, so a test
     # imports this copy -- whether or not it is in a registry, and whatever
     # else a registry holds of that name

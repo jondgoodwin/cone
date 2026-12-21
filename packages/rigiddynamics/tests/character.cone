@@ -267,7 +267,64 @@ fn testPush() {
   expectBool(c2.pos.x < 1.1, true, "and holds the character back");
 }
 
+// walks 2 m with a kinematic capsule at its own place; 'own' says whether the character names it as its inner body
+fn walkWithBody(withBody: bool, own: bool) f32 {
+  var w = newWorld();
+  var ch = person(Vec3(0., 0.02, 0.));
+  if withBody {
+    let cs = w.addShape(Shape.single(Prim.capsule(0.3, ch.s.halfHeight)));
+    let id = w.createBody(BodyDef.kinematicAt(cs, ch.center()));
+    if own { ch.innerBody = id; }
+    var i = 0;
+    while i < 120 {
+      w.step(1. / 60.);
+      updateCharacter(&uni w, &uni ch, Vec3(1., 0., 0.), 0., 1. / 60.);
+      w.moveKinematic(id, ch.center(), Quat.identity(), 1. / 60.);
+      i = i + 1;
+    }
+  } else {
+    walk(&uni w, &uni ch, Vec3(1., 0., 0.), 120);
+  }
+  ch.pos.x
+}
+
+fn testInnerBody() {
+  let free = walkWithBody(false, false);
+  let own = walkWithBody(true, true);
+  near(free, 2., 0.1, "it walks 2 m on open ground");
+  near(own, free, 0.00001, "with its own inner body it walks as without one");
+  // the body in its place is pushed out of by the character (it ends 5 cm further on), which it is not when it names it
+  expectBool((walkWithBody(true, false) - free).abs() > 0.01, true, "without naming it, the body in its place pushes it out");
+}
+
+fn testCharactersBlockEachOther() {
+  var w = newWorld();
+  var a = person(Vec3(-2., 0.02, 0.));
+  var b = person(Vec3(2., 0.02, 0.));
+  let cs = w.addShape(Shape.single(Prim.capsule(0.3, a.s.halfHeight)));
+  let ia = w.createBody(BodyDef.kinematicAt(cs, a.center()));
+  let ib = w.createBody(BodyDef.kinematicAt(cs, b.center()));
+  a.innerBody = ia;
+  b.innerBody = ib;
+  var closest = 100.f;
+  var i = 0;
+  while i < 300 {
+    w.step(1. / 60.);
+    updateCharacter(&uni w, &uni a, Vec3(1.5, 0., 0.), 0., 1. / 60.);
+    updateCharacter(&uni w, &uni b, Vec3(-1.5, 0., 0.), 0., 1. / 60.);
+    w.moveKinematic(ia, a.center(), Quat.identity(), 1. / 60.);
+    w.moveKinematic(ib, b.center(), Quat.identity(), 1. / 60.);
+    let d = (a.pos - b.pos).length();
+    if d < closest { closest = d; }
+    i = i + 1;
+  }
+  expectBool(closest >= 0.6 - 0.01, true, "two characters never come nearer than their radii together less 1 cm");
+  expectBool((a.pos - b.pos).length() < 1.5, true, "they walk up to one another and stop");
+}
+
 fn main() i32 {
+  testInnerBody();
+  testCharactersBlockEachOther();
   testStandAndFall();
   testSteps();
   testRamps();

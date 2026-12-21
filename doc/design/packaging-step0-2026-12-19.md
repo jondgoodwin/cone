@@ -140,7 +140,7 @@ rows 2 and 3 are computed from the table above, not downloaded; no archive per p
   `cone: SHA-256 verified`, `installed Cone 61287980 in ...\inst\cone`, `found the Microsoft C++ build tools`. (Windows PowerShell 5 in
   this sandbox lacked `Get-FileHash`; pwsh worked. A user's PowerShell 5 has it; I did not test on one.) The installed tree is 153 MB.
 - It installs the compiler, Congo, Python and all packages; adds `bin` to the user PATH; checks for Microsoft's C++ Build Tools but
-  does **not** install them (it prints a `winget` line). On Linux, `build-essential`, `python3`, `git` and, for `tls`, `libssl-dev` are
+  does **not** install them (it prints Microsoft's bootstrapper link and arguments, and a `winget` line where `winget` is found). On Linux, `build-essential`, `python3`, `git` and, for `tls`, `libssl-dev` are
   prerequisites the user installs (`release.py` README text, read).
 - `congo update` (`--check`, `--rollback`): run `--check` as above. Whole-archive replace, one release kept as `<install>.previous`
   (README, read; the swap itself not run, as no newer release exists).
