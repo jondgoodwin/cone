@@ -133,16 +133,25 @@ def render_item(it: dict, members: list) -> str:
 
 
 def render(data: dict, css: str = "standard.css") -> str:
+    out = ['<!DOCTYPE html>', '<html><head><meta charset="utf-8">',
+           '<title>%s</title>' % html.escape(data["package"]),
+           '<link rel="stylesheet" href="%s"></head><body>' % css,
+           '<h1>%s</h1>' % html.escape(data["package"])]
+    out += body_parts(data)
+    out.append("</body></html>")
+    return "\n".join(out)
+
+
+def body_parts(data: dict, show_items: bool = True) -> list:
+    """What render puts inside <body> after the <h1>: the guide, then the items by kind (none, where
+    show_items is false). tools/library/build_site.py puts it in the site's own frame."""
     items = data["items"]
     by_parent: dict = {}
     for it in items:
         parent = it["path"].rsplit(".", 1)[0]
         by_parent.setdefault(parent, []).append(it)
     root = data["modules"][0] if data["modules"] else {"doc": ""}
-    out = ['<!DOCTYPE html>', '<html><head><meta charset="utf-8">',
-           '<title>%s</title>' % html.escape(data["package"]),
-           '<link rel="stylesheet" href="%s"></head><body>' % css,
-           '<h1>%s</h1>' % html.escape(data["package"])]
+    out = []
     out.append(markdown(root["doc"]) if root["doc"].strip() else '<p class="undoc"><em>This package has no guide yet.</em></p>')
     for module in data["modules"][1:]:
         if module["doc"].strip():
@@ -150,7 +159,7 @@ def render(data: dict, css: str = "standard.css") -> str:
             out.append(markdown(module["doc"]))
     for kind, heading in KINDS:
         group = [it for it in items if it["kind"] == kind and it["visibility"] == "pub"]
-        if not group:
+        if not group or not show_items:
             continue
         out.append("<h2>%s</h2>" % heading)
         out.append("<ul>" + "".join(
@@ -159,8 +168,7 @@ def render(data: dict, css: str = "standard.css") -> str:
         for it in group:
             out.append(render_item(it, [m for m in by_parent.get(it["path"], []) if m["kind"] in MEMBER_KINDS
                                         or m["kind"] == "fn"]))
-    out.append("</body></html>")
-    return "\n".join(out)
+    return out
 
 
 def summary_text(data: dict) -> str:

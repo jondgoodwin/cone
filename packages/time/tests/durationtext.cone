@@ -1,0 +1,184 @@
+// Duration as text: 'parse' (every unit, decimals, signs, the i64 limits, each error kind with
+// its position) and 'toText' (the one printed form), and that parse reads back what toText wrote.
+
+mod durationtext;
+
+import testing use *;
+import collections use String;
+import random use Rng;
+import time use Duration, DurationError, DurationErrorKind;
+
+const i64min = -9223372036854775807i64 - 1i64;
+const i64max = 9223372036854775807i64;
+
+// The nanoseconds of a text, or 0 and a failed check when it does not parse
+fn ns(t: &str) i64 {
+  match Duration.parse(t) {
+    case let Ok(d) { d.nanos() }
+    case is Err { 0i64 }
+  }
+}
+
+fn reads(t: &str, want: i64) {
+  match Duration.parse(t) {
+    case let Ok(d) { expectInt(d.nanos(), want, t); }
+    case is Err { expect(false, t); }
+  }
+}
+
+// Whether the text is refused with this kind at this byte
+fn refused(t: &str, kind: DurationErrorKind, at: usize) {
+  match Duration.parse(t) {
+    case is Ok { expect(false, t); }
+    case let Err(e) { expect(e.kind == kind && e.position == at, t); }
+  }
+}
+
+fn show(v: i64) String {
+  var s = String();
+  s <- Duration.fromNanos(v);
+  s
+}
+
+fn printed(v: i64, want: &str) { expectStr(show(v).view(), want, want); }
+
+fn units() {
+  reads("1ns", 1i64);
+  reads("1us", 1000i64);
+  reads("1µs", 1000i64);
+  reads("1ms", 1000000i64);
+  reads("1s", 1000000000i64);
+  reads("1m", 60000000000i64);
+  reads("1h", 3600000000000i64);
+  reads("1d", 86400000000000i64);
+  reads("1h2m3s4ms", 3600000000000i64 + 120000000000i64 + 3000000000i64 + 4000000i64);
+  reads("0.5s", 500000000i64);
+  reads("1.25ms", 1250000i64);
+  reads("1.5h", 5400000000000i64);
+  reads("1.000000000us", 1000i64);
+  reads("+1s", 1000000000i64);
+  reads("-1s", -1000000000i64);
+  reads("-1h30m", -5400000000000i64);
+  reads("0", 0i64);
+  reads("+0", 0i64);
+  reads("-0", 0i64);
+  reads("0s", 0i64);
+  reads("007ns", 7i64);
+}
+
+fn limits() {
+  reads("-9223372036854775808ns", i64min);
+  reads("9223372036854775807ns", i64max);
+  refused("-9223372036854775809ns", DurationErrorKind.Overflow, 1usize);
+  refused("9223372036854775808ns", DurationErrorKind.Overflow, 0usize);
+  refused("9999999999h", DurationErrorKind.Overflow, 0usize);
+  refused("99999999999999999999999ns", DurationErrorKind.Overflow, 0usize);
+  refused("2562047h47m16.854775808s", DurationErrorKind.Overflow, 11usize);
+  reads("2562047h47m16.854775807s", i64max);
+  reads("-2562047h47m16.854775808s", i64min);
+}
+
+fn errors() {
+  refused("", DurationErrorKind.Empty, 0usize);
+  refused("-", DurationErrorKind.Empty, 0usize);
+  refused("+", DurationErrorKind.Empty, 0usize);
+
+  refused(".5s", DurationErrorKind.BadNumber, 0usize);
+  refused("5.s", DurationErrorKind.BadNumber, 0usize);
+  refused("1..5s", DurationErrorKind.BadNumber, 0usize);
+  refused("a", DurationErrorKind.BadNumber, 0usize);
+  refused(" 1s", DurationErrorKind.BadNumber, 0usize);
+  refused("1s ", DurationErrorKind.BadNumber, 2usize);
+  refused("1h 30m", DurationErrorKind.BadNumber, 2usize);
+  refused("1h-2m", DurationErrorKind.BadNumber, 2usize);
+
+  refused("1", DurationErrorKind.NoUnit, 1usize);
+  refused("1h30", DurationErrorKind.NoUnit, 4usize);
+  refused("00", DurationErrorKind.NoUnit, 2usize);
+  refused("0.0", DurationErrorKind.NoUnit, 3usize);
+
+  refused("1x", DurationErrorKind.UnknownUnit, 1usize);
+  refused("1hx", DurationErrorKind.UnknownUnit, 1usize);
+  refused("1w", DurationErrorKind.UnknownUnit, 1usize);
+  refused("1h5w", DurationErrorKind.UnknownUnit, 3usize);
+
+  refused("30m1h", DurationErrorKind.UnitOrder, 3usize);
+  refused("1s1s", DurationErrorKind.UnitOrder, 2usize);
+  refused("1h1h", DurationErrorKind.UnitOrder, 2usize);
+  refused("1ms1us1ms", DurationErrorKind.UnitOrder, 6usize);
+
+  refused("0.5ns", DurationErrorKind.TooPrecise, 0usize);
+  refused("1.0000000001us", DurationErrorKind.TooPrecise, 0usize);
+  refused("1.5ns", DurationErrorKind.TooPrecise, 0usize);
+  refused("1h0.5ns", DurationErrorKind.TooPrecise, 2usize);
+  refused("0.1234567890123456789012s", DurationErrorKind.TooPrecise, 0usize);
+}
+
+fn printing() {
+  printed(0i64, "0s");
+  printed(1i64, "1ns");
+  printed(7i64, "7ns");
+  printed(1500i64, "1.5us");
+  printed(250000000i64, "250ms");
+  printed(999999999i64, "999.999999ms");
+  printed(1000000000i64, "1s");
+  printed(1500000000i64, "1.5s");
+  printed(61500000000i64, "1m1.5s");
+  printed(3605000000000i64, "1h5s");
+  printed(5400000000000i64, "1h30m");
+  printed(129600000000000i64, "36h");
+  printed(86400000000000i64, "24h");
+  printed(-1500000000i64, "-1.5s");
+  printed(1000001i64, "1.000001ms");
+  printed(1000000001i64, "1.000000001s");
+  printed(i64max, "2562047h47m16.854775807s");
+  printed(i64min, "-2562047h47m16.854775808s");
+  expectStr(show(i64min + 1i64).view(), "-2562047h47m16.854775807s", "one above the minimum");
+}
+
+fn roundTrip() {
+  let fixed: Array[i64, 5] = [0i64, 1i64, -1i64, i64min, i64max];
+  var k = 0usize;
+  while k < 5usize {
+    let t = show(fixed[k]);
+    expectInt(ns(t.view()), fixed[k], t.view());
+    k = k + 1usize;
+  }
+  var rng = Rng.fromSeed(5216u64);
+  var bad = 0i64;
+  var n = 0i64;
+  while n < 100000i64 {
+    // A random number of bits, so that every scale from ns to h is hit
+    let shift = 1u64 + rng.below(63u64);
+    let raw = i64.from(rng.next() >> shift);
+    let v = if rng.nextBool() { 0i64 - raw } else { raw };
+    let t = show(v);
+    match Duration.parse(t.view()) {
+      case let Ok(d) { if d.nanos() != v { bad = bad + 1i64; } }
+      case is Err { bad = bad + 1i64; }
+    }
+    n = n + 1i64;
+  }
+  expectInt(bad, 0i64, "100000 random durations read back as printed");
+}
+
+fn messages() {
+  match Duration.parse("1x") {
+    case is Ok { expect(false, "1x"); }
+    case let Err(e) { expectStr((String() <- e).view(), "duration: unknown unit, at offset 1", "error text"); }
+  }
+  match Duration.parse("") {
+    case is Ok { expect(false, "empty"); }
+    case let Err(e) { expectStr((String() <- e).view(), "duration: no duration in the text", "empty error text"); }
+  }
+}
+
+fn main() i32 {
+  units();
+  limits();
+  errors();
+  printing();
+  roundTrip();
+  messages();
+  done()
+}

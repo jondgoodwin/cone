@@ -1,0 +1,127 @@
+// The hash of a text key (Hasher.writeStr) is as good as it was when it ended with the
+// terminator 0xFF: on three sets of a million keys it makes no more collisions than that did.
+//
+// "Before" is the old feed (writeBytes, then writeU8(0xFF), then finish) and "after" the
+// feed a String makes now (writeStr, finish), both from the same seed. The sets:
+// - one byte apart: 3,907 base keys of 7 bytes, each with all 256 values of an eighth byte,
+//   so any two keys of a base differ in one byte;
+// - numbers as text: "0" to "999999";
+// - a shared prefix: 42-byte keys, 33 of them the same, then 9 digits.
+// A collision here is a pair of keys with the same hash, counted for all 64 bits and for the
+// low 24 (what a table of 16 million buckets would take); the second is about n*n/2/2^24
+// (30,000 for a million keys) by chance. After may make no collision of 64 bits at all, and
+// no more of 24 than before by more than chance allows (1,000, six standard deviations).
+// The counts are printed, so a change in them shows.
+
+mod hashquality;
+
+import testing use *;
+import collections use *;
+import stdio use *;
+
+fn mix(x: u64) u64 {
+  var z = x + 0x9e3779b97f4a7c15u64;
+  z = (z ^ (z >> 30u64)) * 0xbf58476d1ce4e5b9u64;
+  z = (z ^ (z >> 27u64)) * 0x94d049bb133111ebu64;
+  z ^ (z >> 31u64)
+}
+
+fn before(k: &Array[u8]) u64 {
+  var h = Hasher.withSeed(12345u64);
+  h.writeBytes(k);
+  h.writeU8(0xFFu8);
+  h.finish()
+}
+
+fn after(k: &Array[u8]) u64 {
+  var h = Hasher.withSeed(12345u64);
+  h.writeStr(k);
+  h.finish()
+}
+
+// The pairs of equal values among the low bits of the hashes
+fn dups(l: &List[u64], mask: u64) usize {
+  var m = List[u64]();
+  var i = 0usize;
+  while i < l.len() {
+    m.push(l[i] & mask);
+    i = i + 1usize;
+  }
+  m.sort();
+  var n = 0usize;
+  i = 1usize;
+  while i < m.len() {
+    if m[i] == m[i - 1usize] { n = n + 1usize; }
+    i = i + 1usize;
+  }
+  n
+}
+
+fn report(name: &str, b: &List[u64], a: &List[u64]) bool {
+  let b64 = dups(b, 0xFFFFFFFFFFFFFFFFu64);
+  let a64 = dups(a, 0xFFFFFFFFFFFFFFFFu64);
+  let b24 = dups(b, 0xFFFFFFu64);
+  let a24 = dups(a, 0xFFFFFFu64);
+  var line = String.from(name);
+  line.append(": 64 bits before ");
+  line.appendInt(i64.from(b64));
+  line.append(" after ");
+  line.appendInt(i64.from(a64));
+  line.append("; low 24 bits before ");
+  line.appendInt(i64.from(b24));
+  line.append(" after ");
+  line.appendInt(i64.from(a24));
+  line.append("\n");
+  printStr(line.view());
+  a64 == 0usize && a24 <= b24 + 1000usize
+}
+
+fn main() i32 {
+  var bad = 0;
+  var b = List[u64]();
+  var a = List[u64]();
+
+  var i = 0u64;
+  while i < 3907u64 {
+    let base = mix(i);
+    var v = 0u64;
+    while v < 256u64 {
+      var k = List[u8]();
+      var j = 0u64;
+      while j < 7u64 { k.push(u8.from((base >> (j * 8u64)) & 255u64)); j = j + 1u64; }
+      k.push(u8.from(v));
+      b.push(before(k.view()));
+      a.push(after(k.view()));
+      v = v + 1u64;
+    }
+    i = i + 1u64;
+  }
+  if !report("one byte apart", &b, &a) { bad = bad + 1; }
+
+  b = List[u64]();
+  a = List[u64]();
+  i = 0u64;
+  while i < 1000000u64 {
+    var s = String();
+    s.appendInt(i64.from(i));
+    b.push(before(s.view()));
+    a.push(after(s.view()));
+    i = i + 1u64;
+  }
+  if !report("numbers as text", &b, &a) { bad = bad + 1; }
+
+  b = List[u64]();
+  a = List[u64]();
+  i = 0u64;
+  while i < 1000000u64 {
+    var s = String.from("a shared prefix of thirty-two bytes");
+    s.appendInt(100000000i64 + i64.from(i));
+    b.push(before(s.view()));
+    a.push(after(s.view()));
+    i = i + 1u64;
+  }
+  if !report("a shared prefix", &b, &a) { bad = bad + 1; }
+
+  printStr(if bad == 0 {"hash quality holds\n"} else {"HASH QUALITY WORSE\n"});
+  bad
+}

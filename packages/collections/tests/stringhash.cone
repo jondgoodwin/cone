@@ -1,11 +1,13 @@
-// A String is core's Hash: it feeds a Hasher its bytes and then the terminator
-// 0xFF (Hasher.writeStr), the same as a byte slice of those bytes feeds, so a
-// literal and a String of the same bytes hash alike; and it has the '==' Hash
-// requires. Every number was worked out apart from this program, by a second
-// implementation of the algorithm core documents (a Hasher seeded with 5: the
-// state is seed ^ mix(seed ^ s0, s1); a word is state = mix(state ^ word,
-// 0x9e3779b97f4a7c15); bytes are wyhash final version 4.3 seeded with the
-// state, checked against the published C; finish is mix(state ^ s2, s3)).
+// A String is core's Hash: it feeds a Hasher its bytes and their count, folded
+// by one multiply when there are 16 or fewer (Hasher.writeStr), the same as a
+// byte slice of those bytes feeds, so a literal and a String of the same bytes
+// hash alike; and it has the '==' Hash requires. Every number was worked out
+// apart from this program, by a second implementation of the algorithm core
+// documents (a Hasher seeded with 5: the state is seed ^ mix(seed ^ s0, s1); a
+// word is state = mix(state ^ word, 0x9e3779b97f4a7c15); bytes are wyhash final
+// version 4.3 seeded with the state, checked against the published C; finish is
+// mix(state ^ s2, s3); a text of up to 16 bytes is one mix, as core's shortFold
+// says).
 
 mod stringhash;
 
@@ -28,11 +30,11 @@ fn hashOf[K: Hash](k: &K) u64 {
 
 fn main() i32 {
   let abc = String.from("abc");
-  expectUInt(hashOf(&abc), 9351666823611398977u64, "abc");
+  expectUInt(hashOf(&abc), 9676085040260794454u64, "abc");
   var lit = Hasher.withSeed(5u64);
   lit.writeStr("abc");
   expectUInt(lit.finish(), hashOf(&abc), "a literal feeds what the String does");
-  expectUInt(hashOf(&String()), 8832818385740763243u64, "empty");
+  expectUInt(hashOf(&String()), 12990373830179596211u64, "empty");
 
   // Where a String ends is fed: as the parts of one key the splits differ
   var split1 = Hasher.withSeed(5u64);
@@ -41,12 +43,12 @@ fn main() i32 {
   var split2 = Hasher.withSeed(5u64);
   String.from("a").hash(&uni split2);
   String.from("bc").hash(&uni split2);
-  expectUInt(split1.finish(), 4847334282203021615u64, "ab then c");
-  expectUInt(split2.finish(), 15252650360596429416u64, "a then bc");
+  expectUInt(split1.finish(), 7410108391496222414u64, "ab then c");
+  expectUInt(split2.finish(), 13533379842595995923u64, "a then bc");
 
   // The compiler's hash over a struct holding one
   let key = Entry(3u32, String.from("key"));
-  expectUInt(hashOf(&key), 15806619498058035278u64, "an id then a name");
+  expectUInt(hashOf(&key), 2114919893467905358u64, "an id then a name");
   expect(&key == &Entry(3u32, String.from("key")), "equal entries");
   expect(hashOf(&key) == hashOf(&Entry(3u32, String.from("key"))), "hash alike");
   expect(hashOf(&key) != hashOf(&Entry(3u32, String.from("kez"))), "another name");

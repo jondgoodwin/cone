@@ -38,6 +38,7 @@
 //! - Groups, numbered and named: [`Regex.captures`], [`Regex.capturesFrom`], [`Regex.groupCount`]; read them with [`Captures.get`], [`Captures.named`], [`Captures.span`]
 //! - Iterate: [`Regex.matches`] gives [`Matches`], [`Regex.split`] gives [`Split`]
 //! - Replace, with `$1`, `${name}` and `$$` in the replacement: [`Regex.replace`], [`Regex.replaceAll`]
+//! - Many searches with one pattern, such as a line at a time: [`Regex.searcher`] gives a [`Searcher`], which keeps its working storage between searches
 //! - Tune the memory of the lazy DFA: [`Regex.setCacheBudget`]
 //! - Failures: [`RegexError`] with an [`ErrorKind`]
 //!
@@ -94,6 +95,23 @@
 //! `captures`, `replace` and `replaceAll` makes its own; `matches` and `split` make one for the
 //! whole iteration. A search does not change the `Regex`, so one may be shared.
 //!
+//! A program that tests many short texts with one pattern, the lines of a file for example, keeps
+//! the storage between them with a [`Searcher`], and a text of 8 bytes or more is then searched by
+//! the lazy DFA, which a one-off call does only for 512 bytes or more:
+//!
+//! ```cone
+//! let re = regex.Regex.parse("(?P<level>ERROR|WARN) (?P<code>[0-9]+)").unwrap();
+//! var s = re.searcher();
+//! var k = 0usize;
+//! while k < lines.len() {                     // lines: a List of Strings
+//!   match s.captures(lines[k].view()) {
+//!     case let Some(c) { printStr(c.named("code").unwrap()); }
+//!     case is None {}
+//!   }
+//!   k = k + 1;
+//! }
+//! ```
+//!
 //! # Limits
 //!
 //! A pattern may be nested 250 deep, a repetition count may be at most 1000,
@@ -110,7 +128,8 @@
 // either way the time is bounded by states x positions.
 //
 // A search that wants only the bounds of a match (`isMatch`, `find`, `findFrom`, `matches`,
-// `split`, and `replace` without a `$1`) on a text of 512 bytes or more is first tried by a
+// `split`, and `replace` without a `$1`) on a text of 512 bytes or more (8 or more through a
+// Searcher, which keeps the DFA's cache from one text to the next) is first tried by a
 // lazy DFA (src/dfa.cone): one table lookup for each byte, the states made as the search
 // first needs them and kept in a cache of a fixed number of bytes. A forward DFA finds the
 // end of the match and a reverse DFA the start. If the cache keeps filling up, the DFA
@@ -124,7 +143,7 @@
 // whether a position is a word boundary depends on the whole character on either side.
 //
 // Method choices. Left out for now, each to come as its own step: literal prefilters beyond a
-// pattern's own leading literal (which is scanned for with a plain loop), a reusable cache, a
+// pattern's own leading literal (which is scanned for with a plain loop), a cache hidden in the Regex, a
 // closure form of `replaceAll`, `\p{..}` named properties (they need the general-category and
 // script tables as class sets) and Unicode case-insensitive matching.
 
@@ -222,7 +241,9 @@ pub struct Captures['a] {
 // -------- the regular expression --------
 
 /// A compiled pattern. Build it once with `parse` and search with it as often as
-/// you like; a search does not change it.
+/// you like; a search does not change it. For many searches with the same pattern (the
+/// lines of a file), `searcher` gives a [`Searcher`], which keeps its working storage
+/// between searches and is faster on short texts.
 pub struct Regex {
   prog: Program;
   groups: u32;
@@ -307,11 +328,34 @@ pub struct Regex {
     false
   }
 
+  // How many slots isMatch keeps: the slots are needed only to tell an empty match inside a character
+  fn isSlots(self: &) usize { if prog.nullable && !bytesMode { 2usize } else { 0usize } }
+
+  // The searches below, in the scratch they are given: the methods of Regex make a scratch for
+  // each call, the methods of Searcher keep theirs between calls
+  fn isMatchIn(self: &, pike: &mut Pike, text: &str) bool { self.searchFrom(pike, text, 0, true) }
+
+  fn findIn(self: &, pike: &mut Pike, text: &str, from: usize) Option[Match] {
+    if self.searchFrom(pike, text, from, false) {
+      return Some[Match](Match(*pike.result[0], *pike.result[1]));
+    }
+    None
+  }
+
+  fn capturesIn(self: &'a Regex, pike: &mut Pike, text: &'a str, from: usize) Option[Captures['a]] {
+    if self.searchFrom(pike, text, from, false) {
+      var slots = List[usize].withCapacity(prog.slots);
+      var k = 0usize;
+      while k < prog.slots { slots.push(*pike.result[k]); k = k + 1; }
+      return Some[Captures](Captures(text, self, slots));
+    }
+    None
+  }
+
   /// Whether the pattern matches anywhere in the text
   pub fn isMatch(self: &, text: &str) bool {
-    // the slots are needed only to tell an empty match inside a character
-    var pike = Pike.start(&prog, if prog.nullable && !bytesMode { 2usize } else { 0usize });
-    searchFrom(&uni pike, text, 0, true)
+    var pike = Pike.start(&prog, self.isSlots());
+    self.isMatchIn(&uni pike, text)
   }
 
   /// The first match
@@ -321,10 +365,7 @@ pub struct Regex {
   /// still counts for `^`, `\b` and the like.
   pub fn findFrom(self: &, text: &str, from: usize) Option[Match] {
     var pike = Pike.start(&prog, 2);
-    if searchFrom(&uni pike, text, from, false) {
-      return Some[Match](Match(*pike.result[0], *pike.result[1]));
-    }
-    None
+    self.findIn(&uni pike, text, from)
   }
 
   /// The first match, with its groups
@@ -334,14 +375,12 @@ pub struct Regex {
   /// `from` is context, as for `findFrom`
   pub fn capturesFrom(self: &'a Regex, text: &'a str, from: usize) Option[Captures['a]] {
     var pike = Pike.start(&prog, prog.slots);
-    if searchFrom(&uni pike, text, from, false) {
-      var slots = List[usize].withCapacity(prog.slots);
-      var k = 0usize;
-      while k < prog.slots { slots.push(*pike.result[k]); k = k + 1; }
-      return Some[Captures](Captures(text, self, slots));
-    }
-    None
+    self.capturesIn(&uni pike, text, from)
   }
+
+  /// A [`Searcher`] for this pattern, which keeps its working storage between searches. Use one
+  /// when you make many searches with the same pattern, such as one for each line of a file.
+  pub fn searcher(self: &'a Regex) Searcher['a] { Searcher(self, Pike.start(&prog, 0), Pike.start(&prog, 0), Pike.start(&prog, 0), false, false, false) }
 
   /// The matches, left to right, none overlapping. After an empty match the search
   /// moves on one character, and an empty match right after another match is skipped.
@@ -446,6 +485,76 @@ pub struct Regex {
       case let Some(i) { out.push(Piece(true, usize.from(i), 0)); }
       case is None {}
     }
+  }
+}
+
+/// A pattern's working storage, kept from one search to the next; made by `Regex.searcher`.
+///
+/// Each search of a [`Regex`] makes its working storage and drops it, so a text of under 512
+/// bytes is searched by the Pike VM alone. A `Searcher` keeps the storage, so a text of 8 bytes
+/// or more is searched by the lazy DFA, which is two to four times faster on many short texts.
+/// Each method has the arguments, result and meaning of the `Regex` method of its name. Use one
+/// when you make many searches with the same pattern (the lines of a file, the fields of a
+/// record), and the `Regex` itself for a search or two.
+///
+/// It holds up to [`Regex.setCacheBudget`] bytes (1 MB unless set) of DFA cache for each kind of
+/// search it has made (`isMatch`; `find` and `findFrom`; `captures` and `capturesFrom`), so up to 3 MB
+/// with the default, and the program's size times its slots besides. A text that fills the cache
+/// over and over gives up the DFA for that text only: the next text starts with an empty cache
+/// and the DFA again. The `Regex` cannot be changed while a `Searcher` borrows it. `matches`,
+/// `split` and `replace` are on the `Regex`: each already keeps its storage for the whole text.
+///
+/// ```cone
+/// let re = regex.Regex.parse("(?P<level>ERROR|WARN) (?P<code>[0-9]+)").unwrap();
+/// var s = re.searcher();
+/// var k = 0usize;
+/// while k < lines.len() {                     // lines: a List of Strings
+///   match s.captures(lines[k].view()) {
+///     case let Some(c) { printStr(c.named("code").unwrap()); }
+///     case is None {}
+///   }
+///   k = k + 1;
+/// }
+/// ```
+pub struct Searcher['a] {
+  re: &'a Regex;
+  // The scratch of each kind of search, made at its first use: isMatch keeps `isSlots` slots,
+  // find and findFrom 2, captures and capturesFrom all of the pattern's
+  forIs: Pike;
+  forFind: Pike;
+  forCaps: Pike;
+  madeIs: bool;
+  madeFind: bool;
+  madeCaps: bool;
+
+  /// Whether the pattern matches anywhere in the text, as `Regex.isMatch`
+  pub fn isMatch(self: &uni, text: &str) bool {
+    let r = re;
+    if !madeIs { forIs = Pike.start(&r.prog, r.isSlots()); forIs.minText = searcherMinText; madeIs = true; }
+    forIs.rearm();
+    r.isMatchIn(&mut forIs, text)
+  }
+
+  /// The first match, as `Regex.find`
+  pub fn find(self: &uni, text: &str) Option[Match] { self.findFrom(text, 0) }
+
+  /// The first match that begins at or after byte `from`, as `Regex.findFrom`
+  pub fn findFrom(self: &uni, text: &str, from: usize) Option[Match] {
+    let r = re;
+    if !madeFind { forFind = Pike.start(&r.prog, 2); forFind.minText = searcherMinText; madeFind = true; }
+    forFind.rearm();
+    r.findIn(&mut forFind, text, from)
+  }
+
+  /// The first match, with its groups, as `Regex.captures`
+  pub fn captures(self: &uni, text: &'a str) Option[Captures['a]] { self.capturesFrom(text, 0) }
+
+  /// The first match that begins at or after byte `from`, with its groups, as `Regex.capturesFrom`
+  pub fn capturesFrom(self: &uni, text: &'a str, from: usize) Option[Captures['a]] {
+    let r = re;
+    if !madeCaps { forCaps = Pike.start(&r.prog, r.prog.slots); forCaps.minText = searcherMinText; madeCaps = true; }
+    forCaps.rearm();
+    r.capturesIn(&mut forCaps, text, from)
   }
 }
 
