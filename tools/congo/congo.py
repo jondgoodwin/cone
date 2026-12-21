@@ -1802,7 +1802,7 @@ def find_vcvars() -> str | None:
 
 
 BUILD_TOOLS_URL = "https://aka.ms/vs/17/release/vs_BuildTools.exe"
-BUILD_TOOLS_ARGS = "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+BUILD_TOOLS_ARGS = "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.Windows11SDK.22621"
 
 
 def require_linker(find=None) -> None:
