@@ -1,0 +1,175 @@
+// str.fromUtf8 and String.fromUtf8 against a plain check written from RFC 3629's table of well-formed byte
+// sequences (section 4, "Syntax of UTF-8 Byte Sequences"). The plain check keeps for each lead byte how many bytes follow
+// and the range of the second; the third and fourth are always 80..BF. It is checked over every sequence of one and
+// two bytes, every three-byte sequence with a lead byte of E0 to EF, and a million random four-byte ones: the same
+// answer, and the same `at`, the index of the first byte that is not part of a well-formed character.
+
+mod fromutf8;
+
+import testing use *;
+import collections use *;
+
+// The plain check: the index of the first byte not part of a well-formed character, or the length
+fn plainBadAt(b: &Array[u8]) usize {
+  var i = 0usize;
+  while i < b.len {
+    let c = b[i];
+    var more = 0usize;
+    var lo = 0x80u8;
+    var hi = 0xBFu8;
+    var ok = true;
+    if c <= 0x7Fu8 { more = 0usize; }
+    else if c >= 0xC2u8 && c <= 0xDFu8 { more = 1usize; }
+    else if c == 0xE0u8 { more = 2usize; lo = 0xA0u8; }
+    else if c >= 0xE1u8 && c <= 0xECu8 { more = 2usize; }
+    else if c == 0xEDu8 { more = 2usize; hi = 0x9Fu8; }
+    else if c == 0xEEu8 || c == 0xEFu8 { more = 2usize; }
+    else if c == 0xF0u8 { more = 3usize; lo = 0x90u8; }
+    else if c >= 0xF1u8 && c <= 0xF3u8 { more = 3usize; }
+    else if c == 0xF4u8 { more = 3usize; hi = 0x8Fu8; }
+    else { ok = false; }
+    if !ok { return i; }
+    var k = 1usize;
+    while k <= more {
+      if i + k >= b.len { return i; }
+      let d = b[i + k];
+      if k == 1usize {
+        if d < lo || d > hi { return i; }
+      } else {
+        if d < 0x80u8 || d > 0xBFu8 { return i; }
+      }
+      k = k + 1usize;
+    }
+    i = i + more + 1usize;
+  }
+  b.len
+}
+
+// What fromUtf8 says of the bytes: the length when they are text, or the index of the first bad byte, as a pair
+// (is it text, the number)
+fn fromUtf8At(b: &Array[u8]) usize {
+  match str.fromUtf8(b) {
+    case let Ok(t) { t.len() }
+    case let Err(e) { e.at }
+  }
+}
+
+struct Rng {
+  s: u64;
+  fn next(self: &uni) u64 {
+    s = s ^ (s >> 12u64);
+    s = s ^ (s << 25u64);
+    s = s ^ (s >> 27u64);
+    s * 2685821657736338717u64
+  }
+}
+
+fn main() i32 {
+  var buf = List[u8]();
+  var mismatches = 0u64;
+
+  // Every sequence of one byte, and of two
+  var a = 0u32;
+  while a < 256u32 {
+    buf.clear();
+    buf.push(u8.from(a));
+    if fromUtf8At(buf.view()) != plainBadAt(buf.view()) { mismatches = mismatches + 1u64; }
+    var b = 0u32;
+    while b < 256u32 {
+      buf.clear();
+      buf.push(u8.from(a));
+      buf.push(u8.from(b));
+      if fromUtf8At(buf.view()) != plainBadAt(buf.view()) { mismatches = mismatches + 1u64; }
+      b = b + 1u32;
+    }
+    a = a + 1u32;
+  }
+  expectUInt(mismatches, 0, "every sequence of one and two bytes");
+
+  // Every sequence of three bytes whose lead byte is E0 to EF
+  mismatches = 0u64;
+  var lead = 0xE0u32;
+  while lead <= 0xEFu32 {
+    var b = 0u32;
+    while b < 256u32 {
+      var c = 0u32;
+      while c < 256u32 {
+        buf.clear();
+        buf.push(u8.from(lead));
+        buf.push(u8.from(b));
+        buf.push(u8.from(c));
+        if fromUtf8At(buf.view()) != plainBadAt(buf.view()) { mismatches = mismatches + 1u64; }
+        c = c + 1u32;
+      }
+      b = b + 1u32;
+    }
+    lead = lead + 1u32;
+  }
+  expectUInt(mismatches, 0, "every three-byte sequence with a lead byte of E0 to EF");
+
+  // A million random four-byte sequences; the second half have a lead byte of F0 to F4 and continuation bytes
+  // after it more often, so the longest forms are reached
+  mismatches = 0u64;
+  var rng = Rng(88172645463325252u64);
+  var n = 0u32;
+  while n < 1000000u32 {
+    buf.clear();
+    let r = rng.next();
+    var k = 0u32;
+    while k < 4u32 {
+      var byte = u8.from((r >> (8u64 * u64.from(k))) & 0xFFu64);
+      if n >= 500000u32 {
+        if k == 0u32 { byte = 0xF0u8 + u8.from((r >> 40u64) % 6u64); }
+        else if (r >> (32u64 + u64.from(k))) % 4u64 != 0u64 { byte = 0x80u8 + (byte & 0x3Fu8); }
+      }
+      buf.push(byte);
+      k = k + 1u32;
+    }
+    if fromUtf8At(buf.view()) != plainBadAt(buf.view()) { mismatches = mismatches + 1u64; }
+    n = n + 1u32;
+  }
+  expectUInt(mismatches, 0, "a million random four-byte sequences");
+
+  // A longer text with one bad byte at each place: the same answer, through the eight-at-a-time path and past it
+  mismatches = 0u64;
+  var at = 0usize;
+  while at < 40usize {
+    buf.clear();
+    var i = 0usize;
+    while i < 40usize {
+      buf.push(if i == at { 0xFFu8 } else { 0x61u8 + u8.from(i % 26usize) });
+      i = i + 1usize;
+    }
+    if fromUtf8At(buf.view()) != at { mismatches = mismatches + 1u64; }
+    at = at + 1usize;
+  }
+  expectUInt(mismatches, 0, "a bad byte at each of 40 places in ASCII text");
+
+  // String.fromUtf8 copies good text and says where the bad starts
+  let raw: &Array[u8] = "héllo";
+  match String.fromUtf8(raw) {
+    case let Ok(s) {
+      expectBool(s.equals("héllo"), true, "String.fromUtf8 holds the text");
+      expectUInt(u64.from(s.len()), 6, "String.fromUtf8 holds six bytes");
+    }
+    case is Err { expect(false, "String.fromUtf8 of good text"); }
+  }
+  let bad: &Array[u8] = "ab\xC3\x28cd";
+  match String.fromUtf8(bad) {
+    case is Ok { expect(false, "String.fromUtf8 of bad text"); }
+    case let Err(e) {
+      expectUInt(u64.from(e.at), 2, "String.fromUtf8 says where the bad bytes are");
+      var msg = String();
+      msg <- e;
+      expectBool(msg.equals("the bytes are not UTF-8 at byte 2"), true, "the error's text");
+    }
+  }
+
+  // str.fromUtf8 is a view of the same bytes
+  match str.fromUtf8(raw) {
+    case let Ok(t) { expectBool(t.bytes() as *u8 == raw as *u8, true, "str.fromUtf8 shares the bytes"); }
+    case is Err { expect(false, "str.fromUtf8 of good text"); }
+  }
+
+  done()
+}

@@ -504,6 +504,31 @@ class InheritedLinker(unittest.TestCase):
             "    banner", "    [ERROR:vcvars.bat] Toolset directory not found",
             "searched for link.exe in PATH's folders:", r"    C:\a", r"    C:\Git\usr\bin"])
 
+    def test_require_linker_names_the_build_tools_when_none_is_found(self):
+        from unittest import mock
+        with mock.patch.object(congo, "IS_WINDOWS", True), \
+                mock.patch.object(congo.shutil, "which", return_value=None):
+            with self.assertRaises(congo.CongoError) as caught:
+                congo.require_linker(find=lambda: None)
+            print(caught.exception)
+            self.assertIn("Build Tools", str(caught.exception))
+            self.assertIn("https://aka.ms/vs/17/release/vs_BuildTools.exe", str(caught.exception))
+            congo.require_linker(find=lambda: r"C:\VS\vcvars64.bat")   # found: no error
+
+    def test_congo_test_stops_with_the_build_tools_message_before_compiling(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        pkg = SimpleNamespace(label=lambda: "demo 1.0", root=Path("demo"))
+        with mock.patch.object(congo, "IS_WINDOWS", True), \
+                mock.patch.object(congo.shutil, "which", return_value=None), \
+                mock.patch.object(congo, "find_vcvars", return_value=None), \
+                mock.patch.object(congo, "open_registry") as opened:
+            with self.assertRaises(congo.CongoError) as caught:
+                congo.prepare_package(pkg, "debug", None, congo.Tally())
+        print(caught.exception)
+        self.assertIn("Build Tools", str(caught.exception))
+        opened.assert_not_called()
+
     def test_vcvars64_keeps_what_lib_lists_behind_its_own(self):
         mine = str(Path(tempfile.gettempdir()) / "congo-own-libs")
         base = {k: v for k, v in os.environ.items() if k.upper() != "LIB"}
@@ -2537,24 +2562,37 @@ class Testing(unittest.TestCase):
         self.assertEqual(sorted(r[0] for r in rows), ["first twice", "second twice"])
         for r in rows:
             self.assertEqual(len(r), 4)
-            self.assertGreater(float(r[1]), 0.0)
-            self.assertGreaterEqual(float(r[2]), 0.0)
+            # the shape of the line, not how long anything took
+            self.assertRegex(r[1], r"^\d+\.\d{3}$")
+            self.assertRegex(r[2], r"^\d+\.\d{3}$")
             self.assertEqual(r[3], "3")
-        # Compared with itself the ratios are near 1: timing noise is no assertion
+        # Each printed ratio is the second run's saved median over the first's, to the digits
+        # printed. The files hold the medians (to 3 places), so no timing enters into this.
+        def medians(path):
+            return {r[0]: float(r[1]) for r in (l.split("\t") for l in path.read_text(encoding="utf-8").splitlines())}
+
+        def near(printed, new, old):
+            # the files round to 0.001 (the +-0.0005) and the ratio prints to 0.01 (the +-0.005,
+            # with a hair for float error)
+            lo, hi = (new - 0.0005) / old, (new + 0.0005) / old
+            return lo - 0.005001 <= float(printed) <= hi + 0.005001
+
         again = self.congo("bench", "--tag", "two", "--compare", str(saved), cwd=pkg)
         table = [l.split() for l in again.stdout.splitlines() if l.startswith(("first twice", "second twice"))
                  and l.split()[-1].replace(".", "").isdigit() and len(l.split()) >= 5]
         self.assertEqual(len(table), 2, again.stdout)
+        first, second = medians(saved), medians(pkg / "bench" / "results" / "two.txt")
         for t in table:
-            self.assertGreater(float(t[-1]), 0.1)
-            self.assertLess(float(t[-1]), 10.0)
+            name = " ".join(t[:2])
+            self.assertTrue(near(t[-1], second[name], first[name]), (t, first[name], second[name]))
         # Against a hand-edited file the ratio is the new median over the edited one
         edited = pkg / "bench" / "results" / "edited.txt"
         write(edited, "first twice\t1000000.000\t1.000\t3\nsecond twice\t1000000.000\t1.000\t3\n"
                       "gone away\t5.000\t1.000\t3\n")
         third = self.congo("bench", "--tag", "three", "--compare", str(edited), cwd=pkg)
         line = next(l for l in third.stdout.splitlines() if l.startswith("first twice") and "1000000.000" in l)
-        self.assertLess(float(line.split()[-1]), 0.01, line)
+        new3 = medians(pkg / "bench" / "results" / "three.txt")["first twice"]
+        self.assertTrue(near(line.split()[-1], new3, 1000000.0), (line, new3))
         self.assertTrue(any(l.startswith("gone away") and l.endswith("gone")
                             for l in third.stdout.splitlines()), third.stdout)
 

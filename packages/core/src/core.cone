@@ -540,6 +540,26 @@ pub struct @opaque str {
     count
   }
 
+  /// Checks that the bytes are UTF-8 (RFC 3629: no overlong form, no surrogate, nothing above U+10FFFF, nothing cut off; NUL is a character like any other)
+  /// and gives them as text, a view of the same bytes with no copy: `str.fromUtf8(bytes)`.
+  ///
+  /// The error's `at` is the index of the first byte that is not part of a well-formed character. For the owning form, see `String.fromUtf8`.
+  /// Prefer this to `bytes as &str`, which checks nothing.
+  pub fn fromUtf8(b: &Array[u8]) Result[&str, Utf8Error] inline {
+    let bad = utf8BadAt(b);
+    if bad == b.len { Ok[&str, Utf8Error](b as &str) }
+    else { Err[&str, Utf8Error](Utf8Error(bad)) }
+  }
+
+  /// How many bytes the well-formed character starting at byte `at` takes (1 to 4), or 0 when there is none there: the bytes at `at`
+  /// are not well-formed UTF-8, or `at` is not before the end. For code that walks bytes as text while doing something else with them.
+  pub fn utf8Width(b: &Array[u8], at: usize) usize inline {
+    if at >= b.len { return 0usize; }
+    if b[at] < 0x80u8 { return 1usize; }
+    let w = strCharWidth(b, at);
+    if w == 1usize { 0usize } else { w }
+  }
+
   /// Gives the byte at index; an index past the end is a program error.
   pub fn `[]`(self: &, index: usize) u8 inline {
     let b: &Array[u8] = self;
@@ -605,10 +625,21 @@ pub struct @opaque str {
   pub fn findFrom(self: &, needle: &str, from: usize) Option[usize] inline {
     let b: &Array[u8] = self;
     let n: &Array[u8] = needle;
+    if n.len > b.len || from > b.len - n.len { return None; }
+    if n.len == 0usize { return Some[usize](from); }
+    // one byte of the needle, the one likely to be rarest in text (index k), is
+    // looked for by the C runtime's vectorised memchr; the whole needle is
+    // compared only where that byte is
+    let k = strRareIndex(n);
+    let c = n[k];
+    let last = b.len - n.len;
     var i = from;
-    while i + n.len <= b.len {
-      if strBytesAt(b, i, n) { return Some[usize](i); }
-      i = i + 1usize;
+    while i <= last {
+      let hit = strFindByte(b, i + k, last + k + 1usize, c);
+      if hit > last + k { return None; }
+      let at = hit - k;
+      if strBytesAt(b, at, n) { return Some[usize](at); }
+      i = at + 1usize;
     }
     None
   }
@@ -1300,12 +1331,36 @@ pub struct @opaque Array[T] is GcTraceElements {
     self.ce(11usize, 12usize, order);
   }
 
-  // The leaf of the unstable sort, for up to 20 elements. An element of 8 bytes or less starts
+  // The most elements the unstable sort's leaf takes: 32 for an element of 8 bytes or less with
+  // nothing to finalize (it is copied bitwise through a stack buffer), else 20
+  fn leafMax(self: &) usize {
+    if mem.sizeof[T]() <= 8usize && mem.alignof[T]() <= 8usize && !mem.needsFinal[T]() { 32usize } else { 20usize }
+  }
+
+  // The leaf of the unstable sort, for up to 'leafMax' elements. An element of 8 bytes or less starts
   // with a network of compare-exchanges on its first 13 (or 9) elements, which does not wait
   // on a comparison's result as insertion does, then inserts the rest; a larger element is
   // sorted by insertion alone (a move costs it more than a mispredicted branch)
   fn leafSortBy[F: fn(a: &T, b: &T) i32](self: &mut, order: &F) {
     let n = self.len;
+    if n > 20usize {
+      // 21 to 32 elements (only of a small element with nothing to finalize, as 'leafMax'
+      // says): each half is sorted as above, then the two merged from both ends through a
+      // copy on the stack (Rust's small_sort_network does the same for 18 to 32)
+      let p = self as *T;
+      let half = n / 2usize;
+      mem.sliceFromPartsMut[T](p, half).leafSortBy(order);
+      mem.sliceFromPartsMut[T](p + half, n - half).leafSortBy(order);
+      var raw = Array[u64, 32]() <- fill 0u64;
+      let tmp = &uni raw as *T;
+      mem.moveRaw(tmp, p, n);
+      // during the merge an element may live only in 'tmp', which no collector reaches: root it
+      // as 'smallSortStable' does (a type with nothing traced registers nothing)
+      var root = SortScratch[T](tmp, n, null);
+      self.mergeFromBothEnds(tmp, order);
+      root.n = 0usize;
+      return;
+    }
     var i = 1usize;
     if mem.sizeof[T]() <= 8usize {
       if n >= 13usize { self.net13(order); i = 13usize; }
@@ -1515,7 +1570,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     var limit = limitIn;
     while true {
       let v = mem.sliceFromPartsMut[T](base + start, n);
-      if n <= 20usize {
+      if n <= v.leafMax() {
         v.leafSortBy(order);
         return;
       }
@@ -1610,10 +1665,12 @@ pub struct @opaque Array[T] is GcTraceElements {
   /// is slower than List.sortBy takes: a quicksort loses to a sort that merges the runs it
   /// finds on that pattern
   pub fn sortUnstableBy[F: fn(a: &T, b: &T) i32](self: &mut, order: &F) {
-    if self.len <= 20usize {
+    if self.len <= self.leafMax() {
       self.leafSortBy(order);
     }
-    else {
+    else if self.naturalRun(0usize, order) < self.len {
+      // (a run that is the whole list, ascending, or strictly descending and then reversed,
+      // is sorted already: Rust's ipnsort looks for it first for the same reason)
       self.pdqSort(order, null, true, self.splitLimit());
     }
     #if #debug {
@@ -3291,18 +3348,114 @@ fn strCheckRange(s: &str, start: usize, end: usize, file: &Array[u8], line: u32)
 // made sure they fit. A loop of its own and not a slice comparison, which would
 // instantiate a generic in every compile that loads core.
 fn strBytesAt(a: &Array[u8], at: usize, b: &Array[u8]) bool inline {
+  let n = b.len;
+  if n == 0usize { return true; }
+  // One bounds check at each end of the run, then eight bytes at a time: the last
+  // word overlaps the one before it when n is not a multiple of eight
+  let pa = &a[at] as *u8;
+  let pb = &b[0usize] as *u8;
+  let _last = &a[at + n - 1usize];
+  if n >= 8usize {
+    var i = 0usize;
+    while i + 8usize < n {
+      if strRead8(pa + i) != strRead8(pb + i) { return false; }
+      i = i + 8usize;
+    }
+    return strRead8(pa + (n - 8usize)) == strRead8(pb + (n - 8usize));
+  }
   var i = 0usize;
-  var same = true;
-  while same && i < b.len {
-    same = a[at + i] == b[i];
+  while i < n {
+    if mem.readRaw[u8](pa + i) != mem.readRaw[u8](pb + i) { return false; }
     i = i + 1usize;
   }
-  same
+  true
+}
+
+// Eight bytes at p, little-endian: read a byte at a time so that no alignment is
+// assumed, which the code generator merges into one load
+fn strRead8(p: *u8) u64 inline {
+  u64.from(mem.readRaw[u8](p))
+    | (u64.from(mem.readRaw[u8](p + 1usize)) << 8u64)
+    | (u64.from(mem.readRaw[u8](p + 2usize)) << 16u64)
+    | (u64.from(mem.readRaw[u8](p + 3usize)) << 24u64)
+    | (u64.from(mem.readRaw[u8](p + 4usize)) << 32u64)
+    | (u64.from(mem.readRaw[u8](p + 5usize)) << 40u64)
+    | (u64.from(mem.readRaw[u8](p + 6usize)) << 48u64)
+    | (u64.from(mem.readRaw[u8](p + 7usize)) << 56u64)
+}
+
+// Where byte 'c' first is in 'b' from index 'from' up to but not including 'to'
+// (to <= b.len), or 'to' when it is not there. libc's memchr, which the C runtime
+// vectorises, is already linked (cstr.fromOwned uses it).
+fn strFindByte(b: &Array[u8], from: usize, to: usize, c: u8) usize inline {
+  if from >= to { return to; }
+  let base = b as *u8;
+  let p = libc.memchr(base + from, i32.from(c), to - from);
+  if p as usize == 0usize { return to; }
+  (p as usize) - (base as usize)
+}
+
+// How common a byte is in ordinary text, 3 (the commonest English letters and
+// the space) to 0 (punctuation, capitals' neighbours, bytes of other scripts).
+fn strByteCommon(c: u8) u32 inline {
+  if c == ' ' || c == 'e' || c == 't' || c == 'a' || c == 'o' || c == 'i' || c == 'n' || c == 's' || c == 'r' { return 3u32; }
+  if c >= 'a' && c <= 'z' { return 2u32; }
+  if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '\n' { return 1u32; }
+  0u32
+}
+
+// The index in the non-empty needle 'n' of its byte least common in ordinary text
+// (the earliest of equals), looking only at its first 64 bytes: the byte whose
+// search stops for a hit least often.
+fn strRareIndex(n: &Array[u8]) usize inline {
+  let m = if n.len < 64usize { n.len } else { 64usize };
+  var best = 0usize;
+  var score = strByteCommon(n[0usize]);
+  var i = 1usize;
+  while i < m && score > 0u32 {
+    let s = strByteCommon(n[i]);
+    if s < score { best = i; score = s; }
+    i = i + 1usize;
+  }
+  best
 }
 
 // ASCII whitespace as Rust's is_ascii_whitespace has it
 fn strIsSpace(b: u8) bool inline {
   b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 0x0Cu8
+}
+
+/// Why bytes are not text: they are not well-formed UTF-8. Given by `str.fromUtf8` and `String.fromUtf8`.
+pub struct Utf8Error is Error {
+  /// The index of the first byte that is not part of a well-formed character.
+  pub at: usize;
+
+  /// Writes the error's text: "the bytes are not UTF-8 at byte 12".
+  pub fn toText(self: &, out: &uni TextOut) inline {
+    out <- "the bytes are not UTF-8 at byte ";
+    out <- at;
+  }
+}
+
+// The index of the first byte of b that is not part of a well-formed UTF-8 character, or b.len when all of it is.
+// ASCII, which most text is, goes eight bytes at a time: the eight read are tested for a high bit together.
+fn utf8BadAt(b: &Array[u8]) usize inline {
+  let n = b.len;
+  let p = b as *u8;
+  var i = 0usize;
+  let eight = if n >= 8usize { n - 8usize } else { 0usize };
+  while i < n {
+    if i < eight {
+      let q = p + i;
+      let any = *q | *(q + 1usize) | *(q + 2usize) | *(q + 3usize) | *(q + 4usize) | *(q + 5usize) | *(q + 6usize) | *(q + 7usize);
+      if (any & 0x80u8) == 0u8 { i = i + 8usize; continue; }
+    }
+    if *(p + i) < 0x80u8 { i = i + 1usize; continue; }
+    let w = strCharWidth(b, i);
+    if w == 1usize { return i; }
+    i = i + w;
+  }
+  n
 }
 
 // A UTF-8 continuation byte: 10xxxxxx
@@ -4593,8 +4746,16 @@ pub struct Erased {
 /// A call writes it as a constant, `MemOrder.SeqCst`, which
 /// the compiler reads where the call is made.
 pub enum MemOrder: u8 {
-  /// The orderings, weakest first: `Relaxed`, `Acquire`, `Release`, `AcqRel` and `SeqCst`.
-  Relaxed, Acquire, Release, AcqRel, SeqCst
+  /// Orders nothing but the operation itself.
+  Relaxed,
+  /// For a load: what follows it stays after it.
+  Acquire,
+  /// For a store: what precedes it stays before it.
+  Release,
+  /// For a read-modify-write: both `Acquire` and `Release`.
+  AcqRel,
+  /// Both, and in one order that all threads see; the strongest, and the one to use when unsure.
+  SeqCst
 }
 
 // `conec --intrinsic-fallback` runs a body in place of the lowering, so the two can be tested
@@ -5396,12 +5557,41 @@ pub struct Hasher {
     state = Hasher.wyhash(b, state);
   }
 
-  /// Feed a value of any length, text or bytes: its bytes, then the terminator
-  /// 0xFF (a byte UTF-8 never holds, as Rust's `write_str` ends with), so that
+  /// Feed a value of any length, text or bytes: its bytes and their count, so that
   /// where one such value ends and the next begins is part of what is fed.
+  ///
+  /// Up to 16 bytes cost one multiply (the bytes and the state folded, as foldhash's
+  /// short strings are); more go through wyhash, which takes the count into its
+  /// last step
   pub fn writeStr(self: &uni, b: &Array[u8]) inline {
-    self.writeBytes(b);
-    self.writeU8(0xFFu8);
+    if b.len == 0usize {
+      state = Hasher.shortFold(null, 0usize, state);
+    } else if b.len <= 16usize {
+      state = Hasher.shortFold(&b[0usize] as *u8, b.len, state);
+    } else {
+      state = Hasher.wyhashAt(&b[0usize] as *u8, b.len, state);
+    }
+  }
+
+  // The state with up to 16 bytes at p and their count folded in by one multiply. The bytes
+  // are read as wyhash reads them (3 bytes, or two overlapping pairs of 4, that cover all of
+  // them), and each of the two products' factors holds the state
+  fn shortFold(p: *u8, len: usize, s: u64) u64 inline {
+    var a = 0u64;
+    var b = 0u64;
+    if len >= 4usize {
+      let q = (len >> 3usize) << 2usize;
+      a = (Hasher.read4(p) << 32u64) | Hasher.read4(p + q);
+      b = (Hasher.read4(p + (len - 4usize)) << 32u64) | Hasher.read4(p + (len - 4usize - q));
+    }
+    else if len > 0usize {
+      a = (u64.from(mem.readRaw[u8](p)) << 16u64)
+        | (u64.from(mem.readRaw[u8](p + (len >> 1usize))) << 8u64)
+        | u64.from(mem.readRaw[u8](p + (len - 1usize)));
+    }
+    mem.mulFold(
+      a ^ s ^ 0x8bb84b93962eacc9u64,
+      b ^ ((s << 32u64) | (s >> 32u64)) ^ 0x2d358dccaa6c78a5u64 ^ u64.from(len))
   }
 
   /// The number this feed comes to.

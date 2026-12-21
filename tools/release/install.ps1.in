@@ -71,15 +71,33 @@ try {
     Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# PATH (user): add the bin folder once
+# PATH (user): add the bin folder once. Given the user PATH string (or nothing)
+# and the bin folder, gives the PATH string to store. It repairs an entry an
+# earlier version of this script glued to another path without a ';'.
+function Get-PathWithBin([string]$userPath, [string]$bin) {
+    $entries = @()
+    if ($userPath) { $entries = @($userPath -split ';' | Where-Object { $_ }) }
+    $fixed = @()
+    foreach ($e in $entries) {
+        # "C:\other" glued before "C:\...\Cone\bin" (what the bug made), or after it
+        $glued = [regex]::Match($e, '^(.+?)([A-Za-z]:\\.*\\Cone\\bin\\?)$', 'IgnoreCase')
+        if (-not $glued.Success) { $glued = [regex]::Match($e, '^(.*\\Cone\\bin\\?)([A-Za-z]:\\.*)$', 'IgnoreCase') }
+        if ($glued.Success) { $fixed += $glued.Groups[1].Value; $fixed += $glued.Groups[2].Value }
+        else { $fixed += $e }
+    }
+    $entries = $fixed
+    if (-not ($entries | Where-Object { $_.TrimEnd('\') -ieq $bin.TrimEnd('\') })) { $entries = @($entries) + $bin }
+    return ($entries -join ';')
+}
+
 $bin = Join-Path $dest 'bin'
 if ($env:CONE_NO_PATH -eq '1') {
     Say "left your PATH alone; add $bin to it to type conec and congo"
 } else {
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $entries = @(); if ($userPath) { $entries = $userPath -split ';' | Where-Object { $_ } }
-    if (-not ($entries | Where-Object { $_.TrimEnd('\') -ieq $bin.TrimEnd('\') })) {
-        [Environment]::SetEnvironmentVariable('Path', (($entries + $bin) -join ';'), 'User')
+    $newPath = Get-PathWithBin $userPath $bin
+    if ($newPath -ne $userPath) {
+        [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
         Say "added $bin to your user PATH (open a new terminal to use it)"
     }
     if (-not (($env:Path -split ';') | Where-Object { $_.TrimEnd('\') -ieq $bin.TrimEnd('\') })) {
@@ -100,17 +118,30 @@ function Find-BuildTools {
     return $false
 }
 
+# The lines that say how to get the Build Tools; the winget line only where winget is found
+function Get-BuildToolsAdvice([bool]$haveWinget) {
+    $args2 = '--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended'
+    $lines = @(
+        '      Install them once, from an administrator prompt: download Microsoft''s installer',
+        '',
+        '        https://aka.ms/vs/17/release/vs_BuildTools.exe',
+        '',
+        '      and run it with these arguments:',
+        '',
+        "        vs_BuildTools.exe $args2")
+    if ($haveWinget) {
+        $lines += @('', '      or, since winget is here:', '',
+            "        winget install Microsoft.VisualStudio.2022.BuildTools --override `"$args2`"")
+    }
+    return $lines
+}
+
 if (Find-BuildTools) {
     Say 'found the Microsoft C++ build tools'
 } else {
     Write-Host ''
     Write-Host 'cone: Microsoft''s C++ Build Tools (the linker) are not installed. Congo needs them to link programs.'
-    Write-Host '      Install them once, from an administrator prompt:'
-    Write-Host ''
-    Write-Host '        winget install Microsoft.VisualStudio.2022.BuildTools --override "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"'
-    Write-Host ''
-    Write-Host '      or download "Build Tools for Visual Studio 2022" from https://visualstudio.microsoft.com/downloads/'
-    Write-Host '      and tick "Desktop development with C++".'
+    Get-BuildToolsAdvice ([bool](Get-Command winget -ErrorAction SilentlyContinue)) | ForEach-Object { Write-Host $_ }
 }
 
 Write-Host ''

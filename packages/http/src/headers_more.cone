@@ -45,9 +45,12 @@ fn isCookieValue(s: &Array[u8]) bool {
 
 /// One cookie of a request: its name and its value (the quotes of a quoted value removed)
 pub struct Cookie is Default {
+  /// The cookie's name.
   pub name: String;
+  /// The cookie's value, unquoted.
   pub value: String;
 
+  /// An empty cookie.
   pub fn init(self: &new) {*self = Cookie(String(), String());}
 }
 
@@ -56,9 +59,12 @@ pub alias Cookies = List[Cookie];
 
 /// What 'parseCookieHeader' read: the cookies, and how many pairs it skipped
 pub struct CookieHeader is Default {
+  /// The cookies read, in the order written.
   pub cookies: Cookies;
-  pub skipped: usize;     // pairs with no '=', or a name that is no token, or a value of unsuitable characters
+  /// How many pairs were left out: no `=`, a name that is no token, or a value of unsuitable characters.
+  pub skipped: usize;
 
+  /// No cookies and none skipped.
   pub fn init(self: &new) {*self = CookieHeader(Cookies(), 0usize);}
 
   /// The first cookie named 'name' (names are case-sensitive); None when there is none
@@ -118,15 +124,25 @@ pub fn parseCookieHeader(text: &str) CookieHeader {
 
 /// A SameSite attribute: Unset writes none
 pub enum SameSite {
-  Unset, Strict, Lax, None
+  /// No SameSite attribute is written.
+  Unset,
+  /// `SameSite=Strict`: sent only on requests from the cookie's own site.
+  Strict,
+  /// `SameSite=Lax`: also sent when a user follows a link to the site.
+  Lax,
+  /// `SameSite=None`: sent on every request, which also needs `secure`.
+  None
 }
 
 /// Why a Set-Cookie could not be made
 pub struct CookieError is Error {
+  /// What was wrong, in words.
   pub why: String;
 
+  /// An error with this reason.
   pub fn make(why: &str) CookieError {CookieError(String.from(why))}
 
+  /// One line for a person: `cookie: ` and the reason.
   pub fn toText(self: &, out: &uni TextOut) {out <- "cookie: ", why.view();}
 }
 
@@ -143,17 +159,28 @@ fn isAttrValue(s: &Array[u8]) bool {
 /// A cookie a response sets: fields to fill, then 'toHeader' checks them all and writes the
 /// field's value. An empty path, domain or expires is left out.
 pub struct SetCookie is Default {
+  /// The cookie's name.
   pub name: String;
+  /// The cookie's value.
   pub value: String;
+  /// The `Path` attribute; empty leaves it out.
   pub path: String;
+  /// The `Domain` attribute; empty leaves it out.
   pub domain: String;
+  /// Whether to write `Max-Age`; `maxAge` is used only when this is true.
   pub hasMaxAge: bool;
-  pub maxAge: i64;         // seconds; zero or less expires the cookie at once
-  pub expires: String;     // an HTTP date, as calendar's httpDate writes it
+  /// Seconds until the cookie expires; zero or less expires it at once.
+  pub maxAge: i64;
+  /// The `Expires` attribute, an HTTP date as calendar's `httpDate` writes it; empty leaves it out.
+  pub expires: String;
+  /// Whether to write `Secure`: send only over HTTPS.
   pub secure: bool;
+  /// Whether to write `HttpOnly`: hide it from scripts in the page.
   pub httpOnly: bool;
+  /// The `SameSite` attribute.
   pub sameSite: SameSite;
 
+  /// An empty cookie with no attributes.
   pub fn init(self: &new) {
     *self = SetCookie(String(), String(), String(), String(), false, 0i64, String(), false, false, SameSite.Unset);
   }
@@ -201,57 +228,46 @@ pub struct SetCookie is Default {
 
 /// The scheme an Authorization field named
 pub enum AuthScheme {
-  Basic, Bearer, Other
+  /// `Basic`: a user and a password.
+  Basic,
+  /// `Bearer`: a token.
+  Bearer,
+  /// Any other scheme.
+  Other
 }
 
 /// Why an Authorization value could not be read
 pub struct AuthError is Error {
+  /// What was wrong, in words.
   pub why: String;
 
+  /// An error with this reason.
   pub fn make(why: &str) AuthError {AuthError(String.from(why))}
 
+  /// One line for a person: `authorization: ` and the reason.
   pub fn toText(self: &, out: &uni TextOut) {out <- "authorization: ", why.view();}
 }
 
 /// What an Authorization field held. Basic fills 'user' and 'password'; Bearer fills 'token'; any
 /// other scheme fills 'scheme' (as written) and 'rest' (the text after it, spaces trimmed).
 pub struct Credentials is Default {
+  /// The scheme the field named.
   pub kind: AuthScheme;
+  /// The user, for `Basic`.
   pub user: String;
+  /// The password, for `Basic`.
   pub password: String;
+  /// The token, for `Bearer`.
   pub token: String;
+  /// The scheme as written, for any other scheme.
   pub scheme: String;
+  /// The text after the scheme, spaces trimmed, for any other scheme.
   pub rest: String;
 
+  /// Empty credentials of scheme `Other`.
   pub fn init(self: &new) {
     *self = Credentials(AuthScheme.Other, String(), String(), String(), String(), String());
   }
-}
-
-/// Whether s is well-formed UTF-8
-fn isUtf8(s: &Array[u8]) bool {
-  var i = 0usize;
-  while i < s.len {
-    let c = s[i];
-    var n = 0usize;
-    if c < 0x80u8 {n = 0usize;}
-    else if c >= 0xC2u8 && c <= 0xDFu8 {n = 1usize;}
-    else if c >= 0xE0u8 && c <= 0xEFu8 {n = 2usize;}
-    else if c >= 0xF0u8 && c <= 0xF4u8 {n = 3usize;}
-    else {return false;}
-    if n > 0usize && i + n >= s.len {return false;}
-    var k = 1usize;
-    while k <= n {
-      if (s[i + k] & 0xC0u8) != 0x80u8 {return false;}
-      k = k + 1usize;
-    }
-    if c == 0xE0u8 && s[i + 1usize] < 0xA0u8 {return false;}
-    if c == 0xEDu8 && s[i + 1usize] > 0x9Fu8 {return false;}
-    if c == 0xF0u8 && s[i + 1usize] < 0x90u8 {return false;}
-    if c == 0xF4u8 && s[i + 1usize] > 0x8Fu8 {return false;}
-    i = i + n + 1usize;
-  }
-  true
 }
 
 /// An Authorization field's value read: 'Basic' with its base64 text decoded and split at the
@@ -284,7 +300,7 @@ pub fn parseAuthorization(text: &str) Result[Credentials, AuthError] {
     var colon = 0usize;
     while colon < bytes.len() && bytes[colon] != ':' {colon = colon + 1usize;}
     if colon == bytes.len() {return Err[Credentials, AuthError](AuthError.make("the Basic credentials have no ':'"));}
-    if !isUtf8(&bytes.view()[0usize ..< bytes.len()]) {
+    if !str.fromUtf8(&bytes.view()[0usize ..< bytes.len()]) {
       return Err[Credentials, AuthError](AuthError.make("the Basic credentials are not UTF-8"));
     }
     c.kind = AuthScheme.Basic;
@@ -313,18 +329,24 @@ pub fn parseAuthorization(text: &str) Result[Credentials, AuthError] {
 
 /// Why a media type could not be read
 pub struct MediaTypeError is Error {
+  /// What was wrong, in words.
   pub why: String;
 
+  /// An error with this reason.
   pub fn make(why: &str) MediaTypeError {MediaTypeError(String.from(why))}
 
+  /// One line for a person: `media type: ` and the reason.
   pub fn toText(self: &, out: &uni TextOut) {out <- "media type: ", why.view();}
 }
 
 /// One ';name=value' parameter: the name lower-cased, the value as written (a quoted one unquoted)
 pub struct MediaParam is Default {
+  /// The parameter's name, in lower case.
   pub name: String;
+  /// The parameter's value, unquoted.
   pub value: String;
 
+  /// An empty parameter.
   pub fn init(self: &new) {*self = MediaParam(String(), String());}
 }
 
@@ -334,10 +356,14 @@ pub alias MediaParams = List[MediaParam];
 /// A media type: 'application/json; charset=utf-8'. The type, subtype and parameter names are
 /// kept lower case (they are case-insensitive); parameter values keep their case.
 pub struct MediaType is Default {
+  /// The type, such as `application`, in lower case.
   pub type: String;
+  /// The subtype, such as `json`, in lower case.
   pub subtype: String;
+  /// The parameters, in order.
   pub params: MediaParams;
 
+  /// An empty media type.
   pub fn init(self: &new) {*self = MediaType(String(), String(), MediaParams());}
 
   /// A type and subtype with no parameters, lower-cased; not checked
@@ -484,11 +510,16 @@ pub struct MediaType is Default {
 /// One member of an Accept field: a type (the subtype or both may be '*'), its weight 'q' in
 /// thousandths (0 to 1000), and its parameters other than q
 pub struct AcceptItem is Default {
+  /// The type, or `*`.
   pub type: String;
+  /// The subtype, or `*`.
   pub subtype: String;
+  /// The weight in thousandths, 0 to 1000.
   pub q: u32;
+  /// The parameters other than `q`.
   pub params: MediaParams;
 
+  /// An empty item of weight 1000.
   pub fn init(self: &new) {*self = AcceptItem(String(), String(), 1000u32, MediaParams());}
 
   /// 3 for 'type/subtype', 2 for 'type/*', 1 for '*/*'

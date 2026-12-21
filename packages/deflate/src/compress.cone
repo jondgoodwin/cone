@@ -9,7 +9,7 @@
 //
 // Levels (the same for every format):
 //   0  stored blocks of at most 65535 bytes (no compression)
-//   1  LZ77 with a hash chain of three-byte strings (one candidate a
+//   1  LZ77 with a hash chain of four-byte strings (one candidate a
 //      position, a match entering only its first position in the chain),
 //      coded with the fixed Huffman code of RFC 1951 3.2.6, in one block
 //   2 to 9  the same chain with more candidates the higher the level
@@ -47,7 +47,7 @@ struct BitWriter {
   pub n: u32;
 
   /// Writes the low `bits` bits of `value`, least-significant bit first.
-  pub fn put(self: &mut, value: u32, bits: u32) {
+  pub fn put(self: &uni, value: u32, bits: u32) {
     acc = acc | (u64.from(value) << u64.from(n));
     n = n + bits;
     while n >= 8u32 {
@@ -59,12 +59,12 @@ struct BitWriter {
 
   /// A Huffman code goes in most-significant bit first: `code` is as `makeCode` keeps
   /// it, already bit-reversed
-  pub fn putCode(self: &mut, code: u32, bits: u32) {
+  pub fn putCode(self: &uni, code: u32, bits: u32) {
     self.put(code, bits);
   }
 
   /// Pad to a byte boundary
-  pub fn align(self: &mut) {
+  pub fn align(self: &uni) {
     if n > 0u32 { self.put(0u32, 8u32 - n); }
   }
 }
@@ -233,10 +233,6 @@ fn distSymbol(d: usize) usize {
   s
 }
 
-fn hash3(d: &Array[u8], i: usize) usize {
-  usize.from(((u32.from(d[i]) << 10u32) ^ (u32.from(d[i + 1usize]) << 5u32) ^ u32.from(d[i + 2usize])) & 32767u32)
-}
-
 // Write tokens [from, to) with the codes
 // The bit accumulator is held in locals and the output filled four bytes at a time
 // (a match needs at most 20 bits, then 28, so 32 bits are flushed before each part);
@@ -247,7 +243,7 @@ fn hash3(d: &Array[u8], i: usize) usize {
 // A distance goes by 'didx' (d - 1 up to 256, then 256 + (d - 1) / 128, since every distance code
 // over 256 starts at a multiple of 128 plus one): 'dsym' gives its symbol, 'dbase' the symbol's
 // first distance.
-fn writeTokenCodes(w: &mut BitWriter, tokens: &Array[u32], from: usize, to: usize, lit: &Code, dist: &Code) {
+fn writeTokenCodes(w: &uni BitWriter, tokens: &Array[u32], from: usize, to: usize, lit: &Code, dist: &Code) {
   var lc = Array[u32, 512]() <- fill 0u32;
   var q = 0usize;
   while q < lit.codes.len() && q < 512usize {
@@ -371,12 +367,12 @@ fn writeTokenCodes(w: &mut BitWriter, tokens: &Array[u32], from: usize, to: usiz
 }
 
 // Write tokens [from, to) with the codes and the end-of-block code
-fn writeTokens(w: &mut BitWriter, tokens: &Array[u32], from: usize, to: usize, lit: &Code, dist: &Code) {
+fn writeTokens(w: &uni BitWriter, tokens: &Array[u32], from: usize, to: usize, lit: &Code, dist: &Code) {
   writeTokenCodes(w, tokens, from, to, lit, dist);
   w.putCode(*lit.codes[256usize], u32.from(*lit.lens[256usize]));
 }
 
-fn fixedCodes(lit: &mut Code, dist: &mut Code) {
+fn fixedCodes(lit: &uni Code, dist: &uni Code) {
   var l = List[u8]();
   var i = 0usize;
   while i < 288usize {
@@ -391,7 +387,7 @@ fn fixedCodes(lit: &mut Code, dist: &mut Code) {
 }
 
 // A dynamic block of tokens [from, to)
-fn writeDynamicBlock(w: &mut BitWriter, tokens: &Array[u32], from: usize, to: usize, last: bool) {
+fn writeDynamicBlock(w: &uni BitWriter, tokens: &Array[u32], from: usize, to: usize, last: bool) {
   var lf = List[u32]();
   var i = 0usize;
   while i < 286usize { lf.push(0u32); i += 1usize; }

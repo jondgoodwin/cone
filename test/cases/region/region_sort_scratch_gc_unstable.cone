@@ -1,0 +1,93 @@
+// The unstable sort's leaf for 21 to 32 small elements copies them into a buffer on the stack and
+// merges them back over the array, so while the merge runs an element can live only there, which
+// no collector traces by itself (the leaf roots it through SortScratch). The element is a traced
+// reference (8 bytes, nothing to finalize, so it takes the leaf). A collection (mem.traceRoots)
+// runs inside EVERY comparison, and the worst trace is reported: "found N of N" means no element
+// was ever out of sight. Sizes 21, 27 and 32 take the leaf directly; 300 reaches it through the
+// quicksort's partitions.
+
+mod region_sort_scratch_gc_unstable;
+
+import stdio use *;
+import collections;
+import libc;
+
+var @threadlocal nextId = 1i64;
+var @threadlocal seen = Array[u64, 5]() <- fill 0u64;
+var @threadlocal epoch = 1u32;
+var @threadlocal worst = 999i64;
+var @threadlocal traces = 0i64;
+var @threadlocal lossy = 0i64;
+var @threadlocal total = 300i64;
+
+struct Tr is RegionRef, Traced {
+  pub id: i64;
+  fn alloc(size: usize) *u8 {
+    let p = malloc(size);
+    mem.writeRaw(p as *Tr, Tr(id: nextId));
+    nextId = nextId + 1;
+    p
+  }
+  fn mark(self: &uni Tr, slot: *usize, perm: u32, mode: u32) {
+    let b = id - 1;
+    let w = usize.from(b / 64);
+    seen[w] = seen[w] | (1u64 << u64.from(b % 64));
+  }
+}
+struct Leaf { pub n: i32; }
+alias Ref = Tr[mut, Leaf];
+fn leaf(n: i32) Ref { Tr[mut, Leaf](n) }
+
+// Collect, and count how many of the leaves (ids 1 to total) were marked
+fn trace() {
+  var w = 0usize;
+  while w < 5usize { seen[w] = 0u64; w = w + 1usize; }
+  mem.traceRoots(epoch);
+  epoch = epoch + 1u32;
+  var found = 0i64;
+  var id = 1i64;
+  while id <= total {
+    let b = id - 1;
+    if (seen[usize.from(b / 64)] & (1u64 << u64.from(b % 64))) != 0u64 { found = found + 1; }
+    id = id + 1;
+  }
+  traces = traces + 1;
+  if found < worst { worst = found; }
+  if found < total { lossy = lossy + 1; }
+}
+
+fn byN(a: &Ref, b: &Ref) i32 { trace(); a.n <=> b.n }
+
+fn sortedList(l: &collections.List[Ref]) bool {
+  var i = 1usize;
+  while i < l.len() { if l[i - 1usize].n > l[i].n { return false; } i = i + 1usize; }
+  true
+}
+
+fn run(n: i32) {
+  nextId = 1;
+  total = i64.from(n);
+  worst = 999;
+  traces = 0;
+  lossy = 0;
+  var list = collections.List[Ref]();
+  var i = 0;
+  while i < n { list.push(leaf((i * 137) % n)); i = i + 1; }
+  list.viewMut().sortUnstableBy(&byN);
+  printInt(total);
+  printStr(if traces > 20 { ": collected inside the comparison" } else { ": TOO FEW COLLECTIONS" });
+  printStr(", worst found ");
+  printInt(worst);
+  printStr(" of ");
+  printInt(total);
+  printStr(", collections that lost one: ");
+  printInt(lossy);
+  printStr(if sortedList(&list) { ", in order\n" } else { ", not in order\n" });
+}
+
+fn main() {
+  run(21);
+  run(27);
+  run(32);
+  run(300);
+}

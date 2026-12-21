@@ -24,6 +24,8 @@
 void parseGlobalStmts(ParseState *parse, ModuleNode *mod, int atmodstart);
 ModuleNode *parseLoadAndParseModuleFile(ParseState *parse, char *filename, Name *filesym);
 static ModuleNode *parseLoadBuildImport(ParseState *parse, BuildImport *import);
+static int parseDocsKept;   // above 0 while actors is loaded under --docs: what it imports is loaded too
+static int parseDocsOnly;  // set by --docs (parseInit): imports are read for their syntax alone
 
 // ---------------------------------------------------------------------------
 // The file registry and the folder tree
@@ -494,6 +496,13 @@ ImportNode *parseImport(ParseState *parse, uint16_t pubflag) {
     // for its syntax alone: nothing is found, loaded or bound
     if (parse->mod->scratch)
         return NULL;
+    // --docs prints the package's own source text and nothing it prints needs an
+    // import, so none is found or loaded: a file of the package named like an
+    // imported module (core, render) would otherwise be mistaken for it. The one
+    // exception is actors, which the parse of an actor or an async generator
+    // reads (parseActorRuntime), and what actors itself imports
+    if (parseDocsOnly && !parseDocsKept && strcmp(modstr, "actors") != 0)
+        return NULL;
 
     Name *filesym = nametblFind(modstr, strlen(modstr));
 
@@ -561,8 +570,11 @@ ImportNode *parseImport(ParseState *parse, uint16_t pubflag) {
         // where the build description's import line says, or else beside the
         // importing file and then on the package search path, which is how
         // 'import stdio' reaches the packages folder
+        int docsKeep = parseDocsOnly && (parseDocsKept || strcmp(modstr, "actors") == 0);
+        parseDocsKept += docsKeep;
         newmod = buildimport ? parseLoadBuildImport(parse, buildimport)
             : parseLoadAndParseModuleFile(parse, filename, filesym);
+        parseDocsKept -= docsKeep;
 
         // A file of this module's own folder is already part of this module, so
         // naming it here asks the module to import itself. The folder is what
@@ -2288,6 +2300,7 @@ Nodes *parseIncludeCheck(ProgramNode *pgm, BuildDesc *desc, char *text, char *ur
 // Set up the name table and the lexer. A build description is read by the
 // lexer, and before generation is set up, so this comes first of all
 void parseInit(ConeOptions *opt) {
+    parseDocsOnly = opt->print_docs;
     nametblInit();
     lexInit(opt);
     parseMetaInit(opt);

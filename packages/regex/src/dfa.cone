@@ -37,6 +37,10 @@ const gaveUp = 0xFFFFFFFFFFFFFFFEusize;
 // the cache is made for each search, and building states costs more than reading a few bytes
 const dfaMaxStates = 10000usize;
 const dfaMinText = 512usize;
+// The same for a Searcher, which keeps the cache from one text to the next. Timed on texts of 8,
+// 16 and 32 bytes (row 1618): the DFA is faster from 8 bytes up (q1 and q6 patterns, 1.6 to 4 times)
+// and no slower for a literal, so the limit is the smallest text timed.
+const searcherMinText = 8usize;
 // The cache budget in bytes of a Regex that has not been given another; the forward and
 // reverse DFA share it
 const defaultCacheBudget = 1048576usize;
@@ -277,6 +281,15 @@ struct Dfa {
     stay = List[bool](stride) <- fill false;
     miss = 0;
     reset();
+  }
+
+  /// Ready for another text: a cache that gave up is emptied and may be used again.
+  pub fn rearm(self: &mut) {
+    if failed {
+      reset();
+      failed = false;
+      miss = 0;
+    }
   }
 
   // Forget every state (the dead state, number 0, is made again)

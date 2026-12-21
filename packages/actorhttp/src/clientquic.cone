@@ -17,6 +17,13 @@ const quicRecvRoom = 1500usize;        // a receive's buffer: an Ethernet frame'
 const quicRecvBatch = 8u32;            // datagrams one receive takes (netmsg's client size)
 const quicSendDepth = 32usize;         // datagrams taken from the value into the send queue at a time
 
+// The connector's call, apart from the borrow of the option that holds it: the connector is a trait object, a call that
+// may be any function, and a function that stored over the option through a library's private global would free it
+fn connectVia(c: &Uni[httpclient.H3Connector], serverName: &str, bound: SocketAddr, peer: SocketAddr, now: Instant)
+    Result[Uni[httpclient.H3ClientConn], httpclient.Failure] {
+  c.connect(serverName, bound, peer, now)
+}
+
 actor ClientQuicActor is BodyHolder {
   poked: bool;                         // a 'turned' is on its way
   args: Arc[imm, ClientArgs];
@@ -159,7 +166,7 @@ actor ClientQuicActor is BodyHolder {
     var why = httpclient.Failure.none();
     match &args.h3 {
       case let &Some(conn) {
-        match conn.connect(host.view(), bound, peer, Instant.now()) {
+        match connectVia(conn, host.view(), bound, peer, Instant.now()) {
           case var Ok(v) {made2 = Some[Uni[httpclient.H3ClientConn]](v);}
           case var Err(f) {why = f;}
         }
