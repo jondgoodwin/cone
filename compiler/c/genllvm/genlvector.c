@@ -353,6 +353,22 @@ LLVMValueRef genlVectorIntrinsic(GenState *gen, INode *site, int16_t kind, LLVMV
         return genlVecCall(gen, "llvm.vector.reduce.or", &vectype, 1, &a, 1);
     case VecAllIntrinsic:
         return genlVecCall(gen, "llvm.vector.reduce.and", &vectype, 1, &a, 1);
+    case VecBitsIntrinsic: {
+        // The mask's <N x i1> as an N-bit integer (one instruction on x64, pmovmskb
+        // for byte lanes), widened to u64 with 0 past the last lane. Lane i is bit
+        // i on every machine: a big-endian target bitcasts lane 0 to the top bit, so
+        // its lanes are reversed first
+        unsigned lanes = LLVMGetVectorSize(vectype);
+        LLVMContextRef ctx = LLVMGetTypeContext(vectype);
+        if (LLVMByteOrder(gen->datalayout) == LLVMBigEndian) {
+            LLVMValueRef rev[64];
+            for (unsigned i = 0; i < lanes; ++i)
+                rev[i] = LLVMConstInt(LLVMInt32TypeInContext(ctx), lanes - 1 - i, 0);
+            a = LLVMBuildShuffleVector(bld, a, LLVMGetPoison(vectype), LLVMConstVector(rev, lanes), "bitsorder");
+        }
+        LLVMValueRef word = LLVMBuildBitCast(bld, a, LLVMIntTypeInContext(ctx, lanes), "bits");
+        return lanes == 64 ? word : LLVMBuildZExt(bld, word, LLVMInt64TypeInContext(ctx), "");
+    }
     case VecStoreIntrinsic: {
         // 'v.store(s, at)': a is the vector, then the slice and the position
         LLVMValueRef slot = genlSliceSpan(gen, site, fnargs[1], fnargs[2], (unsigned)LLVMGetVectorSize(vectype), lane);

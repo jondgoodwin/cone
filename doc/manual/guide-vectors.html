@@ -174,9 +174,24 @@ let w = 2.0 * v + 1.0;      // 3 5 7 9
 		mask is a vector of <span class="pre">bool</span>, not of numbers: it has <span class="pre">&amp;</span>,
 		<span class="pre">|</span>, <span class="pre">^</span>, <span class="pre">~</span>, <span class="pre">==</span> and
 		<span class="pre">!=</span> and nothing arithmetic, so adding two masks is refused rather than quietly
-		counting. Three methods put one to use:</p>
+		counting. Four methods put one to use:</p>
 	<ul>
 		<li><span class="pre">m.any()</span> and <span class="pre">m.all()</span>: is it true in some lane, in every lane.</li>
+		<li><span class="pre">m.bits()</span>: <i>which</i> lanes, as a <span class="pre">u64</span> with lane <i>i</i> as bit
+			<i>i</i> (the first lane is bit 0, on every machine) and 0 in the bits past the last lane. On x64 a
+			comparison of 16 bytes and its <span class="pre">bits()</span> are two instructions. To visit each true lane,
+			take the lowest set bit with <span class="pre">trailingZeros()</span>, clear it with
+			<span class="pre">b &amp; (b - 1)</span>, and go on until <span class="pre">b</span> is 0:
+<pre>fn sumOfLanes(group: Vector[u8, 16], key: u8) usize {
+  var found = 0usize;
+  var b = (group == (Vector[u8, 16]() &lt;- fill key)).bits();
+  while b != 0u64 {
+    let lane = b.trailingZeros();   // the position of the lowest true lane
+    b = b &amp; (b - 1u64);            // clear it
+    found += usize.from(lane);   // here, add up the positions that matched
+  }
+  found
+}</pre></li>
 		<li><span class="pre">m.select(a, b)</span>: a vector of <span class="pre">a</span>'s lane where the mask is true and
 			<span class="pre">b</span>'s where it is not. <span class="pre">a</span> and <span class="pre">b</span> are vectors of the
 			mask's number of lanes and one type, or one is a number used in every lane.</li>

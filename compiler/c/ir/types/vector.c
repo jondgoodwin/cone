@@ -323,6 +323,8 @@ static void vectorMethods(TypeCheckState *pstate, VectorNode *vec, INode *lane) 
     else {
         vecAdd(vec, nametblFind("any", 3), test, VecAnyIntrinsic);
         vecAdd(vec, nametblFind("all", 3), test, VecAllIntrinsic);
+        // At most 64 lanes (VectorMaxLanes), so one return type serves every N
+        vecAdd(vec, nametblFind("bits", 4), vecSig((INode*)u64Type, self, NULL), VecBitsIntrinsic);
     }
 }
 
@@ -518,7 +520,7 @@ int vectorMissingMember(FnCallNode *callnode, INode *vectype, Name *methsym) {
     }
     if (vectorIsMask(vectype) && vectorNumberMethod(methsym)) {
         errorMsgNode((INode*)callnode, ErrorVectorMask,
-            "`%s` is not a mask's: a mask, %s, holds true or false in each lane, not numbers. Its operators are `&`, `|`, `^`, `~`, `==` and `!=`, and `any()`, `all()` and `select(a, b)` use it. Convert it for numbers, 'Vector[u8, %llu].from(m)'.",
+            "`%s` is not a mask's: a mask, %s, holds true or false in each lane, not numbers. Its operators are `&`, `|`, `^`, `~`, `==` and `!=`, and `any()`, `all()`, `bits()` and `select(a, b)` use it. Convert it for numbers, 'Vector[u8, %llu].from(m)'.",
             &methsym->namestr, itypeName(vectype), (unsigned long long)vectorLanes(vectype));
         return 1;
     }
