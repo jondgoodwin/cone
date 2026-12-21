@@ -1,0 +1,114 @@
+// str.fromUtf8 and str.utf8Width: bytes checked as UTF-8 (RFC 3629). Every expected number was worked out by hand
+// from the byte values written in each literal and is in fromutf8.out.
+// - "ok N" is a view of N bytes; "err N" is Utf8Error.at, the index of the first byte not part of a well-formed character.
+// - Each ill-formed kind stands at the start (index 0), after ten ASCII bytes (index 10, so past one block of eight) and
+//   at the end after those ten: the error is at the ill-formed byte, or at the lead byte of a cut-off character.
+// - The eight places of an ASCII block: a lone continuation byte at each index 0 to 7 of 8 bytes of text, read with the
+//   block at an even and then an odd offset.
+
+mod fromutf8;
+
+import stdio use *;
+
+fn report(label: &str, b: &Array[u8]) {
+  printStr(label);
+  match str.fromUtf8(b) {
+    case let Ok(t) { printStr(" ok "); printUInt(u64.from(t.len())); }
+    case let Err(e) { printStr(" err "); printUInt(u64.from(e.at)); }
+  }
+  printStr("\n");
+}
+
+fn width(label: &str, b: &Array[u8], at: usize) {
+  printStr(label);
+  printStr(" ");
+  printUInt(u64.from(str.utf8Width(b, at)));
+  printStr("\n");
+}
+
+fn main() {
+  // Well-formed: 1 to 4 byte characters, the first and last of each length, NUL, empty
+  report("empty", "");
+  report("ascii", "hello, world, more than eight bytes");
+  report("aé€😀", "aé€\U0001F600");
+  report("edges", "\x7F\u0080߿ࠀ￿\U00010000\U0010FFFF");
+  report("nul", "a\x00b");
+  report("eight", "abcdefgh");
+  report("nine", "abcdefgh\u00e9");
+  report("lone-continuation start", "\x80abc");
+  report("lone-continuation middle", "abcdefghij\x80klmnop");
+  report("lone-continuation end", "abcdefghij\x80");
+  report("overlong2 start", "\xC0\x80abc");
+  report("overlong2 middle", "abcdefghij\xC0\x80klmnop");
+  report("overlong2 end", "abcdefghij\xC0\x80");
+  report("overlong2-C1 start", "\xC1\xBFabc");
+  report("overlong2-C1 middle", "abcdefghij\xC1\xBFklmnop");
+  report("overlong2-C1 end", "abcdefghij\xC1\xBF");
+  report("overlong3 start", "\xE0\x80\x80abc");
+  report("overlong3 middle", "abcdefghij\xE0\x80\x80klmnop");
+  report("overlong3 end", "abcdefghij\xE0\x80\x80");
+  report("overlong3-E0 9F start", "\xE0\x9F\xBFabc");
+  report("overlong3-E0 9F middle", "abcdefghij\xE0\x9F\xBFklmnop");
+  report("overlong3-E0 9F end", "abcdefghij\xE0\x9F\xBF");
+  report("overlong4 start", "\xF0\x80\x80\x80abc");
+  report("overlong4 middle", "abcdefghij\xF0\x80\x80\x80klmnop");
+  report("overlong4 end", "abcdefghij\xF0\x80\x80\x80");
+  report("overlong4-F0 8F start", "\xF0\x8F\xBF\xBFabc");
+  report("overlong4-F0 8F middle", "abcdefghij\xF0\x8F\xBF\xBFklmnop");
+  report("overlong4-F0 8F end", "abcdefghij\xF0\x8F\xBF\xBF");
+  report("surrogate start", "\xED\xA0\x80abc");
+  report("surrogate middle", "abcdefghij\xED\xA0\x80klmnop");
+  report("surrogate end", "abcdefghij\xED\xA0\x80");
+  report("above-10FFFF start", "\xF4\x90\x80\x80abc");
+  report("above-10FFFF middle", "abcdefghij\xF4\x90\x80\x80klmnop");
+  report("above-10FFFF end", "abcdefghij\xF4\x90\x80\x80");
+  report("above-F5 start", "\xF5\x80\x80\x80abc");
+  report("above-F5 middle", "abcdefghij\xF5\x80\x80\x80klmnop");
+  report("above-F5 end", "abcdefghij\xF5\x80\x80\x80");
+  report("cutoff2 start", "\xC3abc");
+  report("cutoff2 middle", "abcdefghij\xC3klmnop");
+  report("cutoff2 end", "abcdefghij\xC3");
+  report("cutoff3 start", "\xE2\x82abc");
+  report("cutoff3 middle", "abcdefghij\xE2\x82klmnop");
+  report("cutoff3 end", "abcdefghij\xE2\x82");
+  report("cutoff4 start", "\xF0\x9F\x98abc");
+  report("cutoff4 middle", "abcdefghij\xF0\x9F\x98klmnop");
+  report("cutoff4 end", "abcdefghij\xF0\x9F\x98");
+  report("FE start", "\xFEabc");
+  report("FE middle", "abcdefghij\xFEklmnop");
+  report("FE end", "abcdefghij\xFE");
+  report("FF start", "\xFFabc");
+  report("FF middle", "abcdefghij\xFFklmnop");
+  report("FF end", "abcdefghij\xFF");
+
+  // An ill-formed byte at each of the 8 places inside an ASCII block of eight, the block at offset 0 and at offset 1
+  report("block0 at0", "\x80bcdefgh");
+  report("block0 at1", "a\x80cdefgh");
+  report("block0 at2", "ab\x80defgh");
+  report("block0 at3", "abc\x80efgh");
+  report("block0 at4", "abcd\x80fgh");
+  report("block0 at5", "abcde\x80gh");
+  report("block0 at6", "abcdef\x80h");
+  report("block0 at7", "abcdefg\x80");
+  report("block1 at0", "x\x80bcdefgh");
+  report("block1 at1", "xa\x80cdefgh");
+  report("block1 at2", "xab\x80defgh");
+  report("block1 at3", "xabc\x80efgh");
+  report("block1 at4", "xabcd\x80fgh");
+  report("block1 at5", "xabcde\x80gh");
+  report("block1 at6", "xabcdef\x80h");
+  report("block1 at7", "xabcdefg\x80");
+
+  // utf8Width: 1 to 4 for a well-formed character, 0 where there is none or past the end
+  let text: &Array[u8] = "a\u00e9\u20ac\U0001F600\x80\xC0\xE2\x82";
+  width("a", text, 0);
+  width("e acute", text, 1);
+  width("euro", text, 3);
+  width("emoji", text, 6);
+  width("lone continuation", text, 10);
+  width("overlong lead", text, 11);
+  width("cut off", text, 12);
+  width("a continuation byte inside", text, 2);
+  width("end", text, 14);
+  width("past the end", text, 99);
+}

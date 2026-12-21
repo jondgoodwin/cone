@@ -361,9 +361,9 @@ pub fn parse(text: &Array[u8]) Result[Document, TomlError] {
   var doc = Document();
   // Where each named table is in doc.tables: a table is found in one step, not by a scan of them all
   var names = Dict[String, usize]();
-  let bad = badUtf8Line(text);
-  if bad != 0u32 {
-    failAt(&uni r, bad, "the text is not UTF-8");
+  match str.fromUtf8(text) {
+    case is Ok { }
+    case let Err(e) { failAt(&uni r, lineAt(text, e.at), "the text is not UTF-8"); }
   }
   var current = rootTable;
   while !r.failed && r.pos < text.len {
@@ -961,35 +961,13 @@ fn readList(text: &Array[u8], r: &uni Reader, dest: &uni List[String]) bool {
   false
 }
 
-// The line of the first byte that is not well-formed UTF-8, or 0 when every
-// one is: no overlong form, no surrogate, nothing beyond U+10FFFF
-fn badUtf8Line(text: &Array[u8]) u32 {
+// The line (from 1) of the byte at offset: one more than the newlines before it
+fn lineAt(text: &Array[u8], offset: usize) u32 {
   var line = 1u32;
   var i = 0usize;
-  while i < text.len {
-    let b = text[i];
-    if b < 0x80u8 {
-      if b == '\n' { line = line + 1u32; }
-      i = i + 1usize;
-      continue;
-    }
-    var more = 0usize;
-    var cp = 0u32;
-    var least = 0u32;
-    if b >= 0xC2u8 && b <= 0xDFu8 { more = 1usize; cp = u32.from(b & 0x1Fu8); least = 0x80u32; }
-    else if b >= 0xE0u8 && b <= 0xEFu8 { more = 2usize; cp = u32.from(b & 0x0Fu8); least = 0x800u32; }
-    else if b >= 0xF0u8 && b <= 0xF4u8 { more = 3usize; cp = u32.from(b & 0x07u8); least = 0x10000u32; }
-    else { return line; }
-    if i + more >= text.len { return line; }
-    var k = 1usize;
-    while k <= more {
-      let c = text[i + k];
-      if (c & 0xC0u8) != 0x80u8 { return line; }
-      cp = (cp << 6u32) | u32.from(c & 0x3Fu8);
-      k = k + 1usize;
-    }
-    if cp < least || cp > 0x10FFFFu32 || (cp >= 0xD800u32 && cp <= 0xDFFFu32) { return line; }
-    i = i + more + 1usize;
+  while i < offset {
+    if text[i] == '\n' { line = line + 1u32; }
+    i = i + 1usize;
   }
-  0u32
+  line
 }
