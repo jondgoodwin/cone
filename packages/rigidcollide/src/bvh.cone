@@ -278,7 +278,9 @@ pub fn heightSample(p: &Prim, i: usize, j: usize) f32 {
 
 /// Returns one of the two triangles of cell (i, j) of a heightfield, the second if `second` is true.
 ///
-/// The triangles are numbered 2 * (j * (cols - 1) + i) and that plus 1.
+/// The triangles are numbered 2 * (j * (cols - 1) + i) and that plus 1. Every triangle faces up.
+///
+/// A plain heightfield cuts every cell into (v00, v01, v10) and (v10, v01, v11), v10 being the sample (i + 1, j) and so on. A zigzag one cuts a cell with i + j even into (v00, v01, v11) and (v00, v11, v10) instead.
 pub fn heightCellTriangle(p: &Prim, i: usize, j: usize, second: bool) Tri {
   let x0 = p.origin.x + f32.from(i) * p.spacing.x;
   let x1 = x0 + p.spacing.x;
@@ -288,7 +290,19 @@ pub fn heightCellTriangle(p: &Prim, i: usize, j: usize, second: bool) Tri {
   let v10 = Vec3(x1, heightSample(p, i + 1usize, j), z0);
   let v01 = Vec3(x0, heightSample(p, i, j + 1usize), z1);
   let v11 = Vec3(x1, heightSample(p, i + 1usize, j + 1usize), z1);
-  if second { Tri(v10, v01, v11) } else { Tri(v00, v01, v10) }
+  if heightCellIsEven(p, i, j) {
+    if second { Tri(v00, v11, v10) } else { Tri(v00, v01, v11) }
+  } else {
+    if second { Tri(v10, v01, v11) } else { Tri(v00, v01, v10) }
+  }
+}
+
+// Whether cell (i, j) is cut along v00-v11: only in a zigzag field, and only when i + j is even
+fn heightCellIsEven(p: &Prim, i: usize, j: usize) bool { p.zigzag && ((i + j) & 1usize) == 0usize }
+
+// Clears edge e of flags f when the triangle across it, the first or second of cell (ni, nj), lies flat with t
+fn heightFlatAcross(p: &Prim, t: Tri, f: EdgeMask, e: usize, ni: usize, nj: usize, nsecond: bool) EdgeMask {
+  if !edgeIsActive(t, heightCellTriangle(p, ni, nj, nsecond)) { f.without(e) } else { f }
 }
 
 // Active edges of a cell triangle, found against the triangle across each edge
@@ -297,17 +311,31 @@ fn heightEdgeFlags(p: &Prim, i: usize, j: usize, second: bool) EdgeMask {
   let ch = usize.from(p.rows - 1u32);
   let t = heightCellTriangle(p, i, j, second);
   var f = EdgeMask.all();
-  if !second {
-    // e0 v00-v01: the cell to the west's second triangle; e1: the diagonal; e2 v10-v00: the cell to the north's second
-    if i > 0usize && !edgeIsActive(t, heightCellTriangle(p, i - 1usize, j, true)) { f = f.without(0usize); }
-    if !edgeIsActive(t, heightCellTriangle(p, i, j, true)) { f = f.without(1usize); }
-    if j > 0usize && !edgeIsActive(t, heightCellTriangle(p, i, j - 1usize, true)) { f = f.without(2usize); }
-  } else {
-    // e0 v10-v01: the diagonal; e1 v01-v11: the cell to the south's first; e2 v11-v10: the cell to the east's first
-    if !edgeIsActive(t, heightCellTriangle(p, i, j, false)) { f = f.without(0usize); }
-    if j + 1usize < ch && !edgeIsActive(t, heightCellTriangle(p, i, j + 1usize, false)) { f = f.without(1usize); }
-    if i + 1usize < cw && !edgeIsActive(t, heightCellTriangle(p, i + 1usize, j, false)) { f = f.without(2usize); }
-  }
+  // The edge in a triangle that is the cell's west, north, east or south edge or its diagonal depends on the cut:
+  //   odd cell,  first: e0 west v00-v01, e1 diagonal v01-v10, e2 north v10-v00
+  //   odd cell,  second: e0 diagonal v10-v01, e1 south v01-v11, e2 east v11-v10
+  //   even cell, first: e0 west v00-v01, e1 south v01-v11, e2 diagonal v11-v00
+  //   even cell, second: e0 diagonal v00-v11, e1 east v11-v10, e2 north v10-v00
+  // The triangle across a west edge is always the west cell's second, across an east edge the east cell's first;
+  // across a north edge the north cell's south edge, in its second triangle when that cell is odd and its first when even,
+  // across a south edge the south cell's north edge, in its first triangle when that cell is odd and its second when even.
+  let even = heightCellIsEven(p, i, j);
+  let eWest = 0usize;
+  let eNorth = 2usize;
+  let eEast = if even { 1usize } else { 2usize };
+  let eSouth = 1usize;
+  let eDiag = if second { 0usize } else if even { 2usize } else { 1usize };
+  // an odd cell has west and north edges in its first triangle, south and east in its second
+  // an even cell has west and south in its first, east and north in its second
+  let hasWest = !second;
+  let hasNorth = if even { second } else { !second };
+  let hasEast = second;
+  let hasSouth = if even { !second } else { second };
+  if hasWest && i > 0usize { f = heightFlatAcross(p, t, f, eWest, i - 1usize, j, true); }
+  if hasEast && i + 1usize < cw { f = heightFlatAcross(p, t, f, eEast, i + 1usize, j, false); }
+  if hasNorth && j > 0usize { f = heightFlatAcross(p, t, f, eNorth, i, j - 1usize, !heightCellIsEven(p, i, j - 1usize)); }
+  if hasSouth && j + 1usize < ch { f = heightFlatAcross(p, t, f, eSouth, i, j + 1usize, heightCellIsEven(p, i, j + 1usize)); }
+  f = heightFlatAcross(p, t, f, eDiag, i, j, !second);
   f
 }
 

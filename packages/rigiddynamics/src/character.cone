@@ -97,11 +97,15 @@ pub struct Character {
   pub moved: Vec3;
   /// The speed it hit the ground at in the update it landed, otherwise 0; a measure of a hard landing.
   pub landSpeed: f32;
+  /// A body that stands for the character in the world, which the character's own moves ignore; `BodyId.none()` for none.
+  ///
+  /// The character neither creates nor moves it: its owner makes a kinematic body and moves it with [`World.moveKinematic`] each step, so that other characters and bodies collide with it.
+  pub innerBody: BodyId;
 
   /// Returns a character of the given settings with its feet at `pos`.
   pub fn make(s: CharacterSettings, pos: Vec3) Character {
     Character(s, Shape.single(Prim.capsule(s.radius, s.halfHeight)), pos, zero3(), false, BodyId.none(), Vec3(0., 1., 0.), pos,
-      zero3(), false, Vec3(0., 1., 0.), 0., zero3(), 0.)
+      zero3(), false, Vec3(0., 1., 0.), 0., zero3(), 0., BodyId.none())
   }
 
   /// Returns the placement of the capsule with its feet at `at`.
@@ -119,13 +123,13 @@ fn downV() Vec3 { Vec3(0., -1., 0.) }
 
 // The nearest hit of the capsule moved from 'from' by 'disp'
 fn sweepCapsule(w: &uni World, ch: &Character, from: Vec3, disp: Vec3) WorldCastHit {
-  let f = QueryFilter(ch.s.mask, BodyId.none(), false);
+  let f = QueryFilter(ch.s.mask, ch.innerBody, false);
   worldShapeCast(w, &ch.shape, ch.placement(from), disp, f)
 }
 
 // Push the capsule out of whatever it overlaps (a platform moving into it, a spawn in a wall)
 fn depenetrate(w: &uni World, ch: &uni Character) {
-  let f = QueryFilter(ch.s.mask, BodyId.none(), false);
+  let f = QueryFilter(ch.s.mask, ch.innerBody, false);
   var it = 0;
   var cs = List[BodyManifold]();
   // surfaces nearer than a quarter of the skin are pushed back to half of it
@@ -325,7 +329,7 @@ pub fn updateCharacter(w: &uni World, ch: &uni Character, wish: Vec3, jump: f32,
     // (An edge ahead of the foot, on the climb to a step, must not do this: its normal leans back.)
     let leaving = !hit.hit || (hit.normal * -1.).dot(wishH) > 0.;
     if !snapped && leaving {
-      let rayHit = worldRayCast(w, ch.pos + up * 0.05, downV(), ch.s.stickDistance + 0.05, QueryFilter(ch.s.mask, BodyId.none(), false));
+      let rayHit = worldRayCast(w, ch.pos + up * 0.05, downV(), ch.s.stickDistance + 0.05, QueryFilter(ch.s.mask, ch.innerBody, false));
       if rayHit.hit && rayHit.normal.y >= cosSlope {
         let drop = rayHit.t - 0.05 - ch.s.skin;
         if drop > 0.001 {
