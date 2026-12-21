@@ -147,6 +147,7 @@ rows 2 and 3 are computed from the table above, not downloaded; no archive per p
 - `congo update` (`--check`, `--rollback`): run `--check` as above. Whole-archive replace, one release kept as `<install>.previous`
   (README, read; the swap itself not run, as no newer release exists).
 - **Cannot:** install a single package or a different release than the newest; upgrade the Build Tools; work with no network.
+- A project's build shows the warnings of its own packages and not of the library's; `--all-warnings` shows them all. A package's `congo.toml` may name the systems it runs on, which Congo checks before compiling.
 
 ## 2. How others do it
 Each claim is from the tool's own documentation, read on 19 Dec; the page is named. Quotes are short.

@@ -167,6 +167,8 @@ LTO = [False]
 # '--allmethods' given to build, run or test: every compile makes and checks every
 # method of every generic type's instance, referred to or not (conec --allmethods)
 ALL_METHODS = [False]
+# Whether the warnings of library packages are shown too (--all-warnings)
+ALL_WARNINGS = [False]
 
 # '--sanitize=<kind>' (address, thread or leak) given to build, run or test: every
 # package's compile passes it to conec (which marks each function it defines), and
@@ -2624,7 +2626,7 @@ def compile_unit(conec: Path, unit: Unit, out: Path, mode: str, top: bool,
     include.unlink(missing_ok=True)
     if announce:
         say("Compiling", f"{unit.pkg.label()} ({unit.pkg.root})")
-    if not run_conec(command, env):
+    if not run_conec(command, env, top or ALL_WARNINGS[0] or not in_library(unit.pkg)):
         if prelude is not None:
             RUN_FAILED[str(key_file)] = key
         raise CongoError(f"could not compile {unit.pkg.name} (build description:"
@@ -2658,13 +2660,40 @@ def run_conec_docs(command: list[str], env: dict[str, str], target: Path) -> boo
     return result.returncode == 0
 
 
-def run_conec(command: list[str], env: dict[str, str]) -> bool:
+def without_warnings(lines: list[str]) -> list[str]:
+    """conec's lines with each warning left out: its 'Warning N: ...' line and
+    the indented source lines that follow it. Errors stay."""
+    kept: list[str] = []
+    skipping = False
+    for line in lines:
+        if line.startswith("Warning "):
+            skipping = True
+        elif skipping and line[:1] in (" ", "\t"):
+            pass
+        else:
+            skipping = False
+            kept.append(line)
+    return kept
+
+
+def in_library(pkg: Package) -> bool:
+    """Whether a package comes from the library, not from the project being built:
+    it is in the install's packages folder or in Congo's home (fetched)."""
+    return any(pkg.root.is_relative_to(folder.resolve())
+               for folder in (REPO_PACKAGES, congo_home()))
+
+
+def run_conec(command: list[str], env: dict[str, str], warnings: bool = True) -> bool:
     """Run conec, its command line as conec_command made it, and show what it
-    said but its closing 'Compile finished' line; whether it succeeded."""
+    said but its closing 'Compile finished' line; whether it succeeded. With
+    'warnings' false (a library package, built for an importer) its warnings
+    are not shown: its errors are."""
     result = subprocess.run(command, env=env, capture_output=True)
     said = utf8_text(result.stdout) + utf8_text(result.stderr)
     chatter = [line for line in said.splitlines()
                if line.strip() and not line.startswith("Compile finished")]
+    if not warnings:
+        chatter = without_warnings(chatter)
     if chatter:
         print("\n".join(chatter), flush=True)
     return result.returncode == 0
@@ -3199,6 +3228,18 @@ class Session:
                     say("Copying", shown(spv))
 
 
+def refuse_host(pkg: Package, host: str | None = None) -> None:
+    """Stop before compiling when a package's manifest says [package] os and the
+    system Congo runs on is not one of them: 'sdl runs on Windows only'. A
+    manifest that does not say is not asked."""
+    host = host or HOST_OS
+    if host in pkg.os or tuple(pkg.os) == DEFAULT_OS:
+        return
+    names = [{"macos": "macOS"}.get(o, o.capitalize()) for o in pkg.os]
+    where = " and ".join(names) + (" only" if len(names) < 3 else "")
+    raise CongoError(f"{pkg.name} runs on {where}, and this is {host}")
+
+
 def build(pkg: Package, mode: str, session: Session | None = None) -> Path:
     """Build pkg and everything it imports; return the executable, or for a
     library its object."""
@@ -3208,6 +3249,8 @@ def build(pkg: Package, mode: str, session: Session | None = None) -> Path:
         session = Session(open_registry(), build_folder(pkg, mode), mode)
     restore(pkg, session.registry)
     order = build_order(pkg, session.registry)
+    for unit in order:
+        refuse_host(unit.pkg)
     objs = session.compile(order, pkg)
     if pkg.output == "library":
         spv = session.spvs.get(pkg.name)
@@ -5468,6 +5511,12 @@ def add_strip_argument(parser: argparse.ArgumentParser) -> None:
                              " build otherwise carries function names and line tables")
 
 
+def add_all_warnings_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--all-warnings", action="store_true",
+                        help="show the warnings of library packages too; by default only"
+                             " the project's own are shown")
+
+
 def add_allmethods_argument(parser: argparse.ArgumentParser) -> None:
     """'--allmethods': conec makes and checks every method of every instance."""
     parser.add_argument("--allmethods", action="store_true",
@@ -5519,6 +5568,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         add_strip_argument(p)
         add_lto_argument(p)
         add_allmethods_argument(p)
+        add_all_warnings_argument(p)
         add_sanitize_argument(p)
         add_cache_argument(p)
         if name == "run":
@@ -5550,6 +5600,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     add_strip_argument(test)
     add_lto_argument(test)
     add_allmethods_argument(test)
+    add_all_warnings_argument(test)
     add_sanitize_argument(test)
     add_cache_argument(test)
     test.add_argument("-j", "--jobs", type=int, default=None, metavar="N",
@@ -5643,6 +5694,7 @@ def main(argv: list[str] | None = None) -> int:
     STRIP_DEBUG[0] = getattr(args, "strip", False)
     LTO[0] = getattr(args, "lto", False)
     ALL_METHODS[0] = getattr(args, "allmethods", False)
+    ALL_WARNINGS[0] = getattr(args, "all_warnings", False)
     NO_RUN[0] = getattr(args, "no_run", False)
     CLEAN_PASSED[0] = getattr(args, "clean_passed", False)
     SANITIZE[0] = getattr(args, "sanitize", None)
