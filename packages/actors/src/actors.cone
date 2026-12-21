@@ -5378,8 +5378,7 @@ fn queuePop(w: *Worker) *Header {
 }
 
 // The number in an environment variable, or 0
-fn envNum(name: &str) u64 {
-  let e = libc.getenv(name);
+fn envNum(e: *u8) u64 {
   var t = 0u64;
   if e as usize != 0usize {
     var p = e;
@@ -5880,6 +5879,16 @@ fn spin(w: *Worker) bool {
           if gone {
             break;
           }
+        }
+        // The watcher looks again in a quarter of the bound, no sooner: a look
+        // at the same queues earlier cannot say more (ageOk), and reads the lines the owners write
+        if (mode & 8u32) != 0u32 {
+          let until = now + (*s).ageTicks / 4u64;
+          var c = clockTicks();
+          while c < until {
+            c = clockTicks();
+          }
+          now = c;
         }
       } else if now - start >= (*s).spinTicks {
         break;
@@ -7030,8 +7039,8 @@ fn startWorkers() {
   (*s).spinCap = if chosenCap != 0u32 {chosenCap}
     else if half == 0u32 {1u32} else if half > defaultSpinMost {defaultSpinMost} else {half};
   (*s).spinTicks = clockFrequency() * u64.from(chosenSpinMicros.load()) / 1000000u64;
-  (*s).ageMode = u32.from(envNum("CONE_AGE_MODE"));
-  var ageUs = envNum("CONE_AGE_US");
+  (*s).ageMode = u32.from(envNum(libc.getenv("CONE_AGE_MODE")));
+  var ageUs = envNum(libc.getenv("CONE_AGE_US"));
   if ageUs == 0u64 {ageUs = u64.from(chosenSpinMicros.load());}
   (*s).ageTicks = clockFrequency() * ageUs / 1000000u64;
   let chosenIE = chosenInjectEvery.load();
