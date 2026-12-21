@@ -16,7 +16,7 @@ after that runs with only what the archive holds:
     CONE_PACKAGES, CONE_DEPS, LIB, INCLUDE or CONGO_HOME; on Linux /usr/bin and /bin
     and a new HOME;
   * `congo new hello` then `congo run` must print the greeting;
-  * an actor program of the archive's own packages (actors/tests/defaults.cone)
+  * an actor program of the source's actors/tests/defaults.cone
     must print what its .out holds;
   * on Windows, the sdl and tls tests, which link the SDL3 and OpenSSL files that
     travel inside those packages.
