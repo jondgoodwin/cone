@@ -1,23 +1,52 @@
-// The config package: a program's settings, joined from the four places a
-// server reads them. Lowest priority first: defaults written in code; a TOML
-// file (the toml package's Document); environment variables; the command line
-// (the args package's Matches). A higher layer's value for a key replaces a
-// lower layer's; a key only a lower layer has survives.
-//
-//   mod server;
-//   import collections use String, List;
-//   import config use Settings;
-//
-//   fn main() i32 {
-//     var s = Settings();
-//     s.setDefault("server.port", "8080");
-//     // ... s = s.merge(&Settings.fromToml(&doc)); s = s.merge(&Settings.fromEnv("APP", &keys)); ...
-//     match s.requireUInt("server.port") {
-//       case let Ok(port) { ... }
-//       case let Err(e) { /* String() <- e: server.port: "abc" is not an integer (from environment APP_SERVER_PORT) */ }
-//     }
-//     0i32;
-//   }
+//! A program's settings, joined from the four places a server reads them.
+//!
+//! The layers, lowest priority first, are defaults written in code, a TOML file (the `toml`
+//! package's `Document`), environment variables, and the command line (the `args` package's
+//! `Matches`). A higher layer's value for a key replaces a lower layer's; a key only a lower
+//! layer has survives. No C library is used.
+//!
+//! A [`Settings`] is the whole set. Build one layer at a time ([`Settings.setDefault`],
+//! [`Settings.fromToml`], [`Settings.fromEnv`], [`Settings.fromMatches`]), join them with
+//! [`Settings.merge`], then read keys with the typed reads (`requireInt`, `boolOrDefault` and
+//! the others). A key is dotted text, `server.port`. A value is kept as text with its [`Layer`]
+//! and where in that layer it came from, so a read that fails answers a [`ConfigError`] naming
+//! the key, the text found and the file line, variable or option it came from.
+//! [`Settings.dump`] shows every key with its source.
+//!
+//! `fromEnv` reads only the keys the program names: the `env` package cannot list the
+//! environment. The variable for `server.port` with prefix `APP` is `APP_SERVER_PORT` (`.` and
+//! `-` become `_`, and a `_` in the key becomes `__`). A value that is present and bad is always
+//! an error, even in the `OrDefault` form, which supplies its default only for an absent key.
+//! Settings never calls `env.set`.
+//!
+//! ```cone
+//! mod server;
+//! import stdio use *;
+//! import collections use String, List;
+//! import toml;
+//! import config use Settings;
+//!
+//! fn main() i32 {
+//!   var s = Settings();
+//!   s.setDefault("server.port", "8080");
+//!   match toml.parse("[server]\nport = 9000\n") {
+//!     case let Ok(doc) { s = s.merge(&Settings.fromToml(&doc)); }
+//!     case is Err { return 1i32; }
+//!   }
+//!   var keys = List[String]();
+//!   keys.push(String.from("server.port"));
+//!   s = s.merge(&Settings.fromEnv("APP", &keys));       // APP_SERVER_PORT, if set
+//!   match s.requireUInt("server.port") {
+//!     case let Ok(port) { print <- "port "; print <- port; print <- "\n"; }
+//!     case let Err(e) { print <- toText(&e); print <- "\n"; return 1i32; }
+//!   }
+//!   0i32
+//! }
+//! ```
+//!
+//! `examples/server.cone` is a complete program that also reads the command line.
+
+// The config package.
 //
 // CHOICES. Each says what was chosen and what was left out.
 //
@@ -64,9 +93,13 @@ import env;
 
 /// The place a value came from. Later in this list wins in a merge.
 pub enum Layer {
+  /// A value written in code with `setDefault`.
   Default;
+  /// A value from a TOML file, through `fromToml`.
   File;
+  /// A value from an environment variable, through `fromEnv`.
   Env;
+  /// A value from the command line, through `fromMatches`.
   Args;
 
   /// The layer's name for a person: "default", "file", "environment", "command line".
@@ -84,17 +117,25 @@ pub enum Layer {
 
 /// What was wrong with a read.
 pub enum ConfigErrorKind {
+  /// The key has no value in any layer; only a `require` read gives this.
   Missing;
+  /// The text is not a whole number.
   NotInteger;
+  /// The text is a whole number that does not fit in 64 bits.
   OutOfRange;
+  /// The text is a negative number where 0 or more is needed (`requireUInt`).
   Negative;
+  /// The text is not a finite number (`requireFloat`).
   NotNumber;
+  /// The text is not true, false, 1, 0, yes or no, in either case.
   NotBool;
 }
 
 /// A read that failed: the key, what was wrong, the text found and where it came from.
 pub struct ConfigError is Error {
+  /// The key that was read, such as "server.port"
   pub key: String;
+  /// What was wrong with it
   pub kind: ConfigErrorKind;
   /// The text found ("" for Missing)
   pub value: String;
