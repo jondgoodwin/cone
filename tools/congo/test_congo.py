@@ -388,6 +388,35 @@ class ErrLines(unittest.TestCase):
         self.assertTrue(self.same("panic at mine.cone:5: boom", "panic at mine.cone:5: boom"))
 
 
+class LibraryNoise(unittest.TestCase):
+    """A library package's warnings are not shown in another project's build,
+    and a package that names its systems is refused on another one."""
+
+    SAID = ["Warning 3009: 's' is never returned",
+            " --> pub fn f(s: &str) &str {",
+            "                  ^--- C:/x/fields.cone:41:23",
+            "Error 1130: bad",
+            " --> mod get;"]
+
+    def test_warnings_go_and_errors_stay(self):
+        self.assertEqual(congo.without_warnings(self.SAID), self.SAID[3:])
+
+    def test_a_package_of_the_library_is_not_the_project(self):
+        lib = congo.REPO_PACKAGES / "tls"
+        pkg = congo.Package("tls", "0.1.0", "library", lib, lib / "src" / "tls.cone")
+        mine = congo.Package("mine", "0.1.0", "executable", Path(tempfile.gettempdir()) / "mine",
+                             Path("x.cone"))
+        self.assertTrue(congo.in_library(pkg))
+        self.assertFalse(congo.in_library(mine))
+
+    def test_a_windows_only_package_is_refused_on_linux(self):
+        pkg = congo.read_manifest(congo.REPO_PACKAGES / "sdl" / "congo.toml")
+        with self.assertRaises(congo.CongoError) as caught:
+            congo.refuse_host(pkg, "linux")
+        self.assertIn("sdl runs on Windows only", str(caught.exception))
+        congo.refuse_host(pkg, "windows")
+
+
 class NotNames(unittest.TestCase):
     def test_the_words_that_cannot_name_a_module_are_the_compilers(self):
         # Every keyAdd in the lexer but an attribute's, which no file or folder

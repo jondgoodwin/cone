@@ -96,6 +96,12 @@ ThinLTO step runs on every relink, whatever changed), a longer clean build, and
 a larger program; the measurements are in `compiler/c/doc/phases/generation.md`,
 "Link-time optimisation". The GPU kernels of a package are built as ever.
 
+A build shows the warnings of the project's own packages and none of the library's (the
+install's `packages` folder, or Congo's home), as Cargo does for dependencies; errors are always
+shown. `--all-warnings`, given to `build`, `run` or `test`, shows them all. The package under
+`congo test` is built as the project, so its own warnings show. A package whose `os` leaves out
+the build's system is refused before anything compiles: `sdl runs on Windows only`.
+
 `--allmethods`, given to `build`, `run` or `test`, passes `--allmethods` to every `conec`
 compile. `conec` compiles a generic type instance's method, and a type's copy of a trait's
 default, only if something refers to it (`compiler/c/doc/nodes/generic.md`, "Method bodies
