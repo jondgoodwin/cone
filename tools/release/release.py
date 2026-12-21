@@ -169,12 +169,35 @@ def copy_tree(src: Path, dest: Path) -> None:
     shutil.copytree(src, dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
 
 
+# Paths under a package's tests/ folder that stay in the archive, because an
+# examples/ program there opens them: tls/tests/certs (the examples of tls,
+# httpclient, h3driver and stages) and imagedecode/tests/data/b420.jpg (the
+# gltfimport view example). Every other file under tests/ is left out.
+KEPT_TEST_PATHS = ("tls/tests/certs", "imagedecode/tests/data/b420.jpg")
+
+
+def packages_ignore(packages: Path):
+    """copytree's ignore: __pycache__, and every package's tests/ folder but the kept paths."""
+    def ignore(folder: str, names: list[str]) -> set[str]:
+        rel = Path(folder).relative_to(packages).as_posix()
+        parts = [] if rel == "." else rel.split("/")
+        drop = {n for n in names if n == "__pycache__" or n.endswith(".pyc")}
+        for n in names:
+            here = "/".join(parts + [n])
+            inside = (len(parts) == 1 and n == "tests") or (len(parts) >= 2 and parts[1] == "tests")
+            if inside and not any(here == k or here.startswith(k + "/") or k.startswith(here + "/")
+                                  for k in KEPT_TEST_PATHS):
+                drop.add(n)
+        return drop
+    return ignore
+
+
 def stage_common(source: Source, root: Path, platform: str) -> None:
     """The parts of the archive that are the commit's own files: Congo, every
     package, the Cone licence and the notices. `root` is the archive's top folder."""
     src = source.folder
     root.mkdir(parents=True)
-    copy_tree(src / "packages", root / "packages")
+    shutil.copytree(src / "packages", root / "packages", ignore=packages_ignore(src / "packages"))
     tools = root / "tools" / "congo"
     tools.mkdir(parents=True)
     for name in ("congo.py", "README.md"):
@@ -394,17 +417,16 @@ def build_windows(args: argparse.Namespace) -> None:
                   'paths = ["../../deps/openssl"]', 'paths = ["clib"]')
     shutil.copy2(openssl / "LICENSE.txt", root / "licenses" / "LICENSE-OpenSSL-Apache-2.0.txt")
 
-    # quic: ngtcp2 and its OpenSSL helper, built by tools/deps/build_ngtcp2.py, and
-    # the same OpenSSL files they run over, in the package's own clib as tls has
-    # them, so a program importing quic finds all four DLLs beside it
+    # quic: ngtcp2 and its OpenSSL helper, built by tools/deps/build_ngtcp2.py. The
+    # OpenSSL files they run over are tls's, in packages/tls/clib, found through the
+    # manifest's second path, so a program importing quic still gets all four DLLs
     ngtcp2 = Path(args.ngtcp2)
     add_clib(root / "packages" / "quic",
              [ngtcp2 / n for n in ("ngtcp2.lib", "ngtcp2.dll", "ngtcp2_crypto_ossl.lib",
-                                   "ngtcp2_crypto_ossl.dll")]
-             + [openssl / n for n in ("libssl.lib", "libcrypto.lib", "libssl-3.dll", "libcrypto-3.dll")],
+                                   "ngtcp2_crypto_ossl.dll")],
              ngtcp2 / "COPYING", "LICENSE-ngtcp2-MIT.txt")
     edit_manifest(root / "packages" / "quic" / "congo.toml",
-                  'paths = ["../../deps/ngtcp2", "../../deps/openssl"]', 'paths = ["clib"]')
+                  'paths = ["../../deps/ngtcp2", "../../deps/openssl"]', 'paths = ["clib", "../tls/clib"]')
     shutil.copy2(ngtcp2 / "COPYING", root / "licenses" / "LICENSE-ngtcp2-MIT.txt")
 
     shutil.copy2(llvm_license(args.llvm_license), root / "licenses" / "LICENSE-LLVM-Apache-2.0-with-LLVM-exception.txt")

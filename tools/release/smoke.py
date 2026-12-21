@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Smoke-test a Cone archive ON THE ARCHIVE ITSELF, in a clean environment.
 
-    python tools/release/smoke.py windows cone-<hash8>-windows-x64.zip [--install-script install.ps1]
-    python3 tools/release/smoke.py linux  cone-<hash8>-linux-x86_64.tar.gz [--install-script install.sh]
+    python tools/release/smoke.py windows cone-<hash8>-windows-x64.zip [--install-script install.ps1] [--source <folder>]
+    python3 tools/release/smoke.py linux  cone-<hash8>-linux-x86_64.tar.gz [--install-script install.sh] [--source <folder>]
+
+The archives hold no package tests; the tests it runs are taken from --source (a
+source tree holding packages/; default: the checkout this script sits in).
 
 The archive is unpacked into a new, empty folder (with --install-script, by
 running that generated script on the archive, as a user would), and everything
@@ -110,7 +113,22 @@ def unpack(archive: Path, dest: Path) -> Path:
     return dest / "cone"
 
 
-def run_smoke(kind: str, archive: Path, install_script: Path | None) -> None:
+def find_source(given: str | None) -> Path:
+    """The source tree whose package tests the smoke test runs: --source, or the checkout this script sits in."""
+    src = Path(given).resolve() if given else Path(__file__).resolve().parents[2]
+    if not (src / "packages" / "actors" / "tests").is_dir():
+        raise Failure(f"{src} holds no packages/actors/tests: the archive holds no package tests,"
+                      f" so pass --source <a source tree that holds packages/>")
+    return src
+
+
+def add_tests(source: Path, root: Path, package: str) -> None:
+    """Copy the source's tests/ folder of one package into the unpacked or installed tree."""
+    shutil.copytree(source / "packages" / package / "tests", root / "packages" / package / "tests",
+                    dirs_exist_ok=True)
+
+
+def run_smoke(kind: str, archive: Path, install_script: Path | None, source: Path) -> None:
     # A space in the folder's name, as in many users' profile folders
     work = Path(tempfile.mkdtemp(prefix="cone smoke "))
     say(f"clean folder {work}")
@@ -153,6 +171,7 @@ def run_smoke(kind: str, archive: Path, install_script: Path | None) -> None:
     sh("congo new hello", env, prog)
     sh("congo run", env, prog / "hello", expect="Hello, world!")
 
+    add_tests(source, root, "actors")
     defaults = root / "packages" / "actors" / "tests"
     shutil.copy2(defaults / "defaults.cone", prog / "defaults.cone")
     expected = (defaults / "defaults.out").read_text(encoding="utf-8").replace("\r\n", "\n")
@@ -163,10 +182,10 @@ def run_smoke(kind: str, archive: Path, install_script: Path | None) -> None:
     say("actor sample printed what its .out holds")
 
     if IS_WINDOWS:
+        add_tests(source, root, "sdl")
         sh("congo test events", env, root / "packages" / "sdl", timeout=1800)
-        sh("congo test loopback", env, root / "packages" / "tls", timeout=1800)
-    else:
-        sh("congo test loopback", env, root / "packages" / "tls", timeout=1800)
+    add_tests(source, root, "tls")
+    sh("congo test loopback", env, root / "packages" / "tls", timeout=1800)
     say("ALL PASSED")
     shutil.rmtree(work, ignore_errors=True)
 
@@ -176,13 +195,16 @@ def main() -> int:
     parser.add_argument("kind", choices=("windows", "linux"))
     parser.add_argument("archive")
     parser.add_argument("--install-script", help="install through this generated script")
+    parser.add_argument("--source", help="a source tree holding packages/, whose package tests are run"
+                                         " (default: the checkout this script sits in)")
     args = parser.parse_args()
     if (args.kind == "windows") != IS_WINDOWS:
         print(f"smoke: a {args.kind} archive is tested on {args.kind}", file=sys.stderr)
         return 2
     try:
         run_smoke(args.kind, Path(args.archive).resolve(),
-                  Path(args.install_script).resolve() if args.install_script else None)
+                  Path(args.install_script).resolve() if args.install_script else None,
+                  find_source(args.source))
     except Failure as exc:
         print(f"smoke: FAILED: {exc}", file=sys.stderr)
         return 1
