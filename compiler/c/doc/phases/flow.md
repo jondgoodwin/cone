@@ -1249,7 +1249,10 @@ every tag once the value is no longer of the struct, as does a call's result,
 a cast and any value built of others but a struct literal of a struct
 declaring lifetimes. So `p.word()` for `word(self: &mut) &'src Array[u8]` on a
 `Parser['src, 'ar]` carries what `p` holds in `'src`, not what it holds in
-`'ar`. A callee may move a borrow from one slot to another where its signature
+`'ar`. A value read through a reference field (`st: &'a mut Store[V]`) carries
+only the field's slots that its pointee holds (`lifeTargetSlots`): a `V` read out
+of the store holds what a `V` holds, not the reference's own `'a`, unless the
+pointee writes an unnamed borrow itself. A callee may move a borrow from one slot to another where its signature
 names them as one, or orders them beyond the struct's own order
 (`lifeSlotsApart`); after such a call what the struct holds is no longer known
 by slot, and its holder's tags are dropped (`pwCallMoves`).
