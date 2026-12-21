@@ -141,9 +141,10 @@ rows 2 and 3 are computed from the table above, not downloaded; no archive per p
   this sandbox lacked `Get-FileHash`; pwsh worked. A user's PowerShell 5 has it; I did not test on one.) The installed tree is 153 MB.
 - It installs the compiler, Congo, Python and all packages; adds `bin` to the user PATH; checks for Microsoft's C++ Build Tools but
   does **not** install them (it prints Microsoft's bootstrapper link and arguments, and a `winget` line where `winget` is found). On Linux, `build-essential`, `python3`, `git` and, for `tls`, `libssl-dev` are
-  prerequisites the user installs (`release.py` README text, read). The Build Tools it asks for are the smaller set: the C++ workload with
-  the MSVC x64 tools and one Windows SDK (22621), no `--includeRecommended`. Measured on a fresh Windows 11: 6.95 GB on disk, 1.83 GB
-  downloaded, about 525 s, and `hello` and the `tls` example link; the recommended set took the same time (row 1640 report).
+  prerequisites the user installs (`release.py` README text, read). The Build Tools it asks for are an explicit set: the C++ workload with
+  the MSVC x64 tools and one Windows SDK (22621), no `--includeRecommended`. Measured on fresh Windows 11 machines it is not smaller or
+  faster than the recommended set: 522-526 s, 1.83 GB downloaded and 6.95 GB on disk, against 519 s, 2.04 GB and 6.38 GB for the
+  workload with `--includeRecommended`. `hello` and the `tls` example link with both (row 1640 report).
 - `congo update` (`--check`, `--rollback`): run `--check` as above. Whole-archive replace, one release kept as `<install>.previous`
   (README, read; the swap itself not run, as no newer release exists).
 - **Cannot:** install a single package or a different release than the newest; upgrade the Build Tools; work with no network.
