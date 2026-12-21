@@ -257,7 +257,7 @@ pub struct Reader['a] {
     if self.checkUtf8 {
       var i = recStart;
       while i < self.pos {
-        let k = utf8Length(src, i);
+        let k = str.utf8Width(src, i);
         if k == 0usize {
           self.fail(ErrorKind.BadUtf8, i, "the bytes are not UTF-8");
           return 2u8;
@@ -330,31 +330,6 @@ pub fn readAll(text: &Array[u8]) Result[Rows, CsvError] {
 }
 
 // -------- helpers --------
-
-// The length (1 to 4) of the well-formed UTF-8 character at pos, or 0 when
-// the bytes there are not one: no overlong form, no surrogate, nothing beyond
-// U+10FFFF, no cut-off character
-fn utf8Length(t: &Array[u8], pos: usize) usize {
-  let b = t[pos];
-  if b < 0x80u8 { return 1usize; }
-  var more = 0usize;
-  var cp = 0u32;
-  var least = 0u32;
-  if b >= 0xC2u8 && b <= 0xDFu8 { more = 1usize; cp = u32.from(b & 0x1Fu8); least = 0x80u32; }
-  else if b >= 0xE0u8 && b <= 0xEFu8 { more = 2usize; cp = u32.from(b & 0x0Fu8); least = 0x800u32; }
-  else if b >= 0xF0u8 && b <= 0xF4u8 { more = 3usize; cp = u32.from(b & 0x07u8); least = 0x10000u32; }
-  else { return 0usize; }
-  if pos + more >= t.len { return 0usize; }
-  var k = 1usize;
-  while k <= more {
-    let c = t[pos + k];
-    if (c & 0xC0u8) != 0x80u8 { return 0usize; }
-    cp = (cp << 6u32) | u32.from(c & 0x3Fu8);
-    k = k + 1usize;
-  }
-  if cp < least || cp > 0x10FFFFu32 || (cp >= 0xD800u32 && cp <= 0xDFFFu32) { return 0usize; }
-  more + 1usize
-}
 
 // The line (from 1) of the byte at offset, a line ending at '\n'
 fn lineOf(t: &Array[u8], offset: usize) u32 {
