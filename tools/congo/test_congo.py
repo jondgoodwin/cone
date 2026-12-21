@@ -515,6 +515,20 @@ class InheritedLinker(unittest.TestCase):
             self.assertIn("https://aka.ms/vs/17/release/vs_BuildTools.exe", str(caught.exception))
             congo.require_linker(find=lambda: r"C:\VS\vcvars64.bat")   # found: no error
 
+    def test_congo_test_stops_with_the_build_tools_message_before_compiling(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        pkg = SimpleNamespace(label=lambda: "demo 1.0", root=Path("demo"))
+        with mock.patch.object(congo, "IS_WINDOWS", True), \
+                mock.patch.object(congo.shutil, "which", return_value=None), \
+                mock.patch.object(congo, "find_vcvars", return_value=None), \
+                mock.patch.object(congo, "open_registry") as opened:
+            with self.assertRaises(congo.CongoError) as caught:
+                congo.prepare_package(pkg, "debug", None, congo.Tally())
+        print(caught.exception)
+        self.assertIn("Build Tools", str(caught.exception))
+        opened.assert_not_called()
+
     def test_vcvars64_keeps_what_lib_lists_behind_its_own(self):
         mine = str(Path(tempfile.gettempdir()) / "congo-own-libs")
         base = {k: v for k, v in os.environ.items() if k.upper() != "LIB"}
