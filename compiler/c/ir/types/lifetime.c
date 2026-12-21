@@ -702,6 +702,40 @@ uint32_t lifeFieldSlots(StructNode *strnode, FieldDclNode *field) {
     return mask;
 }
 
+// Does what a reference points at write a borrow of its own with no name? A generic
+// instance answers by its declaration (lifeStructWritesUnnamed): the unnamed borrows of
+// its type arguments are what its type parameters hold, which no slot names. Any other
+// type that holds an unnamed borrow writes it.
+static int lifePointeeWritesUnnamed(INode *pointee) {
+    if (pointee->tag == NameUseTag && isTypeNode(pointee)) {
+        INode *dcl = itypeGetTypeDcl(pointee);
+        LifeUse *lifeuse = ((NameUseNode *)pointee)->lifeuse;
+        if (dcl && dcl->tag == StructTag && lifeuse && lifeuse->typeargs
+                && ((StructNode *)dcl)->instgeneric && !((StructNode *)dcl)->lifeparms)
+            return lifeStructWritesUnnamed((StructNode *)((StructNode *)dcl)->instgeneric);
+    }
+    return 1;
+}
+
+uint32_t lifeTargetSlots(StructNode *strnode, uint32_t slots, INode *reftype) {
+    INode *typedcl = itypeGetTypeDcl(reftype);
+    LifeParms *parms = strnode->lifeparms;
+    if (parms == NULL || (typedcl->tag != RefTag && typedcl->tag != ArrayRefTag))
+        return slots;
+    INode *pointee = ((RefNode *)typedcl)->vtexp;
+    LifeSet set;
+    lifeSetInit(&set);
+    lifeGather(pointee, 0, &set);
+    if (set.unnamed && lifePointeeWritesUnnamed(pointee))
+        return slots;
+    uint32_t mask = 0;
+    for (uint32_t k = 0; k < parms->count; ++k) {
+        if (lifeSetHas(&set, parms->names[k]))
+            mask |= 1u << k;
+    }
+    return mask & slots;
+}
+
 uint32_t lifeSlotsReach(StructNode *strnode, uint32_t slots) {
     LifeParms *parms = strnode->lifeparms;
     if (parms == NULL)

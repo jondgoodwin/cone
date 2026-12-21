@@ -182,6 +182,12 @@ int lifeSlotsApart(struct FnSigNode *sig, INode *pointee);
 uint32_t lifeFieldSlots(struct StructNode *strnode, struct FieldDclNode *field);
 uint32_t lifeSlotsReach(struct StructNode *strnode, uint32_t slots);
 
+// The slots of 'slots' that what a reference read from such a field points at holds:
+// the reference's own lifetime is the borrow of the place, not part of what is read
+// through it, so a value read there ('st.ptr' for 'st: &'a mut Store[V]') carries no
+// borrow of it. Where the pointee writes an unnamed borrow itself, all of 'slots'
+uint32_t lifeTargetSlots(struct StructNode *strnode, uint32_t slots, INode *reftype);
+
 // The one slot a field holds, as a loan's tag (slot + 1), or 0 for a field
 // holding none or several
 uint32_t lifeFieldTag(struct StructNode *strnode, struct FieldDclNode *field);

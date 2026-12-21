@@ -1410,7 +1410,8 @@ static void pwRefTarget(Place *pl, Place *refpl, INode *reftype) {
     // A reference read from a field of a struct declaring lifetimes
     // reaches only what that field's slots hold
     pl->slotted = refpl->slotted;
-    pl->slots = refpl->slots;
+    pl->slots = refpl->slotted && refpl->nsteps == 1 && !refpl->far
+        ? lifeTargetSlots(refpl->slotted, refpl->slots, reftype) : refpl->slots;
     // What a narrowed name's own reference points at is the variant; what a
     // reference read from a field of the variant points at is not
     pl->narrow = refpl->nsteps == 0 && !refpl->deref ? refpl->narrow : 0;
