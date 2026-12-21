@@ -504,6 +504,17 @@ class InheritedLinker(unittest.TestCase):
             "    banner", "    [ERROR:vcvars.bat] Toolset directory not found",
             "searched for link.exe in PATH's folders:", r"    C:\a", r"    C:\Git\usr\bin"])
 
+    def test_require_linker_names_the_build_tools_when_none_is_found(self):
+        from unittest import mock
+        with mock.patch.object(congo, "IS_WINDOWS", True), \
+                mock.patch.object(congo.shutil, "which", return_value=None):
+            with self.assertRaises(congo.CongoError) as caught:
+                congo.require_linker(find=lambda: None)
+            print(caught.exception)
+            self.assertIn("Build Tools", str(caught.exception))
+            self.assertIn("https://aka.ms/vs/17/release/vs_BuildTools.exe", str(caught.exception))
+            congo.require_linker(find=lambda: r"C:\VS\vcvars64.bat")   # found: no error
+
     def test_vcvars64_keeps_what_lib_lists_behind_its_own(self):
         mine = str(Path(tempfile.gettempdir()) / "congo-own-libs")
         base = {k: v for k, v in os.environ.items() if k.upper() != "LIB"}
