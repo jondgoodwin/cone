@@ -11,9 +11,11 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $pkg = Split-Path -Parent $here
 $congo = Join-Path (Split-Path -Parent (Split-Path -Parent $pkg)) 'tools\congo\congo.py'
 $work = Join-Path $pkg 'build\shim'
+# Congo names the Python that runs it (an install has no python on the PATH); by hand, the python on the PATH.
+$py = if ($env:CONGO_PYTHON) { $env:CONGO_PYTHON } else { 'python' }
 New-Item -ItemType Directory -Force $work, (Join-Path $Out 'cn') | Out-Null
 Push-Location $pkg
-if ($CongoExe) { & $CongoExe build --release --no-cnmalloc } else { python $congo build --release --no-cnmalloc }
+if ($CongoExe) { & $CongoExe build --release --no-cnmalloc } else { & $py $congo build --release --no-cnmalloc }
 if ($LASTEXITCODE -ne 0) { Pop-Location; throw 'congo build failed' }
 Pop-Location
 $obj = Join-Path $pkg 'build\release\cnmalloc.obj'

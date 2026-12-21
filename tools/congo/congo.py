@@ -1658,6 +1658,7 @@ def cnmalloc_lib(conec: Path) -> Path | None:
                 env = dict(os.environ)
                 env["CONEC"] = str(conec)
                 env["CONESTD"] = str(conestd_path(conec))
+                env["CONGO_PYTHON"] = sys.executable  # build-cn.ps1 runs congo with it: an install has no python on its PATH
                 result = subprocess.run(
                     [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
                      "-Out", str(out)], env=env, capture_output=True)
