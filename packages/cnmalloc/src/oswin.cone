@@ -36,77 +36,77 @@ extern {
 }
 
 /// MEM_RESERVE, PAGE_READWRITE
-pub fn reserve(bytes: usize) usize { VirtualAlloc(0usize, bytes, 0x2000u32, 4u32) }
+pub fn reserve(bytes: usize) usize trust { VirtualAlloc(0usize, bytes, 0x2000u32, 4u32) }
 /// MEM_COMMIT
-pub fn commit(addr: usize, bytes: usize) bool { VirtualAlloc(addr, bytes, 0x1000u32, 4u32) != 0usize }
+pub fn commit(addr: usize, bytes: usize) bool trust { VirtualAlloc(addr, bytes, 0x1000u32, 4u32) != 0usize }
 /// MEM_DECOMMIT
-pub fn decommit(addr: usize, bytes: usize) { VirtualFree(addr, bytes, 0x4000u32); }
+pub fn decommit(addr: usize, bytes: usize) trust { VirtualFree(addr, bytes, 0x4000u32); }
 /// MEM_RELEASE: the length must be 0, so `bytes` is ignored
-pub fn release(addr: usize, bytes: usize) { VirtualFree(addr, 0usize, 0x8000u32); }
+pub fn release(addr: usize, bytes: usize) trust { VirtualFree(addr, 0usize, 0x8000u32); }
 
 /// Milliseconds since boot (15 ms granularity, plenty for a give-back delay)
-pub fn tick() u64 { GetTickCount64() }
+pub fn tick() u64 trust { GetTickCount64() }
 
 /// Takes the lock `l`, waiting for it.
-pub fn lock(l: usize) { AcquireSRWLockExclusive(l); }
+pub fn lock(l: usize) trust { AcquireSRWLockExclusive(l); }
 /// Takes the lock `l` if it is free; false if not.
-pub fn tryLock(l: usize) bool { TryAcquireSRWLockExclusive(l) != 0u8 }
+pub fn tryLock(l: usize) bool trust { TryAcquireSRWLockExclusive(l) != 0u8 }
 /// Releases the lock `l`.
-pub fn unlock(l: usize) { ReleaseSRWLockExclusive(l); }
+pub fn unlock(l: usize) trust { ReleaseSRWLockExclusive(l); }
 
 /// A one-shot thread-pool timer: created once (ntdll's own heap allocates it, not the C runtime's), armed for
 /// `ms` milliseconds from now. The callback runs on a pool thread.
-pub fn timerCreate(cb: TimerCb, ctx: usize) usize { CreateThreadpoolTimer(cb, ctx, 0usize) }
+pub fn timerCreate(cb: TimerCb, ctx: usize) usize trust { CreateThreadpoolTimer(cb, ctx, 0usize) }
 /// Arms the timer to fire after `ms` milliseconds.
-pub fn timerArm(timer: usize, ms: u64) {
+pub fn timerArm(timer: usize, ms: u64) trust {
   var due: i64 = 0i64 - i64.from(ms) * 10000i64;   // negative: relative, in 100 ns
   SetThreadpoolTimer(timer, &uni due, 0u32, 0u32);
 }
 /// Closes the timer.
-pub fn timerClose(timer: usize) {
+pub fn timerClose(timer: usize) trust {
   SetThreadpoolTimer(timer, null, 0u32, 0u32);   // a null due time cancels
   WaitForThreadpoolTimerCallbacks(timer, 1i32);
   CloseThreadpoolTimer(timer);
 }
 
 /// Writes `n` bytes at `buf` to standard error.
-pub fn writeErr(buf: usize, n: usize) {
+pub fn writeErr(buf: usize, n: usize) trust {
   var w: u32 = 0u32;
   WriteFile(GetStdHandle(0xFFFFFFF4u32), buf as *u8, u32.from(n), &uni w, 0usize);
 }
 
 /// Ends the process after a fatal error.
-pub fn fatal() { ExitProcess(3u32); }
+pub fn fatal() trust { ExitProcess(3u32); }
 
 /// The text of an environment variable into buf (size bytes of scratch): its length, or 0 when it is not set or does not fit
 pub fn getEnv(name: cstr, buf: usize, size: usize) usize {
-  let n = usize.from(GetEnvironmentVariableA(name, buf as *u8, u32.from(size)));
+  let n = trust usize.from(GetEnvironmentVariableA(name, buf as *u8, u32.from(size)));
   if n >= size { return 0usize; }
   n
 }
 
 /// Processors the process may use (all processor groups)
-pub fn processors() usize { usize.from(GetActiveProcessorCount(0xFFFFu16)) }
+pub fn processors() usize trust { usize.from(GetActiveProcessorCount(0xFFFFu16)) }
 
 // The C runtime's functions that a foreign block goes to (the block was made by ucrtbase before the shim took the
 // names, or by a library that calls it directly): addresses, 0 when not found, read once at the heap's creation.
-fn ucrtModule() usize {
+fn ucrtModule() usize trust {
   var m = GetModuleHandleA("ucrtbase.dll");
   if m == 0usize { m = LoadLibraryA("ucrtbase.dll"); }
   m
 }
 /// The address of the C library's `free`.
-pub fn foreignFree() usize { GetProcAddress(ucrtModule(), "free") }
+pub fn foreignFree() usize trust { GetProcAddress(ucrtModule(), "free") }
 /// The address of the C library's `realloc`.
-pub fn foreignRealloc() usize { GetProcAddress(ucrtModule(), "realloc") }
+pub fn foreignRealloc() usize trust { GetProcAddress(ucrtModule(), "realloc") }
 /// The address of the C library's `_msize`.
-pub fn foreignMsize() usize { GetProcAddress(ucrtModule(), "_msize") }
+pub fn foreignMsize() usize trust { GetProcAddress(ucrtModule(), "_msize") }
 /// The address of the C library's `_aligned_free`.
-pub fn foreignAFree() usize { GetProcAddress(ucrtModule(), "_aligned_free") }
+pub fn foreignAFree() usize trust { GetProcAddress(ucrtModule(), "_aligned_free") }
 /// The address of the C library's `_aligned_realloc`.
-pub fn foreignARealloc() usize { GetProcAddress(ucrtModule(), "_aligned_realloc") }
+pub fn foreignARealloc() usize trust { GetProcAddress(ucrtModule(), "_aligned_realloc") }
 /// The address of the C library's `_aligned_msize`.
-pub fn foreignAMsize() usize { GetProcAddress(ucrtModule(), "_aligned_msize") }
+pub fn foreignAMsize() usize trust { GetProcAddress(ucrtModule(), "_aligned_msize") }
 
 } #else {
 
