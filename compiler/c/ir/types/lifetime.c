@@ -630,10 +630,34 @@ int lifePartFlows(FnSigNode *sig, INode *parm, uint32_t part, INode *to) {
     return lifePartFlowsAs(sig, parm, part, to, 0);
 }
 
+static Nodes *lifeTpArgs(INode *use, StructNode *root);
+static StructNode *lifeTpTemplate(StructNode *inst);
+
 int lifePartFlowsSlots(FnSigNode *sig, INode *parm, uint32_t part, INode *to, uint32_t slots, int all) {
     StructNode *strnode = lifeSlotted(to);
-    if (strnode == NULL)
-        return lifePartFlows(sig, parm, part, to);
+    if (strnode == NULL) {
+        // A tp-slotted result: the slots are the type arguments the signature wrote
+        StructNode *root = lifeTpSlotted(to);
+        Nodes *args = root && !lifeStructWritesUnnamed(lifeTpTemplate(root)) ? lifeTpArgs(to, root) : NULL;
+        if (args == NULL || (part != LifePartOwn && lifeHeld(parm) == NULL && lifeHeldStatic(parm) != NULL))
+            return lifePartFlows(sig, parm, part, to);
+        LifeSet partset;
+        lifeSetInit(&partset);
+        lifePartGather(parm, part, 0, &partset);
+        int any = 0;
+        for (uint32_t k = 0; k < args->used; ++k) {
+            if (!(slots & (1u << k)))
+                continue;
+            LifeSet slotset;
+            lifeSetInit(&slotset);
+            lifeGather(nodesGet(args, k), 0, &slotset);
+            if (lifeSetFlows(sig, &partset, &slotset, 0))
+                any = 1;
+            else if (all)
+                return 0;
+        }
+        return any;
+    }
     LifeSet partset;
     lifeSetInit(&partset);
     lifePartGather(parm, part, 0, &partset);
@@ -938,6 +962,86 @@ uint32_t lifeTpFieldTag(StructNode *holder, FieldDclNode *field) {
     while (!(slots & (1u << k)))
         ++k;
     return k + 1;
+}
+
+// The type arguments a use of a tp-slotted instance was written with, one per slot of its
+// generic, or NULL where they are not all known (no borrow in any of them, an alias, ...)
+static Nodes *lifeTpArgs(INode *use, StructNode *root) {
+    while (use->tag == AliasDclTag)
+        use = ((AliasDclNode *)use)->target;
+    if (use->tag != NameUseTag || ((NameUseNode *)use)->lifeuse == NULL)
+        return NULL;
+    Nodes *args = ((NameUseNode *)use)->lifeuse->typeargs;
+    StructNode *tpl = lifeTpTemplate(root);
+    if (args == NULL || tpl == NULL || args->used != tpl->genericinfo->parms->used)
+        return NULL;
+    return args;
+}
+
+uint32_t lifeCarrySlots(FnSigNode *sig, INode *parm, INode *to) {
+    if (sig == NULL || to == NULL)
+        return LifeAllSlots;
+    StructNode *root = lifeTpSlotted(to);
+    // A struct writing a borrow of its own, outside its type arguments, holds it in no slot
+    if (root == NULL || lifeStructWritesUnnamed(lifeTpTemplate(root)))
+        return LifeAllSlots;
+    Nodes *args = lifeTpArgs(to, root);
+    if (args == NULL)
+        return LifeAllSlots;
+    // What the argument lends: its own borrow and all it holds
+    LifeSet partset;
+    lifeSetInit(&partset);
+    INode *typedcl = itypeGetTypeDcl(parm);
+    if (lifeIsBorrowRef(typedcl))
+        lifePartGather(parm, LifePartOwn, 0, &partset);
+    INode *held = lifeHeld(parm);
+    if (held)
+        lifeGather(held, 0, &partset);
+    // Nothing that ends: a global's loans only, which flow anywhere
+    if (partset.cnt == 0 && !partset.unnamed)
+        return LifeAllSlots;
+    uint32_t mask = 0;
+    for (uint32_t k = 0; k < args->used; ++k) {
+        LifeSet slotset;
+        lifeSetInit(&slotset);
+        lifeGather(nodesGet(args, k), 0, &slotset);
+        if (lifeSetFlows(sig, &partset, &slotset, 0))
+            mask |= 1u << k;
+    }
+    return mask == 0 ? LifeAllSlots : mask;
+}
+
+int lifeTpSlotsApart(FnSigNode *sig, INode *pointee) {
+    StructNode *root = lifeTpSlotted(pointee);
+    if (root == NULL)
+        return 0;
+    Nodes *args = lifeTpArgs(pointee, root);
+    if (args == NULL)
+        return 0;
+    if (args->used <= 1)
+        return 1;
+    if (sig == NULL || lifeStructWritesUnnamed(lifeTpTemplate(root)))
+        return 0;
+    for (uint32_t k = 0; k < args->used; ++k) {
+        LifeSet into;
+        lifeSetInit(&into);
+        lifeGather(nodesGet(args, k), 0, &into);
+        // A slot holding no borrow can take none
+        if (into.cnt == 0 && !into.unnamed)
+            continue;
+        for (uint32_t j = 0; j < args->used; ++j) {
+            if (j == k)
+                continue;
+            LifeSet from;
+            lifeSetInit(&from);
+            lifeGather(nodesGet(args, j), 0, &from);
+            // Borrows of slot 'j' may go into slot 'k' when one of its lifetimes lasts as long
+            // as one of slot 'k's (the same name included)
+            if (lifeSetFlows(sig, &from, &into, 0))
+                return 0;
+        }
+    }
+    return 1;
 }
 
 // The slot a struct declares a name as, or -1

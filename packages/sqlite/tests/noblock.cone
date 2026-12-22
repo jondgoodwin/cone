@@ -1,0 +1,111 @@
+// sqlite: no worker blocks.
+//
+// The runtime has ONE worker. One actor runs a query that takes 2 seconds on a database (a recursive CTE that would not
+// end by itself, stopped by a 2 s deadline, so the time does not depend on the machine's speed). Meanwhile another actor
+// pings a third, every 2 ms, and times each answer: the slowest must be under 10 ms. If the query ran on the worker,
+// no ping could be answered for 2 s.
+
+mod noblock;
+
+import testing use *;
+import sync use Oneshot, OneshotSender, OneshotReceiver, Arc;
+import actors;
+import time use Duration, Instant;
+import aio use IoLimits;
+import sqlite use *;
+
+let queryDone: Atomic[u64];
+let queryTookMs: Atomic[u64];
+let queryKindOk: Atomic[u64];
+let maxPingUs: Atomic[u64];
+let pings: Atomic[u64];
+
+fn @initpure init() {
+  queryDone = Atomic[u64].of(0u64);
+  queryTookMs = Atomic[u64].of(0u64);
+  queryKindOk = Atomic[u64].of(0u64);
+  maxPingUs = Atomic[u64].of(0u64);
+  pings = Atomic[u64].of(0u64);
+}
+
+actor Echo {
+  pub async fn ping(self) u64 { 1u64 }
+}
+
+actor Pinger {
+  pub async fn run(self, echo: Echo) {
+    while queryDone.load() == 0u64 {
+      let t = Instant.now();
+      let r = await echo.ping();
+      let us = u64.from((Instant.now() - t).micros());
+      if us > maxPingUs.load() { maxPingUs.store(us); }
+      pings.add(1u64);
+      let z = await aio.sleep(Duration.fromMillis(2i64));
+    }
+  }
+}
+
+actor Querier {
+  pub async fn run(self, db: Arc[imm, Database]) {
+    let t = Instant.now();
+    let r = await db.callIn[i64](Work[i64](fn(c: &Conn) Result[i64, SqliteError] {
+      let rows = c.query("with recursive c(x) as (select 1 union all select x + 1 from c where x < 1000000000000) select count(*) from c", &Values())?;
+      Ok[i64, SqliteError](rows[0][0].asInt())
+    }), IoLimits.until(Instant.now() + Duration.fromSeconds(2i64)));
+    queryTookMs.store(u64.from((Instant.now() - t).millis()));
+    match r {
+      case let Err(e) { if e.kind() == SqliteErrorKind.Interrupted { queryKindOk.store(1u64); } }
+      case let Ok(n) {}
+    }
+    queryDone.store(1u64);
+  }
+}
+
+actor Suite {
+  pub async fn run(self, done: OneshotSender[u64]) {
+    let db = match await Database.openMemory() {
+      case let Ok(d) { d }
+      case let Err(e) { expect(false, "openMemory"); var dn = done; dn.send(0u64); return; }
+    };
+    let echo = Echo();
+    let p = Pinger();
+    p.run(echo);
+    {
+      let shared = Arc[imm, Database](db);
+      let q = Querier();
+      q.run(shared);
+    }
+    var waited = 0u32;
+    while queryDone.load() == 0u64 && waited < 2000u32 {
+      let z = await aio.sleep(Duration.fromMillis(10i64));
+      waited = waited + 1u32;
+    }
+    let z2 = await aio.sleep(Duration.fromMillis(50i64));
+    expect(queryDone.load() == 1u64, "the 2 s query ended");
+    expect(queryTookMs.load() >= 1900u64, "the query really ran for about 2 s");
+    expectUInt(queryKindOk.load(), 1u64, "and ended Interrupted at its deadline");
+    expect(pings.load() >= 100u64, "the other actor was pinged more than 100 times meanwhile");
+    expect(maxPingUs.load() < 10000u64, "no ping took 10 ms");
+    let z3 = await aio.sleep(Duration.fromMillis(200i64));
+    var dn = done;
+    dn.send(1u64);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: 1u32));
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  {
+    let s = Suite();
+    s.run(tx);
+  }
+  match rx.recv() {
+    case let Some(v) { expectUInt(v, 1u64, "the suite ran to its end"); }
+    case is None[u64] { expect(false, "the suite said it was done"); }
+  }
+  finalAll();
+  done()
+}

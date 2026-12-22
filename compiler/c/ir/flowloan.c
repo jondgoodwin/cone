@@ -772,7 +772,14 @@ uint32_t loanCallerApart(FnSigNode *sig, PathSet *set, INode *wanted) {
     uint32_t n = set->cnt;
     for (uint32_t i = 0; i < n; ++i) {
         uint32_t id = loanOf(set->ids[i]);
-        if (loans[id].kind == LoanCaller && !lifePartFlows(sig, loanParm(id)->vtype, loans[id].part, wanted))
+        if (loans[id].kind != LoanCaller)
+            continue;
+        // A loan tagged with its slot of a type-argument result need only flow to that slot
+        uint32_t tag = loanTag(set->ids[i]);
+        int flows = tag && lifeTpSlotted(wanted)
+            ? lifePartFlowsSlots(sig, loanParm(id)->vtype, loans[id].part, wanted, 1u << (tag - 1), 1)
+            : lifePartFlows(sig, loanParm(id)->vtype, loans[id].part, wanted);
+        if (!flows)
             return id;
     }
     return 0;
@@ -1025,6 +1032,9 @@ uint32_t loanStoredApart(FnSigNode *sig, PathSet *stored, PathSet *refholds, int
         if (!itypeMayHoldStoredBorrow(place))
             continue;
         int slotted = lifeSlotted(place) != NULL;
+        // A generic instance's type arguments are its slots too (row 1410): a store whose field
+        // is known is tested against that slot alone
+        int tpslotted = !slotted && lifeTpSlotted(place) != NULL;
         // The field a store lands in is known only where it is in what the
         // parameter's own reference points at
         uint32_t slots = loans[id].part == LifePartOwn && !beyond ? landing : 0;
@@ -1050,7 +1060,7 @@ uint32_t loanStoredApart(FnSigNode *sig, PathSet *stored, PathSet *refholds, int
                     && lifePartFlows(sig, sparm->vtype, spart, parm->vtype))
                 continue;
             int flows;
-            if (slotted && slots)
+            if ((slotted || tpslotted) && slots)
                 flows = lifePartFlowsSlots(sig, sparm->vtype, spart, place, slots, 0);
             // What the parameter's own struct holds, moved within it to a
             // field not known: the caller's view of its slots keeps it where
