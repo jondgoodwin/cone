@@ -1093,17 +1093,38 @@
 // just under the cost). It is the intended trade, the same bound as case 3, and the lone searcher
 // burns about one core while only such work is queued. Fitted on `many` (one driver, 100 hot cells)
 // and checked on skew, fan-in, burst, parbench and pingpong; not on many producers with long
-// queues. On one core (16 workers time-sliced) the watcher costs 3 to 6% in every row with steals (`many` with no work: +5.7%, 0.56 against 0.53 s, 21 rounds).
-// A pipeline of one-actor queues with short turns (chain: 8 stages, 1,000,000 messages) loses what
-// master got from stealing it on the 16-core VM: the rate says a queue of one is not worth a steal
-// (about 15 actors at 0.7 us is 10 us, against the 24 us a steal costs), so after the first split the
-// 72 stage actors stay on two workers (8 cores 0.45 s against 0.27 s, 4 cores 0.45 against 0.38, 21
-// rounds; 16 cores 0.44 against 0.83 in an earlier run, at a tenth of the CPU). Two ways to win it back were tried and failed: a
-// queue not empty for the window is worth one actor whatever its rate (chain 0.49 to 0.50 s, and `many`
-// with no work 1.4 to 2.3 s at 16 cores), and a cost of 6 or 12 us (no better); a woken actor does
-// stay on the worker it last ran on, so that is not the cause. On Windows (24 threads) chain at 4 and
-// 8 workers is the same for master and head (same run, 9 rounds: 0.574 and 0.554 s for master, 0.543 and
-// 0.527 s for head, head/master 0.95, at 1.2 s of CPU against 8.7).
+// queues. On one core (16 workers time-sliced) the watcher and the controller cost about 2% (`many`
+// with no work: 0.52 s against 0.51 before the rule, 21 rounds, 16-core VM).
+//
+// THE STEAL RULE'S CHECK ON ITSELF (row 1646, steerTick). The rate rule loses on a pipeline of short
+// turns (chain: 8 stages, 64 messages in flight, 1,000,000 messages; 72 stage actors): a queue is a
+// few actors, the rate says a steal does not pay (about 15 actors at 0.7 us is 10 us, against the 24 us
+// a steal costs), so after the first split the stages stay on two workers (8 cores 0.45 s against 0.27 s
+// before the rule, 4 cores 0.46 against 0.38, 21 rounds; steals 750 against 500,000, parks 450 against
+// 8,000). A woken actor does stay on the worker it last ran on, so that is not the cause. And no signal
+// of a queue was found that tells chain from `many`: a queue not empty for the whole window is worth one
+// actor (chain 0.49 to 0.50 s, `many` with no work 1.4 to 2.3 s at 16 cores), a cost of 6 or 12 us (no
+// better), and the share of a queue's turns that start with a long queue, a stream (`many` with no
+// work 1.2 to 1.6 s at 8 cores: its 100 hot cells are streams too). What does tell them apart is the
+// program's own throughput. So the workers that look for work cut the run into epochs
+// of steerEpochMicros and count the messages handled (the stats slots): an epoch with the rule, an
+// epoch with every queue open to thieves (steerOn 1: ageOk says yes to every non-empty queue, as
+// before the rule), and an epoch with the rule again; the open setting is kept for steerHoldEpochs
+// epochs if its rate is above the mean of the two rule epochs by steerGainPercent (and it handled
+// steerMinMessages), else the rule keeps the program for steerBack epochs (steerHoldMin, doubling
+// at each loss up to steerHoldEpochs) before the next probe, so that a program the rule suits (`many`)
+// pays one open epoch in 16 to 128. An epoch that ran past 4 epochs (nobody looked: the program was idle
+// or busy) says nothing and the rule starts again. All of it is atomics, written by the worker that
+// wins the epoch's compare; the owner's push and turn cost nothing.
+// What it does to THE SEARCH INVARIANT: steerOn only adds yes to ageOk (every non-empty queue is taken, as
+// before the rule), so no case above gets a no where it had a yes. Measured on the 16-core VM (7 rounds,
+// 21 on the rows marked *; medians; before the rule / head of master / this): chain 8 cores 0.27 / 0.45 /
+// 0.28*, 4 cores 0.38 / 0.46 / 0.39*, 16 cores 0.87 / 0.48 / 0.53* (the rule's win at 16 cores is kept
+// in part: 3 times the CPU of master); `many` with no work 8 and 16 cores 1.82 and 5.15 / 0.46 and 0.48 /
+// 0.46 and 0.49, 1 core 0.51 / 0.53 / 0.52*; skew 16 cores 2.36 / 0.38 / 0.38; every other row of the
+// grid within 2% of master, apart from the bimodal ones (many 10 and 100 us at 16 cores). With the controller
+// off (the mutant) chain at 8 cores takes 0.41 s again. The test `steerchain` runs a pipeline across
+// about a hundred epochs and checks that every message passes every stage in order.
 //
 // The constants of the spin, the cap, the inject look and duty 3 are settings
 // (Options: spinMicros, spinCap, injectEvery, wakeOnPush, monitorMicros), so that a benchmark
@@ -5516,7 +5537,11 @@ const stealCostNanos = 24000u64;
 const stealOpenMicros = 200u64;
 // THE STEAL RULE's check on itself (steerTick): the length of an epoch in microseconds, how many epochs a verdict
 // holds before the other setting is tried again, the fewest messages an epoch must handle for its rate to count,
-// and how much faster (percent) the program must run with every queue open for the rule to be set aside
+// and how much faster (percent) the program must run with every queue open for the rule to be set aside.
+// What set them (row 1646, 16-core VM; none was swept alone, the first values that worked were kept): chain
+// runs 1.6 times as fast with every queue open (0.27 against 0.45 s), so 15% is far from it and above the
+// epoch-to-epoch noise, and `many` never reached it; 1 ms holds about 5,000 messages of chain and costs `many`
+// one open epoch in 16 to 128 (under 1% in the long run); a verdict of 128 epochs is about 130 ms. The Windows clock is QPC, so an epoch is clockFrequency * steerEpochMicros / 10^6 ticks there too
 const steerEpochMicros = 1000u64;
 const steerHoldEpochs = 128u32;
 const steerHoldMin = 16u32;
@@ -5531,7 +5556,9 @@ const steerGainPercent = 15u64;
 // - otherwise take it when what the thief would take (half the queue, k) at the owner's mean turn (dt, the
 //   time since the watch began, over the heads that moved) is worth more than a steal costs: k * dt >
 //   stealCostNanos * heads moved;
-// - a queue so judged by the rate stays open for stealOpenMicros whether or not a watch runs (obsOk, written by thieves).
+// - a queue so judged by the rate stays open for stealOpenMicros whether or not a watch runs (obsOk, written by thieves);
+// - every non-empty queue, before any of that is read, while steerOn is 1 (the controller below found that the program
+//   runs faster with every queue open: a pipeline of short turns).
 // Only reads and thieves' own fields: no cost to the owner. A queue is refused only while its head moves
 // fast enough that the owner finishes the thief's share first, or for the bound after the watch began while it stands still
 fn ageOk(v: *Worker, hd: u64, t: u64, now: u64, bound: u64) bool {
