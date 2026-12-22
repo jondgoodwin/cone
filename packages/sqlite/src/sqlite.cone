@@ -10,9 +10,9 @@
 //! back when `work` answers an `Err`. `db.query` and `db.execute` are one statement as one call. The `Conn` and its `Stmt`s cannot
 //! leave `work` (neither is Sendable, and `work` is handed only a `&Conn`), so nothing touches the connection from another thread.
 //!
-//! A deadline (`callIn(work, IoLimits.until(t))`) stops a long query: the caller's side calls `sqlite3_interrupt` on the
-//! connection and the call answers an `Interrupted` error. A cancel of a call still queued takes the job out without running; a cancel
-//! of a call already running is answered when the job ends (it does not interrupt).
+//! A deadline (`callIn(work, IoLimits.until(t))`) or a cancel (`IoLimits.within(group)`) stops a long query: the caller's side calls
+//! `sqlite3_interrupt` on the connection and the call answers an `Interrupted` error, with a transaction rolled back. A call still
+//! queued is taken out without running.
 //!
 //! The library is the system's: `winsqlite3.dll` on Windows 10 and later, `libsqlite3` on Linux. No SQLite source is built here.
 //!
@@ -519,7 +519,12 @@ pub struct Stmt is Move {
 // bit n of 'freeLanes' is set while lane n is free. An open takes the lowest set bit, or adds a lane of one thread when none is
 let freeLanes: Atomic[u64];
 
-fn @initpure init() { freeLanes = Atomic[u64].of(0u64); }
+fn @initpure init() {
+  freeLanes = Atomic[u64].of(0u64);
+  watchLock = Mutex.make();
+  watchHead = Atomic[usize].of(0usize);
+  watchSeq = Atomic[u64].of(0u64);
+}
 
 fn takeLane() Lane {
   var seen = freeLanes.load();
@@ -612,17 +617,108 @@ fn runJob[T: Sendable](arg: u64, buf: &uni IoBuf) Outcome trust {
   Outcome.Done(0usize)
 }
 
-// The caller's side gives up on job j (its deadline passed, or it was cancelled): when it is the one running, SQLite is
-// interrupted; when it has not started, it will see 'abandoned' and not run
-fn abandon[T: Sendable](j: *Job[T]) trust {
-  let core = (*j).core;
+// The caller's side gives up on job 'jid' of 'core' (its deadline passed, or it was cancelled): when it is the one running, SQLite
+// is interrupted; when it has not started, it will see 'flag' ('abandoned') and not run
+fn abandonRaw(core: *Core, flag: *Atomic[u32], jid: u64) trust {
   (*core).lock.lock();
-  (*j).abandoned.store(1u32);
-  if (*core).running == (*j).id && (*core).h as usize != 0usize {
+  (&*flag).store(1u32);
+  if (*core).running == jid && (*core).h as usize != 0usize {
     (*core).stop.store(1u32);
     sqlite3_interrupt((*core).h);
   }
   (*core).lock.unlock();
+}
+
+fn abandon[T: Sendable](j: *Job[T]) trust { abandonRaw((*j).core, &(*j).abandoned as *Atomic[u32], (*j).id); }
+
+// A cancel of a call that is already running. The pool leaves a running job to end by itself (and answers when it does), so the
+// call watches its cancel group itself: the cancel's thread signals the watch, which interrupts SQLite as a deadline does.
+//
+// A group keeps a copy of its watches until a sweep finds them gone, so a watch holds no pointer: only a token, which names a node
+// of the list below, under 'watchLock', for as long as the call runs. A signal finds its node, or finds nothing once the call has
+// ended. The call takes its node out before it lets go of its job, so a node's job and core are alive while it is listed. Lock
+// order: the group's lock (a signal comes under it), then 'watchLock', then the core's lock.
+struct Watched {
+  next: usize;                 // the next *Watched
+  token: u64;
+  core: *Core;
+  flag: *Atomic[u32];          // the job's 'abandoned'
+  jid: u64;                    // the job's id on its core
+}
+
+let watchLock: Mutex;
+let watchHead: Atomic[usize];  // the listed watches, newest first, under watchLock
+let watchSeq: Atomic[u64];     // the last token given
+
+// Lists a watch for job j and gives its token
+fn watchStart[T: Sendable](j: *Job[T]) u64 trust {
+  let n = libc.malloc(mem.sizeof[Watched]()) as *Watched;
+  if n as usize == 0usize { panic("sqlite: out of memory"); }
+  let token = watchSeq.add(1u64) + 1u64;
+  mem.writeRaw[Watched](n, Watched(0usize, token, (*j).core, &(*j).abandoned as *Atomic[u32], (*j).id));
+  watchLock.lock();
+  (*n).next = watchHead.load();
+  watchHead.store(n as usize);
+  watchLock.unlock();
+  token
+}
+
+// Takes the watch of 'token' out of the list (the call has ended)
+fn watchStop(token: u64) trust {
+  watchLock.lock();
+  var at = watchHead.load();
+  var prev = 0usize;
+  while at != 0usize {
+    let n = at as *Watched;
+    if (*n).token == token {
+      if prev == 0usize { watchHead.store((*n).next); } else { (*(prev as *Watched)).next = (*n).next; }
+      watchLock.unlock();
+      libc.free(n as *u8);
+      return;
+    }
+    prev = at;
+    at = (*n).next;
+  }
+  watchLock.unlock();
+}
+
+// A cancel came: the call that holds 'token', if it still runs, is abandoned. Whether it was listed
+fn watchFire(token: u64) bool trust {
+  var found = false;
+  watchLock.lock();
+  var at = watchHead.load();
+  while at != 0usize && !found {
+    let n = at as *Watched;
+    if (*n).token == token {
+      abandonRaw((*n).core, (*n).flag, (*n).jid);
+      found = true;
+    }
+    at = (*n).next;
+  }
+  watchLock.unlock();
+  found
+}
+
+// What the call's cancel group is told with: it only names the call by its token
+struct CancelWatch is Sendable {
+  token: u64;
+
+  /// Signal.
+  pub fn signal(self: &) bool { watchFire(token) }
+
+  /// Whether the call has ended.
+  pub fn isGone(self: &) bool trust {
+    var found = false;
+    watchLock.lock();
+    var at = watchHead.load();
+    while at != 0usize && !found {
+      let n = at as *Watched;
+      if (*n).token == token { found = true; }
+      at = (*n).next;
+    }
+    watchLock.unlock();
+    !found
+  }
 }
 
 // One call's driver: awaits the pool's answer on its own, so the actor that called goes on with its other work
@@ -642,7 +738,18 @@ actor CallDriver[T: Sendable] {
       let home = trust IoHome.make[JobGuard[T]](JobGuard[T](j), &giveJob[T]);
       buf.setHome(&home);
     }
+    var token = 0u64;
+    match lim.group {
+      case let Some(g) {
+        token = trust watchStart[T](j);
+        let w = CancelWatch(token);
+        g.watchHereUp(&w);
+        if g.isCancelled() { w.signal(); }
+      }
+      else {}
+    }
     let r = await aio.onPoolIn(lane, &runJob[T], jobAt, buf, lim);
+    if token != 0u64 { trust watchStop(token); }
     var out: Result[T, SqliteError];
     match r {
       case let Ok(d) {
@@ -699,9 +806,8 @@ pub struct Database is trust Move, Sendable, Shareable {
   /// `Stmt` (the types refuse that).
   pub fn call[T: Sendable](self: &, work: Work[T]) actors.Awaitable[Result[T, SqliteError]] { submit[T](core, lane, work, IoLimits.none()) }
 
-  /// `call` with a deadline or a cancel group (`IoLimits`): when the deadline passes, a running query is stopped with `sqlite3_interrupt`
-  /// and the call answers an `Interrupted` error; a job still queued is taken out without running (on a deadline or a cancel). A cancel
-  /// of a call already running is answered when the job ends, without an interrupt.
+  /// `call` with a deadline or a cancel group (`IoLimits`): when the deadline passes or the group is cancelled, a running query is
+  /// stopped with `sqlite3_interrupt` and the call answers an `Interrupted` error; a job still queued is taken out without running.
   pub fn callIn[T: Sendable](self: &, work: Work[T], lim: IoLimits) actors.Awaitable[Result[T, SqliteError]] { submit[T](core, lane, work, lim) }
 
   /// `call` between `BEGIN IMMEDIATE` and `COMMIT`: when 'work' answers an `Err` the transaction is rolled back.
