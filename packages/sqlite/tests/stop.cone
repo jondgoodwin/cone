@@ -1,0 +1,176 @@
+// sqlite: stopping a call, and the lanes databases borrow.
+//
+// 1. A query that would run for ever, given a deadline of 200 ms, is stopped with sqlite3_interrupt: the call answers an
+//    Interrupted error well before 2 s, and the same database answers the next query.
+// 2. A call still queued behind a running one, in a cancel group that is then cancelled, answers Interrupted and its work
+//    never runs; the call that held the database's thread answers Ok.
+// 3. Open, use, close, open again, 70 times (a process holds 64 lanes at most): every open succeeds, so a closed database's
+//    lane is reused. Several databases open at once each get a lane of their own and answer.
+
+mod stop;
+
+import testing use *;
+import collections use *;
+import sync use Oneshot, OneshotSender, OneshotReceiver, Arc;
+import actors;
+import thread;
+import time use Duration, Instant;
+import aio use IoLimits;
+import iocore use CancelGroup;
+import sqlite use *;
+
+let heldStarted: Atomic[u64];
+let heldAnswer: Atomic[u64];   // 1 = Ok, 2 = an Err
+let queuedAnswer: Atomic[u64]; // 1 = Ok, 2 = Err of kind Interrupted, 3 = another Err
+let queuedRan: Atomic[u64];
+
+fn @initpure init() {
+  heldStarted = Atomic[u64].of(0u64);
+  heldAnswer = Atomic[u64].of(0u64);
+  queuedAnswer = Atomic[u64].of(0u64);
+  queuedRan = Atomic[u64].of(0u64);
+}
+
+// A query that does not end by itself: a recursive CTE counting to a million million
+fn forever() Work[i64] {
+  Work[i64](fn(c: &Conn) Result[i64, SqliteError] {
+    let rows = c.query("with recursive c(x) as (select 1 union all select x + 1 from c where x < 1000000000000) select count(*) from c", &Values())?;
+    Ok[i64, SqliteError](rows[0][0].asInt())
+  })
+}
+
+actor Holder {
+  pub async fn hold(self, db: Arc[imm, Database]) {
+    let r = await db.call[i64](Work[i64](fn(c: &Conn) Result[i64, SqliteError] {
+      heldStarted.store(1u64);
+      thread.sleep(Duration.fromMillis(500i64));
+      Ok[i64, SqliteError](7i64)
+    }));
+    match r {
+      case let Ok(n) { heldAnswer.store(1u64); }
+      case let Err(e) { heldAnswer.store(2u64); }
+    }
+  }
+}
+
+actor Queuer {
+  pub async fn queue(self, db: Arc[imm, Database], g: CancelGroup) {
+    let r = await db.callIn[i64](Work[i64](fn(c: &Conn) Result[i64, SqliteError] {
+      queuedRan.store(1u64);
+      Ok[i64, SqliteError](8i64)
+    }), IoLimits.within(g));
+    match r {
+      case let Ok(n) { queuedAnswer.store(1u64); }
+      case let Err(e) {
+        if e.kind() == SqliteErrorKind.Interrupted { queuedAnswer.store(2u64); } else { queuedAnswer.store(3u64); }
+      }
+    }
+  }
+}
+
+fn cell(which: u32) u64 {
+  if which == 0u32 { heldStarted.load() } else if which == 1u32 { queuedAnswer.load() } else { heldAnswer.load() }
+}
+
+// Waits (up to 5 s) until the cell 'which' (0 heldStarted, 1 queuedAnswer, 2 heldAnswer) is not zero
+actor Waiter {
+  pub async fn until(self, which: u32) bool {
+    var waited = 0u32;
+    while cell(which) == 0u64 && waited < 1000u32 {
+      let z = await aio.sleep(Duration.fromMillis(5i64));
+      waited = waited + 1u32;
+    }
+    cell(which) != 0u64
+  }
+}
+
+actor Suite {
+  pub async fn run(self, done: OneshotSender[u64]) {
+    var db = match await Database.openMemory() {
+      case let Ok(d) { d }
+      case let Err(e) { expect(false, "openMemory"); var dn = done; dn.send(0u64); return; }
+    };
+
+    // 1. a deadline stops a running query
+    let t0 = Instant.now();
+    let r1 = await db.callIn[i64](forever(), IoLimits.until(Instant.now() + Duration.fromMillis(200i64)));
+    let took = Instant.now() - t0;
+    match r1 {
+      case let Ok(n) { expect(false, "a query for ever should not finish"); }
+      case let Err(e) { expect(e.kind() == SqliteErrorKind.Interrupted, "a deadline answers an Interrupted error"); }
+    }
+    expect(took < Duration.fromMillis(1500i64), "the call answered at its deadline, not when the query ended");
+    match await db.query("select 41 + 1", Values()) {
+      case let Ok(rows) { expectInt(rows[0][0].asInt(), 42i64, "the database answers after an interrupted query"); }
+      case let Err(e) { expect(false, "the database answers after an interrupted query"); }
+    }
+
+    // 2. a queued call, cancelled, never runs
+    {
+      let shared = Arc[imm, Database](db);
+      let g = CancelGroup.make();
+      let h = Holder();
+      h.hold(shared);
+      let started = await Waiter().until(0u32);
+      expect(started, "the first call started");
+      let q = Queuer();
+      q.queue(shared, g);
+      let z1 = await aio.sleep(Duration.fromMillis(100i64));
+      g.cancel();
+      let got = await Waiter().until(1u32);
+      expect(got, "the cancelled call answered");
+      expectUInt(queuedAnswer.load(), 2u64, "a cancelled queued call answers an Interrupted error");
+      expectUInt(queuedRan.load(), 0u64, "its work never ran");
+      let first = await Waiter().until(2u32);
+      expectUInt(heldAnswer.load(), 1u64, "the call that held the thread answers Ok");
+    }
+    let z2 = await aio.sleep(Duration.fromMillis(200i64));
+
+    // 3. open, use, close, open again: the lane comes back
+    var cycles = 0u32;
+    var ok = 0u32;
+    while cycles < 70u32 {
+      match await Database.openMemory() {
+        case let Ok(d) {
+          match await d.query("select 1", Values()) {
+            case let Ok(rows) { if rows.len() == 1usize { ok = ok + 1u32; } }
+            case let Err(e) {}
+          }
+          let c = await d.close();
+        }
+        case let Err(e) {}
+      }
+      cycles = cycles + 1u32;
+    }
+    expectUInt(u64.from(ok), 70u64, "70 opens and closes in a process of 64 lanes");
+
+    // several at once, each its own lane
+    var a = match await Database.openMemory() { case let Ok(d) { d } case let Err(e) { expect(false, "open a"); var dn = done; dn.send(0u64); return; } };
+    var b = match await Database.openMemory() { case let Ok(d) { d } case let Err(e) { expect(false, "open b"); var dn = done; dn.send(0u64); return; } };
+    let ma = await a.execute("create table t (n integer)", Values());
+    let mb = await b.execute("create table u (n integer)", Values());
+    expect(ma is Ok && mb is Ok, "two databases at once, each with its own tables");
+    let ca = await a.close();
+    let cb = await b.close();
+
+    var dn = done;
+    dn.send(1u64);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  {
+    let s = Suite();
+    s.run(tx);
+  }
+  match rx.recv() {
+    case let Some(v) { expectUInt(v, 1u64, "the suite ran to its end"); }
+    case is None[u64] { expect(false, "the suite said it was done"); }
+  }
+  finalAll();
+  done()
+}

@@ -1,0 +1,117 @@
+// sqlite: a panic in the work of a transaction.
+//
+// A panic ends the whole process (safe-panics), so the rollback cannot be seen from inside it. The test is this program
+// run twice: the parent makes a file database with one committed row, then runs itself again as a child ('child' and the
+// file's path as arguments); the child starts a transaction, inserts a second row, and panics in its work. The parent
+// checks that the child ended with a failure, then opens the file again: SQLite has rolled the unfinished transaction
+// back, so only the committed row is there.
+
+mod panictxn;
+
+import testing use *;
+import collections use *;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import actors;
+import fs;
+import process;
+import time use Duration;
+import sqlite use *;
+
+actor Prepare {
+  pub async fn run(self, path: String, done: OneshotSender[u64]) {
+    var db = match await Database.open(path.view()) {
+      case let Ok(d) { d }
+      case let Err(e) { expect(false, "open"); var dn = done; dn.send(0u64); return; }
+    };
+    let a = await db.execute("create table k (v text)", Values());
+    let b = await db.execute("insert into k values ('kept')", Values());
+    expect(a is Ok && b is Ok, "the parent made the table and one committed row");
+    let c = await db.close();
+    var dn = done;
+    dn.send(1u64);
+  }
+}
+
+actor Child {
+  pub async fn run(self, path: String, done: OneshotSender[u64]) {
+    var db = match await Database.open(path.view()) {
+      case let Ok(d) { d }
+      case let Err(e) { var dn = done; dn.send(0u64); return; }
+    };
+    let r = await db.transact[i64](Work[i64](fn(c: &Conn) Result[i64, SqliteError] {
+      c.execute("insert into k values ('lost')", &Values())?;
+      panic("the work panics inside the transaction");
+      Ok[i64, SqliteError](1i64)
+    }));
+    var dn = done;
+    dn.send(0u64);
+  }
+}
+
+actor Check {
+  pub async fn run(self, path: String, done: OneshotSender[u64]) {
+    var db = match await Database.open(path.view()) {
+      case let Ok(d) { d }
+      case let Err(e) { expect(false, "open again"); var dn = done; dn.send(0u64); return; }
+    };
+    match await db.query("select v from k", Values()) {
+      case let Ok(rows) {
+        expect(rows.len() == 1usize, "one row is left");
+        expect(rows.len() == 1usize && rows[0][0].asText() == "kept", "it is the committed one: the panicked transaction was rolled back");
+      }
+      case let Err(e) { expect(false, "query after the panic"); }
+    }
+    let c = await db.close();
+    var dn = done;
+    dn.send(1u64);
+  }
+}
+
+fn waitFor(rx: &uni OneshotReceiver[u64]) u64 {
+  match rx.recv() { case let Some(v) { v } case is None[u64] { 0u64 } }
+}
+
+fn main() i32 {
+  initAll();
+  let args = process.args();
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  if args.len() >= 3usize && args[1].view() == "child" {
+    {
+      let c = Child();
+      c.run(String.from(args[2].view()), tx);
+    }
+    waitFor(&uni rx);
+    finalAll();
+    return 0i32;
+  }
+  let td = match fs.tempDir() { case let Ok(t) { t } case let Err(e) { expect(false, "tempDir"); return 1i32; } };
+  let path = String.from(td.path().join("panic.db").view());
+  {
+    let p = Prepare();
+    p.run(String.from(path.view()), tx);
+  }
+  expectUInt(waitFor(&uni rx), 1u64, "the parent prepared the database");
+  var cmd = List[String]();
+  match process.currentExe() {
+    case let Ok(p) { cmd.push(String.from(p.view())); }
+    case let Err(e) { expect(false, "currentExe"); return 1i32; }
+  }
+  cmd.push(String.from("child"));
+  cmd.push(String.from(path.view()));
+  match process.run(cmd.view(), process.Options(timeout: Duration.fromSeconds(60i64))) {
+    case let Ok(o) { expect(!o.success(), "the child, which panicked, ended with a failure"); }
+    case let Err(e) { expect(false, "the child ran"); }
+  }
+  var tx2: OneshotSender[u64];
+  var rx2: OneshotReceiver[u64];
+  tx2, rx2 = Oneshot[u64].make();
+  {
+    let k = Check();
+    k.run(String.from(path.view()), tx2);
+  }
+  expectUInt(waitFor(&uni rx2), 1u64, "the parent checked the database");
+  finalAll();
+  done()
+}

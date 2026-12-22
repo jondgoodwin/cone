@@ -1,0 +1,146 @@
+// Strands as guides for the GPU: one row of floats per strand, written by writeGuides.
+//
+// THE LAYOUT. A row is [seed, widthScale, P, 0] and then P points of (position xyz, frame normal xyz), P = the strand's
+// particles less the ghost, padded with zeros to guideRowFloats(maxPoints) = 4 + 6 * maxPoints. Fifteen strands of the hair style
+// (10 particles each) written with room for 12 points make 15 rows of 76 floats, and each row says P = 9. Its points are the
+// simulation's particles 1 to 9 exactly. A strand longer than maxPoints is cut at maxPoints points, and P says so.
+// guideCount is the rows: the strands of the groups from g0 to (not including) g1.
+//
+// THE FRAME. Each point's normal is a unit vector at right angles to the strand there, the root's normal carried along by
+// parallel transport as the cards do, so it is the cards' facing: the normal of neighbouring points of a still strand differs by
+// under 20 degrees (no twist), and the first is the group's rotation applied to the strand's root normal.
+//
+// THE REST. The same sim twice writes the same bits, the rows are cleared and refilled by a second call (the list is
+// cleared first), and a row range of one group of two writes only that group's rows.
+
+mod guides;
+
+import testing use *;
+import collections use *;
+import geomath use *;
+import xpbdsoftbody use Collider;
+import clothrope use WindField;
+import strandflow use *;
+
+fn hairSim(count: usize) StrandSim {
+  var sim = StrandSim.make(Medium.air(WindField.calm()), 1u32);
+  let g = sim.addGroup(Transform3.identity(), StrandStyle.hair());
+  let roots = rootsOnDisc(g, Vec3(0., 1.7, 0.), Vec3(0., 1., 0.), 0.0, 0.08, count, 1.0, 4u32);
+  sim.addStrands(&roots);
+  sim
+}
+
+fn at(out: &List[f32], i: usize) f32 { *out[i] }
+
+fn vec(out: &List[f32], i: usize) Vec3 { Vec3(*out[i], *out[i + 1usize], *out[i + 2usize]) }
+
+fn testLayout() {
+  var sim = hairSim(15usize);
+  var i = 0;
+  while i < 30 { sim.step(1. / 60.); i = i + 1; }
+  var out = List[f32]();
+  writeGuides(&sim, &uni out, 0usize, 1usize, 12usize);
+  let row = guideRowFloats(12usize);
+  expectInt(i64.from(row), 76i64, "a row is 4 + 6 x 12 floats");
+  expectInt(i64.from(guideCount(&sim, 0usize, 1usize)), 15i64, "fifteen guides");
+  expectInt(i64.from(out.len()), 15i64 * 76i64, "fifteen rows");
+  var headOk = true;
+  var pointsOk = true;
+  var padOk = true;
+  var unit = true;
+  var perp = true;
+  var twist = 0.f;
+  var s = 0usize;
+  while s < 15usize {
+    let r = s * row;
+    let st = sim.groups[0usize].strands[s];
+    if at(&out, r + 2usize) != 9. { headOk = false; }
+    if at(&out, r + 3usize) != 0. { headOk = false; }
+    if at(&out, r + 1usize) != st.widthScale { headOk = false; }
+    if at(&out, r) != f32.from(st.seed % 16777216u32) { headOk = false; }
+    var j = 0usize;
+    var prev = Vec3(0., 0., 0.);
+    while j < 9usize {
+      let p = vec(&out, r + 4usize + j * 6usize);
+      let n = vec(&out, r + 7usize + j * 6usize);
+      let want = sim.particle(0usize, s, j + 1usize);
+      if (p - want).length() > 0.000001 { pointsOk = false; }
+      if (n.length() - 1.).abs() > 0.001 { unit = false; }
+      let nextP = if j + 1usize < 9usize { sim.particle(0usize, s, j + 2usize) } else { want };
+      let prevP = if j > 0usize { sim.particle(0usize, s, j) } else { want };
+      let t = (nextP - prevP).normalize();
+      if n.dot(t).abs() > 0.05 { perp = false; }
+      if j > 0usize {
+        let c = n.dot(prev);
+        let ang = if c > 1. { 0. } else { acos(c) };
+        if ang > twist { twist = ang; }
+      }
+      prev = n;
+      j = j + 1usize;
+    }
+    var k = 4usize + 9usize * 6usize;
+    while k < row {
+      if at(&out, r + k) != 0. { padOk = false; }
+      k = k + 1usize;
+    }
+    s = s + 1usize;
+  }
+  expectBool(headOk, true, "seed, widthScale, P and the spare float are in each row's head");
+  expectBool(pointsOk, true, "the points are the particles 1 to 9");
+  expectBool(padOk, true, "a row is padded with zeros");
+  expectBool(unit, true, "unit frame normals");
+  expectBool(perp, true, "each normal is at right angles to its strand");
+  expectBool(twist < 0.35, true, "no twist between neighbouring points (under 20 degrees)");
+  // the root's normal is the strand's, in the group's frame
+  let n0 = vec(&out, 4usize + 3usize);
+  let want0 = sim.groups[0usize].frame.rotation * sim.groups[0usize].strands[0usize].normal;
+  let t0 = (sim.particle(0usize, 0usize, 2usize) - sim.particle(0usize, 0usize, 1usize)).normalize();
+  let proj = (want0 - t0 * t0.dot(want0)).normalize();
+  expectBool((n0 - proj).length() < 0.001, true, "the first normal is the root's facing, off the first tangent");
+  // the cut: room for 5 points keeps the first 5 of 9, and says so
+  var cut = List[f32]();
+  writeGuides(&sim, &uni cut, 0usize, 1usize, 5usize);
+  expectInt(i64.from(cut.len()), 15i64 * 34i64, "rows of 4 + 6 x 5");
+  expectFloat(f64.from(at(&cut, 2usize)), 5., 0.0001, "P is cut to 5");
+  expectBool((vec(&cut, 4usize + 4usize * 6usize) - sim.particle(0usize, 0usize, 5usize)).length() < 0.000001, true, "the fifth point is particle 5");
+}
+
+fn testRepeat() {
+  var sim = hairSim(8usize);
+  var i = 0;
+  while i < 20 { sim.step(1. / 60.); i = i + 1; }
+  var a = List[f32]();
+  var b = List[f32]();
+  writeGuides(&sim, &uni a, 0usize, 1usize, 10usize);
+  writeGuides(&sim, &uni b, 0usize, 1usize, 10usize);
+  writeGuides(&sim, &uni b, 0usize, 1usize, 10usize);   // cleared first, so the same again
+  expectInt(i64.from(b.len()), i64.from(a.len()), "written again, it is cleared first");
+  var same = true;
+  var k = 0usize;
+  while k < a.len() { if at(&a, k) != at(&b, k) { same = false; } k = k + 1usize; }
+  expectBool(same, true, "the same sim twice writes the same bits");
+}
+
+fn testGroups() {
+  var sim = StrandSim.make(Medium.air(WindField.calm()), 1u32);
+  let g0 = sim.addGroup(Transform3.identity(), StrandStyle.hair());
+  let g1 = sim.addGroup(Transform3.identity(), StrandStyle.mane());
+  let r0 = rootsOnDisc(g0, Vec3(0., 1.7, 0.), Vec3(0., 1., 0.), 0.0, 0.08, 6usize, 1.0, 4u32);
+  let r1 = rootsOnDisc(g1, Vec3(1., 1.7, 0.), Vec3(0., 1., 0.), 0.0, 0.08, 4usize, 1.0, 5u32);
+  sim.addStrands(&r0);
+  sim.addStrands(&r1);
+  expectInt(i64.from(guideCount(&sim, 0usize, 2usize)), 10i64, "both groups: ten guides");
+  expectInt(i64.from(guideCount(&sim, 1usize, 2usize)), 4i64, "the second group: four");
+  var out = List[f32]();
+  writeGuides(&sim, &uni out, 1usize, 2usize, 16usize);
+  expectInt(i64.from(out.len()), 4i64 * i64.from(guideRowFloats(16usize)), "only the second group's rows are written");
+  let st = sim.groups[1usize].strands[0usize];
+  expectFloat(f64.from(at(&out, 2usize)), f64.from(st.count - 1usize), 0.0001, "P of its first strand");
+}
+
+fn main() i32 {
+  testLayout();
+  testRepeat();
+  testGroups();
+  done()
+}
