@@ -3,8 +3,16 @@
 mod retryafter;
 
 import testing use *;
-import time use Duration, Timestamp;
-import ratelimit use parseRetryAfter, RetryAfterError;
+import time use Duration, Instant, Timestamp;
+import ratelimit use parseRetryAfter, RetryAfterError, PauseUntil, TokenBucket, Grant, Limiter;
+
+fn waitOf(g: Grant) i64 {
+  match g {
+    case is Granted {0i64}
+    case let After(d) {d.nanos()}
+    case is Never {-1i64}
+  }
+}
 
 // The wait in nanoseconds, or -1 for malformed and -2 for too large
 fn wait(text: &str, now: Timestamp) i64 {
@@ -46,5 +54,19 @@ fn main() i32 {
   expectInt(wait("99999999999999999999999", now), -2i64, "too many digits");
   expectInt(wait("3000000001", now), -2i64, "past 95 years");
   expectInt(wait("3000000000", now), 3000000000i64 * sec, "the largest read");
+  // through to a pause: both forms of Retry-After, read at `now`, told to a limiter at instant 0, hold it back that long
+  let t0 = Instant.fromNanos(0i64);
+  var viaSeconds = PauseUntil.around(TokenBucket.perSecond(10u32, 5u32));
+  match parseRetryAfter("120", now) {
+    case let Ok(d) {viaSeconds.pauseFor(t0, d);}
+    case let Err(e) {}
+  }
+  var viaDate = PauseUntil.around(TokenBucket.perSecond(10u32, 5u32));
+  match parseRetryAfter("Fri, 31 Dec 1999 23:59:59 GMT", now) {
+    case let Ok(d) {viaDate.pauseFor(t0, d);}
+    case let Err(e) {}
+  }
+  expectInt(waitOf(viaSeconds.check(t0, 1u32)), 120i64 * sec, "delta-seconds Retry-After through to a pause");
+  expectInt(waitOf(viaDate.check(t0, 1u32)), 60i64 * sec, "HTTP-date Retry-After through to a pause");
   done()
 }
