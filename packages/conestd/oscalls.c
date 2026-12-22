@@ -15,6 +15,8 @@
  * 'cone_open' is the fs package's, on macOS alone: 'open' is variadic there too,
  * and Apple's arm64 passes a variadic argument on the stack, where Cone's call
  * of a function with three parameters passes the third in a register.
+ * 'cone_pipe' and 'cone_spawnProgram' are the process package's, on macOS alone,
+ * whose 'pipe2' came with macOS 27.
  * Everything else the
  * packages need on Linux and macOS (pthread_create and pthread_join,
  * sched_yield, nanosleep) is POSIX, and the packages bind it by name.
@@ -155,11 +157,13 @@ void cone_flushProcessWriteBuffers(void) {
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <mach/mach.h>
 #include <mach/thread_state.h>
 #include <os/os_sync_wait_on_address.h>
+#include <unistd.h>
 
 // As on Linux: sleep while *word holds 'expected', until woken or 'timeoutNs'
 // passes (UINT64_MAX is no limit); 0 only if the timeout passed, 1 for every
@@ -241,6 +245,36 @@ void cone_flushProcessWriteBuffers(void) {
 // open(2) with the mode a file it creates is given
 int cone_open(const char *path, int flags, uint32_t mode) {
     return open(path, flags, (mode_t)mode);
+}
+
+// A pipe whose ends are close-on-exec, and whose write end answers EPIPE with no
+// SIGPIPE: macOS has no sigtimedwait to take a held signal back with. 'pipe' and
+// 'fcntl' are two steps, and a program started between them would hold the ends
+// open; the lock keeps out those cone_spawnProgram starts (not C code's own).
+static pthread_mutex_t spawnLock = PTHREAD_MUTEX_INITIALIZER;
+
+int cone_pipe(int *fds) {
+    pthread_mutex_lock(&spawnLock);
+    int rc = pipe(fds);
+    if (rc == 0 && (fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0 || fcntl(fds[1], F_SETFD, FD_CLOEXEC) != 0
+            || fcntl(fds[1], F_SETNOSIGPIPE, 1) != 0)) {
+        int code = errno;
+        close(fds[0]);
+        close(fds[1]);
+        errno = code;
+        rc = -1;
+    }
+    pthread_mutex_unlock(&spawnLock);
+    return rc;
+}
+
+// posix_spawnp, never between the two steps of cone_pipe
+int cone_spawnProgram(pid_t *pid, const char *file, const posix_spawn_file_actions_t *actions,
+        const posix_spawnattr_t *attr, char *const *argv, char *const *envp) {
+    pthread_mutex_lock(&spawnLock);
+    int rc = posix_spawnp(pid, file, actions, attr, argv, envp);
+    pthread_mutex_unlock(&spawnLock);
+    return rc;
 }
 
 #endif
