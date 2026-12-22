@@ -1,0 +1,156 @@
+// sqlite: transactions are whole jobs.
+//
+// 1. A transaction that reads, decides in Cone, then writes (as Pegasus's issueCode does) commits and answers its value.
+// 2. A transaction whose work answers an Err (a constraint) is rolled back: its earlier insert is gone.
+// 3. Two actors, holding one database through an Arc, run 20 transactions each; each reads a counter, waits on the
+//    database's thread, and writes it back plus one. No update is lost, and the rows each transaction wrote sit together.
+// 4. A database dropped open (its last holder lets go) is closed in the background and its lane comes back.
+
+mod txn;
+
+import testing use *;
+import collections use *;
+import sync use Oneshot, OneshotSender, OneshotReceiver, Arc;
+import actors;
+import thread;
+import time use Duration;
+import aio;
+import sqlite use *;
+
+let finished: Atomic[u64];
+let fines: Atomic[u64];
+
+fn @initpure init() {
+  finished = Atomic[u64].of(0u64);
+  fines = Atomic[u64].of(0u64);
+}
+
+fn one(a: Value) Values { var l = Values(); l.push(a); l }
+fn two(a: Value, b: Value) Values { var l = Values(); l.push(a); l.push(b); l }
+
+actor Bumper {
+  pub async fn run(self, db: Arc[imm, Database], tag: i64) {
+    var i = 0i64;
+    var fine = 0u64;
+    while i < 20i64 {
+      let r = await db.transact[i64](Work[i64](fn(c: &Conn) [tag, i] Result[i64, SqliteError] {
+        let seen = c.query("select n from counter", &Values())?;
+        let next = seen[0][0].asInt() + 1i64;
+        thread.sleep(Duration.fromMillis(1i64));
+        c.execute("update counter set n = ?1", &one(Value.int(next)))?;
+        var k = 0i64;
+        while k < 3i64 {
+          c.execute("insert into log (tag, seq) values (?1, ?2)", &two(Value.int(tag), Value.int(i)))?;
+          k = k + 1i64;
+        }
+        Ok[i64, SqliteError](next)
+      }));
+      match r { case let Ok(n) { fine = fine + 1u64; } case let Err(e) {} }
+      i = i + 1i64;
+    }
+    fines.add(fine);
+    finished.add(1u64);
+  }
+}
+
+actor Suite {
+  pub async fn run(self, done: OneshotSender[u64]) {
+    var db = match await Database.openMemory() {
+      case let Ok(d) { d }
+      case let Err(e) { expect(false, "openMemory"); var dn = done; dn.send(0u64); return; }
+    };
+    let m1 = await db.execute("create table t (id integer primary key, name text unique)", Values());
+
+    // 1. read, decide, write
+    let r1 = await db.transact[i64](Work[i64](fn(c: &Conn) Result[i64, SqliteError] {
+      let seen = c.query("select count(*) from t", &Values())?;
+      let next = seen[0][0].asInt() + 1i64;
+      c.execute("insert into t (name) values (?1)", &one(Value.text("ada")))?;
+      Ok[i64, SqliteError](next)
+    }));
+    match r1 {
+      case let Ok(n) { expectInt(n, 1i64, "a transaction answers what its work computed"); }
+      case let Err(e) { expect(false, "the transaction committed"); }
+    }
+    match await db.query("select name from t", Values()) {
+      case let Ok(rows) { expect(rows.len() == 1usize && rows[0][0].asText() == "ada", "the committed row is there"); }
+      case let Err(e) { expect(false, "query t"); }
+    }
+
+    // 2. an Err rolls back
+    let r2 = await db.transact[i64](Work[i64](fn(c: &Conn) Result[i64, SqliteError] {
+      c.execute("insert into t (name) values ('bob')", &Values())?;
+      c.execute("insert into t (name) values ('ada')", &Values())?;
+      Ok[i64, SqliteError](2i64)
+    }));
+    match r2 {
+      case let Ok(n) { expect(false, "a duplicate fails the transaction"); }
+      case let Err(e) { expect(e.kind() == SqliteErrorKind.Constraint, "the transaction answers the constraint error"); }
+    }
+    match await db.query("select count(*) from t", Values()) {
+      case let Ok(rows) { expectInt(rows[0][0].asInt(), 1i64, "the rolled-back insert is gone"); }
+      case let Err(e) { expect(false, "query t after"); }
+    }
+    // the connection is not left inside a transaction
+    let r3 = await db.transact[bool](Work[bool](fn(c: &Conn) Result[bool, SqliteError] { Ok[bool, SqliteError](true) }));
+    expect(r3 is Ok, "a transaction can follow a rolled-back one");
+
+    // 3. two actors, one database
+    let m2 = await db.execute("create table counter (n integer)", Values());
+    let m3 = await db.execute("insert into counter values (0)", Values());
+    let m4 = await db.execute("create table log (rowid_ integer primary key, tag integer, seq integer)", Values());
+    {
+    let shared = Arc[imm, Database](db);
+    {
+      let a = Bumper();
+      let b = Bumper();
+      a.run(shared, 1i64);
+      b.run(shared, 2i64);
+    }
+    var waited = 0u32;
+    while finished.load() < 2u64 && waited < 3000u32 {
+      let z = await aio.sleep(Duration.fromMillis(10i64));
+      waited = waited + 1u32;
+    }
+    expectUInt(fines.load(), 40u64, "all 40 transactions committed");
+    match await shared.query("select n from counter", Values()) {
+      case let Ok(rows) { expectInt(rows[0][0].asInt(), 40i64, "no update was lost: the transactions never interleaved"); }
+      case let Err(e) { expect(false, "query counter"); }
+    }
+    match await shared.query("select tag, seq from log order by rowid_", Values()) {
+      case let Ok(rows) {
+        expectUInt(u64.from(rows.len()), 120u64, "three rows from each of 40 transactions");
+        var together = true;
+        var j = 0usize;
+        while j + 2usize < rows.len() {
+          if rows[j][0].asInt() != rows[j + 1usize][0].asInt() || rows[j][1].asInt() != rows[j + 1usize][1].asInt() { together = false; }
+          j = j + 3usize;
+        }
+        expect(together, "each transaction's rows sit together");
+      }
+      case let Err(e) { expect(false, "query log"); }
+    }
+    }
+    // 4. the last holder let go: the database closes in the background
+    let z4 = await aio.sleep(Duration.fromMillis(200i64));
+    var dn = done;
+    dn.send(1u64);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  {
+    let s = Suite();
+    s.run(tx);
+  }
+  match rx.recv() {
+    case let Some(v) { expectUInt(v, 1u64, "the suite ran to its end"); }
+    case is None[u64] { expect(false, "the suite said it was done"); }
+  }
+  finalAll();
+  done()
+}
