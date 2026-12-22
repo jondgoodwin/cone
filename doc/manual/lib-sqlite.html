@@ -1,0 +1,97 @@
+<html>
+  <head>
+	  <title>SQLite: a Database on a Thread of Its Own - Cone Reference</title>
+		<meta content="text/html; charset=UTF-8" http-equiv="content-type">
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+	  <link rel="stylesheet" type="text/css" href="standard.css" />
+	</head>
+  <body>
+		<div id="header">
+			<a href="/"><div id="title">Cone</div></a>
+			<div id="sub">SQLite: a Database on a Thread of Its Own</div>
+		</div>
+
+    <div class="text">
+
+	<p>The <span class="pre">sqlite</span> package keeps a program's state in an SQLite database without ever blocking an
+		actor's worker. A <span class="pre">Database</span> is one SQLite connection that lives on a thread of its own, a lane of
+		the blocking pool (<span class="pre">iocore.addLane</span>, one thread), outside the workers that run actors. A program
+		reaches it with <span class="pre">import sqlite use *;</span>. It runs on Windows and on Linux (macOS is not tried).</p>
+
+	<h2 id="cost">What a call costs, and why the API works in whole jobs</h2>
+	<p>Every call on a <span class="pre">Database</span> is awaited: it sends one job to the database's thread and the calling
+		actor's worker goes on running other actors until the answer comes back. A call costs one hop to the database's thread
+		and back: about 4 microseconds on the laptop this was written on (10,000 calls of an empty job took 40 ms; see
+		<span class="pre">examples/hopcost.cone</span>), against the many milliseconds a query may take.</p>
+	<p>Because a hop is paid for each call, and because the connection may only be used on its own thread, the API is in
+		<em>whole jobs</em>. <span class="pre">db.call(work)</span> sends a closure, and the closure runs there and is handed the
+		connection: it can prepare statements, bind, step, read columns, and run ordinary Cone code between the statements (read
+		some counts, decide, then write), all for the price of one hop. <span class="pre">db.transact(work)</span> is the same
+		between <span class="pre">BEGIN IMMEDIATE</span> and <span class="pre">COMMIT</span>: it commits when the work answers
+		<span class="pre">Ok</span> and rolls back when it answers an <span class="pre">Err</span>. Two actors' transactions
+		on one database are two jobs on one thread, so they never interleave. <span class="pre">db.query</span> and
+		<span class="pre">db.execute</span> are shorthands for one statement.</p>
+	<p>What the work is handed, a <span class="pre">Conn</span>, and the <span class="pre">Stmt</span>s it makes, cannot
+		leave the work: they are not Sendable, and a statement holds its connection, so a program that returns one, stores it
+		or sends it does not compile.</p>
+
+	<h2 id="stop">Stopping a query</h2>
+	<p><span class="pre">db.callIn(work, IoLimits.until(t))</span> (or <span class="pre">IoLimits.within(group)</span>) stops a
+		query that runs too long: the caller's side interrupts SQLite and the call answers an error of kind
+		<span class="pre">Interrupted</span>. A job still queued behind another when its group is cancelled is taken out and
+		never runs. (A cancel of a job that is already running answers when the job ends; it does not interrupt SQLite.)</p>
+
+	<h2 id="errors">Errors and values</h2>
+	<p>An error is an <span class="pre">SqliteError</span> with SQLite's primary and extended codes, its message, and
+		<span class="pre">kind()</span>: <span class="pre">Busy</span>, <span class="pre">Locked</span>, <span class="pre">Constraint</span>,
+		<span class="pre">NotFound</span>, <span class="pre">Corrupt</span>, <span class="pre">ReadOnly</span>,
+		<span class="pre">Interrupted</span>, <span class="pre">InvalidText</span> (a column's text is not UTF-8) or <span class="pre">Other</span>.
+		A <span class="pre">Value</span> is NULL, an integer, a real, text or a blob; NULL, empty text and an empty blob are three
+		different values.</p>
+
+	<h2 id="library">The system's SQLite</h2>
+	<p>No SQLite source is in the Cone repository and none is built: the package links the system's library,
+		<span class="pre">winsqlite3.dll</span> on Windows 10 and later and the distribution's <span class="pre">libsqlite3</span>
+		(with its development files) on Linux. <span class="pre">sqlite.version()</span> says which one a program got.
+		A database closed with <span class="pre">db.close()</span> (or dropped) gives its thread back, and the next
+		<span class="pre">open</span> uses it again: a process holds 64 lanes at most and never frees one.</p>
+
+	<h2 id="example">An example</h2>
+	<p>Open a database, make a table, a transaction that reads and then writes, and a query
+		(<span class="pre">packages/sqlite/examples/tour.cone</span>; it prints <span class="pre">inserted row 1</span> and
+		<span class="pre">ada</span>):</p>
+<pre>
+actor Tour {
+  pub async fn run(self, done: OneshotSender[u64]) {
+    var db = match await Database.openMemory() { case let Ok(d) { d } case let Err(e) { return; } };
+    let made = await db.execute("create table names (id integer primary key, name text)", Values());
+    // read, decide in Cone, then write: one whole job, between BEGIN IMMEDIATE and COMMIT
+    let next = await db.transact[i64](Work[i64](fn(c: &Conn) Result[i64, SqliteError] {
+      let seen = c.query("select count(*) from names", &Values())?;
+      let id = seen[0][0].asInt() + 1i64;
+      var args = Values();
+      args.push(Value.text("ada"));
+      c.execute("insert into names (name) values (?1)", &args)?;
+      Ok[i64, SqliteError](id)
+    }));
+    match next { case let Ok(id) { printStr("inserted row "); printInt(id); printStr("\n"); } case let Err(e) { printStr("failed\n"); } }
+    match await db.query("select id, name from names", Values()) {
+      case let Ok(rows) { printStr(rows[0][1].asText().view()); printStr("\n"); }
+      case let Err(e) { printStr("query failed\n"); }
+    }
+    let closed = await db.close();
+    var dn = done;
+    dn.send(1u64);
+  }
+}
+</pre>
+
+	<h2>Comes back in</h2>
+	<ul>
+		<li><a href="library.html">The Standard Library</a> &mdash; the catalogue of packages.</li>
+		<li><a href="conc-io.html">Concurrent I/O</a> &mdash; the blocking pool and awaiting work on it.</li>
+	</ul>
+
+	</div>
+	</body>
+</html>

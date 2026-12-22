@@ -1,0 +1,44 @@
+// The sqlite package's connection and its statements cannot leave the work they are handed: the work of 'call' runs on the
+// database's own thread, and a Conn or a Stmt used anywhere else would touch the connection from two threads.
+// Returned (the answer type is Sendable, and neither is), stored (in a variable the work borrows, which outlives it) and
+// sent (over a channel).
+
+mod concurrency_sqlite_escape;
+
+import sync use Channel, Sender;
+import sqlite use *;
+
+// Returned: a statement as the answer of the work
+fn returnsStmt(db: &Database) {
+  db.call[Stmt](Work[Stmt](fn(c: &Conn) Result[Stmt, SqliteError] { c.prepare("select 1") }));  //~ ErrorNotSendable "call requires T is Sendable, and Stmt is not Sendable"
+}
+
+// Returned: the connection itself, as the answer
+fn returnsConn(db: &Database) {
+  db.call[&Conn](Work[&Conn](fn(c: &Conn) Result[&Conn, SqliteError] { Ok[&Conn, SqliteError](c) }));  //~ ErrorNotSendable "and &ro Conn is not Sendable"
+}
+
+// Stored: the connection kept in a variable outside the work
+fn storesConn(db: &Database) {
+  var kept: Option[&Conn];
+  db.call[i64](Work[i64](fn(c: &Conn) [var k = kept] Result[i64, SqliteError] { k = Some[&Conn](c); Ok[i64, SqliteError](1i64) }));  //~ ErrorNotSendable "it holds 'k' (Option), which is a borrowed reference"
+}
+
+// Sent: the connection itself put on a channel
+fn sendsConnRef(db: &Database, tx: Sender[&Conn]) {  //~ ErrorNotSendable "Sender requires T is Sendable, and &ro Conn is not Sendable"
+  db.call[i64](Work[i64](fn(c: &Conn) [tx] Result[i64, SqliteError] {
+    tx.send(c);
+    Ok[i64, SqliteError](1i64)
+  }));
+}
+
+// Sent: a statement put on a channel
+fn sendsConn(db: &Database, tx: Sender[Stmt]) {  //~ ErrorNotSendable "Sender requires T is Sendable, and Stmt is not Sendable"
+  db.call[i64](Work[i64](fn(c: &Conn) [tx] Result[i64, SqliteError] {
+    let s = c.prepare("select 1")?;
+    tx.send(s);
+    Ok[i64, SqliteError](1i64)
+  }));
+}
+
+fn main() i32 { 0 }

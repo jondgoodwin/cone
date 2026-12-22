@@ -45,7 +45,7 @@ alias Cache = Dict[String, Tickets];
 // server's connections, accepted on any thread, share it and never wait on one
 // another). It declares Sendable, a promise taken on trust, for OpenSSL's
 // pointers: an SSL_CTX is safe to use from any thread (OpenSSL's own locks)
-struct CtxCore is Sendable {
+struct CtxCore is trust Sendable {
   ctx: *u8;
   server: bool;
   kind: VerifyKind;
@@ -57,11 +57,11 @@ struct CtxCore is Sendable {
   keys: *u8;               // a server's: its TicketKeys (below), behind their own Mutex
 
   fn final(self: &uni) {
-    if alpn as usize != 0usize {libc.free(alpn);}
+    if alpn as usize != 0usize {trust libc.free(alpn);}
     SSL_CTX_free(ctx);
     if keys as usize != 0usize {
       OPENSSL_cleanse(keys, mem.sizeof[TicketKeys]());
-      libc.free(keys);
+      trust libc.free(keys);
     }
   }
 }
@@ -71,7 +71,7 @@ alias Core = Arc[imm, CtxCore];
 // A context's mutable half, behind a lock: the client's cache of sessions to
 // resume (a server has none, and its sessions never take this lock). Sendable
 // on trust as well: the cache's sessions are reached only under the Arc's lock
-struct CtxState is Sendable {
+struct CtxState is trust Sendable {
   cache: Cache;
   clock: u64;              // counts every take and put; a name's 'used' is its value at its last
   held: usize;             // the sessions held, all names together
@@ -391,11 +391,11 @@ pub struct Server {
     // The ALPN list the select callback chooses from: its length, then the
     // wire format, in memory the state frees
     let wire = alpnWire(&cfg.alpn);
-    let block = libc.malloc(4usize + wire.len());
-    *(block as *u32) = u32.from(wire.len());
+    let block = trust libc.malloc(4usize + wire.len());
+    trust { *(block as *u32) = u32.from(wire.len()); }
     if wire.len() > 0usize {
       let w = wire.view();
-      libc.memcpy(block + 4usize, &w[0usize] as *u8, w.len);
+      trust libc.memcpy(block + 4usize, &w[0usize] as *u8, w.len);
     }
     SSL_CTX_set_alpn_select_cb(ctx, &alpnSelect, block);
     // Resumption is by tickets, stated here rather than left to OpenSSL's
@@ -408,7 +408,7 @@ pub struct Server {
     let keys = ticketKeysMake(cfg.ticketKeyRotationInterval);
     if keys as usize == 0usize {
       SSL_CTX_free(ctx);
-      libc.free(block);
+      trust libc.free(block);
       return Err[Server, TlsError](configError("no random bytes for the ticket keys"));
     }
     SSL_CTX_set_ex_data(ctx, keysSlot(), keys);
@@ -422,9 +422,9 @@ pub struct Server {
   /// previous, the one before gone. Every copy of this Server shares the keys.
   pub fn rotateTicketKeys(self: &) {
     let k = core.keys as *TicketKeys;
-    (*k).lock.lock();
+    trust (*k).lock.lock();
     let ok = ticketKeysRotate(k);
-    (*k).lock.unlock();
+    trust (*k).lock.unlock();
     if !ok {panic("tls: no random bytes to rotate the ticket keys with");}
   }
 
@@ -438,7 +438,7 @@ pub struct Server {
 // OpenSSL asks a server which of the protocols a client offers it speaks:
 // its own first choice among them, or a fatal no_application_protocol
 fn @c("coneTlsAlpnSelect") alpnSelect(ssl: *u8, out: &uni *u8, outLen: &uni u8, offered: *u8,
-    offeredLen: u32, arg: *u8) i32 {
+    offeredLen: u32, arg: *u8) i32 trust {
   let len = *(arg as *u32);
   var chosen = null as *u8;
   var chosenLen = 0u8;
@@ -492,7 +492,7 @@ struct TicketKeys {
 }
 
 // A new block of keys, or null when OpenSSL has no random bytes
-fn ticketKeysMake(interval: Duration) *u8 {
+fn ticketKeysMake(interval: Duration) *u8 trust {
   let k = libc.calloc(1usize, mem.sizeof[TicketKeys]()) as *TicketKeys;
   if k as usize == 0usize {return null;}
   (*k).lock = Mutex.make();
@@ -511,7 +511,7 @@ fn ticketKeysMake(interval: Duration) *u8 {
 }
 
 // A word at an offset in the names' block, ended by a zero
-fn putWord(block: *u8, at: usize, word: &str) {
+fn putWord(block: *u8, at: usize, word: &str) trust {
   var k = 0usize;
   while k < word.len {
     *(block + (at + k)) = word[k];
@@ -522,7 +522,7 @@ fn putWord(block: *u8, at: usize, word: &str) {
 
 // The current key becomes the previous, and a new one the current. Under the
 // lock. False, nothing changed, when OpenSSL has no random bytes
-fn ticketKeysRotate(k: *TicketKeys) bool {
+fn ticketKeysRotate(k: *TicketKeys) bool trust {
   var fresh = Array[u8, 80]() <- fill 0u8;
   if RAND_bytes(&fresh[0usize], i32.from(ticketKeyBytes)) != 1i32 {return false;}
   libc.memcpy(&(*k).prev.name[0usize] as *u8, &(*k).cur.name[0usize] as *u8, ticketKeyBytes);
@@ -536,7 +536,7 @@ fn ticketKeysRotate(k: *TicketKeys) bool {
 // Under the lock: rotate when the interval has passed, and past two
 // intervals leave no previous key, since the key it was is by then older
 // than a ticket may be
-fn ticketKeysDue(k: *TicketKeys) {
+fn ticketKeysDue(k: *TicketKeys) trust {
   if (*k).interval <= 0i64 {return;}
   let passed = (Instant.now().nanos() - (*k).rotatedAt) / (*k).interval;
   if passed < 1i64 {return;}
@@ -547,7 +547,7 @@ fn ticketKeysDue(k: *TicketKeys) {
   }
 }
 
-fn sameName(a: *u8, b: *u8) bool {
+fn sameName(a: *u8, b: *u8) bool trust {
   var n = 0usize;
   while n < ticketNameBytes {
     if *(a + n) != *(b + n) {return false;}
@@ -557,7 +557,7 @@ fn sameName(a: *u8, b: *u8) bool {
 }
 
 // OpenSSL's MAC context told which key and which digest to authenticate with
-fn ticketMac(k: *TicketKeys, macCtx: *u8, key: *TicketKey) bool {
+fn ticketMac(k: *TicketKeys, macCtx: *u8, key: *TicketKey) bool trust {
   var p = Array[u8, 120]() <- fill 0u8;
   let b = &p[0usize] as *u8;
   let w = &(*k).words[0usize] as *u8;
@@ -585,36 +585,36 @@ fn ticketMac(k: *TicketKeys, macCtx: *u8, key: *TicketKey) bool {
 // key did, 2 the previous one did, or the current one in TLS 1.3 (a new
 // ticket is sent, under the current key), -1 an error
 fn @c("coneTlsTicketKey") ticketKeyCb(ssl: *u8, keyName: *u8, iv: *u8, cipher: *u8, macCtx: *u8, enc: i32) i32 {
-  let k = SSL_CTX_get_ex_data(SSL_get_SSL_CTX(ssl), keysSlot()) as *TicketKeys;
+  let k = trust SSL_CTX_get_ex_data(SSL_get_SSL_CTX(ssl), keysSlot()) as *TicketKeys;
   if k as usize == 0usize {return -1i32;}
-  (*k).lock.lock();
+  trust (*k).lock.lock();
   ticketKeysDue(k);
   var answer = -1i32;
   if enc == 1i32 {
-    if RAND_bytes(iv, 16i32) == 1i32 {
-      libc.memcpy(keyName, &(*k).cur.name[0usize] as *u8, ticketNameBytes);
-      if EVP_EncryptInit_ex(cipher, EVP_aes_256_cbc(), null, &(*k).cur.aes[0usize] as *u8, iv) == 1i32
-          && ticketMac(k, macCtx, &(*k).cur) {
+    if (trust RAND_bytes(iv, 16i32)) == 1i32 {
+      trust libc.memcpy(keyName, &(*k).cur.name[0usize] as *u8, ticketNameBytes);
+      if (trust EVP_EncryptInit_ex(cipher, EVP_aes_256_cbc(), null, &(*k).cur.aes[0usize] as *u8, iv)) == 1i32
+          && ticketMac(k, macCtx, trust &(*k).cur) {
         answer = 1i32;
       }
     }
-  } else if sameName(keyName, &(*k).cur.name[0usize] as *u8) {
-    if EVP_DecryptInit_ex(cipher, EVP_aes_256_cbc(), null, &(*k).cur.aes[0usize] as *u8, iv) == 1i32
-        && ticketMac(k, macCtx, &(*k).cur) {
+  } else if sameName(keyName, trust &(*k).cur.name[0usize] as *u8) {
+    if (trust EVP_DecryptInit_ex(cipher, EVP_aes_256_cbc(), null, &(*k).cur.aes[0usize] as *u8, iv)) == 1i32
+        && ticketMac(k, macCtx, trust &(*k).cur) {
       // TLS 1.3 sends a new ticket after every resumption (a ticket is used
       // once, and OpenSSL's own keys do the same), which it does when asked
       // to renew; TLS 1.2 keeps its ticket
-      answer = if SSL_version(ssl) == tls13Version {2i32} else {1i32};
+      answer = if (trust SSL_version(ssl)) == tls13Version {2i32} else {1i32};
     }
-  } else if (*k).hasPrev && sameName(keyName, &(*k).prev.name[0usize] as *u8) {
-    if EVP_DecryptInit_ex(cipher, EVP_aes_256_cbc(), null, &(*k).prev.aes[0usize] as *u8, iv) == 1i32
-        && ticketMac(k, macCtx, &(*k).prev) {
+  } else if (trust (*k).hasPrev) && sameName(keyName, trust &(*k).prev.name[0usize] as *u8) {
+    if (trust EVP_DecryptInit_ex(cipher, EVP_aes_256_cbc(), null, &(*k).prev.aes[0usize] as *u8, iv)) == 1i32
+        && ticketMac(k, macCtx, trust &(*k).prev) {
       answer = 2i32;
     }
   } else {
     answer = 0i32;
   }
-  (*k).lock.unlock();
+  trust (*k).lock.unlock();
   answer
 }
 
@@ -627,7 +627,7 @@ fn @c("coneTlsTicketKey") ticketKeyCb(ssl: *u8, keyName: *u8, iv: *u8, cipher: *
 // pointer's size. The session empties it after each of OpenSSL's calls
 const maxArrivals = 8usize;
 
-fn arrivalsMake() *u8 {
+fn arrivalsMake() *u8 trust {
   let b = libc.malloc(mem.sizeof[usize]() * (1usize + maxArrivals));
   *(b as *usize) = 0usize;
   nArrivalsMade.add(1u64);
@@ -636,7 +636,7 @@ fn arrivalsMake() *u8 {
 
 // Gives a session's arrivals block back
 fn arrivalsFree(b: *u8) {
-  libc.free(b);
+  trust libc.free(b);
   nArrivalsFreed.add(1u64);
 }
 
@@ -648,7 +648,7 @@ fn arrivalAt(b: *u8, n: usize) *usize {(b + mem.sizeof[usize]() * (1usize + n)) 
 // TLS 1.2 session as it ends. It goes on the session's arrivals, nothing of
 // Cone's touched but them and no lock taken; 1 keeps OpenSSL's reference,
 // 0 gives it back (no arrivals block, or the block is full)
-fn @c("coneTlsNewSession") newSession(ssl: *u8, sess: *u8) i32 {
+fn @c("coneTlsNewSession") newSession(ssl: *u8, sess: *u8) i32 trust {
   let b = SSL_get_ex_data(ssl, ticketSlot());
   if b as usize == 0usize {return 0i32;}
   let n = *(b as *usize);

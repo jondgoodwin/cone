@@ -1,0 +1,65 @@
+// Strands as guides for the GPU: the particles and the frame each one carries, a row of floats a strand.
+//
+// Where cards.cone makes a mesh of every strand's ribbon (a vertex a corner), hair drawn as many fine strands makes its own
+// strands on the GPU from far fewer GUIDES (the simulated strands), so what goes up each frame is only the guides' points:
+// about 300 guides of 16 points is 60 KB. A row is [seed, widthScale, P, 0] and then P points of (position xyz, frame normal xyz),
+// P the strand's particles less the ghost, padded with zeros to the row's length. The frame is cards' own: the root's normal
+// carried along the strand by parallel transport (projected off each segment's tangent in turn), so a strand's frame does not
+// twist however it moves. It is plain floats on purpose: strandflow does not know render, and any renderer can read the rows.
+
+/// The floats in one guide's row, with room for 'maxPoints' points: 4 and 6 a point.
+pub fn guideRowFloats(maxPoints: usize) usize { 4usize + 6usize * maxPoints }
+
+/// The guides (rows) of the groups from 'g0' up to (not including) 'g1'.
+pub fn guideCount(sim: &StrandSim, g0: usize, g1: usize) usize {
+  var n = 0usize;
+  var g = g0;
+  while g < g1 && g < sim.groups.len() {
+    n = n + sim.groups[g].strands.len();
+    g = g + 1usize;
+  }
+  n
+}
+
+/// Write the strands of the groups from 'g0' up to (not including) 'g1' as guide rows into 'out', which is cleared first.
+/// Each row has room for 'maxPoints' points; a strand with more is cut at 'maxPoints' (its row's P says how many it has).
+/// Rows follow the groups in order and the strands in each group in order.
+pub fn writeGuides(sim: &StrandSim, out: &uni List[f32], g0: usize, g1: usize, maxPoints: usize) {
+  out.clear();
+  let rowLen = guideRowFloats(maxPoints);
+  var g = g0;
+  while g < g1 && g < sim.groups.len() {
+    let rot = sim.groups[g].frame.rotation;
+    let b = &sim.groups[g].body;
+    var s = 0usize;
+    while s < sim.groups[g].strands.len() {
+      let st = sim.groups[g].strands[s];
+      let have = st.count - 1usize;            // the ghost is not a point of the guide
+      let p = if have < maxPoints { have } else { maxPoints };
+      out.push(f32.from(st.seed % 16777216u32));     // exact in an f32
+      out.push(st.widthScale);
+      out.push(f32.from(p));
+      out.push(0.);
+      var nrm = rot * st.normal;
+      var j = 1usize;
+      while j <= p {
+        let pos = *b.pos[st.first + j];
+        let t = tangentAt(sim, g, st.first, st.count, j);
+        var nn = nrm - t * t.dot(nrm);
+        if nn.length() < 0.001 { nn = perpendicularTo(t); }
+        nn = nn.normalize();
+        nrm = nn;
+        out.push(pos.x); out.push(pos.y); out.push(pos.z);
+        out.push(nn.x); out.push(nn.y); out.push(nn.z);
+        j = j + 1usize;
+      }
+      var pad = 4usize + p * 6usize;
+      while pad < rowLen {
+        out.push(0.);
+        pad = pad + 1usize;
+      }
+      s = s + 1usize;
+    }
+    g = g + 1usize;
+  }
+}

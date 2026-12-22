@@ -1,0 +1,76 @@
+// The grant a limiter answers with, the trait every limiter meets, and the small integer helpers they share.
+
+/// What a limiter says to a request for `n` permits.
+pub enum Grant {
+  /// Granted now: the permits are taken.
+  Granted;
+  /// Not now. For `check` nothing was taken and the permits come available after this long; for `reserve` the permits are
+  /// taken and the holder may go after this long.
+  After(Duration);
+  /// Can never be granted by this limiter: `n` is above its burst or limit, or its rate is zero and too few permits are
+  /// left. Nothing was taken. Nothing waits forever on it.
+  Never;
+}
+
+/// The pure core of every limiter: no lock, no clock, no waiting. Time comes in as a parameter, so a test moves it exactly.
+/// A program holds a limiter through [`Shared`] (one limiter, shared by actors and threads) or [`Keyed`] (one per key),
+/// which add the lock, the clock and the awaitable `acquire`.
+///
+/// A permit is a whole number of units: a request, a byte, a call. A request for `n` permits is granted whole or not at all.
+pub trait Limiter {
+  /// What a request for `n` permits would get now, taking nothing.
+  pub fn peek(self: &uni, now: Instant, n: u32) Grant;
+  /// Take `n` permits whether or not they are available: `Granted` (go now), `After(d)` (the permits are taken; go after
+  /// `d`), or `Never` (nothing taken). Successive reservations are served in order, so the waits queue.
+  pub fn reserve(self: &uni, now: Instant, n: u32) Grant;
+  /// How many permits could be granted now.
+  pub fn available(self: &uni, now: Instant) u32;
+  /// A limiter of the same kind and settings with no history: a full bucket, an empty window.
+  pub fn fresh(self: &) Self;
+
+  /// Take `n` permits if they are available now: `Granted`; otherwise take nothing and say how long until they would be.
+  pub fn check(self: &uni, now: Instant, n: u32) Grant {
+    let g = self.peek(now, n);
+    match g {
+      case is Granted {self.reserve(now, n)}
+      else {g}
+    }
+  }
+
+  /// Takes `n` permits (as `reserve` does) and returns an awaitable that completes when they may be used: at once when
+  /// granted, else after the wait, on the real timer (a timer completes it, nothing sleeps or spins). `Err(Refused)` when
+  /// `n` can never be granted. Time `now` comes from the caller; a limiter shared by several actors goes through
+  /// [`Shared`], whose `acquire` adds the lock and the clock.
+  pub fn acquire(self: &uni, now: Instant, n: u32) Result[actors.Awaitable[Result[void, IoError]], Refused] {
+    awaitGrant(self.reserve(now, n), n)
+  }
+}
+
+// The awaitable for a reservation's answer: an immediate one, a timer for the wait, or a refusal.
+fn awaitGrant(g: Grant, n: u32) Result[actors.Awaitable[Result[void, IoError]], Refused] {
+  match g {
+    case is Granted {Ok[actors.Awaitable[Result[void, IoError]], Refused](aio.sleep(Duration.zero()))}
+    case let After(d) {Ok[actors.Awaitable[Result[void, IoError]], Refused](aio.sleep(d))}
+    case is Never {Err[actors.Awaitable[Result[void, IoError]], Refused](Refused(n))}
+  }
+}
+
+// The longer of two waits, a grant's: Never beats After beats Granted, and a longer After beats a shorter.
+fn laterGrant(a: Grant, b: Grant) Grant {
+  match a {
+    case is Never {return Grant.Never;}
+    case let After(x) {
+      match b {
+        case is Never {return Grant.Never;}
+        case let After(y) {return if y > x {Grant.After(y)} else {Grant.After(x)};}
+        else {return Grant.After(x);}
+      }
+    }
+    else {return b;}
+  }
+}
+
+// ceil(a / b) for a >= 0 and b > 0
+fn ceilDiv(a: i64, b: i64) i64 {
+  a / b + (if a % b != 0i64 {1i64} else {0i64})
+}

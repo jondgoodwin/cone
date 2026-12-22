@@ -1,0 +1,201 @@
+// sqlite: opening a database, running statements, reading rows: every call awaited, on the database's own thread.
+//
+// 1. An in-memory database: create, insert (the count of rows changed), query.
+// 2. A round trip for each Value kind; NULL against empty text against an empty blob; i64 min and max; text with an
+//    embedded NUL and a non-BMP character; a 10 MB blob.
+// 3. A syntax error's message, a constraint error's kind, a read-only database's refusal.
+// 4. A file database (fs.tempDir): written, closed, opened again and read; opened read-only.
+//
+// The actor Suite runs it all and says it is done; main checks the totals.
+
+mod values;
+
+import testing use *;
+import collections use *;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import actors;
+import fs;
+import sqlite use *;
+
+fn one(a: Value) Values { var l = Values(); l.push(a); l }
+fn two(a: Value, b: Value) Values { var l = Values(); l.push(a); l.push(b); l }
+fn five(a: Value, b: Value, c: Value, d: Value, e: Value) Values {
+  var l = Values();
+  l.push(a); l.push(b); l.push(c); l.push(d); l.push(e);
+  l
+}
+
+fn bytesOf(n: usize) List[u8] {
+  var b = List[u8]();
+  var i = 0usize;
+  while i < n { b.push(u8.from((i * 7usize + 3usize) % 251usize)); i = i + 1usize; }
+  b
+}
+
+fn textBytes(t: &str) List[u8] {
+  var b = List[u8]();
+  b.appendSlice(t);
+  b
+}
+
+actor Suite {
+  pub async fn run(self, done: OneshotSender[u64]) {
+    // 1. in memory
+    var db = match await Database.openMemory() {
+      case let Ok(d) { d }
+      case let Err(e) { expect(false, "openMemory"); var dn = done; dn.send(0u64); return; }
+    };
+    let made = await db.execute("create table t (id integer primary key, a, b, c, d, e)", Values());
+    expect(made is Ok, "create table");
+    let ins = await db.execute("insert into t (a, b, c, d, e) values (?1, ?2, ?3, ?4, ?5)",
+      five(Value.int(42i64), Value.real(2.5), Value.text("hello"), Value.blob(textBytes("xyz").view()), Value.sqlNull()));
+    match ins {
+      case let Ok(n) { expectInt(n, 1i64, "an insert changes one row"); }
+      case let Err(e) { expect(false, "insert"); }
+    }
+    match await db.query("select a, b, c, d, e from t", Values()) {
+      case let Ok(rows) {
+        expectUInt(u64.from(rows.len()), 1u64, "one row");
+        let r = &rows[0];
+        expect(r[0].isInt() && r[0].asInt() == 42i64, "an integer comes back an integer");
+        expect(r[1].isReal() && r[1].asReal() == 2.5, "a real comes back a real");
+        expect(r[2].isText() && r[2].asText() == "hello", "text comes back text");
+        expect(r[3].isBlob() && r[3].asBlob().len() == 3usize && r[3].asBlob()[0] == 120u8, "a blob comes back a blob");
+        expect(r[4].isNull(), "NULL comes back NULL");
+      }
+      case let Err(e) { expect(false, "query"); }
+    }
+
+    // NULL against empty text against an empty blob
+    let z = await db.execute("create table e (k integer, v)", Values());
+    let e1 = await db.execute("insert into e values (1, ?1)", one(Value.sqlNull()));
+    let e2 = await db.execute("insert into e values (2, ?1)", one(Value.text("")));
+    let e3 = await db.execute("insert into e values (3, ?1)", one(Value.blob(List[u8]().view())));
+    match await db.query("select v from e order by k", Values()) {
+      case let Ok(rows) {
+        expectUInt(u64.from(rows.len()), 3u64, "three rows");
+        expect(rows[0][0].isNull(), "NULL stays NULL");
+        expect(rows[1][0].isText() && rows[1][0].asText().len() == 0usize, "empty text is text, not NULL");
+        expect(rows[2][0].isBlob() && rows[2][0].asBlob().len() == 0usize, "an empty blob is a blob, not NULL");
+      }
+      case let Err(e) { expect(false, "query e"); }
+    }
+
+    // i64 min and max
+    let lo = -9223372036854775807i64 - 1i64;
+    let hi = 9223372036854775807i64;
+    let z2 = await db.execute("create table n (v integer)", Values());
+    let n1 = await db.execute("insert into n values (?1), (?2)", two(Value.int(lo), Value.int(hi)));
+    match await db.query("select v from n order by v", Values()) {
+      case let Ok(rows) {
+        expect(rows[0][0].asInt() == lo, "i64 min round trips");
+        expect(rows[1][0].asInt() == hi, "i64 max round trips");
+      }
+      case let Err(e) { expect(false, "query n"); }
+    }
+
+    // text with an embedded NUL and a non-BMP character
+    var nb = textBytes("ab");
+    nb.push(0u8);
+    nb.appendSlice("cd 😀 end");
+    let nul = String.fromBytes(nb.view());
+    let z3 = await db.execute("create table s (v text)", Values());
+    let s1 = await db.execute("insert into s values (?1)", one(Value.text(nul.view())));
+    match await db.query("select v, length(cast(v as blob)) from s", Values()) {
+      case let Ok(rows) {
+        expect(rows[0][0].asText() == nul, "text with a NUL and a non-BMP character round trips");
+        expectInt(rows[0][1].asInt(), i64.from(nul.len()), "its byte length is whole");
+      }
+      case let Err(e) { expect(false, "query s"); }
+    }
+
+    // a 10 MB blob
+    let big = bytesOf(10485760usize);
+    let z4 = await db.execute("create table b (v blob)", Values());
+    let b1 = await db.execute("insert into b values (?1)", one(Value.blob(big.view())));
+    match await db.query("select v from b", Values()) {
+      case let Ok(rows) {
+        let got = rows[0][0].asBlob();
+        expectUInt(u64.from(got.len()), 10485760u64, "a 10 MB blob comes back whole");
+        expect(got.view() == big.view(), "a 10 MB blob comes back the same");
+      }
+      case let Err(e) { expect(false, "query b"); }
+    }
+
+    // errors
+    match await db.query("selct 1", Values()) {
+      case let Ok(rows) { expect(false, "a syntax error is refused"); }
+      case let Err(e) {
+        expect(e.message.contains("syntax error"), "a syntax error's message says so");
+        expect(e.kind() == SqliteErrorKind.Other, "a syntax error is Other");
+      }
+    }
+    let u0 = await db.execute("create table u (k integer primary key, v text not null unique)", Values());
+    let u1 = await db.execute("insert into u (v) values ('x')", Values());
+    match await db.execute("insert into u (v) values ('x')", Values()) {
+      case let Ok(n) { expect(false, "a duplicate is refused"); }
+      case let Err(e) {
+        expect(e.kind() == SqliteErrorKind.Constraint, "a unique violation is a Constraint error");
+        expectInt(i64.from(e.extended), 2067i64, "its extended code is SQLITE_CONSTRAINT_UNIQUE");
+      }
+    }
+    match await db.execute("insert into u (v) values (null)", Values()) {
+      case let Ok(n) { expect(false, "a NULL in a not null column is refused"); }
+      case let Err(e) { expect(e.kind() == SqliteErrorKind.Constraint, "not null is a Constraint error"); }
+    }
+    let closed = await db.close();
+    expect(closed is Ok, "close");
+
+    // 4. a file database
+    let td = match fs.tempDir() { case let Ok(t) { t } case let Err(e) { expect(false, "tempDir"); var dn = done; dn.send(0u64); return; } };
+    let path = td.path().join("values.db");
+    var f = match await Database.open(path.view()) {
+      case let Ok(d) { d }
+      case let Err(e) { expect(false, "open a file database"); var dn = done; dn.send(0u64); return; }
+    };
+    let f1 = await f.execute("create table k (v text)", Values());
+    let f2 = await f.execute("insert into k values ('kept')", Values());
+    let fc = await f.close();
+    var g = match await Database.open(path.view()) {
+      case let Ok(d) { d }
+      case let Err(e) { expect(false, "open the file again"); var dn = done; dn.send(0u64); return; }
+    };
+    match await g.query("select v from k", Values()) {
+      case let Ok(rows) { expect(rows.len() == 1usize && rows[0][0].asText() == "kept", "a file database keeps its rows over a close"); }
+      case let Err(e) { expect(false, "query the file"); }
+    }
+    let gc = await g.close();
+    var rdb = match await Database.openReadOnly(path.view()) {
+      case let Ok(d) { d }
+      case let Err(e) { expect(false, "open read-only"); var dn = done; dn.send(0u64); return; }
+    };
+    match await rdb.execute("insert into k values ('no')", Values()) {
+      case let Ok(n) { expect(false, "a read-only database refuses a write"); }
+      case let Err(e) { expect(e.kind() == SqliteErrorKind.ReadOnly, "the refusal is a ReadOnly error"); }
+    }
+    let rc = await rdb.close();
+    match await Database.openReadOnly(td.path().join("missing.db").view()) {
+      case let Ok(d) { expect(false, "a missing file is not opened read-only"); }
+      case let Err(e) { expect(e.message.contains("open"), "a failed open says so"); }
+    }
+    var dn = done;
+    dn.send(1u64);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  {
+    let s = Suite();
+    s.run(tx);
+  }
+  match rx.recv() {
+    case let Some(v) { expectUInt(v, 1u64, "the suite ran to its end"); }
+    case is None[u64] { expect(false, "the suite said it was done"); }
+  }
+  finalAll();
+  done()
+}
