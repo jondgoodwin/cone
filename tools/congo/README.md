@@ -14,6 +14,7 @@ congo init name --lib      the same, with a name (a file already there is not ov
 congo build                build the package this folder is in (debug)
 congo build --release      the same, optimised
 congo check                report the package's errors as a build would, writing nothing for it
+congo native               say where each native library comes from, and its version and licence ("Native libraries")
 congo run                  build it and run it
 congo run hello.cone       build and run one lone file, no manifest needed
 congo run --example tour   build and run examples/tour.cone of this package
@@ -246,7 +247,7 @@ output = "executable"
 | `output` | `"executable"` or `"library"`: what the package builds into |
 | `quiet` | a list of the package's test names (`quiet = ["pipeline"]`) that depend on timing and fail when the machine is loaded. `congo test` runs them last, one at a time, with nothing else running (below, "Testing a package"). Optional; each name must be a file in `tests/` |
 | `os` | the systems the package runs on, from `"windows"`, `"linux"` and `"macos"` (`os = ["windows"]`). Optional: `["windows", "linux"]` where it is not written. `congo test` on a system the list leaves out prints `<name>: skipped, [package] os is ...` as its Result line and runs nothing, counting it neither passed nor failed; the nightly Linux run lists such packages as skipped, with the comment above the `os` line as the reason; the library catalogue prints the systems beside each package; and `tools/platforms/package_platforms.py static` fails a package that claims Linux but has `@c(system)` externs with no `#os` guard, or imports a package that does not claim Linux |
-| `reaches` | the heavy packages the package's library may reach (`reaches = ["sdl", "vulkan"]`). Optional: none where it is not written. A heavy package is one whose `[link]` names a library not every system has (`sdl`, `tls`, `quic`, `llvmc`), and `vulkan` and `openxr`, which open a loader. The library is the `import` lines of `src/` and `gpu/`, followed through every package they name; tests and examples are not part of it. Congo checks only the form; `tools/platforms/package_platforms.py static` fails a package that reaches one it does not list, naming the chain of imports, and one that lists one it no longer reaches. Nothing is inherited: each package lists its own, and a package does not list itself. It switches nothing on or off |
+| `reaches` | the heavy packages the package's library may reach (`reaches = ["sdl", "vulkan"]`). Optional: none where it is not written. A heavy package is one whose `[link]` or `[native]` names a library not every system has (`sdl`, `tls`, `quic`, `llvmc`), and `vulkan` and `openxr`, which open a loader. The library is the `import` lines of `src/` and `gpu/`, followed through every package they name; tests and examples are not part of it. Congo checks only the form; `tools/platforms/package_platforms.py static` fails a package that reaches one it does not list, naming the chain of imports, and one that lists one it no longer reaches. Nothing is inherited: each package lists its own, and a package does not list itself. It switches nothing on or off |
 | `targets` | what the package may be compiled for: `"native"`, the machine Congo runs on, and `"gpu"`. `["native", "gpu"]` marks a library for the GPU, all of it (below, "Kernels for the GPU"); a package with GPU code beside the rest puts it in its `gpu/` folder instead, and names no target for it. Optional: `["native"]` where it is not written |
 
 A package that needs C libraries linked adds a `[link]` table (below, "C
@@ -275,15 +276,14 @@ common writes no plain `[link]`:
 
 ```toml
 [link.windows]
-libraries = ["libssl", "libcrypto", "crypt32"]
-paths = ["../../deps/openssl"]
-runtime = ["libssl-3", "libcrypto-3"]
-
-[link.linux]
-libraries = ["ssl", "crypto"]
+libraries = ["crypt32"]
 ```
 
-That is the whole manifest; any other key or table is an error. **There is no
+A library that is not the OS's own (OpenSSL, SDL3) is declared in a `[native]`
+table instead, by name and version (below, "Native libraries").
+
+That is the whole manifest (`[package]`, `[link]`, `[native]` and `[build]`);
+any other key or table is an error. **There is no
 dependencies section**: the `import` lines in the source are the dependency
 list, and the registries say where each dependency is.
 
@@ -618,8 +618,9 @@ program importing a TLS package gets OpenSSL's DLLs, naming nothing itself.
 **Where Congo looks for a DLL**, `<name>.dll`, the first copy found being the
 one copied:
 
-1. the folders the build's `[link] paths` name, in the order the linker is
-   given them;
+1. the folders the build's `[link] paths` and `[native]` paths name, in the order
+   the linker is given them, the folders of a fetched native library (below,
+   "Native libraries") among them;
 2. each folder in the **fetched-dependencies folder** (`deps/` at the
    repository's root, or the folder `CONE_DEPS` names), by name: where
    `python tools/deps/fetch.py` puts the prebuilt libraries it fetches,
@@ -646,6 +647,113 @@ program is the same, byte for byte, it is left alone. Each copy made prints a
 `Copying` line naming where it came from (a test's or an example's does not).
 
 Windows only: elsewhere the list is read and checked, and nothing is copied.
+
+## Native libraries
+
+A package that wraps a C library declares the library **by name and version**
+in `[native.<name>]`, and never copies it into its own tree. The rule (design
+chat, 22 Dec 2026):
+
+1. A package declares each native library it needs by name and version.
+2. **The system's copy is the default.**
+3. Where the system lacks it, or has too old a version, the package names a
+   **pinned, hash-verified download**. Congo fetches it, checks it and caches
+   it, the same way for every package.
+4. **Every build reports** each native library's version, where it came from,
+   and its licence.
+
+(Building from source as the fallback is not built yet.) `[link]` stays, for
+the OS's own libraries (`ws2_32`, `crypt32`) and for anything not yet moved.
+
+```toml
+[native.openssl]
+version = "3.0"                  # the least version the package works with
+licence = "Apache-2.0"
+install = "apt install libssl-dev"   # said when the system has none
+
+[native.openssl.linux]
+libraries = ["ssl", "crypto"]    # found on the system
+
+[native.openssl.windows]
+libraries = ["libssl", "libcrypto"]
+runtime = ["libssl-3", "libcrypto-3"]
+
+[native.openssl.windows.fetch]   # Windows has none: this is the download
+url = "https://raw.githubusercontent.com/python/cpython-bin-deps/openssl-bin-3.5.9/amd64/"
+version = "3.5.9"                # what the pin is: never less than `version`
+signer = "Python Software Foundation"
+
+[native.openssl.windows.fetch.files]   # a folder URL: each file, and its SHA-256
+"libssl-3.dll" = "8957..."
+"libssl.lib" = "0175..."
+```
+
+| Key | Value |
+| --- | --- |
+| `[native.<name>]` | a Cone name, the library's own (`openssl`, `sdl`, `llvm`), not the package's |
+| `version` | required, plain only: the least version the package works with, `"3.5"`; compared by its numbers (`3.10` is later than `3.9`) |
+| `licence` | required, plain only: an SPDX identifier or expression, reported as it is written |
+| `libraries`, `paths`, `runtime` | as in `[link]`, plain (every system) and in `.windows`, `.linux`, `.macos`, which add to the plain ones. `paths` are relative to the package folder |
+| `pkgconfig` | the pkg-config module to ask the version and folders of; the library's name where not written; `""` says there is none |
+| `install` | free text said when the system has no copy and no fetch is named: what usually has it |
+| `[...<system>.fetch]` | the download for that system, only inside a system's section: `url`, `version`, then either `sha256` (and `root`, the folder inside the archive that holds the files) for a `.zip`, `.tar.gz` or `.tgz` at `url`, or a `files` table for a folder URL, each file's name appended to it. Optional `paths`, the folders of the fetched tree that hold libraries and DLLs (`["."]` where not written), and `signer`, the Authenticode signer each fetched `.dll` must have (Windows) |
+
+Two packages that declare one library (`tls` and `quic` both declare `openssl`)
+are linked once: the higher `version` wins, and its section is used.
+
+**How a library is found**, at link time (never when the manifest is read, so
+`congo check` never touches the network):
+
+- **Windows**: the OS's own libraries are always there. A native library with a
+  `fetch` is fetched; one with none is looked for as `<library>.lib` in its
+  `paths`, then in the folders `LIB` lists (as `[link]` does), and a library
+  found nowhere stops the link naming it (a program says `needs sdl`).
+- **Linux and macOS**: `pkg-config --modversion` and `--libs-only-L` for the
+  module; failing that, the linker's search (`cc -print-file-name`) and the
+  `paths`, with the version `unknown` (accepted, and reported as unchecked). A
+  library missing, or older than `version`, is fetched if a fetch is named for
+  this system. Otherwise the build stops with a message naming the library,
+  the version wanted, the version found and the package that usually has it
+  (the `install` text).
+
+**A fetch is pinned and verified.** Each file (or the archive) is downloaded
+into the cache once, to a `.part` file, and its SHA-256 is checked before it is
+put in place; a download that fails the check is not kept. A cached file is
+checked again **every time it is used**, and one that no longer matches is an
+error, never skipped. A `signer` is checked on each `.dll` through PowerShell's
+`Get-AuthenticodeSignature`. The cache is `%LOCALAPPDATA%\congo\native\` on
+Windows and `~/.cache/congo/native/` elsewhere (`CONGO_NATIVE_CACHE` names
+another folder), one folder for each name, version and hash:
+`openssl/3.5.9-<12 hex>/`. An archive is kept as downloaded and extracted once
+beside it, refusing any path that leaves the folder. With the copy cached, a
+build uses **no network**; with no network and no copy, the build stops
+saying what to download from where. A fetched library's runtime DLLs are copied
+beside the program as `[link] runtime` DLLs are (above). Linux fetched shared
+libraries are linked by their path but not put on a run path: nothing fetches
+on Linux yet.
+
+**Every build reports.** A build that links writes `build/native.txt` (beside
+`debug/` or `release/`), one line for each native library of the program and
+what it imports, sorted by name, four tab-separated fields:
+
+```
+openssl	3.5.9	fetch https://raw.githubusercontent.com/python/cpython-bin-deps/openssl-bin-3.5.9/amd64/ sha256:feb22e96...	Apache-2.0
+sdl	unknown	system C:\SDL3\lib\x64	Zlib
+```
+
+Name, version, source and licence. The source is `system` and the path or
+module that found it, or `fetch`, the URL, and the SHA-256 of the pin (for a
+`files` table, the SHA-256 of its sorted `name=hash` lines). `congo native`
+prints the same for the package in this folder (or one lone file) and what it
+imports, with nothing compiled; a fetch is done if it has to be.
+
+**When a library is missing on a system**, a package author adds a section for
+that system: `[native.<name>.linux]` with the library names the system's
+package provides, and an `install` line that names that package. If the library
+has no system package, or the system's is too old, add a `fetch` with a pinned
+URL and hashes (take the SHA-256 of each file from the download you checked by
+hand, and the signer from its signature). Prebuilt downloads only; building
+from source is a later step.
 
 ## Kernels for the GPU
 

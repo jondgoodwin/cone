@@ -3723,14 +3723,18 @@ class Session:
         runtime: dict[str, Path] = {}
         if IS_WINDOWS:
             folders = runtime_folders(paths)
+            who, dll, nonos = "", "", False    # the package whose DLL is not found, and which
             try:
                 for u in units:
                     for name in u.pkg.runtime:
                         if name not in runtime:
+                            who, dll = u.pkg.name, name
+                            nonos = any(lib.lower() not in OS_LIBRARIES for lib in u.pkg.libraries)
                             runtime[name] = find_runtime(name, u.pkg, folders, paths)
                 for r in natives:
                     for name in r.runtime:
                         if name not in runtime:
+                            who, dll, nonos = r.name, name, True
                             runtime[name] = find_runtime(name, units[0].pkg, folders, paths,
                                                          f"[native.{r.name}] runtime")
             except CongoError as exc:
@@ -3738,9 +3742,8 @@ class Session:
                     exe.unlink(missing_ok=True)
                 except OSError:
                     pass
-                # u is the package whose DLL was not found
-                if any(lib.lower() not in OS_LIBRARIES for lib in u.pkg.libraries):
-                    raise MissingLibrary(str(exc), f"needs {u.pkg.name}: {name}.dll is not"
+                if nonos:
+                    raise MissingLibrary(str(exc), f"needs {who}: {dll}.dll is not"
                                          " found") from None
                 raise
         extra: list[str] = []
@@ -3785,8 +3788,8 @@ class Session:
             again = ("\n(linked twice: the second time in Visual Studio's environment captured"
                      " again from vcvars64.bat)")
         if code != 0:
-            named = "; ".join(f"{u.pkg.name} names {', '.join(u.pkg.libraries)}"
-                              for u in units if u.pkg.libraries)
+            named = "; ".join(f"{u.pkg.name} names {', '.join(u.pkg.all_libraries)}"
+                              for u in units if u.pkg.all_libraries)
             where = ("the folders the LIB environment variable lists" if IS_WINDOWS
                      else "the linker's own search path")
             hint = (f"\nC libraries linked ({named}): the linker looks for each in the"
