@@ -45,7 +45,7 @@ extern {
   fn @c(system) GetQueuedCompletionStatus(port: usize, bytes: *u32, key: *usize, ov: *usize, ms: u32) i32;
 }
 
-fn openPort() usize {
+fn openPort() usize trust {
   #if #os == .windows {
     CreateIoCompletionPort(0xFFFFFFFFFFFFFFFFusize, 0usize, 0usize, 1u32)
   } #else {
@@ -54,7 +54,7 @@ fn openPort() usize {
 }
 
 // Wait up to ms for the port's next event and give it to the table
-fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool {
+fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool trust {
   #if #os == .windows {
     var bytes = 0u32;
     var key = 0usize;
@@ -80,7 +80,7 @@ struct Closer is Sendable {
   out: usize;
 }
 
-fn closeIt(c: Closer) u32 {
+fn closeIt(c: Closer) u32 trust {
   // One holder: this thread. closeAcross lent 'byClose' to it as &uni (the address in 'out') and reads it
   // only after joining this thread (line 116ff)
   let raw = c.out as *List[*OpCore];
@@ -99,7 +99,7 @@ fn at(l: &List[*OpCore], k: usize) *OpCore {*l[k]}
 // inside the pause; give the records answered either way in 'out'. Record p is
 // looked at as soon as it is answered, before the closing thread is joined: on
 // Windows that is what the thread taking the completion would go on to do
-fn closeAcross(port: usize, sh: &Shared, h: Handle, p: *OpCore, out: &uni List[*OpCore]) {
+fn closeAcross(port: usize, sh: &Shared, h: Handle, p: *OpCore, out: &uni List[*OpCore]) trust {
   var byClose = List[*OpCore]();
   let before = testTakeDownsHeld();
   let t = thread.start(Closer(sh.clone(), h, &uni byClose as *List[*OpCore] as usize), &closeIt);
@@ -125,7 +125,7 @@ fn closeAcross(port: usize, sh: &Shared, h: Handle, p: *OpCore, out: &uni List[*
   while pollPort(port, sh, 20u32, out) {}
 }
 
-fn checkAnswered(out: &List[*OpCore], p: *OpCore) {
+fn checkAnswered(out: &List[*OpCore], p: *OpCore) trust {
   expectUInt(u64.from(out.len()), 1u64, "answered once");
   expect(out.len() == 1usize && at(out, 0usize) as usize == p as usize, "and it is the record");
   expect((p as &OpCore).isLetGo(), "let go when it is answered");
@@ -142,7 +142,7 @@ fn drop(pool: &OpPool[Ask], p: *OpCore) {
   let rec = pool.dissolve(p as *OpRec[Ask]);
 }
 
-fn main() i32 {
+fn main() i32 trust {
   initAll();
   let port = openPort();
   var lp = Loop.mustMake();
