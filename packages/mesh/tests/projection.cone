@@ -1,0 +1,371 @@
+// The texture-coordinate projections of the mesh package (uvBox, uvPlanar,
+// uvCylindrical, uvSpherical), checked with the testing package against values
+// worked out by hand; only a failure prints, so projection.out holds the
+// summary alone.
+//
+// - A cube 2 m across (PolyMesh.cube(1.), corners at +-1) boxed from the
+//   origin: every face's corners span exactly 2 in u and in v at 1 m, 4 at
+//   0.5 m. Corner 0 (-1,-1,-1) is in three faces (back, left, bottom), which
+//   read it as (u,v) = (1,-1) (back, -z face: u = -x, v = y), (-1,-1) (left,
+//   -x face: u = z) and (-1,-1) (bottom: u = x, v = z): so its three uvs are
+//   not all the same, as a split corner needs.
+// - A quad (0,0,0) (1,0,0) (1,1,0) (0,1,0) planar along x, y at 0.25 m: the
+//   corners are (0,0) (4,0) (4,4) (0,4); an x axis of length 2 makes no
+//   difference; parallel axes, a zero axis and a metres of 0 are each refused
+//   with one line in `problems`, the uvs all (0,0).
+// - A 12-sided drum about y, radius r = 3.1 / (2 pi) = 0.4933803, height 1:
+//   rings of 12 at y = 0 and y = 1, ring vertex j at angle 30 j degrees, at
+//   (r cos, y, -r sin) (the angle grows toward -z about +y: angle 0 is +x, and
+//   the axis's e2 is y x x = -z); the face j has corners (b j, b j+1, t j+1,
+//   t j). At 1 m the turn is 3 repeats (3.1 rounds to 3), so face j has turns
+//   j/12 and (j+1)/12, u = j/4 and (j+1)/4; the closing face j = 11 has
+//   corners at 11/12 and 12/12, so u = 2.75 and 3 (its corner at the seam
+//   unwrapped to 1 turn), and face 0 has u = 0 and 0.25. v = height, 0 or 1.
+// - A sphere of radius 1 about the origin, 6 stacks and 12 slices (a pole
+//   vertex each, and 5 rings at 30, 60, 90, 120, 150 degrees from +y): at 1 m
+//   its widest radius is 1, so the turn is 6 repeats (2 pi = 6.28), v at the
+//   south pole 0 and at the north pi (arc length 1 * pi), at the equator pi/2.
+//   A pole corner takes the mean u of its triangle's two ring corners.
+// - Determinism: the channel's bits, hashed, the same on a second run.
+// - The mesh given is not changed, and its other channels are kept; a "uv"
+//   channel it already has is replaced.
+
+mod projection;
+
+import testing use *;
+import collections use *;
+import geomath use *;
+import mesh use *;
+import noise;
+
+let near = 0.0001;
+
+fn uvChannel(m: &PolyMesh) u32 {m.findVec2Channel(CornerDomain, "uv")}
+
+// The span (max - min) of the u (axis 0) or v (axis 1) of a face's corners
+fn span(m: &PolyMesh, f: u32, axis: u32) f32 {
+  let ch = uvChannel(m);
+  let hs = m.faceHalfedges(f);
+  var lo: f32 = 1000000.;
+  var hi: f32 = -1000000.;
+  var i = 0usize;
+  while i < hs.len() {
+    let uv = m.vec2(ch, *hs[i]);
+    let x = if axis == 0u32 {uv.x} else {uv.y};
+    if x < lo { lo = x; }
+    if x > hi { hi = x; }
+    i = i + 1usize;
+  }
+  hi - lo
+}
+
+fn hashChannel(m: &PolyMesh) u32 {
+  let ch = uvChannel(m);
+  let c = &m.vec2s[usize.from(ch)];
+  var h = noise.pcg(u32.from(c.values.len()));
+  var i = 0usize;
+  while i < c.values.len() {
+    let uv = *c.values[i];
+    h = noise.pcg(h ^ uv.x.bits());
+    h = noise.pcg(h ^ uv.y.bits());
+    i = i + 1usize;
+  }
+  h
+}
+
+// The uv of corner `corner` (0-based, in order) of face f
+fn cornerUv(m: &PolyMesh, f: u32, corner: usize) Vec2 {
+  let hs = m.faceHalfedges(f);
+  m.vec2(uvChannel(m), *hs[corner])
+}
+
+fn cleanMesh(m: &PolyMesh, label: &Array[u8]) {
+  let found = m.validate();
+  expectInt(i64.from(found.len()), 0, label);
+}
+
+fn box() {
+  let cube = PolyMesh.cube(1.);
+  let origin = Vec3(0., 0., 0.);
+  let one = uvBox(&cube, origin, 1.);
+  cleanMesh(&one, "the boxed cube validates");
+  expectInt(i64.from(uvChannel(&cube) == NoIndex), 1, "the mesh given has no uv channel made on it");
+  var f = 0u32;
+  while f < 6u32 {
+    expectFloat(f64.from(span(&one, f, 0u32)), 2., 0.0001, "u spans 2 at 1 m");
+    expectFloat(f64.from(span(&one, f, 1u32)), 2., 0.0001, "v spans 2 at 1 m");
+    f = f + 1u32;
+  }
+  let half = uvBox(&cube, origin, 0.5);
+  f = 0u32;
+  while f < 6u32 {
+    expectFloat(f64.from(span(&half, f, 0u32)), 4., 0.0001, "u spans 4 at 0.5 m");
+    expectFloat(f64.from(span(&half, f, 1u32)), 4., 0.0001, "v spans 4 at 0.5 m");
+    f = f + 1u32;
+  }
+  // cube corner 0 is in the back (face 0), left (2) and bottom (4) faces, as its first corner of
+  // each of the faces' first corners: back 0, left 0, bottom 0
+  let back = cornerUv(&one, 0u32, 0usize);
+  let left = cornerUv(&one, 2u32, 0usize);
+  let bottom = cornerUv(&one, 4u32, 0usize);
+  expectFloat(f64.from(back.x), 1., near, "corner 0 in the back face: u = -x");
+  expectFloat(f64.from(back.y), -1., near, "corner 0 in the back face: v = y");
+  expectFloat(f64.from(left.x), -1., near, "corner 0 in the left face: u = z");
+  expectFloat(f64.from(bottom.y), -1., near, "corner 0 in the bottom face: v = z");
+  expect(back.x != left.x, "corner 0 has different uvs in different faces");
+  // a face that looks +z reads u as x, -z as -x
+  let front = cornerUv(&one, 1u32, 0usize);
+  expectFloat(f64.from(front.x), -1., near, "front face first corner (-1,-1,1): u = x");
+  // a mesh with a channel of its own keeps it, and a uv it has is replaced
+  var own = PolyMesh.cube(2.);
+  let w = own.addFloatChannel(VertexDomain, "weight", 1.);
+  own.setFloat(w, 3u32, 0.25);
+  let uv0 = own.addVec2Channel(CornerDomain, "uv", Vec2(7., 7.));
+  let boxed = uvBox(&own, origin, 1.);
+  expectFloat(f64.from(boxed.float(boxed.findFloatChannel(VertexDomain, "weight"), 3u32)), 0.25, near, "the weight channel is kept");
+  expectInt(i64.from(boxed.vec2s.len()), 1, "the uv channel is replaced, not added to");
+  expectFloat(f64.from(own.vec2(uv0, 0u32).x), 7., near, "the mesh given is not changed");
+  expect(span(&boxed, 0u32, 0u32) > 1., "the old uv values are gone");
+  // a metres of 0 projects nothing
+  let none = uvBox(&cube, origin, 0.);
+  expectFloat(f64.from(span(&none, 0u32, 0u32)), 0., near, "metres 0 leaves the uvs 0");
+  // determinism
+  expectUInt(u64.from(hashChannel(&uvBox(&cube, origin, 1.))), u64.from(hashChannel(&one)), "uvBox twice gives the same bits");
+}
+
+fn quadMesh() PolyMesh {
+  var problems = List[String]();
+  let pos: Array[Vec3, 4] = [Vec3(0., 0., 0.), Vec3(1., 0., 0.), Vec3(1., 1., 0.), Vec3(0., 1., 0.)];
+  let counts: Array[u32, 1] = [4u32];
+  let idx: Array[u32, 4] = [0u32, 1u32, 2u32, 3u32];
+  PolyMesh.fromPolygons(&pos, &counts, &idx, &uni problems)
+}
+
+fn planar() {
+  let q = quadMesh();
+  var problems = List[String]();
+  let o = Vec3(0., 0., 0.);
+  let r = uvPlanar(&q, o, Vec3(2., 0., 0.), Vec3(0., 1., 0.), 0.25, &uni problems);
+  expectInt(i64.from(problems.len()), 0, "a good plane says nothing");
+  let want: Array[Vec2, 4] = [Vec2(0., 0.), Vec2(4., 0.), Vec2(4., 4.), Vec2(0., 4.)];
+  var i = 0usize;
+  while i < 4usize {
+    let got = cornerUv(&r, 0u32, i);
+    expectFloat(f64.from(got.x), f64.from(want[i].x), near, "planar u");
+    expectFloat(f64.from(got.y), f64.from(want[i].y), near, "planar v");
+    i = i + 1usize;
+  }
+  let par = uvPlanar(&q, o, Vec3(1., 0., 0.), Vec3(-3., 0., 0.), 1., &uni problems);
+  expectInt(i64.from(problems.len()), 1, "parallel axes are refused with a line");
+  expectFloat(f64.from(span(&par, 0u32, 0u32)), 0., near, "refused: uvs all 0");
+  uvPlanar(&q, o, Vec3(0., 0., 0.), Vec3(0., 1., 0.), 1., &uni problems);
+  expectInt(i64.from(problems.len()), 2, "a zero axis is refused");
+  uvPlanar(&q, o, Vec3(1., 0., 0.), Vec3(0., 1., 0.), 0., &uni problems);
+  expectInt(i64.from(problems.len()), 3, "metres 0 is refused");
+  let a = uvPlanar(&q, o, Vec3(1., 0., 0.), Vec3(0., 1., 0.), 0.25, &uni problems);
+  let b = uvPlanar(&q, o, Vec3(1., 0., 0.), Vec3(0., 1., 0.), 0.25, &uni problems);
+  expectUInt(u64.from(hashChannel(&a)), u64.from(hashChannel(&b)), "uvPlanar twice gives the same bits");
+}
+
+// A drum of `sides` sides about y, radius r, from y = 0 to y = 1: ring vertex
+// j at angle 360 j / sides degrees
+fn drum(sides: u32, r: f32) PolyMesh {
+  var problems = List[String]();
+  var pos = List[Vec3]();
+  var level = 0u32;
+  while level < 2u32 {
+    var j = 0u32;
+    while j < sides {
+      let a = 2. * pi * f32.from(j) / f32.from(sides);
+      pos.push(Vec3(r * a.cos(), f32.from(level), -r * a.sin()));
+      j = j + 1u32;
+    }
+    level = level + 1u32;
+  }
+  var counts = List[u32]();
+  var idx = List[u32]();
+  var j = 0u32;
+  while j < sides {
+    let j1 = (j + 1u32) % sides;
+    counts.push(4u32);
+    idx.push(j);
+    idx.push(j1);
+    idx.push(sides + j1);
+    idx.push(sides + j);
+    j = j + 1u32;
+  }
+  PolyMesh.fromPolygons(pos.view(), counts.view(), idx.view(), &uni problems)
+}
+
+fn noJump(m: &PolyMesh, half: f32, label: &Array[u8]) {
+  var f = 0u32;
+  var worst: f32 = 0.;
+  while f < u32.from(m.faceCount()) {
+    let hs = m.faceHalfedges(f);
+    var i = 0usize;
+    while i < hs.len() {
+      var k = 0usize;
+      while k < hs.len() {
+        let d = (cornerUv(m, f, i).x - cornerUv(m, f, k).x).abs();
+        if d > worst { worst = d; }
+        k = k + 1usize;
+      }
+      i = i + 1usize;
+    }
+    f = f + 1u32;
+  }
+  expect(worst < half, label);
+}
+
+fn cylinder() {
+  let d = drum(12u32, 0.4933803);
+  cleanMesh(&d, "the drum validates");
+  let c = uvCylindrical(&d, Vec3(0., 0., 0.), Vec3(0., 1., 0.), 1.);
+  cleanMesh(&c, "the cylindrical drum validates");
+  var lo: f32 = 1000.;
+  var hi: f32 = -1000.;
+  var f = 0u32;
+  while f < 12u32 {
+    var i = 0usize;
+    while i < 4usize {
+      let u = cornerUv(&c, f, i).x;
+      if u < lo { lo = u; }
+      if u > hi { hi = u; }
+      i = i + 1usize;
+    }
+    f = f + 1u32;
+  }
+  expectFloat(f64.from(lo), 0., near, "u starts at 0");
+  expectFloat(f64.from(hi), 3., near, "u spans 3 whole repeats");
+  noJump(&c, 1.5, "no two corners of a face are half a turn apart");
+  // the closing face (11): corners b11, b0, t0, t11 at turns 11/12, 12/12
+  expectFloat(f64.from(cornerUv(&c, 11u32, 0usize).x), 2.75, near, "closing face: first corner");
+  expectFloat(f64.from(cornerUv(&c, 11u32, 1usize).x), 3., near, "closing face: the seam corner is 3");
+  expectFloat(f64.from(cornerUv(&c, 11u32, 2usize).x), 3., near, "closing face: the top seam corner is 3");
+  expectFloat(f64.from(cornerUv(&c, 0u32, 0usize).x), 0., near, "first face: the seam corner is 0");
+  expectFloat(f64.from(cornerUv(&c, 0u32, 1usize).x), 0.25, near, "first face: second corner");
+  expectFloat(f64.from(cornerUv(&c, 0u32, 3usize).y), 1., near, "v is the height at 1 m");
+  expectFloat(f64.from(cornerUv(&c, 5u32, 0usize).y), 0., near, "v of the ring at 0");
+  let c2 = uvCylindrical(&d, Vec3(0., 0., 0.), Vec3(0., 1., 0.), 1.);
+  expectUInt(u64.from(hashChannel(&c)), u64.from(hashChannel(&c2)), "uvCylindrical twice gives the same bits");
+  // a scale too coarse for a turn still gives one repeat
+  let wide = uvCylindrical(&d, Vec3(0., 0., 0.), Vec3(0., 1., 0.), 10.);
+  expectFloat(f64.from(cornerUv(&wide, 11u32, 1usize).x), 1., near, "at least 1 repeat round");
+}
+
+// A sphere of radius 1 of `stacks` bands and `slices` slices about y: vertex 0
+// the north pole (0,1,0), 1 the south, ring k (1 to stacks - 1) from 2 +
+// (k - 1) slices, at angle 180 k / stacks degrees from +y
+fn ball(stacks: u32, slices: u32) PolyMesh {
+  var problems = List[String]();
+  var pos = List[Vec3]();
+  pos.push(Vec3(0., 1., 0.));
+  pos.push(Vec3(0., -1., 0.));
+  var k = 1u32;
+  while k < stacks {
+    let phi = pi * f32.from(k) / f32.from(stacks);
+    var j = 0u32;
+    while j < slices {
+      let a = 2. * pi * f32.from(j) / f32.from(slices);
+      pos.push(Vec3(phi.sin() * a.cos(), phi.cos(), -phi.sin() * a.sin()));
+      j = j + 1u32;
+    }
+    k = k + 1u32;
+  }
+  var counts = List[u32]();
+  var idx = List[u32]();
+  var j = 0u32;
+  while j < slices {
+    let j1 = (j + 1u32) % slices;
+    counts.push(3u32);
+    idx.push(2u32 + j);
+    idx.push(2u32 + j1);
+    idx.push(0u32);
+    j = j + 1u32;
+  }
+  k = 1u32;
+  while k + 1u32 < stacks {
+    j = 0u32;
+    while j < slices {
+      let j1 = (j + 1u32) % slices;
+      let up = 2u32 + (k - 1u32) * slices;
+      let low = up + slices;
+      counts.push(4u32);
+      idx.push(low + j);
+      idx.push(low + j1);
+      idx.push(up + j1);
+      idx.push(up + j);
+      j = j + 1u32;
+    }
+    k = k + 1u32;
+  }
+  j = 0u32;
+  while j < slices {
+    let j1 = (j + 1u32) % slices;
+    let last = 2u32 + (stacks - 2u32) * slices;
+    counts.push(3u32);
+    idx.push(1u32);
+    idx.push(last + j1);
+    idx.push(last + j);
+    j = j + 1u32;
+  }
+  PolyMesh.fromPolygons(pos.view(), counts.view(), idx.view(), &uni problems)
+}
+
+fn sphere() {
+  let b = ball(6u32, 12u32);
+  cleanMesh(&b, "the ball validates");
+  var outward = true;
+  var f = 0u32;
+  while f < u32.from(b.faceCount()) {
+    if b.faceNormal(f).dot(b.faceCentroid(f)) <= 0. { outward = false; }
+    f = f + 1u32;
+  }
+  expect(outward, "every face of the ball faces out");
+  let s = uvSpherical(&b, Vec3(0., 0., 0.), Vec3(0., 1., 0.), 1.);
+  cleanMesh(&s, "the spherical ball validates");
+  var vlo: f32 = 1000.;
+  var vhi: f32 = -1000.;
+  var ulo: f32 = 1000.;
+  var uhi: f32 = -1000.;
+  f = 0u32;
+  while f < u32.from(s.faceCount()) {
+    let n = s.faceDegree(f);
+    var i = 0usize;
+    while i < n {
+      let uv = cornerUv(&s, f, i);
+      if uv.y < vlo { vlo = uv.y; }
+      if uv.y > vhi { vhi = uv.y; }
+      if uv.x < ulo { ulo = uv.x; }
+      if uv.x > uhi { uhi = uv.x; }
+      i = i + 1usize;
+    }
+    f = f + 1u32;
+  }
+  expectFloat(f64.from(vlo), 0., near, "v is 0 at the south pole");
+  expectFloat(f64.from(vhi), 3.14159265, 0.0005, "v is pi at the north pole");
+  expectFloat(f64.from(ulo), 0., near, "u starts at 0");
+  expectFloat(f64.from(uhi), 6., near, "u spans 6 whole repeats");
+  noJump(&s, 3., "no two corners of a face are half a turn apart");
+  // face 0 is the north triangle (ring1 0, ring1 1, north): turns 0 and 1/12, u = 0 and 0.5; the
+  // pole takes the mean 0.25; v of the pole pi, of ring 1 (30 degrees from +y) pi - pi/6
+  let n0 = cornerUv(&s, 0u32, 2usize);
+  expectFloat(f64.from(n0.x), 0.25, near, "the pole corner takes the mean u");
+  expectFloat(f64.from(n0.y), 3.14159265, 0.0005, "the pole corner's v");
+  expectFloat(f64.from(cornerUv(&s, 0u32, 0usize).y), 2.6179938, 0.0005, "ring 1: v = 5 pi / 6");
+  // the last face of ring 1's triangles (j = 11) ends at the seam
+  expectFloat(f64.from(cornerUv(&s, 11u32, 1usize).x), 6., near, "the closing triangle reaches 6");
+  // the equator ring (k = 3) is 2 + 2 * 12 from the first: its v is pi / 2
+  let eq = cornerUv(&s, 12u32 + 12u32, 0usize);
+  expectFloat(f64.from(eq.y), 1.5707963, 0.0005, "the equator is at pi / 2");
+  let s2 = uvSpherical(&b, Vec3(0., 0., 0.), Vec3(0., 1., 0.), 1.);
+  expectUInt(u64.from(hashChannel(&s)), u64.from(hashChannel(&s2)), "uvSpherical twice gives the same bits");
+}
+
+fn main() i32 {
+  box();
+  planar();
+  cylinder();
+  sphere();
+  done()
+}
