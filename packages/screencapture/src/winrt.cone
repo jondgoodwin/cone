@@ -28,6 +28,8 @@ extern {
   fn @c(system) MonitorFromPoint(point: i64, flags: u32) usize;
   fn @c(system) GetMonitorInfoW(monitor: usize, info: *u8) i32;
   fn @c(system) Sleep(milliseconds: u32);
+  fn @c(system) CreateDXGIFactory1(iid: *u8, factory: &uni usize) i32;
+  fn @c(system) CloseHandle(handle: usize) i32;
 }
 
 // ---- The functions of the COM objects used, as function-reference types ----
@@ -46,6 +48,12 @@ alias PFN_Copy = &fn @c (self: usize, to: usize, from: usize);
 alias PFN_Map = &fn @c (self: usize, resource: usize, subresource: u32, mapType: u32, flags: u32, mapped: *u8) i32;
 alias PFN_Unmap = &fn @c (self: usize, resource: usize, subresource: u32);
 alias PFN_GetDesc = &fn @c (self: usize, desc: *u8);
+alias PFN_EnumAdapterByLuid = &fn @c (self: usize, luid: u64, iid: *u8, out: &uni usize) i32;
+alias PFN_CreateSharedHandle = &fn @c (self: usize, attributes: usize, access: u32, name: usize, handle: &uni usize) i32;
+alias PFN_CreateQuery = &fn @c (self: usize, desc: *u8, out: &uni usize) i32;
+alias PFN_End = &fn @c (self: usize, query: usize);
+alias PFN_GetData = &fn @c (self: usize, query: usize, data: usize, size: u32, flags: u32) i32;
+alias PFN_Flush = &fn @c (self: usize);
 
 // The entry `index` of the table of the COM object `obj`
 fn entry(obj: usize, index: usize) *u8 {
@@ -163,4 +171,59 @@ fn put32(p: *u8, v: u32) {
   *(p + 1usize) = u8.from(v >> 8u32);
   *(p + 2usize) = u8.from(v >> 16u32);
   *(p + 3usize) = u8.from(v >> 24u32);
+}
+
+// ---- Sharing a texture with Vulkan ----
+
+// The DXGI adapter whose locally unique id is `luid` (0 if there is none), to make the Direct3D device on
+// the same GPU as the Vulkan one: through IDXGIFactory4.EnumAdapterByLuid (the adapter is IDXGIAdapter)
+fn adapterByLuid(luid: u64, scratch: *u8) usize {
+  putGuid(scratch, 0x1bc6ea02u32, 0xef36u32, 0x464fu32, 0xbf0c21ca39e5168au64);
+  var factory = 0usize;
+  if CreateDXGIFactory1(scratch, &uni factory) < 0i32 || factory == 0usize { return 0usize; }
+  // IDXGIAdapter's IID
+  putGuid(scratch, 0x2411e7e1u32, 0x12acu32, 0x4ccfu32, 0xbd149798e8534dc0u64);
+  var adapter = 0usize;
+  let enumerate = entry(factory, 26usize) as PFN_EnumAdapterByLuid;
+  if enumerate(factory, luid, scratch, &uni adapter) < 0i32 { adapter = 0usize; }
+  release(factory);
+  adapter
+}
+
+// A Direct3D 11 texture of `w` by `h` that another API can open (shared with an NT handle): B8G8R8A8,
+// sRGB (the bytes are the window's, the sRGB tag tells Vulkan how to read them), to be copied into and
+// sampled from. 0 if the device refuses. `scratch` has 60 bytes from offset 16.
+fn makeSharedTexture(d3d: usize, w: u32, h: u32, scratch: *u8) usize {
+  // D3D11_TEXTURE2D_DESC: size, 1 level, 1 layer, B8G8R8A8_UNORM_SRGB (91), 1 sample, DEFAULT (0), shader
+  // resource binding (8), no CPU access, SHARED | SHARED_NTHANDLE (0x802)
+  let d = scratch + 16usize;
+  put32(d, w);
+  put32(d + 4usize, h);
+  put32(d + 8usize, 1u32);
+  put32(d + 12usize, 1u32);
+  put32(d + 16usize, 91u32);
+  put32(d + 20usize, 1u32);
+  put32(d + 24usize, 0u32);
+  put32(d + 28usize, 0u32);
+  put32(d + 32usize, 8u32);
+  put32(d + 36usize, 0u32);
+  put32(d + 40usize, 0x802u32);
+  var tex = 0usize;
+  let make = entry(d3d, 5usize) as PFN_CreateTexture;
+  if make(d3d, d, 0usize, &uni tex) < 0i32 { return 0usize; }
+  tex
+}
+
+// A Windows (NT) handle to the shared texture (0 if there is none); the caller closes it with CloseHandle
+fn sharedHandle(tex: usize, scratch: *u8) usize {
+  // IDXGIResource1's IID
+  putGuid(scratch, 0x30961379u32, 0x4609u32, 0x4a41u32, 0x998e54fe567ee0c1u64);
+  let res = queryInterface(tex, scratch);
+  if res == 0usize { return 0usize; }
+  var handle = 0usize;
+  let create = entry(res, 13usize) as PFN_CreateSharedHandle;
+  // no security attributes, no name; DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE
+  if create(res, 0usize, 0x80000001u32, 0usize, &uni handle) < 0i32 { handle = 0usize; }
+  release(res);
+  handle
 }
