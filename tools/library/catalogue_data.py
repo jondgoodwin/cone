@@ -194,6 +194,9 @@ DOMAINS = [
    ("fswatch", "Watches folders for changes an actor awaits: the system's own events on Windows and Linux, polling as the fallback; debounced."),
    ("path", "File paths taken apart and put together, as text; asks the file system nothing."),
   ]),
+  ("Databases", [
+   ("sqlite", "SQLite on a thread of its own, every call awaited (the system's library, linked): whole-job calls, transactions, query and execute, a deadline that interrupts."),
+  ]),
   ("Archives and compression", [
    ("deflate", "DEFLATE compression and decompression with zlib and gzip framing, Adler-32 and CRC-32, streaming."),
    ("zstd", "Zstandard decompression and compression (levels 1 to 3), with xxHash64, streaming."),

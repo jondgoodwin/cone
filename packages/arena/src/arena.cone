@@ -328,22 +328,51 @@ struct ArenaCore is GcTraceElements {
   // twice the request, so a block that keeps growing finds the room for its next
   // doubling where it is, and is copied once for every block it fills, not at
   // every growth.
-  fn resize(self: &uni, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 {
-    if block as usize == 0usize { return self.place(newBytes, align); }
+  fn resize(self: &uni, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 inline {
     let at = block as usize;
-    // 'at <= top <= limit' when the first holds, so 'limit - at' does not wrap
-    if at + oldBytes == top && newBytes <= limit - at {
-      top = at + newBytes;
-      return block;
+    if at == 0usize {
+      // A new block: the bump of 'place', but its slow case is the tail call below, so that nothing
+      // is done after a call and the hot path saves no register. With no block yet 'top' is 1 and
+      // 'limit' 0, so nothing fits.
+      let start = roundUp(top, align);
+      let end = start + newBytes;
+      if end <= limit && end >= start {
+        top = end;
+        start as *u8
+      }
+      else {
+        self.resizeMove(block, oldBytes, newBytes, align)
+      }
     }
+    // 'at <= top <= limit' when the first holds, so 'limit - at' does not wrap
+    else if at + oldBytes == top && newBytes <= limit - at {
+      top = at + newBytes;
+      block
+    }
+    else {
+      self.resizeMove(block, oldBytes, newBytes, align)
+    }
+  }
+
+  // The rest of resize, out of line and reached by a tail call: a new block that does not fit the
+  // current chunk, and a block that is not the last or does not fit, which is allocated again and
+  // the bytes copied.
+  fn resizeMove(self: &uni, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 {
     let start = roundUp(top, align);
     if start > limit || newBytes > limit - start {
-      self.grow(doubled(needBytes(0usize, newBytes, align)));
+      if block as usize == 0usize {
+        self.grow(needBytes(0usize, newBytes, align));
+      }
+      else {
+        self.grow(doubled(needBytes(0usize, newBytes, align)));
+      }
     }
     let moved = self.place(newBytes, align);
-    var n = oldBytes;
-    if newBytes < oldBytes { n = newBytes; }
-    libc.memcpy(moved, block, n);
+    if block as usize != 0usize {
+      var n = oldBytes;
+      if newBytes < oldBytes { n = newBytes; }
+      libc.memcpy(moved, block, n);
+    }
     moved
   }
 
