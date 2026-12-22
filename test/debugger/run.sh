@@ -22,11 +22,11 @@ verbose=0
 if [ "${1:-}" = "-v" ]; then verbose=1; shift; fi
 progs=${*:-"scalars params plainstruct nested enumpayload tuple lists text refs generic"}
 mkdir -p "$OUT"
-pass=0; fail=0
+LIB=${LIB:-$(dirname "$CONEC")/libconestd.a}
+: > "$OUT/tally"
 
 report() { # program debugger check verdict shown
-  if [ "$4" = PASS ]; then pass=$((pass+1)); else fail=$((fail+1)); fi
-  printf '%-12s %-5s %-22s %s %s\n' "$1" "$2" "$3" "$4" "$5"
+  printf '%-12s %-5s %-22s %s %s\n' "$1" "$2" "$3" "$4" "$5" | tee -a "$OUT/tally"
 }
 
 # The expected blocks of NAME.expect: "line N", "func F", then "var ..." lines.
@@ -144,12 +144,13 @@ command -v lldb >/dev/null && dbgs="$dbgs lldb"
 [ -n "$dbgs" ] || { echo "neither gdb nor lldb is installed"; exit 2; }
 
 for prog in $progs; do
-  if ! "$CONEC" --debug -o "$OUT/$prog" "$here/$prog.cone" > "$OUT/$prog.build" 2>&1; then
-    report "$prog" - build FAIL "conec failed, see $OUT/$prog.build"; continue
+  # conec writes the object file into the folder -o names; the link is the suite's (test/run.py)
+  if ! (cd "$here" && "$CONEC" --debug -o "$OUT" "$prog.cone" > "$OUT/$prog.build" 2>&1 &&
+        cc "$OUT/$prog.o" "$LIB" -o "$OUT/$prog" -lm -lpthread -ldl >> "$OUT/$prog.build" 2>&1); then
+    report "$prog" - build FAIL "see $OUT/$prog.build"; continue
   fi
-  # the debuggers look the source up by the name the object file holds
-  (cd "$here" && for d in $dbgs; do drive_dir=$here; done)
-  for d in $dbgs; do (cd "$here" && drive "$prog" "$d"); done
+  for d in $dbgs; do drive "$prog" "$d"; done
 done
+pass=$(grep -c ' PASS ' "$OUT/tally"); fail=$(grep -c ' FAIL ' "$OUT/tally")
 echo "$pass PASS, $fail FAIL  (macOS: untested)"
-[ $fail = 0 ]
+[ "$fail" = 0 ]
