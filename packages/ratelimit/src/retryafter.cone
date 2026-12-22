@@ -1,0 +1,48 @@
+// Reading a Retry-After field: the one function, with its error.
+
+/// Why a Retry-After value was not read.
+pub enum RetryAfterError {
+  /// Nothing, or neither whole seconds nor an HTTP date.
+  Malformed;
+  /// A number of seconds past about 95 years, which no partner means.
+  TooLarge;
+}
+
+const maxRetrySeconds = 3000000000i64;
+
+/// Reads a `Retry-After` field value (RFC 9110, 10.2.3) as the time to wait from `now`: either whole seconds (`120`) or an
+/// HTTP date (`Fri, 31 Dec 1999 23:59:59 GMT`). A date already past is a wait of zero. `now` is the present on the
+/// calendar's clock (`Timestamp.now()`), against which a date is measured and an RFC 850 two-digit year is read.
+///
+/// Surrounding spaces are ignored. A sign, a fraction or any other text is `Malformed`.
+pub fn parseRetryAfter(text: &str, now: Timestamp) Result[Duration, RetryAfterError] {
+  var from = 0usize;
+  var to = text.len();
+  while from < to && (text[from] == 32u8 || text[from] == 9u8) {from = from + 1usize;}
+  while to > from && (text[to - 1usize] == 32u8 || text[to - 1usize] == 9u8) {to = to - 1usize;}
+  if from == to {return Err[Duration, RetryAfterError](RetryAfterError.Malformed);}
+  var digits = true;
+  var i = from;
+  while i < to {
+    let c = text[i];
+    if c < 48u8 || c > 57u8 {digits = false; break;}
+    i = i + 1usize;
+  }
+  if digits {
+    var secs = 0i64;
+    i = from;
+    while i < to {
+      secs = secs * 10i64 + i64.from(text[i] - 48u8);
+      if secs > maxRetrySeconds {return Err[Duration, RetryAfterError](RetryAfterError.TooLarge);}
+      i = i + 1usize;
+    }
+    return Ok[Duration, RetryAfterError](Duration.fromSeconds(secs));
+  }
+  match calendar.parseHttpDateAsOf(&text[from..<to], now) {
+    case let Ok(at) {
+      let d = at - now;
+      if d.isNegative() {Ok[Duration, RetryAfterError](Duration.zero())} else {Ok[Duration, RetryAfterError](d)}
+    }
+    else {Err[Duration, RetryAfterError](RetryAfterError.Malformed)}
+  }
+}
