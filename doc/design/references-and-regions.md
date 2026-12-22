@@ -85,7 +85,8 @@ the head, not a `new` allocation through a region ref). It is also a region a
 growable collection draws its block from: its first field is a `*MemRegion`
 (allocate bumps, resize grows the last block in place or copies and abandons
 the old one, release does nothing), so a collection made in it with
-`new a[T](...)` lives wholly in it. It finalizes
+`new a[T](...)` lives wholly in it. A `MemRegion` whose `releaseFn` is `regionReleaseNothing`, or whose `sizeFn` is
+`regionSizeExact`, lets `release` and `sizeFor` skip the indirect call; the arena installs both. It finalizes
 each value through the finalizer in its type's record
 (`mem.typeRecord[T]().finalize`) when it dies, newest first; nothing yet
 pairs a reference with its arena's lifetime. Held in a local, an `Arena` is the
