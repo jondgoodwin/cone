@@ -1007,6 +1007,87 @@
 // it bounds how long an actor waits behind another's long turn. It costs a
 // wake per send in a conversation between two actors, when no worker spins.
 //
+// THE STEAL RULE (rows 1623 and 1645). A thief that finds a queue takes half of it, and
+// every steal that finds work left behind wakes one more worker (duty 1). With 10,000 actors and a
+// message that does no work, a queue is a few actors that its owner runs in about a microsecond, and
+// each steal costs the thief 4 us and the program more (the woken worker spins, looks and parks):
+// `many` then took 1.76 s at 8 workers and 4.98 s at 16 against 0.42 s at best. So a thief takes a
+// queue only when taking it pays, and the lone worker that is left watching is the one that does not
+// park. The pieces, each measured alone (the constants' comments say how, at ageOk):
+// - ageOk decides, from reads of the owner's head and tail and the thief's own two fields in the
+//   owner's Worker (obsHead, obsAt, obsOk; thieves write them, the owner never touches them), so the
+//   owner's push and turn cost nothing new. It says yes for a queue
+//   - whose head has not moved for stealStuckMicros (an owner in one long turn), or
+//   - whose thief-side rate says a steal pays: the thief would take k = n - n/2 actors, and at the
+//     owner's mean turn (dt, the time since the watch began, over the heads that moved) that is
+//     worth more than a steal costs: k * dt > stealCostNanos * heads moved, once stealGateHeads heads
+//     have moved or a quarter of the stuck bound has passed, or
+//   - that a thief so judged less than stealOpenMicros ago, for any thief, watch or not.
+// - workState is the look: 1 work to take, 2 only work not yet worth taking, 0 none.
+// - spin: the look is workState. At state 2 one worker stays, the lone searcher, and looks again after
+//   a quarter of the stuck bound (a wait on the clock, not a sleep); the others leave `spinning` by a
+//   compare that fails when only one is counted, and go to park.
+// - parkWork is the park's look: anyWork when no worker spins, else workState.
+// What changes in THE SEARCH INVARIANT: before, a worker that saw a queued actor took it; now a
+// worker may see one it does not take yet. The rule keeps the invariant by never refusing a queue
+// that nobody will run. In each case below, "ageOk says no" means: the queue's owner is running it and
+// its head is moving, or the head has stood still for less than the stuck bound.
+// Cases (each argued from the code, not model-checked; wakestress, wakestress24, wakestressone,
+// lostwake, monitorstarve and hookwakes pass 200 runs each, on Windows and Linux):
+// 1. A PUSH WHILE ONE WORKER SEARCHES (`spinning` is 1). notify sees `spinning != 0` and wakes
+//    nobody, as before. The spinner's next look sees the queue: ageOk yes, it takes it; ageOk no
+//    (state 2), it stays, being the only one counted (the compare to leave needs 2), and looks again
+//    after a quarter of the bound. The others sleep, but what the spinner takes and leaves behind
+//    goes through foundAway, which calls notify while any work remains, so a new spinner starts.
+// 2. THE SEARCHER THAT TAKES WORK. `found` leaves with `np.sub` (sequentially consistent), then
+//    foundAway wakes one more if anything is queued, fresh or not: one wake per taking.
+// 3. AN OWNER IN ONE LONG TURN. Its head does not move, so after the stuck bound ageOk says yes
+//    to whoever looks, with nothing done by the owner. Who looks: the lone searcher, or, with
+//    nobody counted, the worker that the owner's push woke (`spinning` was 0 then, so notify woke
+//    one): it spins, sees state 2, stays as the lone searcher. The monitor (monitorMain) is no
+//    longer the only way to find it.
+// 4. THE LAST WORKER PARKING. A worker that finds nothing leaves the spin by the bound with state
+//    0 and `np.sub`; idle then publishes itself a sleeper and looks with parkWork: `spinning` is
+//    read after the sub, and 0 when it was the last, so parkWork is the raw anyWork and a push,
+//    fresh or not, that came before the sub is seen. A push after it sees `spinning` 0 and wakes
+//    someone. When another worker is counted, parkWork passes fresh work over: safe, because that
+//    worker stays in the spin while any work is queued, and takes its own last look after its sub
+//    with the raw anyWork, so what this one ignored is its to look at.
+// 5. TWO SPINNERS AND A RACE ON LEAVING. One leaves by the compare only when `np` is above 1 at the
+//    compare, so that path never takes the count to 0; the other path (the bound, state 0) is
+//    followed by the raw look in idle. If S leaves by the compare (2 to 1) while T leaves by the
+//    bound (1 to 0) with only fresh work queued, T's look after its sub is the raw anyWork, true,
+//    so T does not park: it goes round and spins again, as the lone searcher.
+// 6. A WORKER THAT CANNOT JOIN THE SPIN (`spinCap`) goes to idle and parkWork, and parks only if
+//    no work is seen, or the counted spinners remain (case 4).
+// And what the rate and the window add, in ageOk's terms (obsAt = at, obsHead = h0, dt = now - at):
+// a. FIRST SIGHT (at 0), the head went back (hd < h0) or the clock did (now < at): the watch starts
+//    and the answer is no. State 2: the lone searcher looks again within a quarter of the bound.
+// b. HEAD UNMOVED FOR THE BOUND (hd == h0, dt >= bound): yes (case 3).
+// c. HEAD MOVED, fewer than stealGateHeads moved, dt under a quarter of the bound: no. The owner
+//    is making progress (the head moved) or, if it stops, (b) fires after the bound.
+// d. THE RATE: yes iff k * dt > stealCostNanos * (hd - h0), a pure function of the reads and the
+//    constants. No means the owner finishes the thief's share before a steal's cost is spent. The
+//    work is not stranded: the owner runs it. If the owner stops, the head stops and (b) fires.
+//    If the rate falls, the next look says yes. When neither has decided for 4 bounds the watch is
+//    reset (a stale base cannot make a wrong rate). A queue is refused only while its head moves
+//    or has not stood still for the bound.
+// e. THE WINDOW: `obsOk != 0 && now >= obsOk && now - obsOk < stealOpenMicros` answers yes before
+//    anything is read. Only more yes. Thieves write obsOk, after a yes by (d) only (a yes by
+//    (b) does not open it); a thief that reads it stale, or after the queue was emptied and
+//    refilled, takes from the new fill at most what master takes: stealFrom's own test is
+//    the take, and nothing waits on the window. `now >= obsOk` guards a clock read before the
+//    window began (the spin reads the clock every 8 looks).
+// f. ARITHMETIC: k * dt and costTicks * (hd - h0) are in u64. dt is at most 4 bounds while a
+//    watch lives, and hd - h0 is under 2^32 in practice; costTicks is 24,000 ticks at most
+//    (a 1 GHz clock), so the products stay near 10^14.
+// What was not shown: the rule has one cost, that an actor may wait up to about the stuck bound
+// plus a few looks while idle workers sleep and its owner's queue moves slowly (head moving, rate
+// just under the cost). It is the intended trade, the same bound as case 3, and the lone searcher
+// burns about one core while only such work is queued. Fitted on `many` (one driver, 100 hot cells)
+// and checked on skew, fan-in, burst, parbench and pingpong; not on many producers with long
+// queues. On one core (16 workers time-sliced) the watcher costs 3 to 5% in every row with steals.
+//
 // The constants of the spin, the cap, the inject look and duty 3 are settings
 // (Options: spinMicros, spinCap, injectEvery, wakeOnPush, monitorMicros), so that a benchmark
 // can try them per workload; their defaults are the values below.
@@ -4966,10 +5047,10 @@ struct Worker {
   pub park: Atomic[u32];
   /// Padding after the worker's fields, so they do not share a cache line with what follows.
   pub gap6: Array[u8, 60];
-  /// THE AGE RULE (trial): the head of this queue when a thief last began to watch it, and the clock then (0: not watched); written by thieves only
+  /// THE STEAL RULE: the head of this queue when a thief last began to watch it, and the clock then (0: not watched); written by thieves only
   pub obsHead: Atomic[u64];
   pub obsAt: Atomic[u64];
-  /// row 1645 (mode 64): the clock when a thief last judged this queue worth stealing from (0: not); written by thieves only
+  /// THE STEAL RULE, the verdict window: the clock when a thief last judged this queue worth stealing from (0: not); written by thieves only
   pub obsOk: Atomic[u64];
   pub gap7: Array[u8, 40];
 }
@@ -5012,12 +5093,13 @@ struct Sched {
   pub injectLen: Atomic[u64];
   /// activations begun off the workers
   pub extStarted: Atomic[u64];
-  /// row 1645, in what was this padding, so that the size and the lines of Sched stay as they were: what a steal costs, in ticks (CONE_COST_NS), for the age rule's mode 16
+  /// Padding between the scheduler's fields, so they do not share a cache line.
+  pub gap2: Array[u8, 8];
+  /// THE STEAL RULE's three times in the clock's ticks, set when the workers start (stealStuckMicros, stealCostNanos,
+  /// stealOpenMicros). They sit in what was this padding: the size and the cache lines of every other field stay as
+  /// they were, and moving them (as fields in the middle of Sched, or at its end) cost fan-in 8 to 12% (row 1645)
+  pub ageTicks: u64;
   pub costTicks: u64;
-  /// the lone searcher's wait between looks (CONE_WAIT_NS; 0: a quarter of the bound), and the heads that must have moved before the rate is read (CONE_GATE_HEADS, mode 32)
-  pub waitTicks: u64;
-  pub gateHeads: u64;
-  /// mode 64: how long a queue judged worth stealing from stays open, in ticks (CONE_OK_US)
   pub okTicks: u64;
   /// How many workers there are.
   pub nworkers: u32;
@@ -5033,10 +5115,6 @@ struct Sched {
   pub monitorMicros: u32;
   /// 1: a push to one's own queue calls notify even when the queue was empty (the header, THE SEARCH INVARIANT, duty 3; Options.wakeOnPush)
   pub wakeOnPush: u32;
-  /// THE AGE RULE (trial): CONE_AGE_MODE bits: 1 a thief leaves fresh work alone, 2 one searcher stays and the rest park, 4 the spin reads the clock every 8 looks; 0: as before
-  pub ageMode: u32;
-  /// the age bound in the clock's ticks (CONE_AGE_US)
-  pub ageTicks: u64;
   /// the test hook holdNextPark's state: 0 off; beside spinCap, which spin reads, so the park's look at it finds the line already read
   pub parkHold: Atomic[u32];
   /// THE SPIN's bound in the clock's ticks (Options.spinMicros); 0: no spin
@@ -5384,35 +5462,47 @@ fn queuePop(w: *Worker) *Header {
   nullHeader()
 }
 
-// The number in an environment variable, or 0
-fn envNum(e: *u8) u64 {
-  var t = 0u64;
-  if e as usize != 0usize {
-    var p = e;
-    while *p >= 48u8 && *p <= 57u8 && t < 1000000000u64 {
-      t = t * 10u64 + u64.from(*p - 48u8);
-      p = p + 1;
-    }
-  }
-  t
-}
+// THE STEAL RULE's numbers (the header, THE STEAL RULE). Each was set by the benchmark named; the clock's
+// ticks are made of them when the workers start. All fitted on `many` (10,000 actors, one driver, 100 hot
+// cells), checked on skew, fan-in, burst, parbench and pingpong (rows 1623 and 1645, 16-core VM)
+//
+// How long a queue's head may stand still before the queue is taken whatever its rate says (the stuck
+// rule), and the base of the lone searcher's wait between looks, a quarter of it. 50 us: `many` with no
+// work at 16 cores 0.43 s, 1.0 times the best time anywhere (Tokio on 1 core). 8 us gave 1.70 s and 20 us
+// 1.47 s there; with the rate rule on top, 10 us gave 3.7 s and 20 us 3.0 s. Stuck bounds of 12, 24 and
+// 35 us changed none of `many` (0, 1, 10, 100 us) at 4 to 16 cores
+const stealStuckMicros = 50u64;
+// What a steal costs the program, in nanoseconds: the thief's take and the wake that follows it measure
+// 4.3 us, and the woken worker then spins, looks and often parks, so the rule uses about 5 times that.
+// `many` with no work at 16 cores: 16 us 0.65 s, 24 to 32 us 0.47 to 0.50 s, 12 us 0.67 s
+const stealCostNanos = 24000u64;
+// Heads that must have moved before the rate is read. Short turns show their rate in a few microseconds
+// rather than a quarter of the bound. With the window below, `many` with 1 us work at 8 cores 0.21 s, as master
+const stealGateHeads = 4u64;
+// How long a queue judged worth stealing from stays open to every thief, in microseconds. In `many` the
+// queues are a few actors long and master wins by about 485,000 steals of one actor each; a thief that must
+// watch each queue afresh never gets that many chances (without it `many` with 1 us work at 8 cores 0.68 s
+// against 0.20 s). 100, 200 and 400 us were all close
+const stealOpenMicros = 200u64;
 
-// THE AGE RULE (trial). Whether v's queue, seen holding hd..t at the clock's `now`, is
-// worth a thief's trouble: its owner has not taken an actor off it for the bound (what is
-// queued is stuck behind a long turn), or at the rate the owner took them off since the
-// thief began to watch, what is queued would take more than the bound. The thief's
-// first sight of a queue only starts the watch (obsHead, obsAt, written by thieves; the
-// owner never touches them)
+// THE STEAL RULE. Whether v's queue, seen holding hd..t at the clock's `now`, is worth a thief's trouble.
+// A thief's first sight of a queue only starts a watch (obsHead, obsAt: thieves write them, the owner never
+// touches them); then
+// - its head unmoved for the bound (stealStuckMicros): its owner is in one long turn, take it;
+// - fewer than stealGateHeads heads moved and less than a quarter of the bound passed: not yet;
+// - otherwise take it when what the thief would take (half the queue, k) at the owner's mean turn (dt, the
+//   time since the watch began, over the heads that moved) is worth more than a steal costs: k * dt >
+//   stealCostNanos * heads moved;
+// - a queue so judged stays open for stealOpenMicros whether or not a watch runs (obsOk, written by thieves).
+// Only reads and thieves' own fields: no cost to the owner. A queue is refused only while its head moves, or
+// has not stood still for the bound
 fn ageOk(v: *Worker, hd: u64, t: u64, now: u64, bound: u64) bool {
-  let sc0 = (*v).sched;
-  if ((*sc0).ageMode & 64u32) != 0u32 {
-    // Row 1645: a queue judged worth stealing from stays open for okTicks, the watch or not
-    let ok = (*v).obsOk.loadOrdered(MemOrder.Relaxed);
-    if ok != 0u64 && now >= ok && now - ok < (*sc0).okTicks {
-      return true;
-    }
+  let sc = (*v).sched;
+  let ok = (*v).obsOk.loadOrdered(MemOrder.Relaxed);
+  if ok != 0u64 && now >= ok && now - ok < (*sc).okTicks {
+    return true;
   }
-  let at =(*v).obsAt.loadOrdered(MemOrder.Relaxed);
+  let at = (*v).obsAt.loadOrdered(MemOrder.Relaxed);
   let h0 = (*v).obsHead.loadOrdered(MemOrder.Relaxed);
   if at == 0u64 || hd < h0 || now < at {
     (*v).obsHead.storeOrdered(hd, MemOrder.Relaxed);
@@ -5421,36 +5511,15 @@ fn ageOk(v: *Worker, hd: u64, t: u64, now: u64, bound: u64) bool {
   }
   let dt = now - at;
   if hd == h0 {
-    if dt >= bound {
-      // Row 1645 (mode 128): a queue stuck behind a long turn stays open for the verdict window too
-      if ((*v).sched.ageMode & 192u32) == 192u32 {
-        (*v).obsOk.storeOrdered(now, MemOrder.Relaxed);
-      }
-      return true;
-    }
+    return dt >= bound;
+  }
+  if hd - h0 < stealGateHeads && dt < bound / 4u64 {
     return false;
   }
-  let sc = (*v).sched;
-  if ((*sc).ageMode & 32u32) != 0u32 {
-    // Row 1645: enough heads moved to read a rate, or the quarter bound has passed
-    if hd - h0 < (*sc).gateHeads && dt < bound / 4u64 {
-      return false;
-    }
-  } else if dt < bound / 4u64 {
-    return false;
-  }
-  if ((*sc).ageMode & 16u32) != 0u32 {
-    // Row 1645: what the thief would take (half the queue) at the owner's mean turn (dt over
-    // the heads that moved) is worth more than what a steal costs
-    let n = t - hd;
-    let k = n - n / 2u64;
-    if k * dt > (*sc).costTicks * (hd - h0) {
-      if ((*sc).ageMode & 64u32) != 0u32 {
-        (*v).obsOk.storeOrdered(now, MemOrder.Relaxed);
-      }
-      return true;
-    }
-  } else if (t - hd) * dt > bound * (hd - h0) {
+  let n = t - hd;
+  let k = n - n / 2u64;
+  if k * dt > (*sc).costTicks * (hd - h0) {
+    (*v).obsOk.storeOrdered(now, MemOrder.Relaxed);
     return true;
   }
   if dt >= 4u64 * bound {
@@ -5460,8 +5529,8 @@ fn ageOk(v: *Worker, hd: u64, t: u64, now: u64, bound: u64) bool {
   false
 }
 
-// What a look at the queues says (the age rule): 0 no work; 1 work to take (the inject
-// queue, a loop piece, a queue whose age says steal); 2 only work that is too fresh
+// What a look at the queues says: 0 no work; 1 work to take (the inject queue, a loop piece, a queue
+// whose rule says steal); 2 only work that is not yet worth taking
 fn workState(w: *Worker, now: u64) u32 {
   let s = (*w).sched;
   if (*s).injectLen.load() != 0u64 || taskWork(s) || seemWork.loadOrdered(MemOrder.Relaxed) != 0u32 {
@@ -5492,17 +5561,16 @@ fn stealFrom(w: *Worker, v: *Worker) *Header {
   let headp = &(*v).head;
   let tailp = &(*v).tail;
   let ot = (*w).tail.loadOrdered(MemOrder.Relaxed);
-  let ageOn = ((*(*w).sched).ageMode & 1u32) != 0u32;
   while true {
     let hd = headp.loadOrdered(MemOrder.Acquire);
     let t = tailp.loadOrdered(MemOrder.Acquire);
     if hd >= t {
-      if ageOn && (*v).obsAt.loadOrdered(MemOrder.Relaxed) != 0u64 {
+      if (*v).obsAt.loadOrdered(MemOrder.Relaxed) != 0u64 {
         (*v).obsAt.storeOrdered(0u64, MemOrder.Relaxed);
       }
       return nullHeader();
     }
-    if ageOn && !ageOk(v, hd, t, clockTicks(), (*(*w).sched).ageTicks) {
+    if !ageOk(v, hd, t, clockTicks(), (*(*w).sched).ageTicks) {
       return nullHeader();
     }
     let n = t - hd;
@@ -5802,13 +5870,13 @@ fn anyWork(s: *Sched) bool {
   false
 }
 
-// The park's look, after the worker has published itself a sleeper (THE AGE RULE): the
-// same as anyWork, except that work too fresh to take is passed over while some worker
+// The park's look, after the worker has published itself a sleeper (THE STEAL RULE): the
+// same as anyWork, except that work not yet worth taking is passed over while some worker
 // spins (a spinner stays while any work is queued, and looks at all of it once more
 // after it leaves 'spinning': spin)
 fn parkWork(w: *Worker) bool {
   let s = (*w).sched;
-  if ((*s).ageMode & 2u32) == 0u32 || (*s).spinning.load() == 0u32 {
+  if (*s).spinning.load() == 0u32 {
     return anyWork(s);
   }
   workState(w, clockTicks()) == 1u32
@@ -5881,7 +5949,6 @@ fn spin(w: *Worker) bool {
   let start = clockTicks();
   var found = false;
   var gone = false;
-  let mode = (*s).ageMode;
   var looks = 0u32;
   var now = start;
   while !found {
@@ -5890,48 +5957,39 @@ fn spin(w: *Worker) bool {
     // that lands while this worker spins is taken now, not when the spin ends
     // (row 578; 92-94% of a socket ping-pong's completions land in a spin)
     busyPoll(w);
-    if mode == 0u32 {
-      if anyWork(s) {
-        found = true;
-      } else if clockTicks() - start >= (*s).spinTicks {
-        break;
-      }
-    } else {
-      looks = looks + 1u32;
-      if (mode & 4u32) == 0u32 || (looks & 7u32) == 0u32 {
-        now = clockTicks();
-      }
-      let st = if (mode & 2u32) != 0u32 {workState(w, now)} else if anyWork(s) {1u32} else {0u32};
-      if st == 1u32 {
-        found = true;
-      } else if st == 2u32 {
-        // Only work too fresh to take (THE AGE RULE): one worker stays to watch it
-        // and the others go to park. The last one cannot leave by the compare, which
-        // fails when it alone is counted
-        if now - start >= (*s).spinTicks {
-          var c = np.loadOrdered(MemOrder.Relaxed);
-          while c > 1u32 && !gone {
-            var ok = false;
-            c, ok = np.compareSwapOrdered(c, c - 1u32, MemOrder.SeqCst, MemOrder.Relaxed);
-            gone = ok;
-          }
-          if gone {
-            break;
-          }
+    // The clock is read every 8 looks, not on each
+    looks = looks + 1u32;
+    if (looks & 7u32) == 0u32 {
+      now = clockTicks();
+    }
+    let st = workState(w, now);
+    if st == 1u32 {
+      found = true;
+    } else if st == 2u32 {
+      // Only work not yet worth taking (THE STEAL RULE): one worker stays to watch it
+      // and the others go to park. The last one cannot leave by the compare, which
+      // fails when it alone is counted
+      if now - start >= (*s).spinTicks {
+        var c = np.loadOrdered(MemOrder.Relaxed);
+        while c > 1u32 && !gone {
+          var ok = false;
+          c, ok = np.compareSwapOrdered(c, c - 1u32, MemOrder.SeqCst, MemOrder.Relaxed);
+          gone = ok;
         }
-        // The watcher looks again in a quarter of the bound, no sooner: a look
-        // at the same queues earlier cannot say more (ageOk), and reads the lines the owners write
-        if (mode & 8u32) != 0u32 {
-          let until = now + (*s).waitTicks;
-          var c = clockTicks();
-          while c < until {
-            c = clockTicks();
-          }
-          now = c;
+        if gone {
+          break;
         }
-      } else if now - start >= (*s).spinTicks {
-        break;
       }
+      // The watcher looks again in a quarter of the stuck bound, no sooner: a look at
+      // the same queues earlier cannot say more (ageOk), and reads the lines the owners write
+      let until = now + (*s).ageTicks / 4u64;
+      var c = clockTicks();
+      while c < until {
+        c = clockTicks();
+      }
+      now = c;
+    } else if now - start >= (*s).spinTicks {
+      break;
     }
   }
   // Sequentially consistent: the pairing with notify's read of 'spinning'
@@ -7078,15 +7136,9 @@ fn startWorkers() {
   (*s).spinCap = if chosenCap != 0u32 {chosenCap}
     else if half == 0u32 {1u32} else if half > defaultSpinMost {defaultSpinMost} else {half};
   (*s).spinTicks = clockFrequency() * u64.from(chosenSpinMicros.load()) / 1000000u64;
-  (*s).ageMode = u32.from(envNum(libc.getenv("CONE_AGE_MODE")));
-  var ageUs = envNum(libc.getenv("CONE_AGE_US"));
-  if ageUs == 0u64 {ageUs = u64.from(chosenSpinMicros.load());}
-  (*s).ageTicks = clockFrequency() * ageUs / 1000000u64;
-  (*s).costTicks = clockFrequency() * envNum(libc.getenv("CONE_COST_NS")) / 1000000000u64;
-  let waitNs = envNum(libc.getenv("CONE_WAIT_NS"));
-  (*s).waitTicks = if waitNs == 0u64 {(*s).ageTicks / 4u64} else {clockFrequency() * waitNs / 1000000000u64};
-  (*s).gateHeads = envNum(libc.getenv("CONE_GATE_HEADS"));
-  (*s).okTicks = clockFrequency() * envNum(libc.getenv("CONE_OK_US")) / 1000000u64;
+  (*s).ageTicks = clockFrequency() * stealStuckMicros / 1000000u64;
+  (*s).costTicks = clockFrequency() * stealCostNanos / 1000000000u64;
+  (*s).okTicks = clockFrequency() * stealOpenMicros / 1000000u64;
   let chosenIE = chosenInjectEvery.load();
   (*s).injectEvery = if chosenIE == 0u32 {defaultInjectEvery} else {chosenIE};
   (*s).wakeOnPush = chosenWakeOnPush.load();
