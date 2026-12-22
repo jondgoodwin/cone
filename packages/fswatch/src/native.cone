@@ -107,6 +107,7 @@ fn parseLx(b: &Array[u8]) List[LxEvent] {
     fn @c(system) CreateFileW(name: *u16, access: u32, share: u32, sa: *u8, disposition: u32, flags: u32, template: usize) usize;
     fn @c(system) MultiByteToWideChar(page: u32, flags: u32, from: *u8, fromLen: i32, to: *u16, toLen: i32) i32;
     fn @c(system) GetLastError() u32;
+    fn @c(system) CloseHandle(h: usize) i32;
   }
 
   const noHandle = 0xFFFFFFFFFFFFFFFFusize;
@@ -123,12 +124,22 @@ fn parseLx(b: &Array[u8]) List[LxEvent] {
     h
   }
 
+  // Whether the folder can be listed: the system says so by opening it (fs.readDir answers an empty list for a folder it is
+  // refused, so cannot tell)
+  fn winCanList(dir: &Path) bool {
+    let h = winOpenDir(dir);
+    if h == noHandle { return false; }
+    trust CloseHandle(h);
+    true
+  }
+
   fn lastErr() i32 { i32.from(trust GetLastError()) }
   fn lxInit() i32 { -1i32 }
   fn lxAdd(fd: i32, dir: &Path) i32 { -1i32 }
 } #elif #os == .macos {
   const noHandle = 0xFFFFFFFFFFFFFFFFusize;
   fn winOpenDir(dir: &Path) usize { noHandle }
+  fn winCanList(dir: &Path) bool { true }
   fn lastErr() i32 { 0i32 }
   fn lxInit() i32 { -1i32 }
   fn lxAdd(fd: i32, dir: &Path) i32 { -1i32 }
@@ -140,6 +151,7 @@ fn parseLx(b: &Array[u8]) List[LxEvent] {
 
   const noHandle = 0xFFFFFFFFFFFFFFFFusize;
   fn winOpenDir(dir: &Path) usize { noHandle }
+  fn winCanList(dir: &Path) bool { true }
   fn lastErr() i32 { *libc.errno() }
 
   // IN_NONBLOCK | IN_CLOEXEC

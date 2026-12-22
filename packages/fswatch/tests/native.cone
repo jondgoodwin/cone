@@ -16,6 +16,7 @@ import time use Instant, Duration;
 import sync use Channel, Sender, Receiver;
 import actors;
 import aio;
+import process;
 import fswatch use *;
 import stdio use printStr;
 
@@ -150,6 +151,17 @@ actor Scenarios {
         case is Err {}
       }
     }
+    #if #os == .windows {
+      // Everyone is denied listing the folder, as the access list says
+      _ = fs.makeDir(&root.join("locked"));
+      var line = String.from("icacls \"");
+      line.append(root.join("locked").view());
+      line.append("\" /deny *S-1-1-0:(RD)");
+      match process.runLine(line.view()) {
+        case let Ok(o) { locked = o.exitCode == 0u32; }
+        case is Err {}
+      }
+    }
     match await Watcher.over(&one(&root), &opts(150i64, true)) {
       case let Ok(w) {
         write(&root, "real/a.txt", "a");
@@ -159,7 +171,8 @@ actor Scenarios {
           out.send(String.from("C real/a.txt "));    // a system without links for this program: the line the link would give
         }
         if locked {
-          out.send(String.from(if (await w.skipped()) == 1usize {"skipped 1"} else {"skipped other"}));
+          let sk = await w.skipped();
+          out.send(String.from(if sk == 1usize {"skipped 1"} else if sk == 0usize {"skipped 0"} else {"skipped many"}));
         } else {
           out.send(String.from("skipped 1"));
         }
@@ -167,7 +180,16 @@ actor Scenarios {
       }
       case let Err(e) { out.send(String.from("over failed")); out.send(String.from("over failed")); }
     }
-    if locked { _ = fs.chmod(&root.join("locked"), 0o755u32); }
+    if locked {
+      #if #os == .windows {
+        var line = String.from("icacls \"");
+        line.append(root.join("locked").view());
+        line.append("\" /remove:d *S-1-1-0");
+        _ = process.runLine(line.view());
+      } #else {
+        _ = fs.chmod(&root.join("locked"), 0o755u32);
+      }
+    }
   }
 
   // Recursive and not; a folder that appears is watched

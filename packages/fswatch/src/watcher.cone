@@ -35,7 +35,7 @@ pub struct Watcher is Move, Sendable {
   }
 
   /// How many folders the watch skipped because it could not read them (permission denied and the like). The Windows
-  /// native backend does not count: the system gives it no word of a folder it could not enter.
+  /// native backend counts only the folders unreadable when the watch started: the system gives it no later word of one.
   pub fn skipped(self: &) actors.Awaitable[usize] {
     let core = self.core.clone();
     actors.Awaitable[usize].make(fn(rp: SkipReply) [core] { core.askSkipped(rp); })
@@ -292,6 +292,28 @@ actor Pump {
 
   // ---- Windows: one handle and one read loop for each root (the system's changes arrive through aio's completion port)
 
+  // The system's change read gives no word of a folder below the root that it could not enter, so once, as the watch starts,
+  // the tree is listed and the folders that cannot be listed are counted (those made unreadable later are not).
+  fn countUnreadable(self, root: &Path) {
+    var dirs = List[Path]();
+    dirs.push(root.clone());
+    while dirs.len() > 0usize {
+      let dir = dirs.remove(dirs.len() - 1usize);
+      if dir.view() != root.view() && !winCanList(&dir) {
+        self.countSkip();            // fs.readDir does not fail on a folder the system refuses: it must be opened
+        continue;
+      }
+      match fs.readDir(&dir) {
+        case var Ok(list) {
+          each e in &list {
+            if e.isDir && !nameExcluded(e.name.view(), &opts) { dirs.push(e.path.clone()); }
+          }
+        }
+        case is Err { if dir.view() != root.view() { self.countSkip(); } }
+      }
+    }
+  }
+
   async fn armWin(self, idx: usize, rp: ArmReply) {
     let root = roots[idx].clone();
     var p = aio.Pipe.none();
@@ -305,6 +327,7 @@ actor Pump {
       case is Err { rp.answer(Err[bool, WatchError](failure(WatchErrorKind.Io, &root, 0i32))); return; }
     }
     let first = p.changesIn(IoBuf(65536usize), opts.recursive, IoLimits.within(group.clone()));
+    if opts.recursive { self.countUnreadable(&root); }
     rp.answer(Ok[bool, WatchError](true));
     var r = await first;
     while true {
