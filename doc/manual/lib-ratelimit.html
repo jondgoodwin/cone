@@ -1,0 +1,153 @@
+<html>
+  <head>
+	  <title>Rate Limits - Cone Reference</title>
+		<meta content="text/html; charset=UTF-8" http-equiv="content-type">
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+	  <link rel="stylesheet" type="text/css" href="standard.css" />
+	</head>
+  <body>
+		<div id="header">
+			<a href="/"><div id="title">Cone</div></a>
+			<div id="sub">Rate Limits</div>
+		</div>
+
+    <div class="text">
+
+	<p>The <span class="pre">ratelimit</span> package's guide and reference are generated from its own source: run
+		<span class="pre">congo doc</span> in <span class="pre">packages/ratelimit</span>, and read
+		<span class="pre">packages/ratelimit/build/doc/ratelimit.html</span>. This page shows the two things it is for, as
+		programs that run.</p>
+	<p>One set of parts serves both sides of a rate limit: a service that protects itself (N requests a second for each
+		client, with a burst allowed), and a client that respects another's limits (a cap on its calls to a partner's API,
+		and a pause when the partner answers 429 with <span class="pre">Retry-After</span>). The parts compose: one limit,
+		several at once, or one for each key. An actor waits for a permit without holding a worker. It is Cone code with no
+		library of its own to link, and runs on Windows and on Linux.</p>
+
+	<h2 id="parts">The parts</h2>
+	<ul>
+	<li><span class="pre">TokenBucket</span> (<span class="pre">perSecond(rate, burst)</span>,
+		<span class="pre">per(rate, period, burst)</span>) and <span class="pre">SlidingWindow</span>
+		(<span class="pre">per(limit, window)</span>) are the two limiters. Both are pure: time comes in as a parameter, so
+		they are exact to the nanosecond, with integer arithmetic only, and a year of idleness is a full bucket with no
+		overflow.</li>
+	<li><span class="pre">all(a, b)</span> is granted only when both grant, and a request one of them refuses takes nothing
+		from the other (10 a second <i>and</i> 1,000 an hour). <span class="pre">PauseUntil.around(limiter)</span> adds
+		"nothing before this time" (<span class="pre">pauseFor</span>), and <span class="pre">parseRetryAfter</span> reads the
+		field's delta-seconds and HTTP-date forms.</li>
+	<li><span class="pre">Shared</span> holds one limiter and its <span class="pre">Clock</span> behind a
+		<span class="pre">sync.Mutex</span> for actors and threads to share, with <span class="pre">check(n)</span>,
+		<span class="pre">available()</span> and <span class="pre">acquire(n)</span>. <span class="pre">Keyed</span> is one
+		limiter for each key, made on first use, with <span class="pre">evictIdle(olderThan)</span> and a cap on keys
+		(100,000 unless changed; the refusals are counted).</li>
+	<li>A request is answered with a <span class="pre">Grant</span>: <span class="pre">Granted</span>,
+		<span class="pre">After(wait)</span>, or <span class="pre">Never</span> for one that can never be granted (more than
+		the burst, or a rate of zero), so nothing waits forever. <span class="pre">acquire</span> answers an
+		<span class="pre">Awaitable</span> that completes on a timer, or <span class="pre">Err(Refused)</span> for a request
+		that can never be granted.</li>
+	<li>The clock is a parameter: <span class="pre">Shared.real(lim)</span> in a program,
+		<span class="pre">Shared.withClock(lim, Clock.synth())</span> in a test, moved with <span class="pre">advance</span>.</li>
+	</ul>
+	<p>Not offered: a limiter shared by several processes or machines. Every limiter lives in one process.</p>
+
+	<h2 id="serving">A service protecting itself</h2>
+	<p>The program <span class="pre">examples/perclient.cone</span> is an <span class="pre">http</span> server that
+		answers each client (named by a header) at most one request a second with a burst of three, and
+		<span class="pre">429</span> with a <span class="pre">Retry-After</span> for the rest. The heart of it is the
+		handler:</p>
+<pre>
+let limits: Keyed[String, TokenBucket];
+
+fn @initpure init() {
+  limits = Keyed[String, TokenBucket].real(TokenBucket.per(1u32, Duration.fromSeconds(1i64), 3u32));
+}
+
+actor Answerer is HttpHandler {
+  limits: Keyed[String, TokenBucket];
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let key = String.from(req.header("X-Client") as &amp;str);
+    match limits.check(&amp;key, 1u32) {
+      case is Granted {HttpResponse.bytes(200u16, String.from("ok\n"))}
+      case let After(wait) {
+        // whole seconds, rounded up, so the client does not come back a moment too soon
+        let secs = (wait.nanos() + 999999999i64) / 1000000000i64;
+        var head = ResponseHead.make(429u16);
+        var text = String();
+        text.appendUInt(u64.from(secs));
+        head.headers.add("Retry-After", text.view());
+        HttpResponse.of(head, String.from("slow down\n"))
+      }
+      case is Never {HttpResponse.bytes(429u16, String.from("no room for you\n"))}
+    }
+  }
+}
+</pre>
+	<p>The server's factory (<span class="pre">makeAnswerer</span>) takes no arguments, so the handlers share the one
+		<span class="pre">Keyed</span> through a global, each holding <span class="pre">limits.share()</span>. A real service
+		keys on the API key or the peer's address. The program then plays the clients on the loopback, and
+		<span class="pre">congo run --example perclient</span> prints:</p>
+<pre>
+alice: 200
+alice: 200
+alice: 200
+alice: 429, Retry-After: 1
+bob: 200
+alice: 200
+</pre>
+	<p>Alice's fourth request is refused and bob's, in a bucket of his own, is not; a second later alice, who waited as told,
+		is let through. A server that keeps a key for each address should call <span class="pre">evictIdle</span> from time to
+		time, and watch <span class="pre">refusedKeys()</span>.</p>
+
+	<h2 id="calling">A client respecting a partner's limits</h2>
+	<p>The program <span class="pre">examples/partner.cone</span> caps its own calls (an <span class="pre">acquire</span>
+		before each: 20 a second, a burst of 2), and when the partner answers 429 it reads
+		<span class="pre">Retry-After</span>, tells its limiter to grant nothing until then, and tries the call again:</p>
+<pre>
+let lim = Shared.real(PauseUntil.around(TokenBucket.perSecond(20u32, 2u32)));
+...
+  match lim.acquire(1u32) {                 // a timer, not a sleeping worker
+    case let Ok(w) {let z = await w;}
+    case is Err {good = false; break;}
+  }
+  let f = await client.get(url.view());
+  ...
+  if status == 429u16 {
+    match parseRetryAfter(retry.view(), Timestamp.now()) {
+      case let Ok(wait) {lim.pauseFor(wait);}  // the next acquire waits it out
+      case is Err {good = false; break;}
+    }
+  }
+</pre>
+	<p>Its partner, on the loopback, answers its fourth request 429 with <span class="pre">Retry-After: 1</span>. The
+		program prints:</p>
+<pre>
+call 1: 200
+call 2: 200
+call 3: 200
+call 4: 429, pausing 1 s
+call 4 again: 200, after the pause
+call 5: 200
+</pre>
+	<p>Both programs end by themselves in about a second, use the loopback only, and run under
+		<span class="pre">congo test</span> in the package as the tests <span class="pre">exampleperclient</span> and
+		<span class="pre">examplepartner</span>.</p>
+
+	<h2 id="waiting">Waiting for a permit</h2>
+	<p><span class="pre">acquire</span> takes the permits when it is called (in the order of the calls) and answers an
+		<span class="pre">Awaitable</span> that completes when they may be used. The wait is a timer of the
+		<span class="pre">aio</span> package, so 100 actors waiting for one bucket on a runtime of 2 workers hold no
+		worker: the package's test <span class="pre">acquire</span> has a ticker actor on the same two workers that stays
+		on time while they wait. For code that is not an actor, <span class="pre">check</span> says how long to wait
+		(<span class="pre">After(wait)</span>), and the caller waits as it does anything else.</p>
+
+	<h2>Comes back in</h2>
+	<ul>
+		<li><a href="library.html">The Standard Library</a> &mdash; the catalogue of packages.</li>
+		<li><a href="lib-http.html">HTTP, TLS and URLs</a> &mdash; the server and client the examples use.</li>
+		<li><a href="lib-time.html">Time</a> &mdash; <span class="pre">Clock</span>, <span class="pre">Instant</span> and <span class="pre">Duration</span>.</li>
+	</ul>
+
+	<p style="text-align: right; margin-top: 2em;"><a href="lib-test.html"><img alt="_" src="next.png" /></a></p>
+    </div>
+  </body>
+</html>
