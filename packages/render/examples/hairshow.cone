@@ -1,0 +1,263 @@
+// hairshow: render's strand hair (hair.cone) drawn on a bare head: a bun with a few loose strands and a braid. No window: it
+// draws 960 x 540 frames and writes them as bitmaps.
+//
+//   congo run packages/render/examples/hairshow.cone -- PREFIX
+//
+// writes PREFIX-bun.bmp (a bun of guides spiralling round a point on the crown, and a few loose guides falling from the
+// temples and the nape, whose strays and frizz are the flyaways), PREFIX-braid.bmp (one guide down the back, drawn as a braid:
+// three bundles of children weaving round it) and PREFIX-both.bmp (both heads, from behind). The guides are written here, as
+// rows of floats a guide ([seed, widthScale, points, 0, then the position and the normal of each point]); a program that
+// simulates its hair gets the same rows from strandflow's writeGuides.
+//
+// GPU_POWER_PREFERENCE=low-power runs it on the integrated GPU where there are two. With the Vulkan SDK, validation is on,
+// and must say nothing.
+
+mod hairshow;
+
+import stdio use *;
+import libc;
+import geomath use *;
+import collections use *;
+import mesh use Mesh;
+import gpu use *;
+import render use *;
+import path as filepath;
+
+let W: u32 = 960u32;
+let H: u32 = 540u32;
+
+// Append one guide's row: its points and the normal each takes (the same, outward), as strandflow writes them
+fn pushRow(rows: &mut List[f32], seed: f32, pts: &List[Vec3], norms: &List[Vec3]) {
+  rows.push(seed); rows.push(1.); rows.push(f32.from(pts.len())); rows.push(0.);
+  var i = 0usize;
+  while i < pts.len() {
+    let p = *pts[i];
+    let n = *norms[i];
+    rows.push(p.x); rows.push(p.y); rows.push(p.z);
+    rows.push(n.x); rows.push(n.y); rows.push(n.z);
+    i = i + 1usize;
+  }
+}
+
+// A point of the scalp (the head is a sphere of radius 0.1 at 'centre'), 'polar' radians from the top and 'azimuth' round it
+// (0 faces +z, the front)
+fn scalp(centre: Vec3, polar: f32, azimuth: f32) Vec3 {
+  centre + Vec3(sin(polar) * sin(azimuth), cos(polar), sin(polar) * cos(azimuth)) * 0.1
+}
+
+// The bun's guides and the loose ones: 'bun' guides from a ring of the crown, up and over to spiral twice round the bun at
+// 'centre' + (0, 0.12, -0.07); 'loose' guides falling from the temples and the nape. Sixteen points each.
+fn bunRows(centre: Vec3, bun: usize, loose: usize) List[f32] {
+  var rows = List[f32]();
+  // The tie: where the hair is gathered, high on the back of the head; the coil lies in the plane across the direction away
+  // from the head there, its first point at the tie and its radius growing
+  let away = Vec3(0., 0.55, -0.83).normalize();
+  let tie = centre + away * 0.112;
+  let e1 = Vec3(1., 0., 0.);
+  let e2 = away.cross(e1);
+  var g = 0usize;
+  while g < bun {
+    let t = f32.from(g) / f32.from(bun);
+    let jitter = t - 0.5;
+    // roots along the hairline round the back and sides of the crown
+    let root = scalp(centre, 0.9 + 0.35 * f32.from(g % 3usize), 3.14159 + jitter * 4.4);
+    var pts = List[Vec3]();
+    var norms = List[Vec3]();
+    var k = 0usize;
+    while k < 16usize {
+      let s = f32.from(k) / 15.;
+      var p = root;
+      let gather = tie + e1 * (0.006 * jitter) + away * (0.004 * f32.from(g % 4usize));
+      if s < 0.3 {
+        let m = s / 0.3;
+        p = root + (gather - root) * (m * m * (3. - 2. * m));
+      } else {
+        // then the coil: two turns, a guide's own phase and lift so the guides lie side by side
+        let u = (s - 0.3) / 0.7;
+        let phase = 6.2831853 * (2.1 * u + 0.35 * jitter);
+        let rad = 0.008 + 0.045 * u;
+        p = gather + (e1 * cos(phase) + e2 * sin(phase)) * rad + away * (0.012 * sin(3.1416 * u) + 0.006 * jitter);
+      }
+      pts.push(p);
+      let out = (p - tie);
+      norms.push(if out.length() > 0.001 { out.normalize() } else { away });
+      k = k + 1usize;
+    }
+    pushRow(&mut rows, f32.from(g + 1usize), &pts, &norms);
+    g = g + 1usize;
+  }
+  var l = 0usize;
+  while l < loose {
+    let t = f32.from(l) / f32.from(loose);
+    // temples (a side then the other, near the front) and the nape
+    let side: f32 = if l % 2usize == 0usize { 1. } else { -1. };
+    let polar: f32 = 1.55 + 0.6 * t;
+    let extra: f32 = if l >= loose / 2usize { 3.14159 } else { 0. };
+    let az: f32 = side * (1.2 + 0.7 * t) + extra;
+    let root = scalp(centre, polar, az);
+    var pts = List[Vec3]();
+    var norms = List[Vec3]();
+    var k = 0usize;
+    while k < 16usize {
+      let s = f32.from(k) / 15.;
+      // out from the head a little, then straight down with a wave
+      let p = root + Vec3(sin(az) * 0.04 * sin(1.5 * s), -0.2 * s * (1. + 0.4 * t), cos(az) * 0.04 * sin(1.5 * s))
+        + Vec3(0.012 * sin(9. * s + f32.from(l)), 0., 0.012 * cos(7. * s + f32.from(l)));
+      pts.push(p);
+      norms.push(Vec3(sin(az), 0.2, cos(az)).normalize());
+      k = k + 1usize;
+    }
+    pushRow(&mut rows, 100. + f32.from(l), &pts, &norms);
+    l = l + 1usize;
+  }
+  rows
+}
+
+// One guide hanging down the back of the head from its nape, 24 points, swaying a little: the braid's axis
+fn braidRows(centre: Vec3) List[f32] {
+  var rows = List[f32]();
+  let root = scalp(centre, 1.0, 3.14159);
+  var pts = List[Vec3]();
+  var norms = List[Vec3]();
+  var k = 0usize;
+  while k < 24usize {
+    let s = f32.from(k) / 23.;
+    pts.push(root + Vec3(0.012 * sin(5. * s), -0.5 * s, -0.05 * sin(2.5 * s) - 0.02 * s));
+    norms.push(Vec3(0., 0., -1.));
+    k = k + 1usize;
+  }
+  pushRow(&mut rows, 7., &pts, &norms);
+  rows
+}
+
+fn shoot(device: &uni Device, renderer: &uni Renderer, post: &uni Post, out: &Texture, depth: &Texture, camera: &Camera,
+    light: &Light, list: &DrawList, name: &String) {
+  var shot = device.createBuffer(u64.from(W) * u64.from(H) * 4u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
+  var encoder = device.createCommandEncoder();
+  renderer.render(device, &uni encoder, &post.hdr, depth, camera, light, list);
+  post.apply(&uni encoder, out);
+  encoder.copyTextureToBuffer(out, &shot);
+  device.queue.submit(encoder.finish());
+  device.endFrame();
+  device.waitIdle();
+  let image = Image.fromTexels(shot.mappedBytes(), i32.from(W), i32.from(H), false);
+  let written = image.save(&filepath.Path.from(name.view()));
+  print <- "Picture: "; printStr(name.view());
+  if written { print <- "\n"; } else { print <- " could NOT be written\n"; }
+}
+
+fn nameOf(prefix: &String, tail: &str) String {
+  var n = prefix.clone();
+  n <- tail;
+  n
+}
+
+fn main(argc: i32, argv: **u8) i32 {
+  var prefix = String();
+  if argc > 1 {
+    let s = *(argv + 1usize);
+    var i = 0usize;
+    while *(s + i) != 0u8 {
+      prefix.appendByte(*(s + i));
+      i = i + 1usize;
+    }
+  } else {
+    print <- "Usage: hairshow PREFIX\n";
+    return 2;
+  }
+  var instance = Instance.create("render hairshow");
+  var none = Surface.none();
+  var preference = POWER_PREFERENCE_HIGH_PERFORMANCE;
+  let env = libc.getenv("GPU_POWER_PREFERENCE");
+  if (env as usize) != 0usize {
+    if libc.strcmp(cstr.fromPtr(env), "low-power") == 0i32 { preference = POWER_PREFERENCE_LOW_POWER; }
+  }
+  var adapter = instance.requestAdapter(&none, preference);
+  if !adapter.isValid() {
+    print <- "No GPU\n";
+    return 1i32;
+  }
+  print <- "Adapter: "; printStr(adapter.name.view()); print <- "\n";
+  var device = adapter.requestDevice();
+  let outDesc = TextureDescriptor(W, H, TEXTURE_FORMAT_RGBA8_UNORM_SRGB,
+    TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_COPY_SRC);
+  var out = device.createTexture(&outDesc);
+  let depthDesc = TextureDescriptor(W, H, TEXTURE_FORMAT_DEPTH32_FLOAT, TEXTURE_USAGE_RENDER_ATTACHMENT);
+  var depth = device.createTexture(&depthDesc);
+  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var post = Post.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, W, H);
+  if !renderer.isValid() || !post.isValid() {
+    print <- "The renderer or the post could not be made\n";
+    return 1i32;
+  }
+  let sky = Sky.dusk(radians(35.), radians(150.));
+  renderer.setSky(&uni device, &sky);
+  let light = sky.sunLight(Color(3.2, 2.9, 2.4, 1.), Color(0.05, 0.06, 0.08, 1.));
+
+  // The heads: two spheres, a metre apart
+  var sphereMesh = Mesh.sphere(0.1, 32);
+  let sphere = renderer.addMesh(&uni device, &sphereMesh);
+  let skin = renderer.addPbrMaterial(&uni device, &PbrMaterial.standard(Color(0.6, 0.45, 0.38, 1.), 0., 0.6));
+  let headA = Vec3(-0.3, 1.6, 0.);
+  let headB = Vec3(0.3, 1.6, 0.);
+  var list = DrawList();
+  list.add(sphere, skin, Mat4.fromTranslation(headA));
+  list.add(sphere, skin, Mat4.fromTranslation(headB));
+
+  let pipeline = hairPipeline(&uni renderer, &uni device);
+  var levels = List[HairLevel]();
+  levels.push(HairLevel(24u32, 12u32));
+  levels.push(HairLevel(8u32, 6u32));
+  // A bun: fine hair (the human preset), a chestnut colour
+  var bunStyle = HairStyle.human();
+  bunStyle.rootColor = Color(0.08, 0.04, 0.02, 1.);
+  bunStyle.tipColor = Color(0.3, 0.16, 0.07, 1.);
+  bunStyle.lockRadius = 0.008;
+  bunStyle.strayShare = 0.12;
+  bunStyle.strayReach = 0.04;
+  let bunRowsA = bunRows(headA, 90usize, 10usize);
+  let bun = HairStrands.make(&uni renderer, &uni device, pipeline, &bunRowsA, 100usize, 16usize, &bunStyle, &levels);
+  // A braid: one guide, three bundles of 12 children weaving round it
+  var braidStyle = bunStyle;
+  braidStyle.braid = true;
+  braidStyle.braidRadius = 0.014;
+  braidStyle.braidTurns = 0.16;
+  braidStyle.lockRadius = 0.006;
+  braidStyle.strayShare = 0.1;
+  var braidLevels = List[HairLevel]();
+  braidLevels.push(HairLevel(36u32, 24u32));
+  let braidRowsB = braidRows(headB);
+  let braid = HairStrands.make(&uni renderer, &uni device, pipeline, &braidRowsB, 1usize, 24usize, &braidStyle, &braidLevels);
+  print <- "Hair: bun "; print <- u64.from(*bun.triangles[0usize]); print <- " triangles, braid ";
+  print <- u64.from(*braid.triangles[0usize]); print <- " triangles\n";
+
+  // The bun alone, from behind and above, close
+  var hairList = DrawList();
+  hairList.add(sphere, skin, Mat4.fromTranslation(headA));
+  hairList.add(*bun.meshes[0usize], *bun.materials[0usize], Mat4.identity());
+  var camera = Camera.make();
+  camera.fov = radians(35.);
+  camera.near = 0.1;
+  camera.far = 100.;
+  camera.background = Color(0.5, 0.65, 0.9, 1.);
+  camera.lookAt(headA + Vec3(0.18, 0.18, -0.55), headA + Vec3(0., 0.05, -0.05), Vec3(0., 1., 0.));
+  shoot(&uni device, &uni renderer, &uni post, &out, &depth, &camera, &light, &hairList, &nameOf(&prefix, "-bun.bmp"));
+
+  // The braid alone, down the back
+  var braidList = DrawList();
+  braidList.add(sphere, skin, Mat4.fromTranslation(headB));
+  braidList.add(*braid.meshes[0usize], *braid.materials[0usize], Mat4.identity());
+  camera.lookAt(headB + Vec3(0.1, -0.1, -0.55), headB + Vec3(0., -0.2, -0.05), Vec3(0., 1., 0.));
+  shoot(&uni device, &uni renderer, &uni post, &out, &depth, &camera, &light, &braidList, &nameOf(&prefix, "-braid.bmp"));
+
+  // Both, from behind
+  list.add(*bun.meshes[0usize], *bun.materials[0usize], Mat4.identity());
+  list.add(*braid.meshes[0usize], *braid.materials[0usize], Mat4.identity());
+  camera.fov = radians(40.);
+  camera.lookAt(Vec3(0., 1.5, -1.6), Vec3(0., 1.4, 0.), Vec3(0., 1., 0.));
+  shoot(&uni device, &uni renderer, &uni post, &out, &depth, &camera, &light, &list, &nameOf(&prefix, "-both.bmp"));
+
+  print <- "Vulkan failures: "; print <- u64.from(failures());
+  print <- "; validation messages: "; print <- u64.from(validationMessages()); print <- "\n";
+  0i32
+}
