@@ -630,10 +630,34 @@ int lifePartFlows(FnSigNode *sig, INode *parm, uint32_t part, INode *to) {
     return lifePartFlowsAs(sig, parm, part, to, 0);
 }
 
+static Nodes *lifeTpArgs(INode *use, StructNode *root);
+static StructNode *lifeTpTemplate(StructNode *inst);
+
 int lifePartFlowsSlots(FnSigNode *sig, INode *parm, uint32_t part, INode *to, uint32_t slots, int all) {
     StructNode *strnode = lifeSlotted(to);
-    if (strnode == NULL)
-        return lifePartFlows(sig, parm, part, to);
+    if (strnode == NULL) {
+        // A tp-slotted result: the slots are the type arguments the signature wrote
+        StructNode *root = lifeTpSlotted(to);
+        Nodes *args = root && !lifeStructWritesUnnamed(lifeTpTemplate(root)) ? lifeTpArgs(to, root) : NULL;
+        if (args == NULL || (part != LifePartOwn && lifeHeld(parm) == NULL && lifeHeldStatic(parm) != NULL))
+            return lifePartFlows(sig, parm, part, to);
+        LifeSet partset;
+        lifeSetInit(&partset);
+        lifePartGather(parm, part, 0, &partset);
+        int any = 0;
+        for (uint32_t k = 0; k < args->used; ++k) {
+            if (!(slots & (1u << k)))
+                continue;
+            LifeSet slotset;
+            lifeSetInit(&slotset);
+            lifeGather(nodesGet(args, k), 0, &slotset);
+            if (lifeSetFlows(sig, &partset, &slotset, 0))
+                any = 1;
+            else if (all)
+                return 0;
+        }
+        return any;
+    }
     LifeSet partset;
     lifeSetInit(&partset);
     lifePartGather(parm, part, 0, &partset);

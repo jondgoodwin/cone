@@ -772,7 +772,14 @@ uint32_t loanCallerApart(FnSigNode *sig, PathSet *set, INode *wanted) {
     uint32_t n = set->cnt;
     for (uint32_t i = 0; i < n; ++i) {
         uint32_t id = loanOf(set->ids[i]);
-        if (loans[id].kind == LoanCaller && !lifePartFlows(sig, loanParm(id)->vtype, loans[id].part, wanted))
+        if (loans[id].kind != LoanCaller)
+            continue;
+        // A loan tagged with its slot of a type-argument result need only flow to that slot
+        uint32_t tag = loanTag(set->ids[i]);
+        int flows = tag && lifeTpSlotted(wanted)
+            ? lifePartFlowsSlots(sig, loanParm(id)->vtype, loans[id].part, wanted, 1u << (tag - 1), 1)
+            : lifePartFlows(sig, loanParm(id)->vtype, loans[id].part, wanted);
+        if (!flows)
             return id;
     }
     return 0;
