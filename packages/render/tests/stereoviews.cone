@@ -1,0 +1,229 @@
+// render's views and planar mirrors seen by two eyes (a headset's stereo frame), on a real GPU with no window and
+// no OpenXR runtime: each eye is an off-axis camera (Camera.setFovAngles, the camera Headset.eyeCamera makes) placed
+// at its own point, drawn into its own 64 x 64 rgba8unorm texture (a channel v stored as v x 255, rounded, no sRGB
+// curve), read back and checked. examples/xrstereo.cone in renderxr draws the same way (two eyes, one draw list, one
+// eye after the other) into a headset, which needs a runtime; it has no views or mirrors of its own, so this test is
+// the headless stand-in, with no runtime between the eyes and the renderer. Only a failure prints; if STEREO_SHOTS names a folder, each eye's picture is also written
+// there as a BMP, to be looked at.
+//
+// The scene: a mirror in the plane z = 0 (a quad 6 across, facing +z) and a red cube (half-size 0.4) at (-1, 0, 2)
+// between the eyes and the mirror, drawn only into the mirrors' pictures (the light travels +z, so the cube's face
+// towards the mirror is lit, 0.8: (204, 0, 0)). The eyes are at (-0.5, 0, 4) and (0.5, 0, 4), looking down -z, a
+// metre apart so that the difference is many pixels; each has its own four angles (inward ones a little narrower).
+// The cube's mirror image is behind the mirror, and the eye sees its front face at the point where the line from the
+// eye to the image of the face's middle, (-1, 0, -1.6), crosses the mirror: 'hit' below. That point, projected by
+// the eye's own camera, is the pixel where the picture must be red, and it differs between the eyes.
+//
+// 1. One reflection an eye: a view the size of the eye's texture for each, drawn from the eye's camera reflected about
+//    the mirror's plane, and a mirror material for each (a material holds one texture); the eyes' mirror quads are
+//    on a layer each (2 and 4) in one draw list, and each eye draws the layers 1 and its own ('onLayers').
+//    The left eye's picture is red at its pixel and not at the right eye's, and the right eye's the other way
+//    round, the two pixels more than 8 apart.
+// 2. The control: the left eye drawn with the right eye's mirror material (the right eye's reflection) is not red at
+//    the left eye's pixel: the pictures are different, so the test would fail were both eyes shown one reflection.
+// 3. A camera screen needs one picture for both eyes: one view (a second camera at (10, 0, 3) looks at the red cube
+//    at (10, 0, 0)), one screen material on one quad in the plane z = 0, one list for both eyes: each eye shows the
+//    view's picture on the screen at the projection of the screen's middle, which differs between the eyes.
+//
+// It needs a GPU driver with Vulkan 1.3 and SDL3.dll; with the Vulkan SDK, validation and synchronization validation
+// are on, and must say nothing.
+
+mod stereoviews;
+
+import testing use *;
+import libc;
+import geomath use *;
+import collections use *;
+import mesh use Mesh;
+import gpu use *;
+import render use *;
+import path as filepath;
+
+// Channel 'c' of pixel ('x', 'y') of a 64 x 64 rgba8 image at 'p'
+fn px(p: *u8, x: usize, y: usize, c: usize) i64 { i64.from(*(p + (y * 64usize + x) * 4usize + c)) }
+
+fn expectPixel(p: *u8, x: usize, y: usize, r: i64, g: i64, b: i64, d: f64, label: &Array[u8]) {
+  expectFloat(f64.from(px(p, x, y, 0usize)), f64.from(r), d, label);
+  expectFloat(f64.from(px(p, x, y, 1usize)), f64.from(g), d, label);
+  expectFloat(f64.from(px(p, x, y, 2usize)), f64.from(b), d, label);
+}
+
+// If STEREO_SHOTS names a folder, the 64 x 64 image in 'back' is written there as 'name'.bmp
+fn shot(back: &Buffer, name: &str) {
+  let folder = libc.getenv("STEREO_SHOTS");
+  if (folder as usize) == 0usize { return; }
+  var path = String();
+  var i = 0usize;
+  while *(folder + i) != 0u8 {
+    path.appendByte(*(folder + i));
+    i = i + 1usize;
+  }
+  path <- "/";
+  path <- name;
+  path <- ".bmp";
+  let image = Image.fromTexels(back.mappedBytes(), 64i32, 64i32, false);
+  image.save(&filepath.Path.from(path.view()));
+}
+
+// An eye of a headset: an off-axis camera at 'x' (a metre from the other), 4 from the mirror, looking down -z
+fn eyeCamera(x: f32, angleLeft: f32, angleRight: f32) Camera {
+  var c = Camera.make();
+  c.origin = Vec3(x, 0., 4.);
+  c.setFovAngles(angleLeft, angleRight, 0.5, -0.5);
+  c.background = Color(0.9, 0.9, 0.2, 1.);
+  c
+}
+
+// Where the line from 'eye' to 'image' crosses the plane z = 0
+fn hit(eye: Vec3, image: Vec3) Vec3 {
+  let t = eye.z / (eye.z - image.z);
+  Vec3(eye.x + (image.x - eye.x) * t, eye.y + (image.y - eye.y) * t, 0.)
+}
+
+// The column of the 64 pixels across that 'camera' draws the world point 'point' in
+fn columnOf(camera: &Camera, point: Vec3) i64 {
+  let vp = camera.projectionMatrix(1.) * camera.viewMatrix();
+  let ndc = vp.projectPoint(point);
+  i64.from((ndc.x * 0.5 + 0.5) * 64.)
+}
+
+fn drawEye(renderer: &uni Renderer, device: &uni Device, color: &Texture, depth: &Texture, readback: &Buffer,
+    camera: &Camera, light: &Light, list: &DrawList) {
+  var encoder = device.createCommandEncoder();
+  renderer.render(device, &uni encoder, color, depth, camera, light, list);
+  encoder.copyTextureToBuffer(color, readback);
+  device.queue.submit(encoder.finish());
+  device.endFrame();
+  device.waitIdle();
+}
+
+fn main() i32 {
+  var instance = Instance.create("render stereo views");
+  require(instance.isValid(), "a Vulkan 1.3 instance");
+  var none = Surface.none();
+  var preference = POWER_PREFERENCE_HIGH_PERFORMANCE;
+  let env = libc.getenv("GPU_POWER_PREFERENCE");
+  if (env as usize) != 0usize {
+    if libc.strcmp(cstr.fromPtr(env), "low-power") == 0i32 { preference = POWER_PREFERENCE_LOW_POWER; }
+  }
+  var adapter = instance.requestAdapter(&none, preference);
+  require(adapter.isValid(), "an adapter");
+  var device = adapter.requestDevice();
+  require(device.isValid(), "a device");
+  // Each eye has a picture of its own, as it has its own swapchain image; the third is for the control
+  let target = TextureDescriptor(64u32, 64u32, TEXTURE_FORMAT_RGBA8_UNORM, TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_COPY_SRC);
+  var leftColor = device.createTexture(&target);
+  var rightColor = device.createTexture(&target);
+  var controlColor = device.createTexture(&target);
+  let depthDesc = TextureDescriptor(64u32, 64u32, TEXTURE_FORMAT_DEPTH32_FLOAT, TEXTURE_USAGE_RENDER_ATTACHMENT);
+  var depth = device.createTexture(&depthDesc);
+  var leftBack = device.createBuffer(16384u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
+  var rightBack = device.createBuffer(16384u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
+  var controlBack = device.createBuffer(16384u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
+  let left = leftBack.mappedRange();
+  let right = rightBack.mappedRange();
+  let control = controlBack.mappedRange();
+  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  require(renderer.isValid(), "a renderer");
+  var viewMats = ViewMaterials.create(&uni renderer, &uni device);
+  require(viewMats.isValid(&renderer), "the view materials made");
+
+  let up = Vec3(0., 1., 0.);
+  let lightBack = Light.directional(Vec3(0., 0., 1.), Color.gray(1.8849556), Color.gray(0.2));
+  let headOn = Light.directional(Vec3(0., 0., -1.), Color.gray(1.8849556), Color.gray(0.2));
+  let cube4 = renderer.addMesh(&uni device, &Mesh.cube(0.4));
+  let cube1 = renderer.addMesh(&uni device, &Mesh.cube(0.5));
+  let quad = renderer.addMesh(&uni device, &Mesh.plane(1, 1.));
+  let red = renderer.addMaterial(&uni device, &Material.plain(Color(1., 0., 0., 1.)));
+  let facing = Quat.angleAxis(radians(90.), Vec3(1., 0., 0.));
+  let mirrorModel = Mat4.fromTrs(Vec3(0., 0., 0.), facing, Vec3(3., 3., 3.));
+
+  // The eyes: a metre apart, each with its own four angles (radians from the axis)
+  let leftEye = eyeCamera(-0.5, -0.55, 0.45);
+  let rightEye = eyeCamera(0.5, -0.45, 0.55);
+
+  // ---- 1. One reflection an eye ----
+  let image = Vec3(-1., 0., -1.6);       // the middle of the cube's face towards the mirror, in the mirror
+  let leftColumn = columnOf(&leftEye, hit(leftEye.position(), image));
+  let rightColumn = columnOf(&rightEye, hit(rightEye.position(), image));
+  expectBool(leftColumn - rightColumn > 8i64, true, "the eyes see the cube's reflection in different columns");
+  require(leftColumn > 4i64 && leftColumn < 60i64 && rightColumn > 4i64 && rightColumn < 60i64, "both columns on the picture");
+
+  var world = DrawList();
+  world.add(cube4, red, Mat4.fromTranslation(Vec3(-1., 0., 2.)));
+  // A view the size of each eye's texture, from the eye's camera reflected about the mirror's plane (turned to face
+  // that eye), without the mirrors (layer 1 only)
+  var leftReflection = RenderView.create(&uni renderer, &uni device, 64u32, 64u32);
+  var rightReflection = RenderView.create(&uni renderer, &uni device, 64u32, 64u32);
+  leftReflection.layerMask = 1u32;
+  rightReflection.layerMask = 1u32;
+  leftReflection.lodSlot = 1usize;
+  rightReflection.lodSlot = 2usize;
+  let leftPlane = mirrorPlane(Vec3(0., 0., 0.), Vec3(0., 0., 1.), leftEye.position());
+  let rightPlane = mirrorPlane(Vec3(0., 0., 0.), Vec3(0., 0., 1.), rightEye.position());
+  var leftReflected = leftEye.reflectedAbout(leftPlane);
+  var rightReflected = rightEye.reflectedAbout(rightPlane);
+  leftReflected.background = Color(0.2, 0.4, 0.6, 1.);      // what a mirror shows where the reflection has nothing
+  rightReflected.background = Color(0.2, 0.4, 0.6, 1.);
+  let leftMirror = viewMats.mirrorMaterial(&uni renderer, &uni device, leftReflection.color, Color.gray(1.));
+  let rightMirror = viewMats.mirrorMaterial(&uni renderer, &uni device, rightReflection.color, Color.gray(1.));
+  // The list both eyes share: each eye's mirror on a layer of its own
+  var shared = DrawList();
+  shared.add(quad, leftMirror, mirrorModel);
+  shared.add(quad, rightMirror, mirrorModel);
+  shared.setLayers(0usize, 2u32);
+  shared.setLayers(1usize, 4u32);
+  let leftList = onLayers(&shared, 1u32 | 2u32);
+  let rightList = onLayers(&shared, 1u32 | 4u32);
+  let wrongList = onLayers(&shared, 1u32 | 4u32);
+  expectUInt(u64.from(leftList.items.len()), 1u64, "the left eye draws one mirror");
+  expectUInt(u64.from(rightList.items.len()), 1u64, "the right eye draws one mirror");
+
+  // The frame's order: each eye's view, then the eye
+  expectBool(leftReflection.render(&uni renderer, &uni device, &leftReflected, &lightBack, &world, DEFAULT_MAX_NEST), true,
+    "the left reflection drawn");
+  drawEye(&uni renderer, &uni device, &leftColor, &depth, &leftBack, &leftEye, &lightBack, &leftList);
+  expectBool(rightReflection.render(&uni renderer, &uni device, &rightReflected, &lightBack, &world, DEFAULT_MAX_NEST), true,
+    "the right reflection drawn");
+  drawEye(&uni renderer, &uni device, &rightColor, &depth, &rightBack, &rightEye, &lightBack, &rightList);
+  let lc = usize.from(leftColumn);
+  let rc = usize.from(rightColumn);
+  expectPixel(left, lc, 32usize, 204, 0, 0, 3.0, "the left eye: the cube where its own reflection puts it");
+  expectPixel(left, rc, 32usize, 51, 102, 153, 3.0, "the left eye: not where the right eye sees it");
+  expectPixel(right, rc, 32usize, 204, 0, 0, 3.0, "the right eye: the cube where its own reflection puts it");
+  expectPixel(right, lc, 32usize, 51, 102, 153, 3.0, "the right eye: not where the left eye sees it");
+  shot(&leftBack, "mirror-left");
+  shot(&rightBack, "mirror-right");
+
+  // ---- 2. The control: the left eye shown the right eye's reflection ----
+  drawEye(&uni renderer, &uni device, &controlColor, &depth, &controlBack, &leftEye, &lightBack, &wrongList);
+  expectPixel(control, lc, 32usize, 51, 102, 153, 3.0, "the left eye shown the right eye's reflection: not the cube");
+  expectPixel(control, rc, 32usize, 204, 0, 0, 3.0, "but the cube where the right eye's reflection puts it");
+  shot(&controlBack, "mirror-control");
+
+  // ---- 3. A camera screen: one picture for both eyes ----
+  var scene = DrawList();
+  scene.add(cube1, red, Mat4.fromTranslation(Vec3(10., 0., 0.)));
+  var view = RenderView.create(&uni renderer, &uni device, 32u32, 32u32);
+  var viewCamera = Camera.make();
+  viewCamera.lookAt(Vec3(10., 0., 3.), Vec3(10., 0., 0.), up);
+  viewCamera.background = Color(0.2, 0.4, 0.6, 1.);
+  expectBool(view.render(&uni renderer, &uni device, &viewCamera, &headOn, &scene, DEFAULT_MAX_NEST), true, "the camera's view drawn once");
+  let screen = viewMats.screenMaterial(&uni renderer, &uni device, view.color, Color.gray(1.));
+  var screenList = DrawList();
+  screenList.add(quad, screen, Mat4.fromTrs(Vec3(0., 0., 0.), facing, Vec3(1., 1., 1.)));
+  drawEye(&uni renderer, &uni device, &leftColor, &depth, &leftBack, &leftEye, &lightBack, &screenList);
+  drawEye(&uni renderer, &uni device, &rightColor, &depth, &rightBack, &rightEye, &lightBack, &screenList);
+  let leftMiddle = usize.from(columnOf(&leftEye, Vec3(0., 0., 0.)));
+  let rightMiddle = usize.from(columnOf(&rightEye, Vec3(0., 0., 0.)));
+  expectBool(leftMiddle != rightMiddle, true, "the screen's middle is in different columns in the two eyes");
+  expectPixel(left, leftMiddle, 32usize, 204, 0, 0, 3.0, "the left eye: the screen shows the view's red cube");
+  expectPixel(right, rightMiddle, 32usize, 204, 0, 0, 3.0, "the right eye: the same picture, from the eye's own place");
+  expectPixel(left, 2usize, 2usize, 230, 230, 51, 2.0, "outside the screen: the eye's background");
+  shot(&leftBack, "screen-left");
+  shot(&rightBack, "screen-right");
+
+  expectUInt(u64.from(failures()), 0u64, "no Vulkan call failed");
+  expectUInt(u64.from(validationMessages()), 0u64, "no validation message");
+  done()
+}

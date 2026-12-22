@@ -1,0 +1,449 @@
+//! Capturing a window or a monitor of Windows into a picture of a chosen size, frame by frame.
+//!
+//! The package uses Windows Graphics Capture (`Windows.Graphics.Capture`, Windows 10 version 1903 or
+//! later): it captures one window, even one covered by others, as well as a whole monitor, and
+//! the system delivers a new frame each time the thing changes. Windows only.
+//!
+//! [`listWindows`], [`listMonitors`] and [`findWindow`] name what can be captured, each a [`Target`].
+//! [`Capture.start`] begins capturing one at the size the program chose; [`Capture.poll`] takes the
+//! newest frame the system has delivered since the last call (earlier ones are dropped), scaled to
+//! that size, into [`Capture.pixels`]; [`Capture.uploadTo`] writes those pixels into a `gpu`
+//! texture, which `Renderer.addGpuTexture` of the `render` package turns into a material's picture.
+//! Dropping the `Capture` (or [`Capture.stop`]) ends the capture.
+//!
+//! ```cone
+//! mod showwindow;
+//!
+//! import screencapture use *;
+//!
+//! fn main() i32 {
+//!   match findWindow("Notepad") {
+//!     case let Some(target) {
+//!       match Capture.start(&target, 800u32, 500u32) {
+//!         case let Ok(cap) {
+//!           var c = cap;
+//!           if c.waitFrame(1000u32) { /* c.pixels() is an 800 x 500 picture, 4 bytes a pixel: B, G, R, A */ }
+//!         }
+//!         case is Err { return 1i32; }
+//!       }
+//!     }
+//!     case is None { return 1i32; }
+//!   }
+//!   0i32
+//! }
+//! ```
+//!
+//! # How a frame reaches the program
+//!
+//! The system hands over each frame as a Direct3D 11 texture. This package copies it into a
+//! staging texture, reads that back to the CPU, and scales it there (a box average when shrinking,
+//! bilinear when enlarging: `scale.cone`); [`Capture.uploadTo`] then writes the picture into the
+//! program's own texture. Sharing the Direct3D texture with Vulkan with no copy through the CPU
+//! would need the `gpu` package's device made with Vulkan's external-memory extensions: not done
+//! here (this package imports `gpu` only to write a texture). The cost of the CPU path, per frame,
+//! is in the example's output (`examples/capture.cone`).
+//!
+//! # Things to know
+//!
+//! - The system may draw a yellow border on the screen around a window it is capturing (it is not in
+//!   the frames; Windows 11 lets a program that holds the borderless capture consent turn it off, an
+//!   asynchronous request not made here).
+//! - A window off the screen is captured, but the part of it left of x = -2048 comes out black.
+//! - The mouse pointer is captured with the picture.
+//! - A frame arrives only when the captured thing changes: a still window gives no new frame, and
+//!   [`Capture.pixels`] keeps its last picture.
+//! - A window that is minimised gives no frames. A window resized gives frames of its new size, scaled
+//!   to the chosen size all the same.
+//! - The capture runs in the thread's multithreaded apartment, which is joined when the first
+//!   capture starts; a program that made the thread single-threaded earlier cannot start one.
+//! - The program is not made DPI-aware: on a display scaled above 100% the sizes in a [`Target`]
+//!   are the scaled ones, while a capture's frames have the real size.
+
+mod screencapture;
+
+import collections use String, List;
+import gpu use Device, Texture, TextureDescriptor, TEXTURE_FORMAT_BGRA8_UNORM_SRGB, TEXTURE_USAGE_TEXTURE_BINDING, TEXTURE_USAGE_COPY_DST;
+import libc;
+
+/// What kind of thing a [`Target`] is.
+pub enum TargetKind {
+  Window;
+  Monitor;
+}
+
+/// A thing that can be captured: a top-level window or a monitor.
+pub struct Target {
+  /// A window or a monitor.
+  pub kind: TargetKind;
+  /// The system's handle (an `HWND` or `HMONITOR`).
+  pub handle: usize;
+  /// A window's title; a monitor's device name, such as `\\.\DISPLAY1`.
+  pub title: String;
+  /// Where the window or monitor is on the desktop, in pixels (a window's top left corner; may be off the screen).
+  pub x: i32;
+  pub y: i32;
+  /// Its size in pixels.
+  pub width: i32;
+  pub height: i32;
+}
+
+const gwHwndNext = 2u32;
+const gwOwner = 4u32;
+const gwlExStyle = -20i32;
+const wsExToolWindow = 0x80i32;
+const dwmaCloaked = 14u32;
+const formatBgra8 = 87i32;     // DXGI_FORMAT_B8G8R8A8_UNORM, and DirectXPixelFormat's too
+const poolFrames = 2i32;
+
+fn rectOf(p: *u8, at: usize) i32 { i32.from(get32(p + at * 4usize)) }
+
+/// Lists the top-level windows that can be captured: shown, not minimised, not hidden by the system,
+/// with a title, and not tool windows or owned by another window. Front to back.
+pub fn listWindows() List[Target] {
+  var out = List[Target]();
+  let text = libc.calloc(520usize, 2usize);
+  let rect = libc.calloc(16usize, 1usize);
+  let cloaked = libc.calloc(4usize, 1usize);
+  var w = GetTopWindow(0usize);
+  while w != 0usize {
+    let next = GetWindow(w, gwHwndNext);
+    let shown = IsWindowVisible(w) != 0i32 && IsIconic(w) == 0i32 && GetWindow(w, gwOwner) == 0usize
+      && (GetWindowLongW(w, gwlExStyle) & wsExToolWindow) == 0i32;
+    if shown {
+      put32(cloaked, 0u32);
+      DwmGetWindowAttribute(w, dwmaCloaked, cloaked, 4u32);
+      let n = GetWindowTextW(w, text, 520i32);
+      if n > 0i32 && get32(cloaked) == 0u32 && GetWindowRect(w, rect) != 0i32 {
+        var title = String.withCapacity(usize.from(n));
+        appendUtf16(&mut title, text, usize.from(n));
+        let l = rectOf(rect, 0usize);
+        let t = rectOf(rect, 1usize);
+        out.push(Target(TargetKind.Window, w, title, l, t, rectOf(rect, 2usize) - l, rectOf(rect, 3usize) - t));
+      }
+    }
+    w = next;
+  }
+  libc.free(text);
+  libc.free(rect);
+  libc.free(cloaked);
+  out
+}
+
+/// Lists the monitors attached to the desktop, the primary one first.
+pub fn listMonitors() List[Target] {
+  var out = List[Target]();
+  let info = libc.calloc(840usize, 1usize);
+  let mode = libc.calloc(220usize, 1usize);
+  var i = 0u32;
+  while i < 32u32 {
+    put32(info, 840u32);
+    if EnumDisplayDevicesW(null, i, info, 0u32) == 0i32 { break; }
+    // DISPLAY_DEVICEW: the name from byte 4, StateFlags at 324 (bit 0: attached to the desktop, bit 2: the primary one)
+    let flags = get32(info + 324usize);
+    if (flags & 1u32) != 0u32 {
+      put32(mode, 0u32);
+      *(mode + 68usize) = 220u8;
+      if EnumDisplaySettingsW(info + 4usize, 0xFFFFFFFFu32, mode) != 0i32 {
+        // DEVMODEW: the position at 76, the size in pixels at 172
+        let x = i32.from(get32(mode + 76usize));
+        let y = i32.from(get32(mode + 80usize));
+        let point = i64.from(x) & 0xFFFFFFFFi64 | (i64.from(y) << 32i64);
+        let mon = MonitorFromPoint(point, 0u32);
+        if mon != 0usize {
+          var name = String.withCapacity(16usize);
+          var n = 0usize;
+          while n < 32usize && (*(info + 4usize + n * 2usize) != 0u8 || *(info + 5usize + n * 2usize) != 0u8) { n = n + 1usize; }
+          appendUtf16(&mut name, info + 4usize, n);
+          let t = Target(TargetKind.Monitor, mon, name, x, y, i32.from(get32(mode + 172usize)), i32.from(get32(mode + 176usize)));
+          if (flags & 4u32) != 0u32 { out.insert(0usize, t); } else { out.push(t); }
+        }
+      }
+    }
+    i = i + 1u32;
+  }
+  libc.free(info);
+  libc.free(mode);
+  out
+}
+
+// Whether `text` holds `part`, ASCII letters read the same in either case
+fn containsText(text: &str, part: &str) bool {
+  let a: &Array[u8] = text;
+  let b: &Array[u8] = part;
+  if b.len > a.len { return false; }
+  var i = 0usize;
+  while i + b.len <= a.len {
+    var j = 0usize;
+    while j < b.len && lower(a[i + j]) == lower(b[j]) { j = j + 1usize; }
+    if j == b.len { return true; }
+    i = i + 1usize;
+  }
+  false
+}
+
+fn lower(c: u8) u8 { if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c } }
+
+/// The frontmost capturable window whose title contains `part` (letters of either case match), if any.
+pub fn findWindow(part: &str) Option[Target] {
+  var all = listWindows();
+  var i = 0usize;
+  while i < all.len() {
+    if containsText(all[i].title.view(), part) { return Some[Target](all.remove(i)); }
+    i = i + 1usize;
+  }
+  None
+}
+
+fn failure(step: &str, hr: i32) String {
+  var s = String.from("screencapture: ");
+  s.append(step);
+  s.append(" failed, HRESULT 0x");
+  s.appendHex(u64.from(u32.from(hr)), 8usize);
+  s
+}
+
+/// A capture of a window or a monitor in progress, its newest frame scaled to the size chosen at the start.
+/// Ending it (the value going away, or [`Capture.stop`]) closes the capture and releases what it holds.
+pub struct Capture is Default {
+  d3d: usize;           // ID3D11Device
+  d3dContext: usize;       // ID3D11DeviceContext
+  winrtDevice: usize;   // IDirect3DDevice, the Windows Runtime's view of d3d
+  item: usize;          // IGraphicsCaptureItem
+  pool: usize;          // Direct3D11CaptureFramePool
+  session: usize;       // GraphicsCaptureSession
+  staging: usize;       // the CPU-readable texture frames are copied to
+  stagingW: u32;
+  stagingH: u32;
+  poolW: u32;             // the size the pool makes frames at
+  poolH: u32;
+  scratch: *u8;           // 16 bytes for a GUID, 44 for a texture description, 16 for a mapping
+  /// The width of the picture, in pixels.
+  pub width: u32;
+  /// The height of the picture, in pixels.
+  pub height: u32;
+  /// How many frames have been taken.
+  pub frames: u64;
+  /// The size of the newest frame as the system captured it, before scaling.
+  pub sourceWidth: u32;
+  pub sourceHeight: u32;
+  bytes: List[u8];
+
+  // Nothing held, no picture
+  pub fn init(self: &new) {
+    *self = Capture(0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0u32, 0u32, 0u32, 0u32, null, 0u32, 0u32, 0u64, 0u32, 0u32, List[u8]());
+  }
+
+  /// Begins capturing `target` into a picture of `width` by `height` pixels (any size, the frame
+  /// stretched to it). The first frame follows within a frame time or two: [`Capture.waitFrame`].
+  /// The error says which step the system refused and why.
+  pub fn start(target: &Target, width: u32, height: u32) Result[Capture, String] {
+    if width == 0u32 || height == 0u32 {
+      return Err[Capture, String](String.from("screencapture: the size is 0"));
+    }
+    var c = Capture();
+    c.width = width;
+    c.height = height;
+    c.scratch = libc.calloc(80usize, 1usize);
+    var i = usize.from(width) * usize.from(height) * 4usize;
+    c.bytes = List[u8].withCapacity(i);
+    while i > 0usize { c.bytes.push(0u8); i = i - 1usize; }
+    // Joined once per thread; the answer is S_FALSE when it already was, and the mode of an earlier
+    // one is kept (RPC_E_CHANGED_MODE), which still lets the capture run in a free-threaded pool
+    RoInitialize(1u32);
+    let flags = 0x20u32;   // D3D11_CREATE_DEVICE_BGRA_SUPPORT
+    var hr = D3D11CreateDevice(0usize, 1u32, 0usize, flags, null, 0u32, 7u32, &uni c.d3d, null, &uni c.d3dContext);
+    if hr < 0i32 { return Err[Capture, String](failure("making the Direct3D 11 device", hr)); }
+    // Direct3D's device as the Windows Runtime's: through its IDXGIDevice
+    putGuid(c.scratch, 0x54ec77fau32, 0x1377u32, 0x44e6u32, 0x8c3288fd5f44c84cu64);
+    let dxgi = queryInterface(c.d3d, c.scratch);
+    if dxgi == 0usize { return Err[Capture, String](failure("asking the device for IDXGIDevice", -1i32)); }
+    hr = CreateDirect3D11DeviceFromDXGIDevice(dxgi, &uni c.winrtDevice);
+    release(dxgi);
+    if hr < 0i32 { return Err[Capture, String](failure("making the Windows Runtime's Direct3D device", hr)); }
+    // The thing to capture, as an IGraphicsCaptureItem, through the interop interface
+    putGuid(c.scratch, 0x3628E81Bu32, 0x3CACu32, 0x4C60u32, 0xB7F423CE0E0C3356u64);
+    let interop = activationFactory("Windows.Graphics.Capture.GraphicsCaptureItem", c.scratch);
+    if interop == 0usize { return Err[Capture, String](failure("finding the capture interop (Windows 10 version 1903 or later is needed)", -1i32)); }
+    putGuid(c.scratch, 0x79C3F95Bu32, 0x31F7u32, 0x4EC2u32, 0xA464632EF5D30760u64);
+    let make = entry(interop, if target.kind is TargetKind.Window { 3usize } else { 4usize }) as PFN_ForHandle;
+    hr = make(interop, target.handle, c.scratch, &uni c.item);
+    release(interop);
+    if hr < 0i32 { return Err[Capture, String](failure("making the capture item (the window may be closed, hidden or protected)", hr)); }
+    var size = 0i64;
+    let getSize = entry(c.item, 7usize) as PFN_Out64;
+    hr = getSize(c.item, &uni size);
+    if hr < 0i32 { return Err[Capture, String](failure("reading the item's size", hr)); }
+    c.poolW = u32.from(size & 0xFFFFFFFFi64);
+    c.poolH = u32.from(size >> 32i64);
+    // The frame pool, made so that its frames can be taken from any thread
+    putGuid(c.scratch, 0x589B103Fu32, 0x6BBCu32, 0x5DF5u32, 0xA99102E28B3B66D5u64);
+    let statics = activationFactory("Windows.Graphics.Capture.Direct3D11CaptureFramePool", c.scratch);
+    if statics == 0usize { return Err[Capture, String](failure("finding the frame pool's factory", -1i32)); }
+    let create = entry(statics, 6usize) as PFN_CreateFreeThreaded;
+    hr = create(statics, c.winrtDevice, formatBgra8, poolFrames, size, &uni c.pool);
+    release(statics);
+    if hr < 0i32 { return Err[Capture, String](failure("making the frame pool", hr)); }
+    let makeSession = entry(c.pool, 10usize) as PFN_Session;
+    hr = makeSession(c.pool, c.item, &uni c.session);
+    if hr < 0i32 { return Err[Capture, String](failure("making the capture session", hr)); }
+    let startCapture = entry(c.session, 6usize) as PFN_Call;
+    hr = startCapture(c.session);
+    if hr < 0i32 { return Err[Capture, String](failure("starting the capture", hr)); }
+    Ok[Capture, String](c)
+  }
+
+  /// The newest picture: `width * height` pixels, rows top to bottom, each pixel 4 bytes B, G, R, A.
+  /// All zero until the first frame has been taken.
+  pub fn pixels(self: &) &Array[u8] { bytes.view() }
+
+  /// Takes the newest frame the system has delivered since the last call, if any, scaled into
+  /// [`Capture.pixels`]; earlier undelivered frames are dropped. True when a frame was taken.
+  pub fn poll(self: &uni) bool {
+    if pool == 0usize { return false; }
+    var newest = 0usize;
+    while true {
+      var f = 0usize;
+      let next = entry(pool, 7usize) as PFN_Out;
+      if next(pool, &uni f) < 0i32 || f == 0usize { break; }
+      if newest != 0usize { closeAndRelease(newest); }
+      newest = f;
+    }
+    if newest == 0usize { return false; }
+    let ok = self.take(newest);
+    closeAndRelease(newest);
+    ok
+  }
+
+  // Copies the frame's texture to the staging texture, reads it and scales it into 'bytes'
+  fn take(self: &uni, frame: usize) bool {
+    var content = 0i64;
+    let getContent = entry(frame, 8usize) as PFN_Out64;
+    if getContent(frame, &uni content) < 0i32 { return false; }
+    let cw = u32.from(content & 0xFFFFFFFFi64);
+    let ch = u32.from(content >> 32i64);
+    var surface = 0usize;
+    let getSurface = entry(frame, 6usize) as PFN_Out;
+    if getSurface(frame, &uni surface) < 0i32 || surface == 0usize { return false; }
+    // The surface as its Direct3D 11 texture
+    putGuid(scratch, 0xA9B3D012u32, 0x3DF2u32, 0x4EE3u32, 0xB8D18695F457D3C1u64);
+    let access = queryInterface(surface, scratch);
+    release(surface);
+    if access == 0usize { return false; }
+    putGuid(scratch, 0x6f15aaf2u32, 0xd208u32, 0x4e89u32, 0x9ab4489535d34f9cu64);
+    var texture = 0usize;
+    let getInterface = entry(access, 3usize) as PFN_Query;
+    let hr = getInterface(access, scratch, &uni texture);
+    release(access);
+    if hr < 0i32 || texture == 0usize { return false; }
+    var ok = false;
+    // The texture's size (its description's first two numbers) and the staging texture of the same
+    let getDesc = entry(texture, 10usize) as PFN_GetDesc;
+    getDesc(texture, scratch + 16usize);
+    let tw = get32(scratch + 16usize);
+    let th = get32(scratch + 20usize);
+    if self.stagingFor(tw, th) {
+      let copy = entry(d3dContext, 47usize) as PFN_Copy;
+      copy(d3dContext, staging, texture);
+      let map = entry(d3dContext, 14usize) as PFN_Map;
+      // D3D11_MAPPED_SUBRESOURCE: the data's address, the row pitch, the slice pitch; D3D11_MAP_READ is 1
+      if map(d3dContext, staging, 0u32, 1u32, 0u32, scratch + 64usize) >= 0i32 {
+        var src = 0usize;
+        var k = 0usize;
+        while k < 8usize { src = src | (usize.from(*(scratch + 64usize + k)) << usize.from(k * 8usize)); k = k + 1usize; }
+        let pitch = usize.from(get32(scratch + 72usize));
+        let w = if cw > 0u32 && cw < tw { cw } else { tw };
+        let h = if ch > 0u32 && ch < th { ch } else { th };
+        let v = bytes.view();
+        scalePixels(src as *u8, pitch, w, h, &v[0] as *u8, width, height);
+        sourceWidth = w;
+        sourceHeight = h;
+        frames = frames + 1u64;
+        ok = true;
+        let unmap = entry(d3dContext, 15usize) as PFN_Unmap;
+        unmap(d3dContext, staging, 0u32);
+      }
+    }
+    release(texture);
+    // The window was resized: frames of its new size from now on
+    if (cw != poolW || ch != poolH) && cw > 0u32 && ch > 0u32 {
+      let recreate = entry(pool, 6usize) as PFN_Recreate;
+      let hr2 = recreate(pool, winrtDevice, formatBgra8, poolFrames, i64.from(cw) | (i64.from(ch) << 32i64));
+      if hr2 >= 0i32 { poolW = cw; poolH = ch; }
+    }
+    ok
+  }
+
+  // The staging texture of this size, made when it is not the one held
+  fn stagingFor(self: &uni, w: u32, h: u32) bool {
+    if staging != 0usize && stagingW == w && stagingH == h { return true; }
+    release(staging);
+    staging = 0usize;
+    // D3D11_TEXTURE2D_DESC: size, 1 level, 1 layer, B8G8R8A8_UNORM, 1 sample, STAGING (3), no binding, CPU read (0x20000), no misc
+    let d = scratch + 16usize;
+    put32(d, w);
+    put32(d + 4usize, h);
+    put32(d + 8usize, 1u32);
+    put32(d + 12usize, 1u32);
+    put32(d + 16usize, 87u32);
+    put32(d + 20usize, 1u32);
+    put32(d + 24usize, 0u32);
+    put32(d + 28usize, 3u32);
+    put32(d + 32usize, 0u32);
+    put32(d + 36usize, 0x20000u32);
+    put32(d + 40usize, 0u32);
+    let make = entry(d3d, 5usize) as PFN_CreateTexture;
+    if make(d3d, d, 0usize, &uni staging) < 0i32 { staging = 0usize; return false; }
+    stagingW = w;
+    stagingH = h;
+    true
+  }
+
+  /// Waits up to `timeoutMs` milliseconds for a new frame, taking it as [`Capture.poll`] does. True when one was taken.
+  pub fn waitFrame(self: &uni, timeoutMs: u32) bool {
+    var waited = 0u32;
+    while true {
+      if self.poll() { return true; }
+      if waited >= timeoutMs { return false; }
+      Sleep(1u32);
+      waited = waited + 1u32;
+    }
+    false
+  }
+
+  /// Makes a `gpu` texture for the picture: its size, sRGB colour (B, G, R, A), a material's picture
+  /// by `Renderer.addGpuTexture`; fill it with [`Capture.uploadTo`].
+  pub fn createTexture(self: &, device: &uni Device) Texture {
+    let desc = TextureDescriptor(width, height, TEXTURE_FORMAT_BGRA8_UNORM_SRGB, TEXTURE_USAGE_TEXTURE_BINDING | TEXTURE_USAGE_COPY_DST);
+    device.createTexture(&desc)
+  }
+
+  /// Writes the newest picture into `texture`, which must be `width` by `height` with 4-byte B, G, R, A
+  /// texels (one made by [`Capture.createTexture`]).
+  pub fn uploadTo(self: &, device: &uni Device, texture: &Texture) {
+    let v = bytes.view();
+    device.queue.writeTexture(texture, &v[0] as *u8, width * 4u32);
+  }
+
+  /// Ends the capture and releases what it holds. The picture stays readable.
+  pub fn stop(self: &uni) {
+    closeAndRelease(session);
+    session = 0usize;
+    closeAndRelease(pool);
+    pool = 0usize;
+    release(item);
+    item = 0usize;
+    release(staging);
+    staging = 0usize;
+    release(winrtDevice);
+    winrtDevice = 0usize;
+    release(d3dContext);
+    d3dContext = 0usize;
+    release(d3d);
+    d3d = 0usize;
+  }
+
+  fn final(self: &uni) {
+    self.stop();
+    if scratch != null { libc.free(scratch); scratch = null; }
+  }
+}

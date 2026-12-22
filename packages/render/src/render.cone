@@ -60,6 +60,9 @@
 //! - `Image`, pixels from BMP (or made: `Image.checker`), written as BMP too. `addTexture` hands one to the GPU as
 //!   sRGB colour, `addLinearTexture` as numbers (an ORM map), `addNormalTexture` as a normal map, each with its
 //!   whole mip chain.
+//! - A texture the GPU made (a panel drawn each frame, a captured window): `addGpuTexture` names it as a
+//!   `TextureHandle` any material can use, with no copy of its texels; `regenerateMips` remakes its mip levels after
+//!   its first level changed. `removeTexture` ends the name, never the texture.
 //! - Headset (the renderxr package): the renderer's pictures in a headset, through OpenXR, drawn with an
 //!   off-axis camera for each eye (`Camera.setFovAngles`). No window is needed.
 //!
@@ -260,6 +263,9 @@
 //   numbers (an ORM map), `addNormalTexture` as a normal map; each with its
 //   whole mip chain (mips.cone), which the renderer's sampler filters
 //   trilinearly and anisotropically (16 where the device can).
+//   `addGpuTexture` names a texture made elsewhere (`Texture.borrowed`, no copy;
+//   the maker keeps it and must outlive the handle) and `regenerateMips` remakes
+//   its levels on the GPU (`CommandEncoder.generateMipmaps`, a blit chain).
 // - Headset (the renderxr package): the renderer's pictures in a headset, through OpenXR. The runtime
 //   makes the Vulkan device (XR_KHR_vulkan_enable2) and hands over each eye's swapchain
 //   images, which the renderer draws into one eye after the other with an off-axis camera
@@ -1343,6 +1349,38 @@ pub struct Renderer {
       }
     }
     self.uploadMips(device, width, height, format, chain)
+  }
+
+  /// A texture the GPU made (a panel's picture drawn by the GPU, a captured window) as a texture
+  /// materials can use, with no copy of its texels: `texture` is named, not taken, so its maker
+  /// keeps it and goes on drawing to it, and every material made with the handle shows what it
+  /// holds when the frame is drawn. The texture must have been made with
+  /// `TEXTURE_USAGE_TEXTURE_BINDING`; the format it was made with says how its colours are read (an sRGB
+  /// one is decoded to linear light). The mips a surface seen small or at a slant
+  /// is filtered with are the texture's own levels: the maker draws them, or has `regenerateMips` make
+  /// them after each change (the texture needs `TEXTURE_USAGE_COPY_SRC` and
+  /// `TEXTURE_USAGE_COPY_DST` and its levels for that). `texture` must outlive the handle: call
+  /// `removeTexture` first when the maker ends it or remakes it (a new size is a new texture, and a
+  /// new handle; the materials made with the old one keep showing the old one's last picture
+  /// until they are removed). The white texture for one that was not made.
+  pub fn addGpuTexture(self: &uni, texture: &Texture) TextureHandle {
+    if !texture.isValid() { return white; }
+    TextureHandle(textures.add(TextureSlot(texture.borrowed())))
+  }
+
+  /// Record, into `encoder`, the making of every level below the first of the texture `h` from its
+  /// first level, each half the one above, filtered linearly (an sRGB texture averaged in linear
+  /// light): the call to make after the first level changed, for a texture whose maker draws only
+  /// that level. Before the frame is drawn, in the same submission or an earlier one. False for a
+  /// handle that reaches nothing, a texture with a single level, or one without `TEXTURE_USAGE_COPY_SRC`
+  /// and `TEXTURE_USAGE_COPY_DST`.
+  pub fn regenerateMips(self: &uni, encoder: &uni CommandEncoder, h: TextureHandle) bool {
+    if !textures.alive(h.slot) { return false; }
+    let slot = &textures[h.slot];
+    let want = TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST;
+    if slot.texture.mipLevelCount < 2u32 || (slot.texture.usage & want) != want { return false; }
+    encoder.generateMipmaps(&slot.texture);
+    true
   }
 
   // The one place a texture is created and its levels written, for the
