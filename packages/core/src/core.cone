@@ -1152,7 +1152,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     let p = self as *T;
     var i = 0usize;
     while i < self.len {
-      if pred((p + i) as &T) { return Some[usize](i); }
+      if pred(trust (p + i) as &T) { return Some[usize](i); }
       i = i + 1usize;
     }
     None
@@ -2618,7 +2618,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     }
     let p = self as *T;
     let q = p as *Array[T, N];
-    mem.sliceFromParts[Array[T, N]](q, self.len / N)
+    trust mem.sliceFromParts[Array[T, N]](q, self.len / N)
   }
 
   /// Gives the elements as rows of N, for changing in place: `asArrays` as a `&mut` slice (a method cannot be told apart by its
@@ -2633,7 +2633,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     }
     let p = self as *T;
     let q = p as *Array[T, N];
-    mem.sliceFromPartsMut[Array[T, N]](q, self.len / N)
+    trust mem.sliceFromPartsMut[Array[T, N]](q, self.len / N)
   }
 }
 
@@ -4484,7 +4484,7 @@ pub struct Uni is RegionRef, Move {
   } #else {
     fn @noalias alloc(size: usize) *u8 inline {RawBlocks.alloc(size, 16usize)}
   }
-  fn free(self: &uni Uni) inline {RawBlocks.release(self as *u8);}
+  fn free(self: &uni Uni) inline {trust RawBlocks.release(self as *u8);}
 }
 
 /// `Rc` counts its owners in its header.
@@ -4522,7 +4522,7 @@ pub struct Rc is RegionRef {
     cnt
   }
   fn dealiasRef(self: &uni Rc) bool inline {cnt = cnt - 1u32; cnt == 0u32}
-  fn free(self: &uni Rc) inline {RawBlocks.release(self as *u8);}
+  fn free(self: &uni Rc) inline {trust RawBlocks.release(self as *u8);}
   // A trace reached this object, which holds what a collector traces, in the
   // collection whose epoch is 'mode': true the first time in that collection,
   // so a value reached by two owners, or round a cycle, is traced once. A
@@ -4864,7 +4864,7 @@ pub struct @opaque mem {
   pub fn arrayHash[A, T](a: &A, h: &uni Hasher) {
     if sizeof[T]() == 0usize {return;}
     let n = sizeof[A]() / sizeof[T]();
-    let items = sliceFromParts[T](a as *A as *T, n);
+    let items = trust sliceFromParts[T](a as *A as *T, n);
     var i = 0usize;
     while i < n {
       items[i].hash(h);
@@ -4872,7 +4872,7 @@ pub struct @opaque mem {
     }
   }
   /// Move the T at p out, leaving the slot dead; nothing there is finalized.
-  pub fn @intrinsic readRaw[T](p: *T) T {*p}
+  pub fn @intrinsic readRaw[T](p: *T) T trust {*p}
   /// Move value into the slot at p, which holds nothing live: nothing is finalized.
   pub fn @intrinsic writeRaw[T](p: *T, value: T);
   /// Hint that the T at p will soon be read: llvm.prefetch, for reading, high locality, the
@@ -4896,7 +4896,7 @@ pub struct @opaque mem {
   /// stays inside one container (a shift, a swap, a merge in a scratch block the container
   /// owns): a collector traces a container whole, so the move tells it nothing. A move into a
   /// different container, which may already be marked, is `moveRawInto`
-  pub fn @intrinsic moveRaw[T](to: *T, from: *T, count: usize) {
+  pub fn @intrinsic moveRaw[T](to: *T, from: *T, count: usize) trust {
     if to < from {
       var i = 0usize;
       while i < count {
@@ -4920,7 +4920,7 @@ pub struct @opaque mem {
   /// For a type with no such reference
   /// it is moveRaw exactly
   pub fn @intrinsic moveRawInto[T](to: *T, from: *T, count: usize) {
-    mem.moveRaw[T](to, from, count);
+    trust mem.moveRaw[T](to, from, count);
   }
 
   /// The atomic operations on the T at p, each indivisible: no other thread
@@ -4931,40 +4931,40 @@ pub struct @opaque mem {
   /// integer or a bool). The order is a constant MemOrder. A read-modify-write answers the
   /// value p held before it, and add and sub wrap. The fallback bodies are the
   /// plain operations, which are right only while one thread reaches p.
-  pub fn @intrinsic atomicLoad[T](p: *T, order: MemOrder) T {*p}
+  pub fn @intrinsic atomicLoad[T](p: *T, order: MemOrder) T trust {*p}
   /// Store `value` at `p`.
-  pub fn @intrinsic atomicStore[T](p: *T, value: T, order: MemOrder) {*p = value;}
+  pub fn @intrinsic atomicStore[T](p: *T, value: T, order: MemOrder) trust {*p = value;}
   /// Store `value` at `p`, answering the value it held.
-  pub fn @intrinsic atomicSwap[T](p: *T, value: T, order: MemOrder) T {
+  pub fn @intrinsic atomicSwap[T](p: *T, value: T, order: MemOrder) T trust {
     let old = *p; *p = value; old
   }
   /// Add `value` to the integer at `p` (wrapping), answering the value it held.
-  pub fn @intrinsic atomicAdd[T](p: *T, value: T, order: MemOrder) T {
+  pub fn @intrinsic atomicAdd[T](p: *T, value: T, order: MemOrder) T trust {
     let old = *p; *p = old + value; old
   }
   /// Subtract `value` from the integer at `p` (wrapping), answering the value it held.
-  pub fn @intrinsic atomicSub[T](p: *T, value: T, order: MemOrder) T {
+  pub fn @intrinsic atomicSub[T](p: *T, value: T, order: MemOrder) T trust {
     let old = *p; *p = old - value; old
   }
   /// Bitwise and `value` into the value at `p`, answering the value it held.
-  pub fn @intrinsic atomicAnd[T](p: *T, value: T, order: MemOrder) T {
+  pub fn @intrinsic atomicAnd[T](p: *T, value: T, order: MemOrder) T trust {
     let old = *p; *p = old & value; old
   }
   /// Bitwise or `value` into the value at `p`, answering the value it held.
-  pub fn @intrinsic atomicOr[T](p: *T, value: T, order: MemOrder) T {
+  pub fn @intrinsic atomicOr[T](p: *T, value: T, order: MemOrder) T trust {
     let old = *p; *p = old | value; old
   }
   /// Bitwise xor `value` into the value at `p`, answering the value it held.
-  pub fn @intrinsic atomicXor[T](p: *T, value: T, order: MemOrder) T {
+  pub fn @intrinsic atomicXor[T](p: *T, value: T, order: MemOrder) T trust {
     let old = *p; *p = old ^ value; old
   }
   /// Store the lesser of `value` and the value at `p`, answering the value it held.
   /// The comparison is as T's is: signed for a signed T.
-  pub fn @intrinsic atomicMin[T](p: *T, value: T, order: MemOrder) T {
+  pub fn @intrinsic atomicMin[T](p: *T, value: T, order: MemOrder) T trust {
     let old = *p; if value < old {*p = value;} old
   }
   /// Store the greater of `value` and the value at `p`, answering the value it held.
-  pub fn @intrinsic atomicMax[T](p: *T, value: T, order: MemOrder) T {
+  pub fn @intrinsic atomicMax[T](p: *T, value: T, order: MemOrder) T trust {
     let old = *p; if value > old {*p = value;} old
   }
   /// Store desired at p if it holds expected: the value p held, and whether
@@ -4972,7 +4972,7 @@ pub struct @opaque mem {
   ///
   /// `failure` is the order when it was not
   pub fn @intrinsic atomicCompareSwap[T](p: *T, expected: T, desired: T,
-      success: MemOrder, failure: MemOrder) T, bool {
+      success: MemOrder, failure: MemOrder) T, bool trust {
     let old = *p;
     if old == expected {
       *p = desired;
@@ -5999,7 +5999,7 @@ pub struct TextOut {
   /// sent through its own `toText`.)
   pub fn writeStr overload `<-`(self: &uni, s: &str) inline {
     let b: &Array[u8] = s;
-    self.writeBytes(b as *u8, b.len);
+    trust self.writeBytes(b as *u8, b.len);
   }
 
   /// Write one byte.
@@ -6309,7 +6309,7 @@ pub trait Error {
   /// `inline`, so a program is given a body only where
   /// it calls it: a program that never meets an Error carries none.
   pub fn reportFailure(e: &<Error) inline {
-    var out = TextOut.record(0usize, null, 2u32);
+    var out = trust TextOut.record(0usize, null, 2u32);
     out <- "Error: ";
     e.report(&uni out);
     out <- "\n";
