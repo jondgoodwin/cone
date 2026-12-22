@@ -99,12 +99,13 @@ shownLldb() { # file expr
       printf "%s\t%s\n", substr(s, i + length(n) + 5), substr(s, 2, i - 2) }' "$1"
 }
 
-judgeStop() { # prog dbg check outfile want-file:line want-func
+judgeStop() { # prog dbg check outfile want-file:line want-func declaration-line
   local got; got=$(stopOf "$2" "$4")
   if [ -z "$got" ]; then report "$1" "$2" "$3" FAIL "not stopped"; return; fi
   local f=${got%% *} where=${got#* }
   if [ -n "$5" ] && [ "$where" != "$5" ]; then report "$1" "$2" "$3" FAIL "wrong line: $got (want $5)"
   elif [ -n "$6" ] && [ "$f" != "$6" ]; then report "$1" "$2" "$3" FAIL "wrong function: $got (the line stop is in $6)"
+  elif [ -n "$7" ] && [ "${where##*:}" = "$7" ]; then report "$1" "$2" "$3" FAIL "stopped on the declaration line, not in the body: $got"
   else report "$1" "$2" "$3" PASS "$got"; fi
 }
 
@@ -142,7 +143,8 @@ doStop() { # prog dbg line func exprs(file)
   local got where fn; got=$(stopOf "$dbg" "$base.line")
   fn=${got%% *}; where=${got#* }; [ -n "$got" ] || { fn=; where=; }
   judgeStop "$prog" "$dbg" stop-line "$base.line" "$prog.cone:$line" ""
-  judgeStop "$prog" "$dbg" stop-func "$base.func" "" "$fn"
+  local decl; decl=$(grep -n -m1 -E "fn ${func}[[(]" "$here/$prog.cone" | cut -d: -f1)
+  judgeStop "$prog" "$dbg" stop-func "$base.func" "" "$fn" "$decl"
   judgeBt "$prog" "$dbg" "$base.line" "$fn" "$prog.cone:$line"
   local expr disp type
   while IFS='|' read -r expr disp type; do
