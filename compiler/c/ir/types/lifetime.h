@@ -200,6 +200,16 @@ struct StructNode *lifeTpSlotted(INode *type);
 uint32_t lifeTpFieldSlots(struct StructNode *holder, struct FieldDclNode *field);
 uint32_t lifeTpFieldTag(struct StructNode *holder, struct FieldDclNode *field);
 
+// The type-parameter slots of the tp-slotted result type 'to' that what an argument for a
+// parameter of the type 'parm' lends may be held in, by the signature 'sig' (row 1411): bits
+// by place, LifeAllSlots where the signature does not tell them apart
+uint32_t lifeCarrySlots(struct FnSigNode *sig, INode *parm, INode *to);
+
+// Are the type-parameter slots of the tp-slotted 'pointee', as the signature writes it,
+// named apart, so that a call handed a writable borrow of it cannot move a borrow from one
+// slot to another (the lifeSlotsApart of a generic's type parameters)?
+int lifeTpSlotsApart(struct FnSigNode *sig, INode *pointee);
+
 // What a store through a value of this type lands in: what a borrowed
 // reference points at, or else the value itself
 INode *lifePointee(INode *type);
