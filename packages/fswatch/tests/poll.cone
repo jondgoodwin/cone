@@ -1,0 +1,171 @@
+// The polling backend by hand (PollWatcher), with explicit Instants and no sleeping. Each line printed is what one
+// poll(now) returned, paths relative to the test's folder: C created, M modified, R removed, "x" nothing.
+
+mod polltest;
+
+import testing use *;
+import stdio use printStr;
+import collections use List, String;
+import path use Path;
+import fs;
+import time use Instant, Duration;
+import fswatch use *;
+
+fn expectText(got: &Array[u8], want: &Array[u8], label: &Array[u8]) { _ = expectStr(got, want, label); }
+
+fn at(ms: i64) Instant { Instant.fromNanos(ms * 1000000i64) }
+
+fn write(root: &Path, name: &str, text: &Array[u8]) { _ = fs.writeFile(&root.join(name), text); }
+
+fn rel(p: &Path, root: &Path) String { String.from(p.view().slice(root.view().len() + 1usize, p.view().len())) }
+
+// One line for a poll's answer
+fn show(r: Result[List[Change], WatchError], root: &Path) String {
+  var s = String.from("");
+  match &r {
+    case let &Ok(batch) {
+      if batch.len() == 0usize { return String.from("x"); }
+      each c in &*batch {
+        match c {
+          case let Created(p) { s.append("C "); s.append(rel(p, root).view()); s.append(" "); }
+          case let Modified(p) { s.append("M "); s.append(rel(p, root).view()); s.append(" "); }
+          case let Removed(p) { s.append("R "); s.append(rel(p, root).view()); s.append(" "); }
+          case let Renamed(r) { s.append("N "); s.append(rel(&r.from, root).view()); s.append(">"); s.append(rel(&r.to, root).view()); s.append(" "); }
+          case let Rescanned(p) { s.append("S "); s.append(rel(p, root).view()); s.append(" "); }
+        }
+      }
+    }
+    case let &Err(e) { s.append("error "); s.append(if e.kind == WatchErrorKind.TooManyEntries {"too many"} else {"other"}); }
+  }
+  s
+}
+
+fn roots(p: &Path) List[Path] { var l = List[Path](); l.push(p.clone()); l }
+
+fn opts(recursive: bool, debounceMs: i64) WatchOptions {
+  var o = WatchOptions.defaults();
+  o.recursive = recursive;
+  o.debounce = Duration.fromMillis(debounceMs);
+  o
+}
+
+fn expectLine(w: &uni PollWatcher, root: &Path, ms: i64, want: &str, what: &str) {
+  let got = show(w.poll(at(ms)), root);
+  expectText(got.view(), want, what);
+}
+
+fn expectOver(r: Result[PollWatcher, WatchError], what: &str) PollWatcher {
+  match r {
+    case var Ok(w) { w }
+    case is Err { require(false, what); panic("over failed") }
+  }
+}
+
+fn main() i32 {
+  initAll();
+  match fs.tempDir() {
+    case let Err(e) { expect(false, "tempDir makes a folder"); }
+    case let Ok(t) { run(t.path()); }
+  }
+  done()
+}
+
+fn run(rootRef: &Path) {
+  let root = rootRef.clone();
+  write(&root, "a.txt", "one");
+
+  // 1-2. The baseline is not reported; nothing changed: nothing
+  var w = expectOver(PollWatcher.over(&roots(&root), &opts(false, 0i64)), "over");
+  expectLine(&uni w, &root, 0i64, "x", "first poll: the baseline is quiet");
+  expectLine(&uni w, &root, 1000i64, "x", "nothing changed");
+  expectLine(&uni w, &root, 1500i64, "x", "not scanned before the interval");
+
+  // 3. create, modify, remove, rename
+  write(&root, "b.txt", "bee");
+  expectLine(&uni w, &root, 2000i64, "C b.txt ", "created");
+  write(&root, "a.txt", "one two");
+  expectLine(&uni w, &root, 3000i64, "M a.txt ", "modified (its size changed)");
+  _ = fs.removeFile(&root.join("b.txt"));
+  expectLine(&uni w, &root, 4000i64, "R b.txt ", "removed");
+  _ = fs.rename(&root.join("a.txt"), &root.join("c.txt"));
+  expectLine(&uni w, &root, 5000i64, "R a.txt C c.txt ", "renamed: seen as removed and created");
+
+  // 4. debounce: three writes, one change, reported once quiet for 1500 ms
+  var d = expectOver(PollWatcher.over(&roots(&root), &opts(false, 1500i64)), "over debounce");
+  expectLine(&uni d, &root, 10000i64, "x", "debounce: baseline");
+  write(&root, "c.txt", "1");
+  expectLine(&uni d, &root, 11000i64, "x", "debounce: first write seen, not quiet yet");
+  write(&root, "c.txt", "22");
+  expectLine(&uni d, &root, 12000i64, "x", "debounce: second write");
+  write(&root, "c.txt", "333");
+  expectLine(&uni d, &root, 13000i64, "x", "debounce: third write");
+  expectLine(&uni d, &root, 14000i64, "x", "debounce: quiet for 1000 ms, not yet 1500");
+  expectLine(&uni d, &root, 15000i64, "M c.txt ", "debounce: three writes are one event");
+  expectLine(&uni d, &root, 16000i64, "x", "debounce: and it is not reported again");
+
+  // 5. recursive against not
+  _ = fs.makeDir(&root.join("sub"));
+  write(&root, "sub/deep.txt", "deep");
+  var flat = expectOver(PollWatcher.over(&roots(&root), &opts(false, 0i64)), "over flat");
+  var deep = expectOver(PollWatcher.over(&roots(&root), &opts(true, 0i64)), "over deep");
+  expectLine(&uni flat, &root, 20000i64, "x", "flat: baseline");
+  expectLine(&uni deep, &root, 20000i64, "x", "recursive: baseline");
+  write(&root, "sub/deep.txt", "deeper");
+  write(&root, "top.txt", "top");
+  expectLine(&uni flat, &root, 21000i64, "C top.txt ", "not recursive: only the folder's own entries");
+  expectLine(&uni deep, &root, 21000i64, "M sub/deep.txt C top.txt ", "recursive: the folder below too");
+  _ = fs.removeAll(&root.join("sub"));
+  expectLine(&uni deep, &root, 22000i64, "R sub R sub/deep.txt ", "a folder removed with what it held");
+
+  // 6. exclude and include (by name)
+  var fo = opts(true, 0i64);
+  fo.exclude.push(String.from("*.tmp"));
+  fo.exclude.push(String.from("skipme"));
+  var fw = expectOver(PollWatcher.over(&roots(&root), &fo), "over filter");
+  expectLine(&uni fw, &root, 30000i64, "x", "filter: baseline");
+  write(&root, "x.tmp", "t");
+  write(&root, "keep.txt", "k");
+  _ = fs.makeDir(&root.join("skipme"));
+  write(&root, "skipme/inside.txt", "i");
+  expectLine(&uni fw, &root, 31000i64, "C keep.txt ", "exclude: neither the name nor what is under an excluded folder");
+  var io = opts(true, 0i64);
+  io.only.push(String.from("*.txt"));
+  var iw = expectOver(PollWatcher.over(&roots(&root), &io), "over include");
+  expectLine(&uni iw, &root, 40000i64, "x", "include: baseline");
+  write(&root, "new.txt", "n");
+  write(&root, "new.dat", "n");
+  expectLine(&uni iw, &root, 41000i64, "C new.txt ", "include: only the names that match");
+
+  // 7. maxEntries
+  var small = opts(true, 0i64);
+  small.maxEntries = 3usize;
+  match PollWatcher.over(&roots(&root), &small) {
+    case let Ok(x) { expectText("over succeeded", "too many", "maxEntries: over fails"); }
+    case let Err(e) { expectText(if e.kind == WatchErrorKind.TooManyEntries {"too many"} else {"other"}, "too many", "maxEntries: over fails"); }
+  }
+
+  // 8. a folder replaced by a file of the same name; the root removed and recreated
+  _ = fs.makeDir(&root.join("thing"));
+  var rw = expectOver(PollWatcher.over(&roots(&root), &opts(true, 0i64)), "over replace");
+  expectLine(&uni rw, &root, 50000i64, "x", "replace: baseline");
+  _ = fs.removeDir(&root.join("thing"));
+  write(&root, "thing", "now a file");
+  expectLine(&uni rw, &root, 51000i64, "M thing ", "a folder replaced by a file: modified");
+  var sub = root.join("watched");
+  _ = fs.makeDir(&sub);
+  write(&sub, "f.txt", "f");
+  var gw = expectOver(PollWatcher.over(&roots(&sub), &opts(true, 0i64)), "over root");
+  expectLine(&uni gw, &sub, 60000i64, "x", "root: baseline");
+  _ = fs.removeAll(&sub);
+  expectLine(&uni gw, &sub, 61000i64, "R f.txt ", "root removed: its entries removed, no panic");
+  _ = fs.makeDir(&sub);
+  write(&sub, "g.txt", "g");
+  expectLine(&uni gw, &sub, 62000i64, "C g.txt ", "root recreated: seen again");
+  expectUInt(u64.from(gw.skipped()), 1u64, "root removed: the unreadable root counted once");
+
+  // 9. a path that is not there
+  match PollWatcher.over(&roots(&root.join("nothing")), &opts(false, 0i64)) {
+    case is Ok { expectText("ok", "not found", "a missing root"); }
+    case let Err(e) { expectText(if e.kind == WatchErrorKind.NotFound {"not found"} else {"other"}, "not found", "a missing root"); }
+  }
+}
