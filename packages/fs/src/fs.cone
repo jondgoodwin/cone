@@ -362,7 +362,7 @@ pub struct FsError is Error {
     out <- op.view();
     if !path.isEmpty() { out <- " ", path.view(); }
     if !other.isEmpty() { out <- " to ", other.view(); }
-    out <- ": ", libc.strerror(code).view();
+    out <- ": ", trust libc.strerror(code).view();
   }
 
   /// Whether it failed because nothing has that name (NotFound: ENOENT)
@@ -384,7 +384,7 @@ fn fail[T](op: &str, p: &Path, code: i32) Result[T, FsError] {
 fn succeeded() Result[void, FsError] { Ok[void, FsError](nil) }
 
 // The error number the last C call left
-fn lastErrno() i32 { *libc.errno() }
+fn lastErrno() i32 { trust *libc.errno() }
 
 // Whether a path holds a NUL byte, which a C function would take as its end
 fn hasNul(path: &Path) bool {
@@ -420,9 +420,9 @@ fn useUtf8() {
 fn setUtf8() {
   // POSIX hands a name's bytes to the system as they are
   #if #os == .windows {
-    let now = libc.setlocale(libc.LC_CTYPE, null);
-    if now != null && libc.strcmp(cstr.fromPtr(now), "C") == 0i32 {
-      libc.setlocale(libc.LC_CTYPE, &".UTF-8" as *u8);
+    let now = trust libc.setlocale(libc.LC_CTYPE, null);
+    if now != null && trust libc.strcmp(cstr.fromPtr(now), "C") == 0i32 {
+      trust libc.setlocale(libc.LC_CTYPE, &".UTF-8" as *u8);
     }
   }
 }
@@ -452,7 +452,7 @@ pub fn stat(path: &Path) Result[FileInfo, FsError] {
   useUtf8();
   var c = cText(path);
   var st = emptyStat();
-  if posix.stat(c.cstr(), &uni st) != 0i32 { return fail[FileInfo]("stat", path, lastErrno()); }
+  if trust posix.stat(c.cstr(), &uni st) != 0i32 { return fail[FileInfo]("stat", path, lastErrno()); }
   let kind = st.st_mode & posix.S_IFMT;
   Ok[FileInfo, FsError](FileInfo(st.st_size, time.Timestamp.fromUnixSeconds(st.st_mtime),
     kind == posix.S_IFDIR, kind == posix.S_IFREG))
@@ -464,7 +464,7 @@ fn kindOf(path: &Path) u16 {
   useUtf8();
   var c = cText(path);
   var st = emptyStat();
-  if posix.stat(c.cstr(), &uni st) != 0i32 { return 0u16; }
+  if trust posix.stat(c.cstr(), &uni st) != 0i32 { return 0u16; }
   st.st_mode & posix.S_IFMT
 }
 
@@ -473,7 +473,7 @@ fn kindOf(path: &Path) u16 {
 fn linkKindOf(path: &Path) u16 {
   var c = cText(path);
   var st = emptyStat();
-  if posix.lstat(c.cstr(), &uni st) != 0i32 { return 0u16; }
+  if trust posix.lstat(c.cstr(), &uni st) != 0i32 { return 0u16; }
   st.st_mode & posix.S_IFMT
 }
 
@@ -499,7 +499,7 @@ pub fn lstat(path: &Path) Result[FileInfo, FsError] {
   useUtf8();
   var c = cText(path);
   var st = emptyStat();
-  if posix.lstat(c.cstr(), &uni st) != 0i32 { return fail[FileInfo]("lstat", path, lastErrno()); }
+  if trust posix.lstat(c.cstr(), &uni st) != 0i32 { return fail[FileInfo]("lstat", path, lastErrno()); }
   let kind = st.st_mode & posix.S_IFMT;
   Ok[FileInfo, FsError](FileInfo(st.st_size, time.Timestamp.fromUnixSeconds(st.st_mtime),
     kind == posix.S_IFDIR, kind == posix.S_IFREG))
@@ -535,20 +535,20 @@ pub fn readFile(path: &Path) Result[String, FsError] {
   if hasNul(path) { return fail[String]("readFile", path, posix.EINVAL); }
   useUtf8();
   var c = cText(path);
-  let f = libc.fopen(c.cstr(), "rb");
+  let f = trust libc.fopen(c.cstr(), "rb");
   if f == null { return fail[String]("readFile", path, openErrno(path)); }
   var out = String();
   var buf = Array[u8, 65536]() <- fill 0u8;
   let bp: *u8 = &[]buf as *u8;
   var going = true;
   while going {
-    let n = libc.fread(bp, 1usize, 65536usize, f);
-    if n > 0usize { out.appendBytes(mem.sliceFromParts(bp, n)); }
+    let n = trust libc.fread(bp, 1usize, 65536usize, f);
+    if n > 0usize { out.appendBytes(trust mem.sliceFromParts(bp, n)); }
     going = n == 65536usize;
   }
-  let broke = libc.ferror(f) != 0i32;
+  let broke = trust libc.ferror(f) != 0i32;
   let code = lastErrno();
-  libc.fclose(f);
+  trust libc.fclose(f);
   if broke { return fail[String]("readFile", path, code); }
   Ok[String, FsError](out)
 }
@@ -566,7 +566,7 @@ pub fn readBytes(path: &Path) Result[Chain, FsError] {
   if hasNul(path) { return fail[Chain]("readBytes", path, posix.EINVAL); }
   useUtf8();
   var c = cText(path);
-  let f = libc.fopen(c.cstr(), "rb");
+  let f = trust libc.fopen(c.cstr(), "rb");
   if f == null { return fail[Chain]("readBytes", path, openErrno(path)); }
   var chain = Chain.make(0xFFFFFFFFFFFFFFFFusize);
   var size = 65536usize;
@@ -577,7 +577,7 @@ pub fn readBytes(path: &Path) Result[Chain, FsError] {
       case let Some(got) {
         var buf = got;
         let want = buf.room();
-        let n = libc.fread(buf.base() + buf.len(), 1usize, want, f);
+        let n = trust libc.fread(buf.base() + buf.len(), 1usize, want, f);
         buf.setLen(buf.len() + n);
         going = n == want;
         _ = chain.push(buf);
@@ -586,9 +586,9 @@ pub fn readBytes(path: &Path) Result[Chain, FsError] {
     }
     if size < largestClass { size = size * 2usize; }
   }
-  let broke = libc.ferror(f) != 0i32;
+  let broke = trust libc.ferror(f) != 0i32;
   let code = lastErrno();
-  libc.fclose(f);
+  trust libc.fclose(f);
   if nomem { return fail[Chain]("readBytes", path, posix.ENOMEM); }
   if broke { return fail[Chain]("readBytes", path, code); }
   Ok[Chain, FsError](chain)
@@ -599,11 +599,11 @@ fn writeWith(op: &str, path: &Path, data: &Array[u8], mode: cstr) Result[void, F
   if hasNul(path) { return fail[void](op, path, posix.EINVAL); }
   useUtf8();
   var c = cText(path);
-  let f = libc.fopen(c.cstr(), mode);
+  let f = trust libc.fopen(c.cstr(), mode);
   if f == null { return fail[void](op, path, openErrno(path)); }
-  let wrote = if data.len > 0usize {libc.fwrite(data as *u8, 1usize, data.len, f)} else {0usize};
+  let wrote = if data.len > 0usize {trust libc.fwrite(data as *u8, 1usize, data.len, f)} else {0usize};
   let code = lastErrno();
-  let closed = libc.fclose(f);
+  let closed = trust libc.fclose(f);
   if wrote != data.len { return fail[void](op, path, code); }
   if closed != 0i32 { return fail[void](op, path, lastErrno()); }
   succeeded()
@@ -624,14 +624,14 @@ pub fn appendFile(path: &Path, data: &Array[u8]) Result[void, FsError] {
 
 extern {
   // Windows: the C runtime's, and kernel32's (on every link line)
-  fn @c _chmod(path: cstr, mode: i32) i32;
+  fn @c _chmod(path: cstr, mode: i32) i32 trust;
   fn @c(system) MultiByteToWideChar(page: u32, flags: u32, from: *u8, fromLen: i32, to: *u16, toLen: i32) i32;
   fn @c(system) CreateFileW(name: *u16, access: u32, share: u32, sa: *u8, disposition: u32,
     flags: u32, template: usize) usize;
   fn @c(system) MoveFileExW(from: *u16, to: *u16, flags: u32) i32;
   fn @c(system) SetFileTime(h: usize, created: *i64, accessed: &i64, written: &i64) i32;
   // Linux: the C library's
-  fn @c("chmod") posixChmod(path: cstr, mode: u32) i32;
+  fn @c("chmod") posixChmod(path: cstr, mode: u32) i32 trust;
   fn @c utimensat(dirfd: i32, path: cstr, times: *i64, flags: i32) i32;
 }
 
@@ -711,7 +711,7 @@ fn setTimesLinux(path: &Path, accessed: time.Timestamp, modified: time.Timestamp
   pairs[1usize] = nanosPastSecond(accessed);
   pairs[2usize] = modified.unixSeconds();
   pairs[3usize] = nanosPastSecond(modified);
-  if utimensat(atFdCwd, c.cstr(), &[]pairs as *i64, 0i32) != 0i32 { return lastErrno(); }
+  if trust utimensat(atFdCwd, c.cstr(), &[]pairs as *i64, 0i32) != 0i32 { return lastErrno(); }
   0i32
 }
 
@@ -731,15 +731,15 @@ fn setTimesWindows(path: &Path, accessed: time.Timestamp, modified: time.Timesta
   let mtime = fileTimeOf(modified);
   if atime < 0i64 || mtime < 0i64 { return posix.EINVAL; }
   var c = cText(path);
-  let n = MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, c.cstr().ptr(), -1i32, null, 0i32);
+  let n = trust MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, c.cstr().ptr(), -1i32, null, 0i32);
   if n <= 0i32 { return posix.EINVAL; }
   let wide = libc.malloc(usize.from(n) * 2usize) as *u16;
-  MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, c.cstr().ptr(), -1i32, wide, n);
-  let h = CreateFileW(wide, fileWriteAttributes, shareAll, null, openExisting, backupSemantics, 0usize);
+  trust MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, c.cstr().ptr(), -1i32, wide, n);
+  let h = trust CreateFileW(wide, fileWriteAttributes, shareAll, null, openExisting, backupSemantics, 0usize);
   let opened = GetLastError();
-  libc.free(wide as *u8);
+  trust libc.free(wide as *u8);
   if h == invalidHandle { return errnoOfWindows(opened); }
-  let done = SetFileTime(h, null, &atime, &mtime);
+  let done = trust SetFileTime(h, null, &atime, &mtime);
   let code = GetLastError();
   CloseHandle(h);
   if done == 0i32 { return errnoOfWindows(code); }
@@ -754,18 +754,18 @@ fn setTimesWindows(path: &Path, accessed: time.Timestamp, modified: time.Timesta
 extern {
   // Windows: kernel32 (on every link line), and the C runtime's way from a
   // stream to the handle under it
-  fn @c(system) GetFileSizeEx(h: usize, size: &uni i64) i32;
+  fn @c(system) GetFileSizeEx(h: usize, size: &uni i64) i32 trust;
   fn @c(system) CreateFileMappingW(h: usize, attrs: *u8, protect: u32, sizeHigh: u32, sizeLow: u32,
     name: *u16) usize;
-  fn @c(system) MapViewOfFile(map: usize, access: u32, offHigh: u32, offLow: u32, bytes: usize) *u8;
+  fn @c(system) MapViewOfFile(map: usize, access: u32, offHigh: u32, offLow: u32, bytes: usize) *u8 trust;
   fn @c(system) UnmapViewOfFile(base: *u8) i32;
-  fn @c(system) CloseHandle(h: usize) i32;
-  fn @c(system) GetLastError() u32;
+  fn @c(system) CloseHandle(h: usize) i32 trust;
+  fn @c(system) GetLastError() u32 trust;
   fn @c _fileno(stream: *libc.FILE) i32;
-  fn @c _get_osfhandle(fd: i32) isize;
+  fn @c _get_osfhandle(fd: i32) isize trust;
   // Linux: the C library's
   fn @c fileno(stream: *libc.FILE) i32;
-  fn @c lseek(fd: i32, offset: i64, whence: i32) i64;
+  fn @c lseek(fd: i32, offset: i64, whence: i32) i64 trust;
   fn @c mmap(addr: *u8, size: usize, protect: i32, flags: i32, fd: i32, offset: i64) *u8;
   fn @c munmap(addr: *u8, size: usize) i32;
 }
@@ -795,7 +795,7 @@ fn errnoOfWindows(code: u32) i32 {
 /// than memory costs nothing to map and only what is read is loaded. Its death unmaps the view;
 /// the file itself is not held open. It is `Sendable`, and `Arc[imm, MappedFile]` shares it
 /// among threads.
-pub struct MappedFile is Default, Move, Sendable {
+pub struct MappedFile is trust Default, Move, Sendable {
   // Sendable is a promise taken on trust, for the raw pointer: the view is the owner's alone
   // and read-only, so it may be handed to another thread.
   ptr: *u8;          // the view's first byte; null for an empty file
@@ -811,7 +811,7 @@ pub struct MappedFile is Default, Move, Sendable {
 
   /// The file's bytes, in place: a view as long as `size()`, good while this
   /// owner lives
-  pub fn view(self: &) &Array[u8] { mem.sliceFromParts(ptr, bytes) }
+  pub fn view(self: &) &Array[u8] { trust mem.sliceFromParts(ptr, bytes) }
 
   /// The address of the first byte (null for an empty file), for handing the
   /// mapping on, to a GPU upload for instance. Good while this owner lives.
@@ -820,7 +820,7 @@ pub struct MappedFile is Default, Move, Sendable {
   // Unmap the view
   fn final(self: &uni) {
     if ptr as usize != 0usize {
-      #if #os == .windows { UnmapViewOfFile(ptr); } #else { munmap(ptr, bytes); }
+      #if #os == .windows { trust UnmapViewOfFile(ptr); } #else { munmap(ptr, bytes); }
     }
   }
 }
@@ -841,18 +841,18 @@ pub fn mapFile(path: &Path) Result[MappedFile, FsError] {
   if kind == posix.S_IFDIR { return fail[MappedFile]("mapFile", path, posix.EISDIR); }
   if kind != 0u16 && kind != posix.S_IFREG { return fail[MappedFile]("mapFile", path, posix.EINVAL); }
   var c = cText(path);
-  let f = libc.fopen(c.cstr(), "rb");
+  let f = trust libc.fopen(c.cstr(), "rb");
   if f == null { return fail[MappedFile]("mapFile", path, openErrno(path)); }
   // The mapping holds the file once made, so the stream can go at once
   let mapped = #if #os == .windows {mapWindows(path, f)} #else {mapLinux(path, f)};
-  libc.fclose(f);
+  trust libc.fclose(f);
   mapped
 }
 
 // Windows: size the file, make a file-mapping object over it, map a view of
 // the whole of it, and let the object go (the view keeps the file)
 fn mapWindows(path: &Path, f: *libc.FILE) Result[MappedFile, FsError] {
-  let h = usize.from(_get_osfhandle(_fileno(f)));
+  let h = usize.from(_get_osfhandle(trust _fileno(f)));
   var size = 0i64;
   if GetFileSizeEx(h, &uni size) == 0i32 {
     return fail[MappedFile]("mapFile", path, errnoOfWindows(GetLastError()));
@@ -860,7 +860,7 @@ fn mapWindows(path: &Path, f: *libc.FILE) Result[MappedFile, FsError] {
   if size == 0i64 { return Ok[MappedFile, FsError](MappedFile()); }
   // The size as the two halves Windows takes it in
   let n = u64.from(size);
-  let map = CreateFileMappingW(h, null, pageReadonly, u32.from(n >> 32u64),
+  let map = trust CreateFileMappingW(h, null, pageReadonly, u32.from(n >> 32u64),
     u32.from(n & 0xFFFFFFFFu64), null);
   if map == 0usize { return fail[MappedFile]("mapFile", path, errnoOfWindows(GetLastError())); }
   let view = MapViewOfFile(map, fileMapRead, 0u32, 0u32, usize.from(n));
@@ -872,12 +872,12 @@ fn mapWindows(path: &Path, f: *libc.FILE) Result[MappedFile, FsError] {
 
 // Linux: the size is the offset of the end; map it private and read-only
 fn mapLinux(path: &Path, f: *libc.FILE) Result[MappedFile, FsError] {
-  let fd = fileno(f);
+  let fd = trust fileno(f);
   let end = lseek(fd, 0i64, seekEnd);
   if end < 0i64 { return fail[MappedFile]("mapFile", path, lastErrno()); }
   if end == 0i64 { return Ok[MappedFile, FsError](MappedFile()); }
   let n = usize.from(end);
-  let view = mmap(null, n, protRead, mapPrivate, fd, 0i64);
+  let view = trust mmap(null, n, protRead, mapPrivate, fd, 0i64);
   if view as usize == mmapFailed { return fail[MappedFile]("mapFile", path, lastErrno()); }
   Ok[MappedFile, FsError](MappedFile(view, n))
 }
@@ -917,17 +917,17 @@ pub fn rename(from: &Path, to: &Path) Result[void, FsError] {
 fn renameWindows(from: &Path, to: &Path) i32 {
   var a = cText(from);
   var b = cText(to);
-  let na = MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, a.cstr().ptr(), -1i32, null, 0i32);
-  let nb = MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, b.cstr().ptr(), -1i32, null, 0i32);
+  let na = trust MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, a.cstr().ptr(), -1i32, null, 0i32);
+  let nb = trust MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, b.cstr().ptr(), -1i32, null, 0i32);
   if na <= 0i32 || nb <= 0i32 { return posix.EINVAL; }
   let wa = libc.malloc(usize.from(na) * 2usize) as *u16;
   let wb = libc.malloc(usize.from(nb) * 2usize) as *u16;
-  MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, a.cstr().ptr(), -1i32, wa, na);
-  MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, b.cstr().ptr(), -1i32, wb, nb);
-  let moved = MoveFileExW(wa, wb, 1u32);
+  trust MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, a.cstr().ptr(), -1i32, wa, na);
+  trust MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, b.cstr().ptr(), -1i32, wb, nb);
+  let moved = trust MoveFileExW(wa, wb, 1u32);
   let err = GetLastError();
-  libc.free(wa as *u8);
-  libc.free(wb as *u8);
+  trust libc.free(wa as *u8);
+  trust libc.free(wb as *u8);
   if moved == 0i32 { errnoOfWindows(err) } else { 0i32 }
 }
 
@@ -1009,12 +1009,12 @@ pub fn readDir(path: &Path) Result[List[DirEntry], FsError] {
   let dir = posix.opendir(c.cstr());
   if dir == null { return fail[List[DirEntry]]("readDir", path, lastErrno()); }
   var out = List[DirEntry]();
-  *libc.errno() = 0i32;
+  trust *libc.errno() = 0i32;
   var e = trust posix.readdir(dir);
   while e != null {
-    let entry = e as &posix.dirent;
+    let entry = trust e as &posix.dirent;
     let np: *u8 = &[]entry.d_name as *u8;
-    let name = cstr.fromPtr(np).view();
+    let name = trust cstr.fromPtr(np).view();
     if name != "." && name != ".." {
       var t = entry.d_type;
       let full = path.join(name);
@@ -1352,7 +1352,7 @@ pub fn removeAll(path: &Path) Result[void, FsError] {
   useUtf8();
   var c = cText(path);
   var st = emptyStat();
-  if posix.lstat(c.cstr(), &uni st) != 0i32 {
+  if trust posix.lstat(c.cstr(), &uni st) != 0i32 {
     let code = lastErrno();
     if errnoKind(code) == IoErrorKind.NotFound { return succeeded(); }
     return fail[void]("removeAll", path, code);
@@ -1428,13 +1428,13 @@ pub fn copyFile(from: &Path, to: &Path) Result[void, FsError] {
     case is Err { }
   }
   var a = cText(from);
-  let src = libc.fopen(a.cstr(), "rb");
+  let src = trust libc.fopen(a.cstr(), "rb");
   if src == null { return failedCopy(from, to, openErrno(from)); }
   var b = cText(to);
-  let dst = libc.fopen(b.cstr(), "wb");
+  let dst = trust libc.fopen(b.cstr(), "wb");
   if dst == null {
     let code = openErrno(to);
-    libc.fclose(src);
+    trust libc.fclose(src);
     return failedCopy(from, to, code);
   }
   var buf = Array[u8, 65536]() <- fill 0u8;
@@ -1442,21 +1442,21 @@ pub fn copyFile(from: &Path, to: &Path) Result[void, FsError] {
   var code = 0i32;
   var going = true;
   while going {
-    let n = libc.fread(bp, 1usize, 65536usize, src);
-    if n > 0usize && libc.fwrite(bp, 1usize, n, dst) != n {
+    let n = trust libc.fread(bp, 1usize, 65536usize, src);
+    if n > 0usize && trust libc.fwrite(bp, 1usize, n, dst) != n {
       code = lastErrno();
       going = false;
     } else if n < 65536usize {
-      if libc.ferror(src) != 0i32 { code = lastErrno(); }
+      if trust libc.ferror(src) != 0i32 { code = lastErrno(); }
       going = false;
     }
   }
-  libc.fclose(src);
-  if libc.fclose(dst) != 0i32 && code == 0i32 { code = lastErrno(); }
+  trust libc.fclose(src);
+  if trust libc.fclose(dst) != 0i32 && code == 0i32 { code = lastErrno(); }
   if code != 0i32 { return failedCopy(from, to, code); }
   // The original's bits (fopen gave the copy the umask's)
   var st = emptyStat();
-  if posix.stat(a.cstr(), &uni st) == 0i32 {
+  if trust posix.stat(a.cstr(), &uni st) == 0i32 {
     if copyBits(&b, u32.from(st.st_mode)) != 0i32 { return failedCopy(from, to, lastErrno()); }
   }
   succeeded()
@@ -1556,7 +1556,7 @@ fn copyEntry(entry: &DirEntry, dest: &Path) Result[void, FsError] {
 
 extern {
   fn @c(system) FindFirstFileW(name: *u16, data: *u8) usize;
-  fn @c(system) FindClose(h: usize) i32;
+  fn @c(system) FindClose(h: usize) i32 trust;
 }
 
 const tagSymlink = 0xA000000Cu32;     // IO_REPARSE_TAG_SYMLINK
@@ -1566,25 +1566,25 @@ const tagMountPoint = 0xA0000003u32;  // IO_REPARSE_TAG_MOUNT_POINT: a junction
 // or 0 where it cannot be read (Windows)
 fn reparseTag(path: &Path) u32 {
   var c = cText(path);
-  let n = MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, c.cstr().ptr(), -1i32, null, 0i32);
+  let n = trust MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, c.cstr().ptr(), -1i32, null, 0i32);
   if n <= 0i32 { return 0u32; }
   let wide = libc.malloc(usize.from(n) * 2usize) as *u16;
-  MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, c.cstr().ptr(), -1i32, wide, n);
+  trust MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, c.cstr().ptr(), -1i32, wide, n);
   let data = libc.malloc(592usize);
-  let h = FindFirstFileW(wide, data);
-  libc.free(wide as *u8);
+  let h = trust FindFirstFileW(wide, data);
+  trust libc.free(wide as *u8);
   var tag = 0u32;
   if h != invalidHandle {
-    tag = *((data as usize + 36usize) as *u32);
+    tag = trust *((data as usize + 36usize) as *u32);
     FindClose(h);
   }
-  libc.free(data);
+  trust libc.free(data);
   tag
 }
 
 extern {
   fn @c("readlink") posixReadlink(path: cstr, buf: *u8, n: usize) i64;
-  fn @c("symlink") posixSymlink(target: cstr, link: cstr) i32;
+  fn @c("symlink") posixSymlink(target: cstr, link: cstr) i32 trust;
 }
 
 const linkTextMax = 4096usize;
@@ -1611,8 +1611,8 @@ fn copyLink(from: &Path, to: &Path) Result[void, FsError] {
 // -------- temporary folders --------
 
 extern {
-  fn @c _getpid() i32;
-  fn @c getpid() i32;
+  fn @c _getpid() i32 trust;
+  fn @c getpid() i32 trust;
 }
 
 /// A folder made new in the system's temporary folder, `env.tempDir`'s: on POSIX
@@ -1649,7 +1649,7 @@ fn hexText(n: u64) String {
     if d != 0u64 || started || shift == 0u64 {
       started = true;
       let digit = if d < 10u64 {48u8 + u8.from(d)} else {87u8 + u8.from(d)};
-      out.appendBytes(mem.sliceFromParts(&digit as *u8, 1usize));
+      out.appendBytes(trust mem.sliceFromParts(&digit as *u8, 1usize));
     }
     if shift == 0u64 { break; }
     shift = shift - 4u64;
@@ -1708,8 +1708,8 @@ pub fn currentDir() Result[Path, FsError] {
   // A null buffer of size 0: the runtime allocates one as long as it needs
   let got = trust posix.getcwd(null, 0usize);
   if got == null { return fail[Path]("currentDir", "", lastErrno()); }
-  let raw = Path.from(cstr.fromPtr(got).view());
-  libc.free(got);
+  let raw = Path.from(trust cstr.fromPtr(got).view());
+  trust libc.free(got);
   Ok[Path, FsError](raw.normalize())
 }
 
@@ -1748,8 +1748,8 @@ pub fn absolute(path: &Path) Result[Path, FsError] {
   var c = cText(path);
   let got = trust posix.realpath(c.cstr(), null);
   if got == null { return fail[Path]("absolute", path, lastErrno()); }
-  let raw = Path.from(cstr.fromPtr(got).view());
-  libc.free(got);
+  let raw = Path.from(trust cstr.fromPtr(got).view());
+  trust libc.free(got);
   Ok[Path, FsError](raw.normalize())
 }
 
@@ -1760,15 +1760,15 @@ extern {
   fn @c _wopen(path: *u16, flags: i32, mode: i32) i32;
   fn @c _read(fd: i32, p: *u8, n: u32) i32;
   fn @c _write(fd: i32, p: *u8, n: u32) i32;
-  fn @c _close(fd: i32) i32;
-  fn @c _commit(fd: i32) i32;
-  fn @c _lseeki64(fd: i32, offset: i64, whence: i32) i64;
+  fn @c _close(fd: i32) i32 trust;
+  fn @c _commit(fd: i32) i32 trust;
+  fn @c _lseeki64(fd: i32, offset: i64, whence: i32) i64 trust;
   // Linux: the C library's
-  fn @c("open") posixOpen(path: cstr, flags: i32, mode: u32) i32;
+  fn @c("open") posixOpen(path: cstr, flags: i32, mode: u32) i32 trust;
   fn @c("read") posixRead(fd: i32, p: *u8, n: usize) i64;
   fn @c("write") posixWrite(fd: i32, p: *u8, n: usize) i64;
-  fn @c("close") posixClose(fd: i32) i32;
-  fn @c("fsync") posixFsync(fd: i32) i32;
+  fn @c("close") posixClose(fd: i32) i32 trust;
+  fn @c("fsync") posixFsync(fd: i32) i32 trust;
 }
 
 // open(2)'s flags: O_RDONLY, O_RDWR and O_TRUNC are the same on Windows's runtime and Linux; the rest differ
@@ -1802,14 +1802,14 @@ fn openFdMode(path: &Path, flags: i32, mode: u32) i32 {
   // A new file's mode: 0o666 (less the umask) on Linux; Windows reads only whether it may be written
   #if #os == .windows {
     // the name goes to '_wopen' as UTF-16 (converted from UTF-8, as setTimesWindows does), never the ANSI page
-    let n = MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, c.cstr().ptr(), -1i32, null, 0i32);
-    if n <= 0i32 { *libc.errno() = posix.EINVAL; return -1i32; }
+    let n = trust MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, c.cstr().ptr(), -1i32, null, 0i32);
+    if n <= 0i32 { trust *libc.errno() = posix.EINVAL; return -1i32; }
     let wide = libc.malloc(usize.from(n) * 2usize) as *u16;
-    MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, c.cstr().ptr(), -1i32, wide, n);
-    let fd = _wopen(wide, flags | plainFlags(), 0x180i32);  // the mode's owner-write bit alone is read; a mode without it would make a read-only file, which no caller here asks for
+    trust MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, c.cstr().ptr(), -1i32, wide, n);
+    let fd = trust _wopen(wide, flags | plainFlags(), 0x180i32);  // the mode's owner-write bit alone is read; a mode without it would make a read-only file, which no caller here asks for
     let saved = lastErrno();
-    libc.free(wide as *u8);
-    *libc.errno() = saved;
+    trust libc.free(wide as *u8);
+    trust *libc.errno() = saved;
     fd
   }
   #else { posixOpen(c.cstr(), flags | plainFlags(), mode) }
@@ -1817,12 +1817,12 @@ fn openFdMode(path: &Path, flags: i32, mode: u32) i32 {
 
 fn rawRead(fd: i32, p: *u8, n: usize) i64 {
   let want = if n > oneChunk {oneChunk} else {n};
-  #if #os == .windows { i64.from(_read(fd, p, u32.from(want))) } #else { posixRead(fd, p, want) }
+  #if #os == .windows { i64.from(trust _read(fd, p, u32.from(want))) } #else { posixRead(fd, p, want) }
 }
 
 fn rawWrite(fd: i32, p: *u8, n: usize) i64 {
   let want = if n > oneChunk {oneChunk} else {n};
-  #if #os == .windows { i64.from(_write(fd, p, u32.from(want))) } #else { posixWrite(fd, p, want) }
+  #if #os == .windows { i64.from(trust _write(fd, p, u32.from(want))) } #else { posixWrite(fd, p, want) }
 }
 
 fn rawSeek(fd: i32, offset: i64, whence: i32) i64 {
@@ -2050,8 +2050,8 @@ extern {
   fn @c(system) LockFileEx(h: usize, flags: u32, reserved: u32, lenLow: u32, lenHigh: u32, overlapped: *u8) i32;
   fn @c(system) GetDiskFreeSpaceExW(dir: *u16, avail: &uni u64, total: &uni u64, free: &uni u64) i32;
   // Linux: the C library's
-  fn @c flock(fd: i32, op: i32) i32;
-  fn @c fdatasync(fd: i32) i32;
+  fn @c flock(fd: i32, op: i32) i32 trust;
+  fn @c fdatasync(fd: i32) i32 trust;
   fn @c statvfs(path: cstr, buf: *u8) i32;
 }
 
@@ -2069,10 +2069,10 @@ const reparseBufferSize = 16384usize;
 // A path in UTF-16 for a Windows call, made with malloc (the caller frees it), or null where it is not UTF-8
 fn wideOf(path: &Path) *u16 {
   var c = cText(path);
-  let n = MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, c.cstr().ptr(), -1i32, null, 0i32);
+  let n = trust MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, c.cstr().ptr(), -1i32, null, 0i32);
   if n <= 0i32 { return null; }
   let wide = libc.malloc(usize.from(n) * 2usize) as *u16;
-  MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, c.cstr().ptr(), -1i32, wide, n);
+  trust MultiByteToWideChar(utf8CodePage, invalidUtf8Fails, c.cstr().ptr(), -1i32, wide, n);
   wide
 }
 
@@ -2114,7 +2114,7 @@ fn atomicName(path: &Path, tries: i32) Path {
 fn modeOf(path: &Path) u32 {
   var c = cText(path);
   var st = emptyStat();
-  if posix.stat(c.cstr(), &uni st) != 0i32 { return 0xFFFFFFFFu32; }
+  if trust posix.stat(c.cstr(), &uni st) != 0i32 { return 0xFFFFFFFFu32; }
   u32.from(st.st_mode) & modeBits
 }
 
@@ -2213,24 +2213,24 @@ pub fn symlink(target: &Path, link: &Path) Result[void, FsError] {
     let tv: &Array[u8] = target.view();
     while i < tv.len {
       let b = if tv[i] == '/' { 92u8 } else { tv[i] };
-      text.appendBytes(mem.sliceFromParts(&b as *u8, 1usize));
+      text.appendBytes(trust mem.sliceFromParts(&b as *u8, 1usize));
       i = i + 1usize;
     }
     let wl = wideOf(link);
     let wt = wideOf(&Path.fromString(text));
     if wl == null || wt == null { code = posix.EINVAL; }
     else {
-      var made = CreateSymbolicLinkW(wl, wt, flags);
+      var made = trust CreateSymbolicLinkW(wl, wt, flags);
       var err = GetLastError();
       if made == 0u8 && err == 87u32 {
         // an older Windows does not know the unprivileged flag
-        made = CreateSymbolicLinkW(wl, wt, flags & symlinkDirFlag);
+        made = trust CreateSymbolicLinkW(wl, wt, flags & symlinkDirFlag);
         err = GetLastError();
       }
       if made == 0u8 { code = linkErrno(err); }
     }
-    if wl != null { libc.free(wl as *u8); }
-    if wt != null { libc.free(wt as *u8); }
+    if wl != null { trust libc.free(wl as *u8); }
+    if wt != null { trust libc.free(wt as *u8); }
   } #else {
     var a = cText(target);
     var b = cText(link);
@@ -2252,50 +2252,50 @@ pub fn readLink(path: &Path) Result[Path, FsError] {
   #if #os == .windows {
     let wide = wideOf(path);
     if wide == null { return fail[Path]("readLink", path, posix.EINVAL); }
-    let h = CreateFileW(wide, 0u32, shareAll, null, openExisting, backupSemantics | openReparsePoint, 0usize);
+    let h = trust CreateFileW(wide, 0u32, shareAll, null, openExisting, backupSemantics | openReparsePoint, 0usize);
     let err = GetLastError();
-    libc.free(wide as *u8);
+    trust libc.free(wide as *u8);
     if h == invalidHandle { return fail[Path]("readLink", path, errnoOfWindows(err)); }
     let buf = libc.malloc(reparseBufferSize);
     var got = 0u32;
-    let ok = DeviceIoControl(h, fsctlGetReparsePoint, null, 0u32, buf, u32.from(reparseBufferSize), &uni got, null);
+    let ok = trust DeviceIoControl(h, fsctlGetReparsePoint, null, 0u32, buf, u32.from(reparseBufferSize), &uni got, null);
     let ioErr = GetLastError();
     CloseHandle(h);
     if ok == 0i32 {
-      libc.free(buf);
+      trust libc.free(buf);
       // a file that is not a reparse point at all: ERROR_NOT_A_REPARSE_POINT (4390)
       return fail[Path]("readLink", path, if ioErr == 4390u32 { posix.EINVAL } else { errnoOfWindows(ioErr) });
     }
-    let tag = *(buf as *u32);
-    if tag != tagSymlink { libc.free(buf); return fail[Path]("readLink", path, posix.EINVAL); }
+    let tag = trust *(buf as *u32);
+    if tag != tagSymlink { trust libc.free(buf); return fail[Path]("readLink", path, posix.EINVAL); }
     // SYMLINK_REPARSE_BUFFER: tag, data length, reserved (8 bytes), then the substitute name's offset and length, the
     // print name's offset and length (2 bytes each), flags (4), and the names from byte 20
-    let subOff = usize.from(*((buf as usize + 8usize) as *u16));
-    let subLen = usize.from(*((buf as usize + 10usize) as *u16));
-    let prtOff = usize.from(*((buf as usize + 12usize) as *u16));
-    let prtLen = usize.from(*((buf as usize + 14usize) as *u16));
+    let subOff = usize.from(trust *((buf as usize + 8usize) as *u16));
+    let subLen = usize.from(trust *((buf as usize + 10usize) as *u16));
+    let prtOff = usize.from(trust *((buf as usize + 12usize) as *u16));
+    let prtLen = usize.from(trust *((buf as usize + 14usize) as *u16));
     var from = buf as usize + 20usize + prtOff;
     var chars = prtLen / 2usize;
     if prtLen == 0usize {
       from = buf as usize + 20usize + subOff;
       chars = subLen / 2usize;
       // '\??\' leads an absolute substitute name
-      if chars >= 4usize && *(from as *u16) == 92u16 && *((from + 2usize) as *u16) == 63u16 {
+      if chars >= 4usize && trust *(from as *u16) == 92u16 && trust *((from + 2usize) as *u16) == 63u16 {
         from = from + 8usize;
         chars = chars - 4usize;
       }
     }
     var text = String();
     if chars > 0usize {
-      let n = WideCharToMultiByte(utf8CodePage, 0u32, from as *u16, i32.from(chars), null, 0i32, null, null);
+      let n = trust WideCharToMultiByte(utf8CodePage, 0u32, from as *u16, i32.from(chars), null, 0i32, null, null);
       if n > 0i32 {
         let out = libc.malloc(usize.from(n)) as *u8;
-        WideCharToMultiByte(utf8CodePage, 0u32, from as *u16, i32.from(chars), out, n, null, null);
-        text = String.fromBytes(mem.sliceFromParts(out, usize.from(n)));
-        libc.free(out);
+        trust WideCharToMultiByte(utf8CodePage, 0u32, from as *u16, i32.from(chars), out, n, null, null);
+        text = String.fromBytes(trust mem.sliceFromParts(out, usize.from(n)));
+        trust libc.free(out);
       }
     }
-    libc.free(buf);
+    trust libc.free(buf);
     Ok[Path, FsError](Path.fromString(text).normalize())
   } #else {
     var a = cText(path);
@@ -2351,10 +2351,10 @@ fn lockOn(op: &str, path: &Path, wait: bool) Result[LockFile, FsError] {
 // Lock an open file exclusively: 0, or the error number (EBUSY where another holds it and 'wait' is false)
 fn lockFd(fd: i32, wait: bool) i32 {
   #if #os == .windows {
-    let h = _get_osfhandle(fd) as usize;
+    let h = trust _get_osfhandle(fd) as usize;
     var ov = Array[u8, 32]() <- fill 0u8;   // an OVERLAPPED at offset 0
     let flags = if wait { winLockExclusive } else { winLockExclusive | winLockNoWait };
-    if LockFileEx(h, flags, 0u32, 1u32, 0u32, &[]ov as *u8) != 0i32 { return 0i32; }
+    if trust LockFileEx(h, flags, 0u32, 1u32, 0u32, &[]ov as *u8) != 0i32 { return 0i32; }
     let err = GetLastError();
     if err == 33u32 || err == 32u32 { posix.EBUSY } else { errnoOfWindows(err) }   // LOCK_VIOLATION, SHARING_VIOLATION
   } #else {
@@ -2389,9 +2389,9 @@ pub fn freeSpace(path: &Path) Result[u64, FsError] {
     var avail = 0u64;
     var total = 0u64;
     var spare = 0u64;
-    let ok = GetDiskFreeSpaceExW(wide, &uni avail, &uni total, &uni spare);
+    let ok = trust GetDiskFreeSpaceExW(wide, &uni avail, &uni total, &uni spare);
     let err = GetLastError();
-    libc.free(wide as *u8);
+    trust libc.free(wide as *u8);
     if ok == 0i32 { return fail[u64]("freeSpace", path, errnoOfWindows(err)); }
     Ok[u64, FsError](avail)
   } #else {
@@ -2474,8 +2474,8 @@ pub struct LineReader is Move {
       }
       let base: *u8 = buf.viewMut() as *u8;
       var i = pos;
-      while i < end && *(base + i) != 10u8 { i = i + 1usize; }
-      line.appendBytes(mem.sliceFromParts(base + pos, i - pos));
+      while i < end && trust *(base + i) != 10u8 { i = i + 1usize; }
+      line.appendBytes(trust mem.sliceFromParts(base + pos, i - pos));
       any = true;
       if i < end {
         pos = i + 1usize;

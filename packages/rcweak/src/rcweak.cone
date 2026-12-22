@@ -100,11 +100,11 @@ pub struct Rcw is RegionRef {
 
 // One weak count goes; the last frees the block
 fn dropWeak(h: *Rcw) {
-  let hr = h as &mut Rcw;
+  let hr = trust h as &mut Rcw;
   hr.weak = hr.weak - 1usize;
   if hr.weak == 0usize {
     blocks.sub(1usize);
-    RawBlocks.release(h as *u8);
+    trust RawBlocks.release(h as *u8);
   }
 }
 
@@ -125,7 +125,7 @@ pub struct Weak[T] {
   pub fn of(owner: &Rcw[mut, T]) Weak[T] {
     let at = (*owner) as *T;
     let h = (at as usize - valueOffset[T]()) as *Rcw;
-    let hr = h as &mut Rcw;
+    let hr = trust h as &mut Rcw;
     hr.weak = hr.weak + 1usize;
     Weak[T](h)
   }
@@ -135,7 +135,7 @@ pub struct Weak[T] {
 
   /// Whether its value is alive: some strong owner still holds it.
   pub fn alive(self: &) bool {
-    hdr as usize != 0usize && (hdr as &Rcw).strong > 0usize
+    hdr as usize != 0usize && (trust hdr as &Rcw).strong > 0usize
   }
 
   /// Some new strong owner of its value, or None if the value has died.
@@ -157,15 +157,15 @@ pub struct Weak[T] {
 
   // A new strong owner of a live value: counted here, since a cast is not a copy
   fn owner(self: &) Rcw[mut, T] {
-    let hr = hdr as &mut Rcw;
+    let hr = trust hdr as &mut Rcw;
     hr.strong = hr.strong + 1usize;
-    (hdr as usize + valueOffset[T]()) as Rcw[mut, T]
+    trust (hdr as usize + valueOffset[T]()) as Rcw[mut, T]
   }
 
   /// Another weak reference to the same value.
   pub fn clone(self: &) Weak[T] {
     if hdr as usize != 0usize {
-      let hr = hdr as &mut Rcw;
+      let hr = trust hdr as &mut Rcw;
       hr.weak = hr.weak + 1usize;
     }
     Weak[T](hdr)
@@ -174,7 +174,7 @@ pub struct Weak[T] {
   /// How many strong owners its value has: 0 once it has died.
   pub fn strongCount(self: &) usize {
     if hdr as usize == 0usize { return 0usize; }
-    (hdr as &Rcw).strong
+    (trust hdr as &Rcw).strong
   }
 
   /// How many weak references its value has, this one among them.
@@ -183,7 +183,7 @@ pub struct Weak[T] {
   /// count the strong owners held, which their value's death gives back last.
   pub fn weakCount(self: &) usize {
     if hdr as usize == 0usize { return 0usize; }
-    let hr = hdr as &Rcw;
+    let hr = trust hdr as &Rcw;
     if hr.strong > 0usize { hr.weak - 1usize } else { hr.weak }
   }
 

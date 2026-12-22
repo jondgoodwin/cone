@@ -1,0 +1,194 @@
+// ======== The byte buffers both modes of the compact format are built on ========
+//
+// 'ByteOut' collects the bytes a serializer writes. 'ByteIn' is the reader's cursor: every read checks what
+// remains before it takes a byte, so a short or corrupt input is a DataError and never a read past the end. It also
+// holds the frames of what is open (a record's field count and position, a sequence's or map's count and position)
+// and the nesting depth, which has a limit so that corrupt input cannot recurse the stack away.
+
+// How many records, sequences, maps and variants may be open at once when reading
+const maxDepth: usize = 256usize;
+
+fn zigzag(n: i64) u64 {
+  if n >= 0i64 { return u64.from(n) * 2u64; }
+  // -(n + 1) cannot overflow, where -n does at i64's minimum
+  u64.from(0i64 - (n + 1i64)) * 2u64 + 1u64
+}
+
+fn unzigzag(u: u64) i64 {
+  // u >> 1 is at most 2^63 - 1, so it always fits
+  let h = i64.from(u >> 1u64);
+  if (u & 1u64) == 1u64 { return 0i64 - h - 1i64; }
+  h
+}
+
+// The bytes written so far
+struct ByteOut {
+  b: List[u8];
+
+  fn byte(self: &uni, x: u8) { self.b.push(x); }
+
+  fn varint(self: &uni, x: u64) {
+    var v = x;
+    while v >= 128u64 {
+      self.b.push(u8.from((v & 127u64) | 128u64));
+      v = v >> 7u64;
+    }
+    self.b.push(u8.from(v));
+  }
+
+  fn le32(self: &uni, x: u32) {
+    self.b.push(u8.from(x & 255u32));
+    self.b.push(u8.from((x >> 8u32) & 255u32));
+    self.b.push(u8.from((x >> 16u32) & 255u32));
+    self.b.push(u8.from(x >> 24u32));
+  }
+
+  fn le64(self: &uni, x: u64) {
+    self.le32(u32.from(x & 0xFFFFFFFFu64));
+    self.le32(u32.from(x >> 32u64));
+  }
+
+  // A length, then the bytes
+  fn sized(self: &uni, s: &Array[u8]) {
+    self.varint(u64.from(s.len));
+    self.b.appendSlice(s);
+  }
+}
+
+// The reading cursor over the bytes of one value
+struct ByteIn['a] {
+  data: &'a Array[u8];
+  pos: usize;
+  frames: List[usize];   // each open record, sequence or map: its count, then how many have been given
+  depth: usize;
+
+  fn left(self: &) usize { self.data.len - self.pos }
+
+  // A Syntax error at the cursor
+  fn bad[V](self: &, reason: &'static str) Result[V, DataError] {
+    var e = DataError.syntax(reason);
+    e.offset = self.pos;
+    Err[V, DataError](e)
+  }
+
+  fn byte(self: &uni) Result[u8, DataError] {
+    if self.pos >= self.data.len { return self.bad[u8]("the bytes end before the value does"); }
+    let c = self.data[self.pos];
+    self.pos = self.pos + 1usize;
+    Ok[u8, DataError](c)
+  }
+
+  fn peek(self: &uni) Result[u8, DataError] {
+    if self.pos >= self.data.len { return self.bad[u8]("the bytes end before the value does"); }
+    Ok[u8, DataError](self.data[self.pos])
+  }
+
+  // A varint: at most 10 bytes, the last holding one bit, and no 0 byte at the end of a longer one
+  // (a number has one spelling, so what a corrupt byte changes is seen)
+  fn varint(self: &uni) Result[u64, DataError] {
+    var v = 0u64;
+    var shift = 0u64;
+    var n = 0usize;
+    while true {
+      let c = self.byte()?;
+      n = n + 1usize;
+      if n == 10usize && c > 1u8 { return self.bad[u64]("a varint that does not fit 64 bits"); }
+      v = v | (u64.from(c & 127u8) << shift);
+      if c < 128u8 {
+        if c == 0u8 && n > 1usize { return self.bad[u64]("a varint written longer than it needs"); }
+        break;
+      }
+      shift = shift + 7u64;
+    }
+    Ok[u64, DataError](v)
+  }
+
+  fn zigzag(self: &uni) Result[i64, DataError] {
+    let u = self.varint()?;
+    Ok[i64, DataError](unzigzag(u))
+  }
+
+  fn le32(self: &uni) Result[u32, DataError] {
+    if self.left() < 4usize { return self.bad[u32]("the bytes end before the value does"); }
+    let p = self.pos;
+    self.pos = p + 4usize;
+    let d = self.data;
+    Ok[u32, DataError](u32.from(d[p]) | (u32.from(d[p + 1usize]) << 8u32) | (u32.from(d[p + 2usize]) << 16u32) | (u32.from(d[p + 3usize]) << 24u32))
+  }
+
+  fn le64(self: &uni) Result[u64, DataError] {
+    let lo = self.le32()?;
+    let hi = self.le32()?;
+    Ok[u64, DataError](u64.from(lo) | (u64.from(hi) << 32u64))
+  }
+
+  // A count of things each at least one byte long: refused when more than the bytes that remain
+  fn count(self: &uni) Result[usize, DataError] {
+    let n = self.varint()?;
+    if n > u64.from(self.left()) { return self.bad[usize]("a length longer than the bytes that remain"); }
+    Ok[usize, DataError](usize.from(n))
+  }
+
+  // The next n bytes
+  fn take(self: &uni, n: usize) Result[&Array[u8], DataError] {
+    if n > self.left() { return self.bad[&Array[u8]]("a length longer than the bytes that remain"); }
+    let p = self.pos;
+    self.pos = p + n;
+    Ok[&Array[u8], DataError](self.data.slice(p, p + n))
+  }
+
+  // A length and that many bytes of UTF-8
+  fn text(self: &uni) Result[&str, DataError] {
+    let n = self.count()?;
+    let at = self.pos;
+    let raw = self.take(n)?;
+    match str.fromUtf8(raw) {
+      case let Ok(s) { Ok[&str, DataError](s) }
+      case is Err {
+        var e = DataError.syntax("text that is not UTF-8");
+        e.offset = at;
+        Err[&str, DataError](e)
+      }
+    }
+  }
+
+  // One more level open; refused past the limit
+  fn enter(self: &uni) Result[void, DataError] {
+    if self.depth >= maxDepth { return self.bad[void]("nested too deep"); }
+    self.depth = self.depth + 1usize;
+    Ok[void, DataError](nil)
+  }
+  fn leave(self: &uni) {
+    if self.depth > 0usize { self.depth = self.depth - 1usize; }
+  }
+
+  // Opens a record, sequence or map of n members
+  fn open(self: &uni, n: usize) Result[void, DataError] {
+    self.enter()?;
+    self.frames.push(n);
+    self.frames.push(0usize);
+    Ok[void, DataError](nil)
+  }
+
+  // The position of the next member of the innermost open one, or None at its end (closing it)
+  fn nextMember(self: &uni) Option[usize] {
+    let k = self.frames.len();
+    if k < 2usize { return None; }
+    let n = *self.frames[k - 2usize];
+    let at = *self.frames[k - 1usize];
+    if at >= n {
+      self.frames.pop();
+      self.frames.pop();
+      self.leave();
+      return None;
+    }
+    self.frames[k - 1usize] = at + 1usize;
+    Some[usize](at)
+  }
+
+  // After the value: nothing may follow
+  fn done(self: &) Result[void, DataError] {
+    if self.pos != self.data.len { return self.bad[void]("bytes after the value"); }
+    Ok[void, DataError](nil)
+  }
+}

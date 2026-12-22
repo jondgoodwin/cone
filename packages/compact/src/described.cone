@@ -1,0 +1,342 @@
+// ======== The self-describing mode: a kind byte before each value, a name before each field ========
+//
+// 'DescribedSerializer' and 'DescribedDeserializer' carry what the positional mode leaves out: every value begins with
+// a tag byte saying its kind, and every record field with its name, as CBOR does. The reader reads by name, so fields
+// may come in any order, a field the type does not have is skipped, and one the bytes lack is a Missing error (an
+// Option field reads as None). The tags are in the README.
+
+// The tag bytes
+const tagNone: u8 = 0u8;
+const tagFalse: u8 = 1u8;
+const tagTrue: u8 = 2u8;
+const tagUint: u8 = 3u8;
+const tagInt: u8 = 4u8;
+const tagF32: u8 = 5u8;
+const tagF64: u8 = 6u8;
+const tagText: u8 = 7u8;
+const tagBytes: u8 = 8u8;
+const tagSeq: u8 = 9u8;
+const tagMap: u8 = 10u8;
+const tagRecord: u8 = 11u8;
+const tagUnit: u8 = 12u8;
+const tagVariant: u8 = 13u8;
+
+// ---------------------------------------------------------------------------
+// Writing
+// ---------------------------------------------------------------------------
+
+/// The writing side of the self-describing mode. Walk a value into it, then `finish` for the bytes.
+///
+/// An option is written as its value when present, with no marker, so a reader tells none by its tag.
+pub struct DescribedSerializer is Serializer {
+  out: ByteOut;
+
+  /// Makes a serializer with nothing written.
+  pub fn init(self: &new) {
+    *self = DescribedSerializer(ByteOut(List[u8]()));
+  }
+
+  /// The bytes written. The serializer is given up.
+  pub fn finish(self) List[u8] {
+    var me = self;
+    let o = me.(out);
+    o.(b)
+  }
+
+  /// Writes the tag 1 or 2.
+  pub fn boolean(self: &uni, b: bool) { self.out.byte(if b { tagTrue } else { tagFalse }); }
+  /// Writes the tag 4, then a zigzag varint.
+  pub fn int(self: &uni, n: i64) { self.out.byte(tagInt); self.out.varint(zigzag(n)); }
+  /// Writes the tag 3, then a varint.
+  pub fn uint(self: &uni, n: u64) { self.out.byte(tagUint); self.out.varint(n); }
+  /// Writes the tag 6, then 8 bytes, little-endian.
+  pub fn float(self: &uni, x: f64) { self.out.byte(tagF64); self.out.le64(x.bits()); }
+  /// Writes the tag 5, then 4 bytes, little-endian.
+  pub fn float32(self: &uni, x: f32) { self.out.byte(tagF32); self.out.le32(x.bits()); }
+  /// Writes the tag 7, then the length (a varint) and the UTF-8 bytes.
+  pub fn text(self: &uni, s: &str) { self.out.byte(tagText); self.out.sized(s.bytes()); }
+  /// Writes the tag 8, then the length (a varint) and the bytes.
+  pub fn bytes(self: &uni, b: &Array[u8]) { self.out.byte(tagBytes); self.out.sized(b); }
+  /// Writes the tag 0.
+  pub fn none(self: &uni) { self.out.byte(tagNone); }
+  /// Writes the tag 9, then the length (a varint); the elements follow.
+  pub fn beginSeq(self: &uni, len: usize) { self.out.byte(tagSeq); self.out.varint(u64.from(len)); }
+  /// Ends the sequence; nothing is written.
+  pub fn endSeq(self: &uni) { }
+  /// Writes the tag 10, then the length (a varint); each entry is a key then a value.
+  pub fn beginMap(self: &uni, len: usize) { self.out.byte(tagMap); self.out.varint(u64.from(len)); }
+  /// Writes nothing; the key follows.
+  pub fn mapKey(self: &uni) { }
+  /// Writes nothing; the value follows.
+  pub fn mapValue(self: &uni) { }
+  /// Ends the map; nothing is written.
+  pub fn endMap(self: &uni) { }
+  /// Writes the tag 11, then the field count (a varint).
+  pub fn beginRecord(self: &uni, typeName: &str, len: usize) { self.out.byte(tagRecord); self.out.varint(u64.from(len)); }
+  /// Writes the field's name as a text (tag 7, length, bytes); its value follows.
+  pub fn field(self: &uni, name: &str, index: usize) { self.out.byte(tagText); self.out.sized(name.bytes()); }
+  /// Ends the record; nothing is written.
+  pub fn endRecord(self: &uni) { }
+  /// Writes the tag 12, the variant's index (a varint), then its name (a length and the bytes).
+  pub fn unitVariant(self: &uni, enumName: &str, index: u32, name: &str) {
+    self.out.byte(tagUnit);
+    self.out.varint(u64.from(index));
+    self.out.sized(name.bytes());
+  }
+  /// Writes the tag 13, the variant's index (a varint), then its name (a length and the bytes); its value follows.
+  pub fn beginVariant(self: &uni, enumName: &str, index: u32, name: &str, len: usize) {
+    self.out.byte(tagVariant);
+    self.out.varint(u64.from(index));
+    self.out.sized(name.bytes());
+  }
+  /// Ends the variant; nothing is written.
+  pub fn endVariant(self: &uni) { }
+}
+
+/// The self-describing bytes of a value of a type that is Serialize.
+pub fn toDescribed[T](v: &T) List[u8] where T is Serialize {
+  var s = DescribedSerializer();
+  serializeValue[T](v, &uni s);
+  s.finish()
+}
+
+// ---------------------------------------------------------------------------
+// Reading
+// ---------------------------------------------------------------------------
+
+/// The reading side of the self-describing mode, over bytes it borrows. Take one from `describedDeserializer(bytes)`.
+///
+/// A read of the wrong kind is a Type error at the tag's byte; the other checks are those of `CompactDeserializer`.
+pub struct DescribedDeserializer['a] is Deserializer {
+  c: ByteIn['a];
+  hint: usize;          // the field 'matchField' tries first: the one after the last it found
+
+  /// Where the cursor stands, in bytes from the start.
+  pub fn offset(self: &) usize { self.c.pos }
+
+  // A value of the wrong kind, at the tag just taken
+  fn wrong[V](self: &, reason: &'static str) Result[V, DataError] {
+    var e = DataError.mismatch(reason);
+    e.offset = self.c.pos - 1usize;
+    Err[V, DataError](e)
+  }
+
+  /// Reads the tag 1 or 2.
+  pub fn readBool(self: &uni) Result[bool, DataError] {
+    let t = self.c.byte()?;
+    if t == tagFalse { return Ok[bool, DataError](false); }
+    if t == tagTrue { return Ok[bool, DataError](true); }
+    self.wrong[bool]("expected true or false")
+  }
+  /// Reads an integer written as either integer tag, when it fits i64.
+  pub fn readInt(self: &uni) Result[i64, DataError] {
+    let t = self.c.byte()?;
+    if t == tagInt { return self.c.zigzag(); }
+    if t == tagUint {
+      let u = self.c.varint()?;
+      if u > 9223372036854775807u64 { return Err[i64, DataError](DataError.range("the number does not fit the type")); }
+      return Ok[i64, DataError](i64.from(u));
+    }
+    self.wrong[i64]("expected a whole number")
+  }
+  /// Reads an integer written as either integer tag, when it is not negative.
+  pub fn readUInt(self: &uni) Result[u64, DataError] {
+    let t = self.c.byte()?;
+    if t == tagUint { return self.c.varint(); }
+    if t == tagInt {
+      let n = self.c.zigzag()?;
+      if n < 0i64 { return Err[u64, DataError](DataError.range("the number does not fit the type")); }
+      return Ok[u64, DataError](u64.from(n));
+    }
+    self.wrong[u64]("expected a whole number")
+  }
+  /// Reads a float written as 32 or 64 bits.
+  pub fn readFloat(self: &uni) Result[f64, DataError] {
+    let t = self.c.byte()?;
+    if t == tagF64 {
+      let u = self.c.le64()?;
+      return Ok[f64, DataError](f64.fromBits(u));
+    }
+    if t == tagF32 {
+      let u = self.c.le32()?;
+      return Ok[f64, DataError](f64.from(f32.fromBits(u)));
+    }
+    self.wrong[f64]("expected a number")
+  }
+  /// Reads a text (tag 7), written into `out`.
+  pub fn readTextInto(self: &uni, out: &uni TextOut) Result[void, DataError] {
+    let t = self.c.byte()?;
+    if t != tagText { return self.wrong[void]("expected a string"); }
+    let s = self.c.text()?;
+    out <- s;
+    Ok[void, DataError](nil)
+  }
+  /// Reads a field's name (a text) and answers which of `names` it is, or their count when the type has no such field.
+  pub fn matchField(self: &uni, names: &<FieldNames) Result[usize, DataError] {
+    let t = self.c.byte()?;
+    if t != tagText { return self.wrong[usize]("expected a member name"); }
+    let name = self.c.text()?;
+    let n = names.count();
+    var found = n;
+    // Fields mostly come in the order the type declares them: the one after the last found is tried first
+    if self.hint < n && name == names.at(self.hint) {
+      found = self.hint;
+    } else {
+      var i = 0usize;
+      while i < n {
+        if name == names.at(i) { found = i; break; }
+        i = i + 1usize;
+      }
+    }
+    if found < n { self.hint = found + 1usize; }
+    Ok[usize, DataError](found)
+  }
+  /// Answers whether the next value is the tag 0, taking it if so.
+  pub fn readNone(self: &uni) Result[bool, DataError] {
+    if self.c.peek()? == tagNone {
+      self.c.pos = self.c.pos + 1usize;
+      return Ok[bool, DataError](true);
+    }
+    Ok[bool, DataError](false)
+  }
+  /// Reads the tag 9 and the length, which may not be more than the bytes that remain.
+  pub fn beginSeq(self: &uni) Result[void, DataError] {
+    let t = self.c.byte()?;
+    if t != tagSeq { return self.wrong[void]("expected a sequence"); }
+    let n = self.c.count()?;
+    self.c.open(n)
+  }
+  /// Answers whether another element follows; false, closing the sequence, at its end.
+  pub fn nextElement(self: &uni) Result[bool, DataError] {
+    match self.c.nextMember() {
+      case is Some { Ok[bool, DataError](true) }
+      case is None { Ok[bool, DataError](false) }
+    }
+  }
+  /// Reads the tag 10 and the length, which may not be more than the bytes that remain.
+  pub fn beginMap(self: &uni) Result[void, DataError] {
+    let t = self.c.byte()?;
+    if t != tagMap { return self.wrong[void]("expected a map"); }
+    let n = self.c.count()?;
+    self.c.open(n)
+  }
+  /// Answers whether another entry follows; false, closing the map, at its end.
+  pub fn nextEntry(self: &uni) Result[bool, DataError] {
+    match self.c.nextMember() {
+      case is Some { Ok[bool, DataError](true) }
+      case is None { Ok[bool, DataError](false) }
+    }
+  }
+  /// Reads the tag 11 and the field count, which may not be more than half the bytes that remain.
+  pub fn beginRecord(self: &uni, typeName: &str) Result[void, DataError] {
+    let t = self.c.byte()?;
+    if t != tagRecord { return self.wrong[void]("expected a record"); }
+    let n = self.c.count()?;
+    self.hint = 0usize;
+    self.c.open(n)
+  }
+  /// Answers `FieldKey.Name` while a field follows (its name is read by `matchField`), or `End`, closing the record.
+  pub fn nextField(self: &uni) Result[FieldKey, DataError] {
+    match self.c.nextMember() {
+      case is Some { Ok[FieldKey, DataError](FieldKey.Name) }
+      case is None { Ok[FieldKey, DataError](FieldKey.End) }
+    }
+  }
+  /// Opens a variant: its tag, index and name are read by `matchVariant`.
+  pub fn beginVariant(self: &uni) Result[FieldKey, DataError] {
+    self.c.enter()?;
+    Ok[FieldKey, DataError](FieldKey.Name)
+  }
+  /// Reads the variant's tag (12 or 13), index and name, and answers which of `names` it is by name. A name the enum
+  /// does not have is an Unknown error; a variant that holds a value written as a bare name, or the reverse, a Type error.
+  pub fn matchVariant(self: &uni, names: &<VariantNames) Result[usize, DataError] {
+    let t = self.c.byte()?;
+    if t != tagUnit && t != tagVariant { return self.wrong[usize]("expected a variant"); }
+    let tagAt = self.c.pos - 1usize;
+    self.c.varint()?;
+    let nameAt = self.c.pos;
+    let name = self.c.text()?;
+    let n = names.count();
+    var i = 0usize;
+    while i < n {
+      if name == names.at(i) {
+        if (t == tagVariant) != names.hasPayload(i) {
+          var e = DataError.mismatch(if t == tagVariant { "the variant holds no value" } else { "the variant holds a value" });
+          e.offset = tagAt;
+          return Err[usize, DataError](e);
+        }
+        return Ok[usize, DataError](i);
+      }
+      i = i + 1usize;
+    }
+    var e = DataError(DataErrorKind.Unknown, "unknown variant", names.enumName(), "", 0usize);
+    e.offset = nameAt;
+    Err[usize, DataError](e)
+  }
+  /// Ends the variant; nothing is read.
+  pub fn endVariant(self: &uni) Result[void, DataError] {
+    self.c.leave();
+    Ok[void, DataError](nil)
+  }
+  /// Skips the next value, all of it, by its tags.
+  pub fn skipValue(self: &uni) Result[void, DataError] {
+    // Each value taken may owe more: a sequence its elements, a map its keys and values, a record its names and values
+    var owed = 1usize;
+    while owed > 0usize {
+      owed = owed - 1usize;
+      let t = self.c.byte()?;
+      if t == tagUint || t == tagInt {
+        self.c.varint()?;
+      } else if t == tagF32 {
+        self.c.le32()?;
+      } else if t == tagF64 {
+        self.c.le64()?;
+      } else if t == tagText || t == tagBytes {
+        let n = self.c.count()?;
+        self.c.take(n)?;
+      } else if t == tagSeq {
+        owed = owed + self.c.count()?;
+      } else if t == tagMap || t == tagRecord {
+        owed = owed + 2usize * self.c.count()?;
+      } else if t == tagUnit || t == tagVariant {
+        self.c.varint()?;
+        self.c.text()?;
+        if t == tagVariant { owed = owed + 1usize; }
+      } else if t > tagVariant {
+        return self.wrong[void]("a tag that is not one of the format's");
+      }
+    }
+    Ok[void, DataError](nil)
+  }
+
+  /// After the value: refuses any byte that follows.
+  pub fn finish(self: &) Result[void, DataError] { self.c.done() }
+}
+
+/// A deserializer over `bytes`, which it borrows: what `fromDescribed` makes and walks.
+pub fn describedDeserializer(bytes: &'a Array[u8]) DescribedDeserializer['a] {
+  DescribedDeserializer(ByteIn(bytes, 0usize, List[usize](), 0usize), 0usize)
+}
+
+/// A value of type T read from self-describing bytes, built on the heap: `fromDescribed[Person](bytes)`.
+///
+/// Fields are matched by name, in any order; one the type does not have is skipped and one the bytes lack is a Missing error,
+/// except an Option, which reads as None. The failures are those of `fromCompact`, with Type for a value of another kind than
+/// the type asks for.
+pub fn fromDescribed[T](bytes: &Array[u8]) Result[T, DataError] where T is Deserialize[T] {
+  fromDescribedIn[T](bytes, heapRegion())
+}
+
+/// The same, built in `region` (a String's block).
+pub fn fromDescribedIn[T](bytes: &Array[u8], region: *MemRegion) Result[T, DataError] where T is Deserialize[T] {
+  var d = describedDeserializer(bytes);
+  match deserializeValue[T](&uni d, region) {
+    case let Ok(v) {
+      match d.finish() {
+        case is Ok { Ok[T, DataError](v) }
+        case let Err(e) { Err[T, DataError](e) }
+      }
+    }
+    case let Err(e) { Err[T, DataError](e) }
+  }
+}
