@@ -45,7 +45,7 @@ fn pinsRefused() u32 {#if #os == .windows {0x800B0109u32} #else {27u32}}
 // pinning. It reads the connection's verdict from its callback block (the
 // SSL object's app data); while there is none, it marks the block and stops
 // the handshake (SSL_set_retry_verify) for the connection to find one
-fn @c("coneQuicVerifyChain") verifyChain(store: *u8, arg: *u8) i32 {
+fn @c("coneQuicVerifyChain") verifyChain(store: *u8, arg: *u8) i32 trust {
   let ssl = X509_STORE_CTX_get_ex_data(store, SSL_get_ex_data_X509_STORE_CTX_idx());
   if ssl as usize == 0usize {return 0i32;}
   let b = SSL_get_ex_data(ssl, appDataSlot) as *Box;
@@ -64,7 +64,7 @@ fn @c("coneQuicVerifyChain") verifyChain(store: *u8, arg: *u8) i32 {
 // crypto helper's ngtcp2_crypto_recv_crypto_data_cb does, but a handshake
 // verifyChain stopped is interrupted, not failed (see this file's header)
 fn @c("coneQuicRecvCryptoData") onRecvCryptoData(conn: *u8, level: i32, offset: u64, data: *u8,
-    datalen: usize, user: *u8) i32 {
+    datalen: usize, user: *u8) i32 trust {
   let rv = ngtcp2_crypto_read_write_crypto_data(conn, level, data, datalen);
   if rv == 0i32 {return 0i32;}
   if rv == osslWantX509Lookup || rv == osslWantClientHelloCb {return 0i32;}
@@ -139,12 +139,12 @@ fn spkiSha256(x: *u8, out: &uni Array[u8, 32]) bool {
   if pk as usize == 0usize {return false;}
   let len = i2d_X509_PUBKEY(pk, null);
   if len <= 0i32 {return false;}
-  let der = libc.malloc(usize.from(len));
+  let der = trust libc.malloc(usize.from(len));
   var p = der;
   i2d_X509_PUBKEY(pk, &uni p as **u8);
   var size = 32u32;
   let ok = EVP_Digest(der, usize.from(len), out as *u8, &uni size as *u32, EVP_sha256(), null) == 1i32;
-  libc.free(der);
+  trust libc.free(der);
   ok
 }
 
@@ -167,7 +167,7 @@ fn putU32(l: &uni List[u8], v: u32) {
   l.push(u8.from(v >> 24u32));
 }
 
-fn readU32(p: *u8) u32 {
+fn readU32(p: *u8) u32 trust {
   u32.from(*p) | (u32.from(*(p + 1usize)) << 8u32) | (u32.from(*(p + 2usize)) << 16u32) |
     (u32.from(*(p + 3usize)) << 24u32)
 }
