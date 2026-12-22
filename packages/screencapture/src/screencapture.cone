@@ -62,7 +62,8 @@
 mod screencapture;
 
 import collections use String, List;
-import gpu use Device, Texture, TextureDescriptor, TEXTURE_FORMAT_BGRA8_UNORM_SRGB, TEXTURE_USAGE_TEXTURE_BINDING, TEXTURE_USAGE_COPY_DST;
+import gpu use Device, Texture, TextureDescriptor, CommandEncoder, TEXTURE_FORMAT_BGRA8_UNORM_SRGB, TEXTURE_USAGE_TEXTURE_BINDING,
+  TEXTURE_USAGE_COPY_DST, TEXTURE_USAGE_COPY_SRC;
 import libc;
 
 /// What kind of thing a [`Target`] is.
@@ -227,16 +228,66 @@ pub struct Capture is Default {
   pub sourceWidth: u32;
   pub sourceHeight: u32;
   bytes: List[u8];
+  shared: bool;           // frames go to Vulkan through shared memory (startShared), not through the CPU
+  held: usize;            // shared: the newest frame the pool delivered, not yet blitted
+  contentW: u32;          // the size of the content of the frame last opened
+  contentH: u32;
+  frameW: u32;            // the size of its texture
+  frameH: u32;
+  sharedTex: List[usize]; // shared: two Direct3D textures of the frame's size, used by turns
+  imported: List[Texture]; // shared: the same two, as Vulkan textures
+  sharedW: u32;
+  sharedH: u32;
+  slot: usize;            // the one of the two the next frame goes to
+  query: usize;           // an ID3D11Query of the event kind, to wait for the copy to finish
 
   // Nothing held, no picture
   pub fn init(self: &new) {
-    *self = Capture(0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0u32, 0u32, 0u32, 0u32, null, 0u32, 0u32, 0u64, 0u32, 0u32, List[u8]());
+    *self = Capture(0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0u32, 0u32, 0u32, 0u32, null, 0u32, 0u32, 0u64, 0u32, 0u32, List[u8](),
+      false, 0usize, 0u32, 0u32, 0u32, 0u32, List[usize](), List[Texture](), 0u32, 0u32, 0usize, 0usize);
   }
 
   /// Begins capturing `target` into a picture of `width` by `height` pixels (any size, the frame
   /// stretched to it). The first frame follows within a frame time or two: [`Capture.waitFrame`].
   /// The error says which step the system refused and why.
   pub fn start(target: &Target, width: u32, height: u32) Result[Capture, String] {
+    Capture.begin(target, width, height, 0usize)
+  }
+
+  /// Begins capturing `target` like [`Capture.start`], but for a picture made on the GPU: each frame goes
+  /// from Direct3D to the Vulkan `device` through shared GPU memory, with no copy through the CPU, and
+  /// [`Capture.blitTo`] scales it into a texture of the program's. The Direct3D device is made on the GPU
+  /// `device` runs on. Where that cannot be done (the device cannot import Direct3D textures: see
+  /// `Device.win32Sharing`; or the system refuses a step of it) the capture is the plain one of
+  /// [`Capture.start`], and [`Capture.isShared`] is false. Stop the capture, or drop it, before the device
+  /// is dropped.
+  pub fn startShared(device: &uni Device, target: &Target, width: u32, height: u32) Result[Capture, String] {
+    if !device.win32Sharing || width == 0u32 || height == 0u32 { return Capture.start(target, width, height); }
+    let guid = libc.calloc(80usize, 1usize);
+    let adapter = adapterByLuid(device.adapterLuid, guid);
+    libc.free(guid);
+    if adapter == 0usize { return Capture.start(target, width, height); }
+    match Capture.begin(target, width, height, adapter) {
+      case var Ok(c) {
+        release(adapter);
+        // Whether this machine's drivers do it at all: a small texture made, shared and imported
+        if c.d3d == 0usize || !c.probeShare(device) {
+          c.stop();
+          return Capture.start(target, width, height);
+        }
+        c.shared = true;
+        c.bytes = List[u8]();
+        Ok[Capture, String](c)
+      }
+      case let Err(why) {
+        release(adapter);
+        Err[Capture, String](why)
+      }
+    }
+  }
+
+  // The capture begun on `adapter` (0: the default one), as `start` says
+  fn begin(target: &Target, width: u32, height: u32, adapter: usize) Result[Capture, String] {
     if width == 0u32 || height == 0u32 {
       return Err[Capture, String](String.from("screencapture: the size is 0"));
     }
@@ -251,7 +302,8 @@ pub struct Capture is Default {
     // one is kept (RPC_E_CHANGED_MODE), which still lets the capture run in a free-threaded pool
     RoInitialize(1u32);
     let flags = 0x20u32;   // D3D11_CREATE_DEVICE_BGRA_SUPPORT
-    var hr = D3D11CreateDevice(0usize, 1u32, 0usize, flags, null, 0u32, 7u32, &uni c.d3d, null, &uni c.d3dContext);
+    // (on a given adapter the driver type is UNKNOWN, 0; else the hardware's default, 1)
+    var hr = D3D11CreateDevice(adapter, if adapter != 0usize { 0u32 } else { 1u32 }, 0usize, flags, null, 0u32, 7u32, &uni c.d3d, null, &uni c.d3dContext);
     if hr < 0i32 { return Err[Capture, String](failure("making the Direct3D 11 device", hr)); }
     // Direct3D's device as the Windows Runtime's: through its IDXGIDevice
     putGuid(c.scratch, 0x54ec77fau32, 0x1377u32, 0x44e6u32, 0x8c3288fd5f44c84cu64);
@@ -309,38 +361,69 @@ pub struct Capture is Default {
       newest = f;
     }
     if newest == 0usize { return false; }
+    if shared {
+      // Only the newest is kept, until blitTo takes it
+      if held != 0usize { closeAndRelease(held); }
+      held = newest;
+      return true;
+    }
     let ok = self.take(newest);
     closeAndRelease(newest);
     ok
   }
 
-  // Copies the frame's texture to the staging texture, reads it and scales it into 'bytes'
-  fn take(self: &uni, frame: usize) bool {
+  /// Whether the frames go to Vulkan through shared GPU memory ([`Capture.startShared`] got it) and
+  /// are taken with [`Capture.blitTo`]. False for the plain capture, whose frames are in [`Capture.pixels`].
+  pub fn isShared(self: &) bool { shared }
+
+  // The frame's Direct3D 11 texture (0 if it has none), its content's size in contentW and contentH and
+  // its own in frameW and frameH; the caller releases it
+  fn frameTexture(self: &uni, frame: usize) usize {
     var content = 0i64;
     let getContent = entry(frame, 8usize) as PFN_Out64;
-    if getContent(frame, &uni content) < 0i32 { return false; }
-    let cw = u32.from(content & 0xFFFFFFFFi64);
-    let ch = u32.from(content >> 32i64);
+    if getContent(frame, &uni content) < 0i32 { return 0usize; }
+    contentW = u32.from(content & 0xFFFFFFFFi64);
+    contentH = u32.from(content >> 32i64);
     var surface = 0usize;
     let getSurface = entry(frame, 6usize) as PFN_Out;
-    if getSurface(frame, &uni surface) < 0i32 || surface == 0usize { return false; }
+    if getSurface(frame, &uni surface) < 0i32 || surface == 0usize { return 0usize; }
     // The surface as its Direct3D 11 texture
     putGuid(scratch, 0xA9B3D012u32, 0x3DF2u32, 0x4EE3u32, 0xB8D18695F457D3C1u64);
     let access = queryInterface(surface, scratch);
     release(surface);
-    if access == 0usize { return false; }
+    if access == 0usize { return 0usize; }
     putGuid(scratch, 0x6f15aaf2u32, 0xd208u32, 0x4e89u32, 0x9ab4489535d34f9cu64);
     var texture = 0usize;
     let getInterface = entry(access, 3usize) as PFN_Query;
     let hr = getInterface(access, scratch, &uni texture);
     release(access);
-    if hr < 0i32 || texture == 0usize { return false; }
-    var ok = false;
-    // The texture's size (its description's first two numbers) and the staging texture of the same
+    if hr < 0i32 || texture == 0usize { return 0usize; }
+    // The texture's size (its description's first two numbers)
     let getDesc = entry(texture, 10usize) as PFN_GetDesc;
     getDesc(texture, scratch + 16usize);
-    let tw = get32(scratch + 16usize);
-    let th = get32(scratch + 20usize);
+    frameW = get32(scratch + 16usize);
+    frameH = get32(scratch + 20usize);
+    texture
+  }
+
+  // The window was resized: frames of its new size from now on
+  fn followSize(self: &uni, cw: u32, ch: u32) {
+    if (cw != poolW || ch != poolH) && cw > 0u32 && ch > 0u32 {
+      let recreate = entry(pool, 6usize) as PFN_Recreate;
+      let hr2 = recreate(pool, winrtDevice, formatBgra8, poolFrames, i64.from(cw) | (i64.from(ch) << 32i64));
+      if hr2 >= 0i32 { poolW = cw; poolH = ch; }
+    }
+  }
+
+  // Copies the frame's texture to the staging texture, reads it and scales it into 'bytes'
+  fn take(self: &uni, frame: usize) bool {
+    let texture = self.frameTexture(frame);
+    if texture == 0usize { return false; }
+    let cw = contentW;
+    let ch = contentH;
+    let tw = frameW;
+    let th = frameH;
+    var ok = false;
     if self.stagingFor(tw, th) {
       let copy = entry(d3dContext, 47usize) as PFN_Copy;
       copy(d3dContext, staging, texture);
@@ -364,12 +447,118 @@ pub struct Capture is Default {
       }
     }
     release(texture);
-    // The window was resized: frames of its new size from now on
-    if (cw != poolW || ch != poolH) && cw > 0u32 && ch > 0u32 {
-      let recreate = entry(pool, 6usize) as PFN_Recreate;
-      let hr2 = recreate(pool, winrtDevice, formatBgra8, poolFrames, i64.from(cw) | (i64.from(ch) << 32i64));
-      if hr2 >= 0i32 { poolW = cw; poolH = ch; }
+    self.followSize(cw, ch);
+    ok
+  }
+
+  /// Takes the frame [`Capture.poll`] (or [`Capture.waitFrame`]) is holding, if there is one, and records
+  /// into `encoder` the scaling of it into all of `texture` (made by [`Capture.createTexture`], of the
+  /// size chosen at the start) on the GPU, linearly filtered, in linear light (a shrink to less than half
+  /// the frame's size skips pixels rather than averaging them all). The encoder's work must be
+  /// submitted by the program as usual; the frame is read when it runs. True when a frame was blitted;
+  /// false when there was none (the texture keeps its last picture), or the capture is not shared.
+  ///
+  /// Call it once for each frame the program draws, from the one thread that owns the device: the frame
+  /// is copied into one of two shared textures by turns, so a blit still running when the next frame's
+  /// is recorded is safe, but not one still running two blits later: let a frame's fence pass (as
+  /// `Device.endFrame` does for the frame before the previous one) before recording again. A change of
+  /// the frame's size (a window resized) waits for the device to be idle.
+  pub fn blitTo(self: &uni, device: &uni Device, encoder: &uni CommandEncoder, texture: &Texture) bool {
+    if !shared || held == 0usize { return false; }
+    let frame = held;
+    held = 0usize;
+    var ok = false;
+    let src = self.frameTexture(frame);
+    if src != 0usize {
+      if self.sharedFor(device, frameW, frameH) {
+        let k = slot;
+        slot = 1usize - slot;
+        let copy = entry(d3dContext, 47usize) as PFN_Copy;
+        copy(d3dContext, sharedTex[k], src);
+        self.finishCopy();
+        let w = if contentW > 0u32 && contentW < frameW { contentW } else { frameW };
+        let h = if contentH > 0u32 && contentH < frameH { contentH } else { frameH };
+        encoder.blitTexture(&imported[k], 0u32, 0u32, w, h, texture);
+        sourceWidth = w;
+        sourceHeight = h;
+        frames = frames + 1u64;
+        ok = true;
+      }
+      release(src);
     }
+    self.followSize(contentW, contentH);
+    closeAndRelease(frame);
+    ok
+  }
+
+  // Waits until Direct3D has finished the copy just recorded (flushed, then an event query that ends
+  // when everything before it has), so that Vulkan reads the finished frame
+  fn finishCopy(self: &uni) {
+    let flush = entry(d3dContext, 111usize) as PFN_Flush;
+    let endQuery = entry(d3dContext, 28usize) as PFN_End;
+    let getData = entry(d3dContext, 29usize) as PFN_GetData;
+    endQuery(d3dContext, query);
+    flush(d3dContext);
+    var spins = 0u32;
+    while getData(d3dContext, query, 0usize, 0u32, 0u32) != 0i32 && spins < 2000u32 {
+      if spins > 100u32 { Sleep(1u32); }
+      spins = spins + 1u32;
+    }
+  }
+
+  // The two shared textures of this size: made, with their Vulkan imports, when they are not the ones held
+  // (the old ones, which a Vulkan command may still read, are let go after the device is idle). False when
+  // Direct3D or Vulkan refuses.
+  fn sharedFor(self: &uni, device: &uni Device, w: u32, h: u32) bool {
+    if sharedTex.len() == 2usize && imported.len() == 2usize && sharedW == w && sharedH == h { return true; }
+    device.waitIdle();
+    self.dropShared();
+    if query == 0usize {
+      put32(scratch + 16usize, 0u32);   // D3D11_QUERY_EVENT, no flags
+      put32(scratch + 20usize, 0u32);
+      let makeQuery = entry(d3d, 24usize) as PFN_CreateQuery;
+      if makeQuery(d3d, scratch + 16usize, &uni query) < 0i32 { query = 0usize; return false; }
+    }
+    var n = 0usize;
+    while n < 2usize {
+      if !self.addShared(device, w, h) { self.dropShared(); return false; }
+      n = n + 1usize;
+    }
+    sharedW = w;
+    sharedH = h;
+    slot = 0usize;
+    true
+  }
+
+  // One more shared texture of this size, with its import
+  fn addShared(self: &uni, device: &uni Device, w: u32, h: u32) bool {
+    let tex = makeSharedTexture(d3d, w, h, scratch);
+    if tex == 0usize { return false; }
+    let handle = sharedHandle(tex, scratch);
+    if handle == 0usize { release(tex); return false; }
+    var vk = device.importWin32Texture(handle, w, h, TEXTURE_FORMAT_BGRA8_UNORM_SRGB);
+    CloseHandle(handle);
+    if !vk.isValid() { release(tex); return false; }
+    sharedTex.push(tex);
+    imported.push(vk);
+    true
+  }
+
+  // Lets go of the shared textures held (the Vulkan ones first); the caller has the device idle
+  fn dropShared(self: &uni) {
+    imported.truncate(0usize);
+    var i = 0usize;
+    while i < sharedTex.len() { release(sharedTex[i]); i = i + 1usize; }
+    sharedTex.truncate(0usize);
+    sharedW = 0u32;
+    sharedH = 0u32;
+  }
+
+  // Whether this machine shares a texture at all: one of 16 by 16 made, shared, imported and let go
+  fn probeShare(self: &uni, device: &uni Device) bool {
+    let ok = self.sharedFor(device, 16u32, 16u32);
+    device.waitIdle();
+    self.dropShared();
     ok
   }
 
@@ -413,7 +602,8 @@ pub struct Capture is Default {
   /// Makes a `gpu` texture for the picture: its size, sRGB colour (B, G, R, A), a material's picture
   /// by `Renderer.addGpuTexture`; fill it with [`Capture.uploadTo`].
   pub fn createTexture(self: &, device: &uni Device) Texture {
-    let desc = TextureDescriptor(width, height, TEXTURE_FORMAT_BGRA8_UNORM_SRGB, TEXTURE_USAGE_TEXTURE_BINDING | TEXTURE_USAGE_COPY_DST);
+    let desc = TextureDescriptor(width, height, TEXTURE_FORMAT_BGRA8_UNORM_SRGB,
+      TEXTURE_USAGE_TEXTURE_BINDING | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC);
     device.createTexture(&desc)
   }
 
@@ -426,6 +616,14 @@ pub struct Capture is Default {
 
   /// Ends the capture and releases what it holds. The picture stays readable.
   pub fn stop(self: &uni) {
+    // (a shared capture's Vulkan textures go with it: no command of the program may still read them)
+    imported.truncate(0usize);
+    var i = 0usize;
+    while i < sharedTex.len() { release(sharedTex[i]); i = i + 1usize; }
+    sharedTex.truncate(0usize);
+    release(query);
+    query = 0usize;
+    if held != 0usize { closeAndRelease(held); held = 0usize; }
     closeAndRelease(session);
     session = 0usize;
     closeAndRelease(pool);
