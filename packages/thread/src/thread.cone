@@ -279,12 +279,12 @@ alias Entry = &fn @c (arg: *u8) u32;
   extern fn @c _beginthreadex(security: *u8, stack: u32, entry: Entry, arg: *u8, flags: u32, id: *u32) usize;
 
   extern {
-    fn @c(system) WaitForSingleObject(handle: usize, ms: u32) u32;
-    fn @c(system) CloseHandle(handle: usize) i32;
-    fn @c(system) GetCurrentThreadId() u32;
-    fn @c(system) SwitchToThread() i32;
-    fn @c(system) Sleep(ms: u32);
-    fn @c(system) GetActiveProcessorCount(group: u16) u32;
+    fn @c(system) WaitForSingleObject(handle: usize, ms: u32) u32 trust;
+    fn @c(system) CloseHandle(handle: usize) i32 trust;
+    fn @c(system) GetCurrentThreadId() u32 trust;
+    fn @c(system) SwitchToThread() i32 trust;
+    fn @c(system) Sleep(ms: u32) trust;
+    fn @c(system) GetActiveProcessorCount(group: u16) u32 trust;
     fn @c(system) CreateWaitableTimerExW(attrs: *u8, name: *u16, flags: u32, access: u32) usize;
     fn @c(system) SetWaitableTimer(timer: usize, due: *i64, period: i32, routine: *u8, arg: *u8, resume: i32) i32;
   }
@@ -315,14 +315,14 @@ struct Timespec {
   extern {
     fn @c pthread_create(thread: *usize, attr: *PthreadAttr, entry: Entry, arg: *u8) i32;
     fn @c pthread_join(thread: usize, result: *u8) i32;
-    fn @c pthread_detach(thread: usize) i32;
+    fn @c pthread_detach(thread: usize) i32 trust;
     fn @c pthread_attr_init(attr: *PthreadAttr) i32;
     fn @c pthread_attr_setstacksize(attr: *PthreadAttr, size: usize) i32;
     fn @c pthread_attr_destroy(attr: *PthreadAttr) i32;
-    fn @c sched_yield() i32;
+    fn @c sched_yield() i32 trust;
     fn @c nanosleep(request: *Timespec, remaining: *Timespec) i32;
-    fn @c cone_threadId() u32;
-    fn @c cone_processors() i32;
+    fn @c cone_threadId() u32 trust;
+    fn @c cone_processors() i32 trust;
   }
 }
 
@@ -402,37 +402,37 @@ fn infoNew(name: &str, refs: u32, id: u32) *Info {
   if p as usize == 0usize {
     die("thread: out of memory");
   }
-  (*p).refs = Atomic[u32].of(refs);
-  (*p).id = Atomic[u32].of(id);
-  (*p).park = Atomic[u32].of(parkEmpty);
-  (*p).nameLen = u32.from(nameBytes.len);
+  trust (*p).refs = Atomic[u32].of(refs);
+  trust (*p).id = Atomic[u32].of(id);
+  trust (*p).park = Atomic[u32].of(parkEmpty);
+  trust (*p).nameLen = u32.from(nameBytes.len);
   if nameBytes.len > 0usize {
-    libc.memcpy((p as *u8) + size, nameBytes as *u8, nameBytes.len);
+    trust libc.memcpy((p as *u8) + size, nameBytes as *u8, nameBytes.len);
   }
   p
 }
 
 fn infoHold(p: *Info) {
-  (*p).refs.addOrdered(1u32, MemOrder.Relaxed);
+  trust (*p).refs.addOrdered(1u32, MemOrder.Relaxed);
 }
 
 fn infoRelease(p: *Info) {
-  if (*p).refs.subOrdered(1u32, MemOrder.AcqRel) == 1u32 {
-    libc.free(p as *u8);
+  if trust (*p).refs.subOrdered(1u32, MemOrder.AcqRel) == 1u32 {
+    trust libc.free(p as *u8);
   }
 }
 
 fn infoId(p: *Info) u32 {
-  (*p).id.loadOrdered(MemOrder.Relaxed)
+  trust (*p).id.loadOrdered(MemOrder.Relaxed)
 }
 
 // The thread's parking word, as the futex takes it
 fn parkWord(p: *Info) &Atomic[u32] {
-  &(*p).park as &Atomic[u32]
+  trust &(*p).park as &Atomic[u32]
 }
 
 fn infoName(p: *Info) &str {
-  mem.sliceFromParts[u8]((p as *u8) + mem.sizeof[Info](), usize.from((*p).nameLen)) as &str
+  trust mem.sliceFromParts[u8]((p as *u8) + mem.sizeof[Info](), usize.from((*p).nameLen)) as &str
 }
 
 // This thread's Info, or 0 before it has one
@@ -450,7 +450,7 @@ fn mine() *Info {
 
 // Make the thread's token available, waking it if it is parked
 fn unparkInfo(p: *Info) {
-  if (*p).park.swapOrdered(parkNotified, MemOrder.Release) == parkParked {
+  if trust (*p).park.swapOrdered(parkNotified, MemOrder.Release) == parkParked {
     sync.futexWake(parkWord(p));
   }
 }
@@ -494,14 +494,14 @@ struct PacketHead {
 // to name, so the packet carries the Cone function for this A and R and this
 // calls it.
 fn @c threadStart(p: *u8) u32 {
-  let run = (*(p as *PacketHead)).run;
+  let run = trust (*(p as *PacketHead)).run;
   run(p)
 }
 
 // Let go of a packet, whatever its argument's type, since 'refs' is its first
 // field: whether this was the last hold on it
 fn packetRelease(pkt: *u8) bool {
-  (pkt as &Atomic[u32]).subOrdered(1u32, MemOrder.AcqRel) == 1u32
+  trust (pkt as &Atomic[u32]).subOrdered(1u32, MemOrder.AcqRel) == 1u32
 }
 
 // Where a new thread begins: move the argument out, call f with it, store
@@ -509,14 +509,14 @@ fn packetRelease(pkt: *u8) bool {
 // and the thread finalizes it and frees the block.
 fn entry[A, R](p: *u8) u32 {
   let pk = p as *Packet[A, R];
-  enter((*pk).info);
-  let f = (*pk).f;
-  let r = f(mem.readRaw[A](&(*pk).arg as *A));
-  mem.writeRaw[R](&(*pk).result as *R, r);
+  enter(trust (*pk).info);
+  let f = trust (*pk).f;
+  let r = f(trust mem.readRaw[A](&(*pk).arg as *A));
+  trust mem.writeRaw[R](&(*pk).result as *R, r);
   leave();
-  if (*pk).refs.subOrdered(1u32, MemOrder.AcqRel) == 1u32 {
-    mem.finalize[R](&(*pk).result as *R);
-    libc.free(p);
+  if trust (*pk).refs.subOrdered(1u32, MemOrder.AcqRel) == 1u32 {
+    trust mem.finalize[R](&(*pk).result as *R);
+    trust libc.free(p);
   }
   0u32
 }
@@ -524,7 +524,7 @@ fn entry[A, R](p: *u8) u32 {
 // The thread takes up its identity, and gives up its hold on it at the end
 fn enter(info: *Info) {
   me = info as usize;
-  (*info).id.storeOrdered(osThreadId(), MemOrder.Relaxed);
+  trust (*info).id.storeOrdered(osThreadId(), MemOrder.Relaxed);
 }
 
 fn leave() {
@@ -553,8 +553,8 @@ fn launch(entry: Entry, pkt: *u8, info: *Info, stackSize: usize) usize {
   fn launchWindows(entry: Entry, pkt: *u8, info: *Info, stackSize: usize) usize {
     let stack = if stackSize > 0xFFFFFFFFusize {0xFFFFFFFFu32} else {u32.from(stackSize)};
     var id = 0u32;
-    let handle = _beginthreadex(null, stack, entry, pkt, stackIsReservation, &uni id as *u32);
-    (*info).id.storeOrdered(id, MemOrder.Relaxed);
+    let handle = trust _beginthreadex(null, stack, entry, pkt, stackIsReservation, &uni id as *u32);
+    trust (*info).id.storeOrdered(id, MemOrder.Relaxed);
     handle
   }
 }
@@ -610,16 +610,16 @@ pub fn startWith[A: Sendable + 'static, R: Sendable + 'static](opts: Options, ar
     die("thread: out of memory");
   }
   let info = infoNew(opts.name, 2u32, 0u32);
-  (*pk).refs = Atomic[u32].of(2u32);
-  (*pk).info = info;
-  (*pk).run = &entry[A, R];
-  (*pk).f = f;
-  mem.writeRaw[A](&(*pk).arg as *A, arg);
-  let handle = launch(&threadStart, pk as *u8, info, opts.stackSize);
+  trust (*pk).refs = Atomic[u32].of(2u32);
+  trust (*pk).info = info;
+  trust (*pk).run = &entry[A, R];
+  trust (*pk).f = f;
+  trust mem.writeRaw[A](&(*pk).arg as *A, arg);
+  let handle = launch(trust &threadStart, pk as *u8, info, opts.stackSize);
   if handle == 0usize {
     die("thread: the thread could not be started");
   }
-  Thread[R].made(pk as *u8, &(*pk).result as *R, info, handle)
+  Thread[R].made(pk as *u8, trust &(*pk).result as *R, info, handle)
 }
 
 // ---------------------------------------------------------------------------
@@ -643,8 +643,8 @@ pub struct Thread[R] {
     osJoin(handle);
     handle = 0usize;
     // The thread has ended, so the block is this handle's alone
-    let r = mem.readRaw[R](result);
-    libc.free(pkt);
+    let r = trust mem.readRaw[R](result);
+    trust libc.free(pkt);
     infoRelease(info);
     r
   }
@@ -655,8 +655,8 @@ pub struct Thread[R] {
     handle = 0usize;
     if packetRelease(pkt) {
       // It had already finished
-      mem.finalize[R](result);
-      libc.free(pkt);
+      trust mem.finalize[R](result);
+      trust libc.free(pkt);
     }
     infoRelease(info);
   }
@@ -678,8 +678,8 @@ pub struct Thread[R] {
   fn final(self: &uni) {
     if handle != 0usize {
       osJoin(handle);
-      mem.finalize[R](result);
-      libc.free(pkt);
+      trust mem.finalize[R](result);
+      trust libc.free(pkt);
       infoRelease(info);
     }
   }
@@ -690,7 +690,7 @@ pub struct Thread[R] {
 // ---------------------------------------------------------------------------
 
 /// A thread's identity, which may be sent to other threads: enough to read its name and to unpark it.
-pub struct ThreadRef is Sendable {
+pub struct ThreadRef is trust Sendable {
   info: *Info;
 
   fn of(info: *Info) ThreadRef { ThreadRef(info) }
@@ -747,11 +747,11 @@ pub fn sleep(d: time.Duration) {
 #if #os == .windows {
   fn sleepWindows(ns: u64) {
     var slept = false;
-    let timer = CreateWaitableTimerExW(null, null, timerHighResolution, timerAllAccess);
+    let timer = trust CreateWaitableTimerExW(null, null, timerHighResolution, timerAllAccess);
     if timer != 0usize {
       // Relative (negative), in 100 ns units, rounded up
       var due = 0i64 - i64.from((ns + 99u64) / 100u64);
-      if SetWaitableTimer(timer, &uni due as *i64, 0i32, null, null, 0i32) != 0i32 {
+      if trust SetWaitableTimer(timer, &uni due as *i64, 0i32, null, null, 0i32) != 0i32 {
         WaitForSingleObject(timer, infinite);
         slept = true;
       }
@@ -784,14 +784,14 @@ fn msCeil(ns: u64) u32 {
 pub fn park() {
   let info = mine();
   // A token becomes none, and this returns; none becomes parked, and it sleeps
-  if (*info).park.subOrdered(1u32, MemOrder.Acquire) == parkNotified {
+  if trust (*info).park.subOrdered(1u32, MemOrder.Acquire) == parkNotified {
     return;
   }
   var old = 0u32;
   var taken = false;
   while !taken {
     sync.futexWait(parkWord(info), parkParked);
-    old, taken = (*info).park.compareSwapOrdered(parkNotified, parkEmpty,
+    old, taken = trust (*info).park.compareSwapOrdered(parkNotified, parkEmpty,
       MemOrder.Acquire, MemOrder.Acquire);
   }
 }

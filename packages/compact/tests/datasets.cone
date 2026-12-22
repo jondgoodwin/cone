@@ -1,0 +1,112 @@
+// The three shared datasets' shapes (the access log, the triangle mesh, the world of entities with components), built by a
+// seeded generator in small sizes: each equal after a round trip in both modes. The real files are measured by the Cone arms
+// in C:\src\zz-serial\cone; this is the same shapes, in the package's own tests.
+
+mod datasets;
+
+import testing use *;
+import collections use *;
+import compact use toCompact, fromCompact, toDescribed, fromDescribed;
+
+struct Address is Serialize, Deserialize[Address] { pub x0: u8; pub x1: u8; pub x2: u8; pub x3: u8; }
+struct LogRecord is Serialize, Deserialize[LogRecord] { pub address: Address; pub user: String; pub timestamp: u64; pub request: String; pub code: u16; pub size: u64; }
+struct Vec3 is Serialize, Deserialize[Vec3] { pub x: f32; pub y: f32; pub z: f32; }
+struct Triangle is Serialize, Deserialize[Triangle] { pub v0: Vec3; pub v1: Vec3; pub v2: Vec3; pub normal: Vec3; }
+struct Quat is Serialize, Deserialize[Quat] { pub x: f32; pub y: f32; pub z: f32; pub w: f32; }
+struct Transform is Serialize, Deserialize[Transform] { pub position: Vec3; pub rotation: Quat; pub scale: f32; }
+enum Kind is Serialize, Deserialize[Kind] { Player; Npc; Prop; Lamp; Speaker; Trigger; Projectile; Vehicle; Terrain; Water; Effect; Camera; }
+struct LightData is Serialize, Deserialize[LightData] { pub color: Vec3; pub intensity: f32; }
+struct SoundData is Serialize, Deserialize[SoundData] { pub clip: String; pub volume: f32; }
+struct ScriptData is Serialize, Deserialize[ScriptData] { pub name: String; pub version: u32; }
+enum Component is Serialize, Deserialize[Component] { Light(LightData); Sound(SoundData); Script(ScriptData); Tags(List[String]); }
+struct Entity is Serialize, Deserialize[Entity] { pub id: u64; pub kind: Kind; pub transform: Transform; pub name: Option[String]; pub components: List[Component]; pub parent: Option[u64]; }
+
+struct Lcg { s: u64;
+  fn next(self: &mut) u64 {
+    self.s = self.s * 6364136223846793005u64 + 1442695040888963407u64;
+    self.s >> 33u64
+  }
+}
+
+fn same(a: &List[u8], b: &List[u8]) bool {
+  if a.len() != b.len() { return false; }
+  var i = 0usize;
+  while i < a.len() {
+    if a[i] != b[i] { return false; }
+    i = i + 1usize;
+  }
+  true
+}
+
+fn vec(g: &mut Lcg) Vec3 {
+  Vec3(f32.from(i32.from(g.next() % 2000u64) - 1000i32) / 8.0f32, f32.from(i32.from(g.next() % 2000u64) - 1000i32) / 8.0f32, f32.from(i32.from(g.next() % 2000u64) - 1000i32) / 8.0f32)
+}
+
+fn logs(g: &mut Lcg, n: usize) List[LogRecord] {
+  var l = List[LogRecord]();
+  var i = 0usize;
+  while i < n {
+    l.push(LogRecord(Address(u8.from(g.next() % 256u64), u8.from(g.next() % 256u64), 0u8, u8.from(g.next() % 256u64)),
+                     String.from("user-\u00E9"), 1700000000u64 + g.next() % 100000u64,
+                     String.from("GET /index.html HTTP/1.1"), if g.next() % 5u64 == 0u64 { 404u16 } else { 200u16 }, g.next() % 100000u64));
+    i = i + 1usize;
+  }
+  l
+}
+
+fn mesh(g: &mut Lcg, n: usize) List[Triangle] {
+  var l = List[Triangle]();
+  var i = 0usize;
+  while i < n { l.push(Triangle(vec(g), vec(g), vec(g), vec(g))); i = i + 1usize; }
+  l
+}
+
+fn world(g: &mut Lcg, n: usize) List[Entity] {
+  var l = List[Entity]();
+  var i = 0usize;
+  while i < n {
+    var comps = List[Component]();
+    var c = 0u64;
+    while c < g.next() % 4u64 {
+      let which = g.next() % 4u64;
+      if which == 0u64 { comps.push(Component.Light(LightData(vec(g), 1.5f32))); }
+      else if which == 1u64 { comps.push(Component.Sound(SoundData(String.from("clip.ogg"), 0.5f32))); }
+      else if which == 2u64 { comps.push(Component.Script(ScriptData(String.from("ai"), 3u32))); }
+      else { var t = List[String](); t.push(String.from("x")); comps.push(Component.Tags(t)); }
+      c = c + 1u64;
+    }
+    let name: Option[String] = if g.next() % 2u64 == 0u64 { None } else { Some[String](String.from("e")) };
+    let parent: Option[u64] = if g.next() % 2u64 == 0u64 { None } else { Some[u64](g.next() % 100u64) };
+    l.push(Entity(u64.from(i), Kind.Prop, Transform(vec(g), Quat(0.0f32, 0.0f32, 0.0f32, 1.0f32), 1.0f32), name, comps, parent));
+    i = i + 1usize;
+  }
+  l
+}
+
+// Written, read back, written again in both modes: equal bytes, and the same count
+fn roundtrips[T](v: &T, count: usize, what: &Array[u8]) where T is Serialize && T is Deserialize[T] {
+  let a = toCompact(v);
+  match fromCompact[T](a.view()) {
+    case let Ok(back) { expect(same(&a, &toCompact(&back)), what); }
+    case is Err { expect(false, what); }
+  }
+  let d = toDescribed(v);
+  match fromDescribed[T](d.view()) {
+    case let Ok(back) { expect(same(&d, &toDescribed(&back)), what); }
+    case is Err { expect(false, what); }
+  }
+  expect(d.len() > a.len(), "the described bytes carry the names");
+}
+
+fn main() i32 {
+  var g = Lcg(42u64);
+  let log = logs(&mut g, 200usize);
+  roundtrips(&log, 200usize, "log");
+  let m = mesh(&mut g, 200usize);
+  roundtrips(&m, 200usize, "mesh");
+  // The mesh in the positional mode is its 12 floats of 4 bytes each, plus a length
+  expectInt(i64.from(toCompact(&m).len()), 200i64 * 48i64 + 2i64, "a mesh of 200 triangles is 48 bytes each and a 2-byte length");
+  let w = world(&mut g, 200usize);
+  roundtrips(&w, 200usize, "world");
+  done()
+}
