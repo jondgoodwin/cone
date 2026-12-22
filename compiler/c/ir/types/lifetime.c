@@ -879,6 +879,7 @@ static FieldDclNode *lifeTpTemplateField(StructNode *root, StructNode *owner, Fi
     StructNode *tplowner = tpl;
     if (owner != root) {
         // A variant: the same place in the template enum's list
+        fprintf(stderr, "DBG var rootder=%d tplder=%d\n", root->derived ? (int)root->derived->used : -1, tpl->derived ? (int)tpl->derived->used : -1);
         if (root->derived == NULL || tpl->derived == NULL || root->derived->used != tpl->derived->used)
             return NULL;
         uint32_t j;
@@ -886,6 +887,7 @@ static FieldDclNode *lifeTpTemplateField(StructNode *root, StructNode *owner, Fi
             if (nodesGet(root->derived, j) == (INode *)owner)
                 break;
         }
+        fprintf(stderr, "DBG j=%u owner=%p d0=%p d1=%p\n", j, (void*)owner, (void*)nodesGet(root->derived, 0), (void*)nodesGet(root->derived, 1));
         if (j == root->derived->used)
             return NULL;
         tplowner = (StructNode *)nodesGet(tpl->derived, j);
@@ -896,6 +898,7 @@ static FieldDclNode *lifeTpTemplateField(StructNode *root, StructNode *owner, Fi
     INode **nodesp;
     uint32_t cnt;
     for (nodelistFor(&tplowner->fields, cnt, nodesp)) {
+        fprintf(stderr, "DBG tf %s vs %s\n", &((FieldDclNode *)*nodesp)->namesym->namestr, &field->namesym->namestr);
         if (((FieldDclNode *)*nodesp)->namesym == field->namesym)
             return (FieldDclNode *)*nodesp;
     }
