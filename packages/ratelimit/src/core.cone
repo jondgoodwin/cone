@@ -36,6 +36,23 @@ pub trait Limiter {
       else {g}
     }
   }
+
+  /// Takes `n` permits (as `reserve` does) and returns an awaitable that completes when they may be used: at once when
+  /// granted, else after the wait, on the real timer (a timer completes it, nothing sleeps or spins). `Err(Refused)` when
+  /// `n` can never be granted. Time `now` comes from the caller; a limiter shared by several actors goes through
+  /// [`Shared`], whose `acquire` adds the lock and the clock.
+  pub fn acquire(self: &uni, now: Instant, n: u32) Result[actors.Awaitable[Result[void, IoError]], Refused] {
+    awaitGrant(self.reserve(now, n), n)
+  }
+}
+
+// The awaitable for a reservation's answer: an immediate one, a timer for the wait, or a refusal.
+fn awaitGrant(g: Grant, n: u32) Result[actors.Awaitable[Result[void, IoError]], Refused] {
+  match g {
+    case is Granted {Ok[actors.Awaitable[Result[void, IoError]], Refused](aio.sleep(Duration.zero()))}
+    case let After(d) {Ok[actors.Awaitable[Result[void, IoError]], Refused](aio.sleep(d))}
+    case is Never {Err[actors.Awaitable[Result[void, IoError]], Refused](Refused(n))}
+  }
 }
 
 // The longer of two waits, a grant's: Never beats After beats Granted, and a longer After beats a shorter.
