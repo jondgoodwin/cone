@@ -33,14 +33,11 @@ fn boxPixel(src: *u8, stride: usize, x0: u32, x1: u32, y0: u32, y1: u32, dst: *u
   *(dst + 3usize) = u8.from((sum3 + half) / n);
 }
 
-// One channel of a bilinear sample: the four source values and the weights
-fn lerp4(a: u8, b: u8, c: u8, d: u8, fx: f32, fy: f32) u8 {
-  let top = f32.from(a) * (1. - fx) + f32.from(b) * fx;
-  let bottom = f32.from(c) * (1. - fx) + f32.from(d) * fx;
-  let v = top * (1. - fy) + bottom * fy + 0.5;
-  if v < 0. { return 0u8; }
-  if v > 255. { return 255u8; }
-  u8.from(v)
+// One channel of a bilinear sample: the four source values and the weights, in 256ths
+fn lerp4(a: u8, b: u8, c: u8, d: u8, wx: u32, wy: u32) u8 {
+  let top = u32.from(a) * (256u32 - wx) + u32.from(b) * wx;
+  let bottom = u32.from(c) * (256u32 - wx) + u32.from(d) * wx;
+  u8.from((top * (256u32 - wy) + bottom * wy + 32768u32) >> 16u32)
 }
 
 // The source position (in pixels, the first pixel's centre at 0) of result pixel i
@@ -76,28 +73,39 @@ pub fn scalePixels(src: *u8, srcStride: usize, srcW: u32, srcH: u32, dst: *u8, d
     }
     return;
   }
+  // Per result column, once: the byte offsets of its two source pixels and the weight of the second, in 256ths
+  var left = List[u32].withCapacity(usize.from(dstW));
+  var right = List[u32].withCapacity(usize.from(dstW));
+  var weight = List[u32].withCapacity(usize.from(dstW));
+  var cx = 0u32;
+  while cx < dstW {
+    let sx = sourceAt(cx, dstW, srcW);
+    let ix = u32.from(sx);
+    left.push(ix * 4u32);
+    right.push((if ix + 1u32 < srcW { ix + 1u32 } else { ix }) * 4u32);
+    weight.push(u32.from((sx - f32.from(ix)) * 256.));
+    cx = cx + 1u32;
+  }
   while dy < dstH {
     let sy = sourceAt(dy, dstH, srcH);
     let iy = u32.from(sy);
-    let fy = sy - f32.from(iy);
+    let wy = u32.from((sy - f32.from(iy)) * 256.);
     let iy1 = if iy + 1u32 < srcH { iy + 1u32 } else { iy };
-    var dx = 0u32;
-    while dx < dstW {
-      let sx = sourceAt(dx, dstW, srcW);
-      let ix = u32.from(sx);
-      let fx = sx - f32.from(ix);
-      let ix1 = if ix + 1u32 < srcW { ix + 1u32 } else { ix };
-      let p00 = src + usize.from(iy) * srcStride + usize.from(ix) * 4usize;
-      let p01 = src + usize.from(iy) * srcStride + usize.from(ix1) * 4usize;
-      let p10 = src + usize.from(iy1) * srcStride + usize.from(ix) * 4usize;
-      let p11 = src + usize.from(iy1) * srcStride + usize.from(ix1) * 4usize;
-      let o = dst + (usize.from(dy) * usize.from(dstW) + usize.from(dx)) * 4usize;
+    let row0 = src + usize.from(iy) * srcStride;
+    let row1 = src + usize.from(iy1) * srcStride;
+    var o = dst + usize.from(dy) * usize.from(dstW) * 4usize;
+    var dx = 0usize;
+    while dx < usize.from(dstW) {
+      let l = usize.from(left[dx]);
+      let r = usize.from(right[dx]);
+      let wx = weight[dx];
       var c = 0usize;
       while c < 4usize {
-        *(o + c) = lerp4(*(p00 + c), *(p01 + c), *(p10 + c), *(p11 + c), fx, fy);
+        *(o + c) = lerp4(*(row0 + l + c), *(row0 + r + c), *(row1 + l + c), *(row1 + r + c), wx, wy);
         c = c + 1usize;
       }
-      dx = dx + 1u32;
+      o = o + 4usize;
+      dx = dx + 1usize;
     }
     dy = dy + 1u32;
   }
