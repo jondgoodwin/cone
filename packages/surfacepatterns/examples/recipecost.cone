@@ -5,7 +5,8 @@
 //
 //   congo run --release packages/surfacepatterns/examples/recipecost.cone
 //
-// Output: 'COST name size bakeMs firstMs loadMs bytes ratio' lines.
+// Output: 'COST name size bakeMs firstMs loadMs bytes ratio readMs <n> sumMs <n> ok' lines; readMs is the file read alone
+// and sumMs a checksum-style pass over it, so the rest of loadMs is the copy into the maps.
 
 mod recipecost;
 
@@ -72,12 +73,31 @@ fn main() i32 {
       let loadMs = ms(t2);
       let file = folderPath.join(cacheFileName(cacheKey(r.key(), direct.size, PATTERN_VERSION)).view());
       let bytes = match fs.stat(&file) { case let Ok(s) { s.size } case is Err { 0i64 } };
+      // where a load's time goes: the file read alone, and a word-wise pass over its bytes like the cache's checksum
+      var readMs = 0.0;
+      var sumMs = 0.0;
+      let t3 = Instant.now();
+      match fs.readFile(&file) {
+        case let Ok(text) {
+          readMs = ms(t3);
+          let b: &Array[u8] = text.view();
+          let t4 = Instant.now();
+          var h = 14695981039346656037u64;
+          let p = b as *u8;
+          let w = p as *u64;
+          var k = 0usize;
+          while k < b.len / 8usize { h = ((h ^ *(w + k)) * 1099511628211u64) ^ (h >> 29u64); k = k + 1usize; }
+          sumMs = ms(t4);
+          if h == 0u64 { print <- "?"; }
+        }
+        case is Err { }
+      }
       let ok = log.baked == 1u32 && log.loaded == 1u32 && mapHash(&second.baseColor) == mapHash(&direct.baseColor)
         && mapHash(&second.normal) == mapHash(&direct.normal) && mapHash(&second.orm) == mapHash(&direct.orm)
         && mapHash(&first.orm) == mapHash(&direct.orm) && direct.size == size && asked == size;
       print <- "COST "; print <- nameOf(i); print <- " "; print <- size; print <- " "; print <- bakeMs; print <- " ";
       print <- firstMs; print <- " "; print <- loadMs; print <- " "; print <- bytes; print <- " ";
-      print <- bakeMs / loadMs; print <- " "; print <- (if ok { "ok" } else { "WRONG" }); print <- "\n";
+      print <- bakeMs / loadMs; print <- " readMs "; print <- readMs; print <- " sumMs "; print <- sumMs; print <- " "; print <- (if ok { "ok" } else { "WRONG" }); print <- "\n";
       i = i + 1;
     }
     sizeIndex = sizeIndex + 1;
