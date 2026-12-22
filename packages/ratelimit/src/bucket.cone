@@ -1,0 +1,85 @@
+// The token bucket. Tokens are counted in units of 1/period tokens (period in nanoseconds), so that a refill of dt
+// nanoseconds is exactly rate * dt units: whole numbers, no float, no drift over any length of run. A negative count is
+// a debt: permits reserved ahead of the refill.
+
+const maxDebt = 4000000000000000000i64;   // reserving stops here (Never) rather than overflow
+
+/// A token bucket: `rate` permits every `period`, kept up to `burst`, and a fresh bucket is full.
+///
+/// A burst of up to `burst` goes at once; after that the permits come at the rate, to the nanosecond. A gap of any length
+/// refills only to `burst`, with no overflow (a year idle is a full bucket and no more). A rate of 0 never refills: the
+/// burst is all there will be, and a request the burst cannot cover is `Never`.
+pub struct TokenBucket is Limiter {
+  rate: i64;
+  periodNs: i64;
+  burst: i64;
+  cap: i64;        // burst * periodNs, the most units held
+  units: i64;
+  last: i64;       // the instant (ns) the units are counted at
+
+  /// A bucket that refills `rate` permits every second and holds `burst`.
+  pub fn perSecond(rate: u32, burst: u32) TokenBucket {
+    TokenBucket.per(rate, Duration.fromSeconds(1i64), burst)
+  }
+
+  /// A bucket that refills `rate` permits every `period` (a positive Duration) and holds `burst`.
+  pub fn per(rate: u32, period: Duration, burst: u32) TokenBucket {
+    let p = period.nanos();
+    assert(p > 0i64, "ratelimit: a period must be positive");
+    assert(i64.from(burst) <= 2000000000000000000i64 / p, "ratelimit: burst times period is too large");
+    let cap = i64.from(burst) * p;
+    TokenBucket(i64.from(rate), p, i64.from(burst), cap, cap, 0i64)
+  }
+
+  // Bring the units up to `now`: refill at the rate, clamped to the cap before it can overflow.
+  fn refill(self: &uni, now: Instant) {
+    let t = now.nanos();
+    let dt = t - last;
+    if dt <= 0i64 {return;}
+    last = t;
+    if rate == 0i64 {return;}
+    let room = cap - units;
+    if room <= 0i64 {return;}
+    if dt >= ceilDiv(room, rate) {
+      units = cap;
+    } else {
+      units = units + rate * dt;
+    }
+  }
+
+  // How long until `need` units are held (units are already refilled to now)
+  fn waitFor(self: &, need: i64) Duration {
+    if units >= need {return Duration.zero();}
+    Duration.fromNanos(ceilDiv(need - units, rate))
+  }
+
+  pub fn peek(self: &uni, now: Instant, n: u32) Grant {
+    if i64.from(n) > burst {return Grant.Never;}
+    self.refill(now);
+    let need = i64.from(n) * periodNs;
+    if units >= need {return Grant.Granted;}
+    if rate == 0i64 {return Grant.Never;}
+    Grant.After(self.waitFor(need))
+  }
+
+  pub fn reserve(self: &uni, now: Instant, n: u32) Grant {
+    if i64.from(n) > burst {return Grant.Never;}
+    self.refill(now);
+    let need = i64.from(n) * periodNs;
+    if units < need && rate == 0i64 {return Grant.Never;}
+    if units - need < 0i64 - maxDebt {return Grant.Never;}
+    let w = self.waitFor(need);
+    units = units - need;
+    if w.isZero() {Grant.Granted} else {Grant.After(w)}
+  }
+
+  pub fn available(self: &uni, now: Instant) u32 {
+    self.refill(now);
+    if units <= 0i64 {return 0u32;}
+    u32.from(units / periodNs)
+  }
+
+  pub fn fresh(self: &) TokenBucket {
+    TokenBucket(rate, periodNs, burst, cap, cap, 0i64)
+  }
+}

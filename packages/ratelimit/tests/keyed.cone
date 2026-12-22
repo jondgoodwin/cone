@@ -1,0 +1,86 @@
+// Keyed: one limiter per key made on first use, the cap on keys with its refusals counted, and idle keys evicted.
+
+mod keyed;
+
+import testing use *;
+import collections use String;
+import time use Duration, Instant, Clock;
+import ratelimit use Grant, Keyed, TokenBucket, PauseUntil, defaultMaxKeys;
+
+fn ns(g: Grant) i64 {
+  match g {
+    case is Granted {0i64}
+    case let After(d) {d.nanos()}
+    case is Never {-1i64}
+  }
+}
+
+fn main() i32 {
+  let sec = 1000000000i64;
+  // each key has its own bucket: 10 a second, burst 2
+  let k = Keyed[u64, TokenBucket].withClock(TokenBucket.perSecond(10u32, 2u32), Clock.synth());
+  expectInt(i64.from(k.len()), 0i64, "no keys yet");
+  expectInt(i64.from(k.available(&1u64)), 2i64, "a key not seen has all its permits, and takes no slot");
+  expectInt(i64.from(k.len()), 0i64, "available made no slot");
+  expectInt(ns(k.check(&1u64, 2u32)), 0i64, "key 1 takes its burst");
+  expectInt(ns(k.check(&1u64, 1u32)), 100000000i64, "key 1 is spent");
+  expectInt(ns(k.check(&2u64, 2u32)), 0i64, "key 2 is not touched by key 1");
+  expectInt(i64.from(k.len()), 2i64, "two keys");
+  k.advance(Duration.fromMillis(100i64));
+  expectInt(ns(k.check(&1u64, 1u32)), 0i64, "key 1 refilled by the rate");
+  expectInt(ns(k.check(&1u64, 3u32)), -1i64, "above the burst is never");
+  expectInt(i64.from(k.refusedKeys()), 0i64, "none refused for room");
+
+  // the cap: 3 keys, the fourth is refused and counted, an old key still works
+  let c = Keyed[u64, TokenBucket].withClock(TokenBucket.perSecond(10u32, 2u32), Clock.synth());
+  c.maxKeys(3usize);
+  expectInt(ns(c.check(&10u64, 1u32)), 0i64, "cap: 10");
+  expectInt(ns(c.check(&11u64, 1u32)), 0i64, "cap: 11");
+  expectInt(ns(c.check(&12u64, 1u32)), 0i64, "cap: 12");
+  expectInt(ns(c.check(&13u64, 1u32)), -1i64, "cap: a fourth key is refused");
+  expectInt(ns(c.check(&14u64, 1u32)), -1i64, "cap: and a fifth");
+  expectInt(i64.from(c.refusedKeys()), 2i64, "cap: two refusals counted");
+  expectInt(i64.from(c.len()), 3i64, "cap: still three keys");
+  expectInt(ns(c.check(&10u64, 1u32)), 0i64, "cap: a held key still works");
+  expectInt(i64.from(c.refusedKeys()), 2i64, "cap: a held key is no refusal");
+
+  // eviction: keys unused for a while go, and their room is free again
+  c.advance(Duration.fromSeconds(10i64));
+  expectInt(ns(c.check(&11u64, 1u32)), 0i64, "evict: 11 used at 10 s");
+  expectInt(i64.from(c.evictIdle(Duration.fromSeconds(5i64))), 2i64, "evict: 10 and 12 were idle for 10 s");
+  expectInt(i64.from(c.len()), 1i64, "evict: one key left");
+  expectInt(i64.from(c.evictIdle(Duration.fromSeconds(5i64))), 0i64, "evict: nothing more idle");
+  expectInt(ns(c.check(&13u64, 1u32)), 0i64, "evict: room for a new key");
+  expectInt(ns(c.check(&12u64, 2u32)), 0i64, "evict: an evicted key starts full");
+  expectInt(i64.from(c.evictIdle(Duration.fromSeconds(0i64))), 0i64, "evict: idle for no time at all and used just now stays");
+  c.advance(Duration.fromNanos(1i64));
+  expectInt(i64.from(c.evictIdle(Duration.fromSeconds(0i64))), 3i64, "evict: a nanosecond on, with no grace, all go");
+  expectInt(i64.from(c.len()), 0i64, "evict: empty");
+
+  // the default cap, and no more
+  let d = Keyed[u64, TokenBucket].withClock(TokenBucket.perSecond(1u32, 1u32), Clock.synth());
+  expectInt(i64.from(defaultMaxKeys), 100000i64, "the default cap is 100,000");
+  var i = 0u64;
+  var granted = 0i64;
+  while i < 100001u64 {
+    if ns(d.check(&i, 1u32)) == 0i64 {granted = granted + 1i64;}
+    i = i + 1u64;
+  }
+  expectInt(granted, 100000i64, "default cap: 100,000 keys granted");
+  expectInt(i64.from(d.len()), 100000i64, "default cap: held 100,000");
+  expectInt(i64.from(d.refusedKeys()), 1i64, "default cap: the 100,001st refused and counted");
+
+  // a pause on one key only
+  let p = Keyed[u64, PauseUntil[TokenBucket]].withClock(PauseUntil.around(TokenBucket.perSecond(10u32, 2u32)), Clock.synth());
+  p.pauseFor(&7u64, Duration.fromSeconds(3i64));
+  expectInt(ns(p.check(&7u64, 1u32)), 3i64 * sec, "pause: key 7 held for 3 s");
+  expectInt(ns(p.check(&8u64, 1u32)), 0i64, "pause: key 8 goes");
+  // a key that is not Copy (a String): eviction moves keys out and back
+  let s = Keyed[String, TokenBucket].withClock(TokenBucket.perSecond(10u32, 2u32), Clock.synth());
+  expectInt(ns(s.check(&String.from("alice"), 1u32)), 0i64, "string keys: alice goes");
+  s.advance(Duration.fromSeconds(10i64));
+  expectInt(ns(s.check(&String.from("bob"), 1u32)), 0i64, "string keys: bob goes");
+  expectInt(i64.from(s.evictIdle(Duration.fromSeconds(5i64))), 1i64, "string keys: alice, idle for 10 s, is evicted");
+  expectInt(i64.from(s.len()), 1i64, "string keys: bob is kept");
+  done()
+}

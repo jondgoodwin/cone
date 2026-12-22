@@ -1,0 +1,91 @@
+// The sliding window: a log of when permits were granted, each counting against the limit until a whole window has passed.
+
+const maxQueued = 1000000usize;   // reservations queued ahead of their time stop here (Never) rather than grow without bound
+
+// A grant of `n` permits at the instant `ts` (nanoseconds)
+struct WindowEntry {
+  ts: i64;
+  n: i64;
+}
+
+/// A sliding window: at most `limit` permits in any `window` of time.
+///
+/// Each grant counts against the limit from its instant until exactly one window later: a grant at time `t` is free again
+/// at `t + window`, not a nanosecond before. Unlike a bucket it allows no burst beyond the limit and no catching up: it is
+/// the plain "no more than 100 a minute" of a partner's terms. A request above the limit is `Never`.
+pub struct SlidingWindow is Limiter {
+  limit: i64;
+  windowNs: i64;
+  log: Deque[WindowEntry];    // grants in time order, the front the oldest; future ones are queued reservations
+  held: i64;                  // the sum of the log's entries
+  lastTs: i64;                // the instant of the newest entry
+
+  /// A window that allows `limit` permits in any `window` (a positive Duration).
+  pub fn per(limit: u32, window: Duration) SlidingWindow {
+    assert(window.nanos() > 0i64, "ratelimit: a window must be positive");
+    SlidingWindow(i64.from(limit), window.nanos(), Deque[WindowEntry](), 0i64, 0i64)
+  }
+
+  // Drop the grants a whole window old by `now`
+  fn expire(self: &uni, now: Instant) {
+    let t = now.nanos();
+    while log.len() > 0usize {
+      let e = &log[0usize];
+      if e.ts + windowNs > t {break;}
+      held = held - e.n;
+      log.dropFront();
+    }
+  }
+
+  // The instant `n` permits can first be granted, at or after `now` and after every queued grant (n at most the limit)
+  fn plan(self: &uni, now: Instant, n: i64) i64 {
+    self.expire(now);
+    var at = now.nanos();
+    if lastTs > at {at = lastTs;}
+    var left = held;
+    var i = 0usize;
+    while left + n > limit {
+      let e = &log[i];
+      let free = e.ts + windowNs;
+      if free > at {at = free;}
+      left = left - e.n;
+      i = i + 1usize;
+    }
+    at
+  }
+
+  pub fn peek(self: &uni, now: Instant, n: u32) Grant {
+    let k = i64.from(n);
+    if k > limit {return Grant.Never;}
+    let at = self.plan(now, k);
+    if at == now.nanos() {Grant.Granted} else {Grant.After(Duration.fromNanos(at - now.nanos()))}
+  }
+
+  pub fn reserve(self: &uni, now: Instant, n: u32) Grant {
+    let k = i64.from(n);
+    if k > limit {return Grant.Never;}
+    let at = self.plan(now, k);
+    if log.len() >= maxQueued {return Grant.Never;}
+    if k > 0i64 {
+      if log.len() > 0usize && lastTs == at {
+        let last = &mut log[log.len() - 1usize];
+        last.n = last.n + k;
+      } else {
+        log.push(WindowEntry(at, k));
+      }
+      held = held + k;
+      lastTs = at;
+    }
+    if at == now.nanos() {Grant.Granted} else {Grant.After(Duration.fromNanos(at - now.nanos()))}
+  }
+
+  pub fn available(self: &uni, now: Instant) u32 {
+    self.expire(now);
+    if lastTs > now.nanos() || held >= limit {return 0u32;}
+    u32.from(limit - held)
+  }
+
+  pub fn fresh(self: &) SlidingWindow {
+    SlidingWindow(limit, windowNs, Deque[WindowEntry](), 0i64, 0i64)
+  }
+}

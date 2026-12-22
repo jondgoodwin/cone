@@ -1,0 +1,84 @@
+//! Rate limiters that compose, with a clock you can move and a permit an actor awaits.
+//!
+//! One set of parts serves both sides of a rate limit: a service protecting itself (N requests a second per client, with a
+//! burst), and a client respecting another's limits (a cap on calls to a partner API, and a pause when the partner answers
+//! 429 with `Retry-After`). The parts compose: one limit, several at once, or one per key.
+//!
+//! ```cone
+//! mod calls;
+//! import ratelimit use Shared, TokenBucket, Grant;
+//!
+//! fn main() i32 {
+//!   // 10 a second, a burst of 20
+//!   let lim = Shared.real(TokenBucket.perSecond(10u32, 20u32));
+//!   match lim.check(1u32) {
+//!     case is Granted {/* go */}
+//!     case let After(wait) {/* come back in `wait` */}
+//!     case is Never {/* can never be granted */}
+//!   }
+//!   0i32
+//! }
+//! ```
+//!
+//! # The parts
+//!
+//! - [`Limiter`]: the trait every limiter meets, and the one thing to implement for a new kind. It is pure: no lock, no clock,
+//!   no waiting. `peek(now, n)` says what a request for `n` permits would get; `reserve(now, n)` takes them (queueing the wait
+//!   if they are not there yet); `check(now, n)` takes them only if they are available now; `available(now)` counts them.
+//!   [`Grant`] is the answer: `Granted`, `After(duration)`, or `Never` for a request the limiter can never grant (more than its
+//!   burst or limit, or a rate of zero with too few left), so no caller waits forever.
+//! - [`TokenBucket`]: `rate` permits per period, kept up to `burst`; a fresh one is full. [`SlidingWindow`]: at most `limit`
+//!   permits in any window of the given length, to the nanosecond.
+//! - [`all`] (`All`): granted only when both parts grant; a request one part refuses takes nothing from the other. Nest it
+//!   for more than two: `all(a, all(b, c))`, for example 10 a second and 1,000 an hour.
+//! - [`PauseUntil`]: wraps a limiter and adds "nothing before this instant" (`pauseUntil`, `pauseFor`), for a partner's
+//!   429 or 503. [`parseRetryAfter`] reads the `Retry-After` field in both forms, delta-seconds and HTTP date.
+//! - [`Shared`]: what a program holds. One limiter and its clock behind a lock, copies (`share`) being other owners, with
+//!   `check`, `available` and `acquire`. [`Keyed`]: one limiter per key (a client id), made on first use, with `evictIdle`
+//!   and a cap on keys (`defaultMaxKeys`, 100,000; a key refused for want of room is counted in `refusedKeys`).
+//!
+//! # Waiting: `acquire`
+//!
+//! `lim.acquire(n)` takes the permits now and answers an `actors.Awaitable` that completes when they may be used: an actor
+//! `await`s it inside a behaviour. The wait is a timer of the `aio` package, never a sleeping thread or a spin, so a worker runs
+//! other actors meanwhile (the test `acquire` has 100 actors waiting on a bucket on 2 workers). It answers `Err(Refused)` at
+//! once when `n` can never be granted. The permits are reserved when `acquire` is called, in the order of the calls; an
+//! `Awaitable` dropped unawaited has still used them. `acquire(now, n)` is also a provided method of the `Limiter` trait, so
+//! every limiter has it; `Shared` and `Keyed` add the lock and the clock (`acquire(n)`, `acquire(key, n)`).
+//!
+//! # Choices
+//!
+//! - **The clock is a parameter.** `Shared.real(lim)` reads the steady clock; `Shared.withClock(lim, Clock.synth())` reads a
+//!   synthetic one that `advance(d)` moves, so a test is exact to the nanosecond. `acquire` always waits on the real timer
+//!   service, so exact tests are on `check`, and `acquire` is tested on the real clock at steps of 50 ms.
+//! - **Integer arithmetic.** A bucket counts tokens in units of 1/period tokens (period in nanoseconds), so a refill of `dt`
+//!   nanoseconds is exactly `rate * dt` units: no float, no drift over any length of run. A gap of a year clamps to the burst
+//!   with no overflow. `burst * period` must stay under about 2e18 units (a panic at construction otherwise).
+//! - **Token bucket, not GCRA.** The two give the same grants; the bucket's debt-in-tokens (a negative count is permits
+//!   reserved ahead) expresses burst, `available` and a request for several permits directly.
+//! - **Shared is one `sync.Mutex`.** Every call holds it for a few integer operations and releases it before anything waits.
+//!   One lock around a whole composite (`all`, `PauseUntil` and their parts) keeps a request atomic across the parts. It was
+//!   not measured against anything cheaper; the test `threads` has 8 threads making 100,000 attempts each at one bucket and
+//!   gets exactly the permits made.
+//! - **Refusals are visible.** A request larger than a limiter can ever grant is `Grant.Never`, and `acquire` answers
+//!   `Err(Refused)`; nothing waits for it.
+//! - **Bounds.** A sliding window queues at most 1,000,000 reservations ahead of their time, a bucket's debt stops at about
+//!   4e18 units, and a `Retry-After` past 3e9 seconds (about 95 years) is `TooLarge`; each answers `Never` rather than grow.
+//! - **The netmsg bucket is not lifted.** Its token bucket is three inline fields of the connection's rate controller, not a
+//!   separable piece, so `netmsg` is left alone.
+//!
+//! # Not offered
+//!
+//! A distributed limiter, shared by several processes or machines. Every limiter here lives in one process. Nor does this
+//! package change `http`: a server answers 429 and a client reads the field with the parts above (the examples
+//! `perclient` and `partner`).
+
+mod ratelimit;
+
+import time use Duration, Instant, Clock, Timestamp;
+import collections use *;
+import sync use *;
+import actors;
+import aio;
+import iocore use IoError;
+import calendar;

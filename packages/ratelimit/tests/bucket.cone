@@ -1,0 +1,105 @@
+// The token bucket, on instants the test chooses: a burst and then the rate to the nanosecond, a clock that stands
+// still, a year idle, a request above the burst, a rate of zero, and reservations that queue.
+
+mod bucket;
+
+import testing use *;
+import time use Duration, Instant;
+import ratelimit use Grant, Limiter, TokenBucket;
+
+// A grant as a number: -1 never, 0 granted, otherwise the nanoseconds to wait
+fn ns(g: Grant) i64 {
+  match g {
+    case is Granted {0i64}
+    case let After(d) {d.nanos()}
+    case is Never {-1i64}
+  }
+}
+
+fn at(n: i64) Instant {Instant.fromNanos(n)}
+
+fn main() i32 {
+  // 10 a second (one every 100 ms), burst 5
+  var b = TokenBucket.perSecond(10u32, 5u32);
+  expectInt(i64.from(b.available(at(0i64))), 5i64, "a fresh bucket is full");
+  var i = 0u32;
+  while i < 5u32 {
+    expectInt(ns(b.check(at(0i64), 1u32)), 0i64, "the burst goes at once");
+    i = i + 1u32;
+  }
+  expectInt(i64.from(b.available(at(0i64))), 0i64, "the burst is spent");
+  expectInt(ns(b.check(at(0i64), 1u32)), 100000000i64, "then one waits a full interval");
+  expectInt(ns(b.check(at(40000000i64), 1u32)), 60000000i64, "40 ms on, 60 ms to go");
+  expectInt(ns(b.check(at(99999999i64), 1u32)), 1i64, "one nanosecond short");
+  expectInt(ns(b.check(at(100000000i64), 1u32)), 0i64, "exactly on the interval");
+  expectInt(ns(b.check(at(100000000i64), 1u32)), 100000000i64, "and the next waits again");
+  // the steady rate: one every 100 ms, to the nanosecond
+  var k = 2i64;
+  while k < 12i64 {
+    expectInt(ns(b.check(at(k * 100000000i64 - 1i64), 1u32)), 1i64, "a nanosecond early is refused");
+    expectInt(ns(b.check(at(k * 100000000i64), 1u32)), 0i64, "on the nanosecond is granted");
+    k = k + 1i64;
+  }
+
+  // a clock that does not move: nothing refills, and going back changes nothing
+  var c = TokenBucket.perSecond(10u32, 2u32);
+  expectInt(ns(c.check(at(5000i64), 2u32)), 0i64, "two taken");
+  expectInt(ns(c.check(at(5000i64), 1u32)), 100000000i64, "a stopped clock refills nothing");
+  expectInt(ns(c.check(at(5000i64), 1u32)), 100000000i64, "still nothing");
+  expectInt(ns(c.check(at(1000i64), 1u32)), 100000000i64, "a clock set back adds nothing");
+
+  // a year idle clamps to the burst, with no overflow
+  var y = TokenBucket.perSecond(1000000u32, 3u32);
+  expectInt(ns(y.check(at(0i64), 3u32)), 0i64, "burst taken");
+  let year = 365i64 * 24i64 * 3600i64 * 1000000000i64;
+  expectInt(i64.from(y.available(at(year))), 3i64, "a year later: the burst, no more");
+  expectInt(ns(y.check(at(year), 3u32)), 0i64, "the whole burst again");
+  expectInt(ns(y.check(at(year), 1u32)), 1000i64, "and then the rate: 1 us a permit");
+  var big = TokenBucket.perSecond(4000000000u32, 2000000000u32);
+  expectInt(ns(big.check(at(0i64), 2000000000u32)), 0i64, "a very large burst");
+  expectInt(i64.from(big.available(at(year * 200i64))), 2000000000i64, "200 years idle, the burst");
+
+  // a request above the burst is Never, and takes nothing
+  var d = TokenBucket.perSecond(10u32, 5u32);
+  expectInt(ns(d.check(at(0i64), 6u32)), -1i64, "n above the burst is never");
+  expectInt(ns(d.reserve(at(0i64), 6u32)), -1i64, "reserve says never too");
+  expectInt(i64.from(d.available(at(0i64))), 5i64, "and took nothing");
+  expectInt(ns(d.check(at(0i64), 5u32)), 0i64, "the whole burst still goes");
+
+  // a rate of zero: the burst is all there is
+  var z = TokenBucket.perSecond(0u32, 3u32);
+  expectInt(ns(z.check(at(0i64), 2u32)), 0i64, "rate 0: the burst can be spent");
+  expectInt(ns(z.check(at(year), 2u32)), -1i64, "rate 0: nothing comes back, so never");
+  expectInt(ns(z.check(at(year), 1u32)), 0i64, "rate 0: what is left can still go");
+  expectInt(ns(z.check(at(year), 1u32)), -1i64, "rate 0: and then never");
+
+  // reservations queue in order
+  var r = TokenBucket.perSecond(10u32, 1u32);
+  expectInt(ns(r.reserve(at(0i64), 1u32)), 0i64, "first reservation goes now");
+  expectInt(ns(r.reserve(at(0i64), 1u32)), 100000000i64, "second after 100 ms");
+  expectInt(ns(r.reserve(at(0i64), 1u32)), 200000000i64, "third after 200 ms");
+  expectInt(ns(r.reserve(at(50000000i64), 1u32)), 250000000i64, "50 ms on, a fourth waits to 300 ms");
+  expectInt(ns(r.check(at(50000000i64), 1u32)), 350000000i64, "a check sees the queue (a fifth would go at 400 ms) and takes nothing");
+  expectInt(ns(r.check(at(399999999i64), 1u32)), 1i64, "the queue is not yet drained, a nanosecond short");
+  expectInt(ns(r.check(at(400000000i64), 1u32)), 0i64, "the queue drained, a check passes");
+
+  // a period that is not a second: 3 every 7 ns, a rate that does not divide evenly, still exact
+  var odd = TokenBucket.per(3u32, Duration.fromNanos(7i64), 3u32);
+  expectInt(ns(odd.check(at(0i64), 3u32)), 0i64, "odd: burst");
+  expectInt(ns(odd.check(at(0i64), 1u32)), 3i64, "odd: 7/3 ns rounds up to 3");
+  expectInt(ns(odd.check(at(7i64), 3u32)), 0i64, "odd: a whole period gives 3 exactly");
+  // over a long run nothing drifts: after the burst, 3 permits come back at every whole 7 ns, ten thousand times over
+  var o2 = TokenBucket.per(3u32, Duration.fromNanos(7i64), 3u32);
+  expectInt(ns(o2.check(at(0i64), 3u32)), 0i64, "odd: burst drained");
+  var got = 0i64;
+  var early = 0i64;
+  var m = 1i64;
+  while m <= 10000i64 {
+    if ns(o2.check(at(m * 7i64 - 1i64), 3u32)) == 0i64 {early = early + 1i64;}
+    if ns(o2.check(at(m * 7i64), 3u32)) == 0i64 {got = got + 1i64;}
+    m = m + 1i64;
+  }
+  expectInt(early, 0i64, "odd: never granted a nanosecond early");
+  expectInt(got, 10000i64, "odd: granted on every period, no permit lost");
+  done()
+}

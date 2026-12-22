@@ -1,0 +1,109 @@
+// The combinators that are themselves limiters: all-of, and a pause until a time.
+
+/// A limiter that grants only when both of its parts grant: for example 10 a second and 1,000 an hour. A request one part
+/// refuses takes nothing from the other. For more than two, nest: `all(a, all(b, c))`.
+///
+/// A reservation (`reserve`, and so `acquire`) books each part at the present moment and waits the longer of their waits.
+/// That is the safe reading: a part that could have served sooner holds its slot a little early, but no part is ever
+/// over-granted.
+pub struct All[A: Limiter, B: Limiter] is Limiter {
+  a: A;
+  b: B;
+
+  pub fn peek(self: &uni, now: Instant, n: u32) Grant {
+    laterGrant(a.peek(now, n), b.peek(now, n))
+  }
+
+  pub fn reserve(self: &uni, now: Instant, n: u32) Grant {
+    // refuse before taking anything from either, when either can never grant
+    match self.peek(now, n) {
+      case is Never {return Grant.Never;}
+      else {}
+    }
+    laterGrant(a.reserve(now, n), b.reserve(now, n))
+  }
+
+  pub fn available(self: &uni, now: Instant) u32 {
+    let x = a.available(now);
+    let y = b.available(now);
+    if x < y {x} else {y}
+  }
+
+  pub fn fresh(self: &) All[A, B] {
+    All[A, B](a.fresh(), b.fresh())
+  }
+}
+
+/// A limiter that grants only when both `a` and `b` do. See [`All`].
+pub fn all[A: Limiter, B: Limiter](a: A, b: B) All[A, B] {
+  All[A, B](a, b)
+}
+
+/// A limiter that can be told "nothing before this time", for a partner's `Retry-After` on a 429 or a 503.
+pub trait Pausable {
+  /// Grant nothing before `at`. A pause already further out is left alone: a later, shorter word does not cut it short.
+  pub fn pauseUntil(self: &uni, at: Instant);
+}
+
+/// A limiter with a pause in front of another: until the pause time passes it grants nothing, and from then on it is the
+/// limiter inside. Make one with [`PauseUntil.around`], and tell it the pause with `pauseUntil(at)` or `pauseFor(now, d)`
+/// (through a [`Shared`], `pauseFor(d)`), where `d` is what [`parseRetryAfter`] read.
+pub struct PauseUntil[L: Limiter] is Limiter, Pausable {
+  inner: L;
+  until: i64;
+
+  /// `inner`, with no pause yet.
+  pub fn around(inner: L) PauseUntil[L] {
+    PauseUntil[L](inner, 0i64)
+  }
+
+  /// Grant nothing before `d` has passed since `now`.
+  pub fn pauseFor(self: &uni, now: Instant, d: Duration) {
+    self.pauseUntil(now + d);
+  }
+
+  /// The instant the pause ends (the origin if there is none).
+  pub fn pausedUntil(self: &) Instant {
+    Instant.fromNanos(until)
+  }
+
+  /// Grant nothing before `at`. A pause already further out is left alone.
+  pub fn pauseUntil(self: &uni, at: Instant) {
+    if at.nanos() > until {until = at.nanos();}
+  }
+
+  // The instant the inner limiter is asked at: now, or the end of the pause
+  fn inner_at(self: &, now: Instant) Instant {
+    if until > now.nanos() {Instant.fromNanos(until)} else {now}
+  }
+
+  // The inner grant, with the pause added to its wait
+  fn shifted(self: &, now: Instant, g: Grant) Grant {
+    let lag = until - now.nanos();
+    if lag <= 0i64 {return g;}
+    match g {
+      case is Granted {Grant.After(Duration.fromNanos(lag))}
+      case let After(d) {Grant.After(d + Duration.fromNanos(lag))}
+      case is Never {Grant.Never}
+    }
+  }
+
+  pub fn peek(self: &uni, now: Instant, n: u32) Grant {
+    let g = inner.peek(self.inner_at(now), n);
+    self.shifted(now, g)
+  }
+
+  pub fn reserve(self: &uni, now: Instant, n: u32) Grant {
+    let g = inner.reserve(self.inner_at(now), n);
+    self.shifted(now, g)
+  }
+
+  pub fn available(self: &uni, now: Instant) u32 {
+    if until > now.nanos() {return 0u32;}
+    inner.available(now)
+  }
+
+  pub fn fresh(self: &) PauseUntil[L] {
+    PauseUntil[L](inner.fresh(), 0i64)
+  }
+}
