@@ -31,9 +31,10 @@ actor Pong {
 }
 
 actor Waiter {
-  pub async fn wait(self, root: Path, ready: OneshotSender[u64], out: OneshotSender[u64]) {
+  pub async fn wait(self, root: Path, poll: bool, ready: OneshotSender[u64], out: OneshotSender[u64]) {
     var o = WatchOptions.defaults();
-    o.backend = WatchBackend.Native;
+    o.backend = if poll {WatchBackend.Poll} else {WatchBackend.Native};
+    o.interval = Duration.fromMillis(50i64);
     o.debounce = Duration.fromMillis(50i64);
     var l = List[Path]();
     l.push(root.clone());
@@ -93,12 +94,32 @@ fn main() i32 {
   var pr: OneshotReceiver[u64];
   pt, pr = Oneshot[u64].make();
   let w = Waiter();
-  w.wait(root.clone(), rt, wt);
+  w.wait(root.clone(), false, rt, wt);
   expectUInt(rr.recv() || 0u64, 1u64, "the watcher is armed");
   let pinger = Pinger();
   pinger.run(Pong(), pt);
   expectUInt(pr.recv() || 0u64, 20u64, "20 pings answered on one worker while the watcher waited");
   _ = fs.writeFile(&root.join("x.txt"), "a");
   expectUInt(wr.recv() || 0u64, 1u64, "then the change reaches the waiting actor");
+
+  // The same through the Watcher's polling backend (what Auto uses where there are no system events)
+  let root2 = root.join("polled");
+  _ = fs.makeDir(&root2);
+  var rt2: OneshotSender[u64];
+  var rr2: OneshotReceiver[u64];
+  rt2, rr2 = Oneshot[u64].make();
+  var wt2: OneshotSender[u64];
+  var wr2: OneshotReceiver[u64];
+  wt2, wr2 = Oneshot[u64].make();
+  var pt2: OneshotSender[u64];
+  var pr2: OneshotReceiver[u64];
+  pt2, pr2 = Oneshot[u64].make();
+  let w2 = Waiter();
+  w2.wait(root2.clone(), true, rt2, wt2);
+  expectUInt(rr2.recv() || 0u64, 1u64, "the polling watcher is armed");
+  Pinger().run(Pong(), pt2);
+  expectUInt(pr2.recv() || 0u64, 20u64, "20 pings answered on one worker while the polling watcher waited");
+  _ = fs.writeFile(&root2.join("y.txt"), "a");
+  expectUInt(wr2.recv() || 0u64, 1u64, "the change reaches the actor waiting on the polling watcher");
   done()
 }
