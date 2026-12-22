@@ -163,6 +163,24 @@ fn run(rootRef: &Path) {
   expectLine(&uni gw, &sub, 62000i64, "C g.txt ", "root recreated: seen again");
   expectUInt(u64.from(gw.skipped()), 1u64, "root removed: the unreadable root counted once");
 
+  // 8b. a link to a folder is not followed: one change through the real folder, none through the link
+  var lroot = root.join("withlink");
+  _ = fs.makeDir(&lroot);
+  _ = fs.makeDir(&lroot.join("tgt"));
+  write(&lroot, "tgt/f.txt", "f");
+  var linked = false;
+  match fs.symlink(&Path.from("tgt"), &lroot.join("lnk")) {
+    case is Ok { linked = true; }
+    case is Err {}
+  }
+  var mustLink = false;
+  #if #os == .linux { mustLink = true; }
+  if !(linked || !mustLink) { expectText("no link", "link", "a symlink can be made on Linux"); }
+  var lw = expectOver(PollWatcher.over(&roots(&lroot), &opts(true, 0i64)), "over links");
+  expectLine(&uni lw, &lroot, 70000i64, "x", "links: baseline");
+  write(&lroot, "tgt/f.txt", "ff");
+  expectLine(&uni lw, &lroot, 71000i64, "M tgt/f.txt ", "a link to a folder is not followed (no change through lnk/)");
+
   // 9. a path that is not there
   match PollWatcher.over(&roots(&root.join("nothing")), &opts(false, 0i64)) {
     case is Ok { expectText("ok", "not found", "a missing root"); }
