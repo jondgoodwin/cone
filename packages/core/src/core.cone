@@ -87,13 +87,14 @@ pub enum Option[T] is Hash if T is Eq && T is Hash, Serialize if T is Serialize,
   /// which answers that none (below)
   pub fn serialize(self: &Option[T], s: &<uni Serializer + ShapeKeeping) inline where T is Serialize {
     match self {
-      case let Some(v) { serializeValue[T](v, s); }
+      case let Some(v) { s.some(); serializeValue[T](v, s); }
       case is None { s.none(); }
     }
   }
   /// Reads an Option: the format's none gives None, anything else is read as a `T` and wrapped in Some. Exists only where `T` is Deserialize.
   pub fn deserialize(d: &<uni Deserializer + ShapeKeeping, r: *MemRegion) Result[Option[T], DataError] inline where T is Deserialize[T] {
     if d.readNone()? { return Ok[Option[T], DataError](None[T]); }
+    d.readSome()?;
     let v = deserializeValue[T](d, r)?;
     Ok[Option[T], DataError](Some[T](v))
   }
@@ -6673,8 +6674,17 @@ pub trait Serializer {
   pub fn text(self: &uni, s: &str);
   /// Write bytes.
   pub fn bytes(self: &uni, b: &Array[u8]);
+  /// Write a 32-bit float; the walk calls this for an `f32`.
+  ///
+  /// The default writes it as `float`, so a format with one float kind needs nothing; a binary format overrides it to keep the width.
+  pub fn float32(self: &uni, x: f32) { self.float(f64.from(x)); }
   /// Write none.
   pub fn none(self: &uni);
+  /// Called by an Option just before the value it holds is written (`none` is called for an empty one).
+  ///
+  /// The default does nothing, as `Some` is transparent in a text format. A format with no names
+  /// overrides it to write a marker, since otherwise `Some(0)` and `None` cannot be told apart.
+  pub fn some(self: &uni) { }
   /// Begin a sequence of `len` elements.
   pub fn beginSeq(self: &uni, len: usize);
   /// End the sequence.
@@ -6814,6 +6824,15 @@ pub trait Deserializer {
   pub fn readUInt(self: &uni) Result[u64, DataError];
   /// Reads a number of any form as a float: a text format has one number type.
   pub fn readFloat(self: &uni) Result[f64, DataError];
+  /// Reads a 32-bit float; the walk calls this for an `f32`.
+  ///
+  /// The default reads a `readFloat` and narrows it; a binary format overrides it to read the 4 bytes it wrote.
+  pub fn readFloat32(self: &uni) Result[f32, DataError] {
+    match self.readFloat() {
+      case let Ok(x) { Ok[f32, DataError](f32.from(x)) }
+      case let Err(e) { Err[f32, DataError](e) }
+    }
+  }
   /// The text, written into `out` (a String's `textOut()`).
   ///
   /// The result borrows nothing, so a caller that
@@ -6827,6 +6846,11 @@ pub trait Deserializer {
   pub fn matchField(self: &uni, names: &<FieldNames) Result[usize, DataError];
   /// Answers true when the value was the none, now consumed; false when a value is there, unread.
   pub fn readNone(self: &uni) Result[bool, DataError];
+  /// Called by an Option after `readNone` answered false, before it reads the value.
+  ///
+  /// The default does nothing. A format whose
+  /// writer wrote a marker in `Serializer.some` consumes it here.
+  pub fn readSome(self: &uni) Result[void, DataError] { Ok[void, DataError](nil) }
   /// Begin reading a sequence.
   pub fn beginSeq(self: &uni) Result[void, DataError];
   /// Answers true when an element follows; false when the sequence ended (and is consumed).
@@ -6837,6 +6861,12 @@ pub trait Deserializer {
   pub fn nextEntry(self: &uni) Result[bool, DataError];
   /// Begin reading a record of type `typeName`.
   pub fn beginRecord(self: &uni, typeName: &str) Result[void, DataError];
+  /// Begin reading a record of type `typeName` that has `count` fields; the walk calls this, not `beginRecord`.
+  ///
+  /// The default calls `beginRecord`, so a format that does not need the count
+  /// overrides nothing. A format with no names uses the count to know where the record ends, so it
+  /// need not write one.
+  pub fn beginRecordOf(self: &uni, typeName: &str, count: usize) Result[void, DataError] { self.beginRecord(typeName) }
   /// The next member of the record: its name or position, or the end.
   pub fn nextField(self: &uni) Result[FieldKey, DataError];
   /// Opens a variant: a variant's name follows, to be matched with `matchVariant`, and then its value
@@ -6929,6 +6959,8 @@ pub fn serializeRecord[T](v: &T, s: &<uni Serializer + ShapeKeeping) inline {
 pub fn serializeValue[T](v: &T, s: &<uni Serializer + ShapeKeeping) where T is Serialize {
   #if T == bool {
     s.boolean(*v);
+  } #elif T == f32 {
+    s.float32(*v);
   } #elif T is Float {
     s.float(f64.from(*v));
   } #elif T is Signed {
@@ -6958,6 +6990,8 @@ fn dataField[F](d: &<uni Deserializer + ShapeKeeping, r: *MemRegion, name: &'sta
 pub fn deserializeValue[T](d: &<uni Deserializer + ShapeKeeping, r: *MemRegion) Result[T, DataError] where T is Deserialize[T] {
   #if T == bool {
     d.readBool()
+  } #elif T == f32 {
+    d.readFloat32()
   } #elif T is Float {
     match d.readFloat() {
       case let Ok(x) { Ok[T, DataError](T.from(x)) }
@@ -7035,7 +7069,7 @@ struct MissingField[F] is Deserializer {
 /// Reads the record, as the compiler supplies the `deserialize` of a struct that declares Deserialize[Self] and writes none
 /// (public for the reason serializeRecord is; call deserializeValue, not this).
 pub fn deserializeRecord[T](d: &<uni Deserializer + ShapeKeeping, r: *MemRegion) Result[T, DataError] inline {
-  d.beginRecord("")?;
+  d.beginRecordOf("", dataFieldCount[T]())?;
   var p = Partial[T].blank();
   var more = true;
   while more {
