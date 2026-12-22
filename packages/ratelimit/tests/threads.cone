@@ -1,7 +1,7 @@
 // One bucket shared by 8 threads, each making 100,000 attempts, on the synthetic clock.
 //
 // First with the clock still: exactly the burst is granted, no more however the threads race. Then with the clock moved on
-// by the main thread, 1 ms at a time for 500 ms, while the threads attempt: at the end what was granted plus what is left
+// by the main thread, 1 ms at a time for 500 ms (once the burst is gone, so no refill is clamped away), while the threads attempt: at the end what was granted plus what is left
 // is exactly the burst plus the rate times the time that passed (no permit made or lost), and no more than that was
 // granted. The race is run 3 times.
 
@@ -10,7 +10,8 @@ mod threads;
 import testing use *;
 import thread;
 import time use Duration, Clock;
-import sync use Atomic;
+import sync;
+import collections use List;
 import ratelimit use Grant, Shared, TokenBucket;
 
 const nThreads = 8u32;
@@ -66,6 +67,10 @@ fn race(lim: Shared[TokenBucket], advance: bool) u64 {
   go.store(1u32);
   sync.futexWakeAll(&go);
   if advance {
+    // let the threads drain the burst first: a refill while the bucket is full is clamped away, by design, and would make the sum inexact
+    while lim.available() > 0u32 {
+      thread.yieldNow();
+    }
     var step = 0u32;
     while step < 500u32 {
       lim.advance(Duration.fromMillis(1i64));
