@@ -2061,15 +2061,18 @@ fn watchNoAt(e: *SEntry, write: bool) *u32 {
 // What a record's group and deadline say at 'now': diag.outcomeCancelled for a
 // group cancelled, diag.outcomeTimedOut for a deadline (its own or its
 // group's) reached, else 0
+// The group is matched by reference: a by-value match copied the CancelGroup (an Arc alias and its drop, two atomic
+// read-modify-writes on the group's count) on every issue and every wait. Row 1658 timed it on the Linux bench VM, 1,024
+// connections, 8 rounds paired with master: 0.55 us less CPU per request (median; 7 of 8 rounds lower).
 fn dueOutcome(r: &mut OpCore, now: Instant) u32 {
   var dl = r.deadline;
   var cancelled = false;
-  match r.group {
-    case let Some(s) {
+  match &r.group {
+    case let &Some(s) {
       if s.deadline() < dl {dl = s.deadline();}
       // A group that ended by its deadline is not a cancel: the operation answers TimedOut, as the Loop's
       // own timers answer it (timedOut, iocore.cone)
-      cancelled = s.isCancelled() && !timedOut(&s);
+      cancelled = s.isCancelled() && !timedOut(s);
     }
     else {}
   }
