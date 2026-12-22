@@ -182,6 +182,12 @@ int lifeSlotsApart(struct FnSigNode *sig, INode *pointee);
 uint32_t lifeFieldSlots(struct StructNode *strnode, struct FieldDclNode *field);
 uint32_t lifeSlotsReach(struct StructNode *strnode, uint32_t slots);
 
+// The slots of 'slots' that what a reference read from such a field points at holds:
+// the reference's own lifetime is the borrow of the place, not part of what is read
+// through it, so a value read there ('st.ptr' for 'st: &'a mut Store[V]') carries no
+// borrow of it. Where the pointee writes an unnamed borrow itself, all of 'slots'
+uint32_t lifeTargetSlots(struct StructNode *strnode, uint32_t slots, INode *reftype);
+
 // The one slot a field holds, as a loan's tag (slot + 1), or 0 for a field
 // holding none or several
 uint32_t lifeFieldTag(struct StructNode *strnode, struct FieldDclNode *field);
@@ -265,7 +271,18 @@ char *lifeSigSpell(char *bufp, struct FnSigNode *sig);
 // makes what a parameter lends through it global (lifePartStatic): the
 // parameter holds no caller loan there, and a call is handed only a global
 // borrow for it. An instance is still one per type argument, never per
-// lifetime: the renaming is the parameter's, not the use's.
+// lifetime: the renaming is the parameter's, not the use's. Every type
+// parameter of a function or struct is renamed so (a trait's own, a parameter
+// bounded by a function signature, and a closure's argument excepted: those stay
+// erased, a closure's captures taking the name of the reference that reaches
+// them). A trait bound 'I: Iterator[T]' adds ''+I >= x' for each lifetime x the
+// trait's arguments hold and ''+T >= ''+I' for each parameter in them
+// (lifeBoundsRelate); a callable bound 'F: fn(x: T) U' adds ''+T >= ''+U' and
+// ''+T >= unnamed' for the inputs. Whether a result also borrows the argument
+// itself is a fact of the argument's type, asked once per instance
+// (lifeInstanceLend: the method meeting each requirement, or the closure's '()',
+// lends by its own reference to its result, or cannot be read): it adds
+// 'unnamed >= ''+X'.
 //
 // On a virtual reference, '&<Trait + 'a' (RefNode.bound), it says what the
 // referenced value's borrows outlive: the type holds ''a' as well as its own
@@ -294,6 +311,10 @@ extern int lifeVirtBoundSeen;
 // The name a bounded type parameter's borrows take in an instance: ''+T'
 Name *lifeBoundName(Name *tparm);
 
+// Is this type parameter of the generic bounded by a function signature,
+// 'F: fn(x: T) U'? Its argument's borrows are not named (genericInstanceArg)
+int lifeParmFnBound(INode *generic, Name *tparm);
+
 // Is this such a name? The type parameter it is for, or NULL
 Name *lifeBoundParm(Name *name);
 
@@ -304,6 +325,9 @@ INode *lifeRenamed(INode *type, Name *to);
 
 // Does the generic function 'generic' bound its type parameter 'tparm'?
 int lifeParmBounded(INode *generic, Name *tparm);
+
+// An instance method's order, given what its type arguments lend (row 1409, ruling 1b)
+void lifeInstanceLend(struct FnDclNode *fn);
 
 // Does it bound it by ''static' ('[T + 'static]'): every borrow its argument
 // holds is global, which each call is checked to hand it?

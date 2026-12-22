@@ -36,6 +36,8 @@ FnDclNode *newFnDclNode(Name *namesym, uint16_t flags, INode *type, INode *val) 
     node->gen = NULL;
     node->later = NULL;
     node->sigdeferred = 0;
+    node->instgeneric = NULL;
+    node->instargs = NULL;
     node->reachmark = 0;
     node->reachdone = 0;
     node->reachread = 0;
@@ -101,6 +103,8 @@ FnDclNode *cloneFnDclShell(FnDclNode *oldfn) {
     newnode->dclinfo.facts &= 0xffff - DclBodyTyped;
     newnode->later = NULL;
     newnode->sigdeferred = 0;
+    newnode->instgeneric = NULL;
+    newnode->instargs = NULL;
     newnode->reachmark = 0;
     newnode->reachdone = 0;
     newnode->reachread = 0;
@@ -577,6 +581,8 @@ static int fnDclSigCheck(TypeCheckState *pstate, FnDclNode *fnnode, int errorsOn
     structValueRelease(valuebase);
     int sigfailed = errors != errorsOnEntry;
     structLayoutExit();
+    if (!sigfailed)
+        lifeInstanceLend(fnnode);
     return sigfailed;
 }
 

@@ -1,0 +1,101 @@
+// Uneven work (row 1508, design chat's ruling on #2470): a 'parallel each' whose first
+// half is cheap and whose second half is dear. The cost guard runs items inline in
+// chunks, so a chunk sized on the cheap items must not swallow a long run of dear ones.
+// Counted, not timed: the dear items in the first body call the caller makes that holds
+// any (the inline run's chunk), and the dear items the workers ran. Master read the
+// clock after every item and split after the first dear one (1 item); a chunk of up to
+// 256 dear items on the caller, with 244 left for the workers, fails this.
+
+mod parallelunevendear;
+
+import testing use *;
+import collections use *;
+import libc;
+import actors;
+import stdio use *;
+
+fn cost(i: u64) u64 {
+  var x = i + 1u64;
+  var k = 0u64;
+  while k < 4000u64 {          // a few microseconds
+    x = x * 6364136223846793005u64 + k;
+    k = k + 1u64;
+  }
+  x
+}
+
+struct Tally {
+  pub marks: *u8;
+  pub dearFirst: u64;             // dear items in the caller's first call with any; written by the caller only
+  pub dearWorker: Atomic[u64];    // dear items workers ran
+  pub sink: Atomic[u64];
+  pub dearFrom: usize;
+}
+
+fn body(data: *u8, lo: usize, hi: usize) {
+  let t = data as *Tally;
+  let onCaller = actors.workerIndex() == actors.noWorker;
+  if hi > (*t).dearFrom {
+    let first = if lo > (*t).dearFrom {lo} else {(*t).dearFrom};
+    if onCaller {
+      if (*t).dearFirst == 0u64 {
+        (*t).dearFirst = u64.from(hi - first);
+      }
+    } else {
+      (*t).dearWorker.add(u64.from(hi - first));
+    }
+  }
+  var i = lo;
+  while i < hi {
+    if i >= (*t).dearFrom {
+      (*t).sink.add(cost(u64.from(i)));
+    }
+    *((*t).marks + i) = *((*t).marks + i) + 1u8;
+    i = i + 1usize;
+  }
+}
+
+fn runOf(n: usize, dearFrom: usize) Tally {
+  let marks = libc.calloc(n, 1usize) as *u8;
+  var t = Tally(marks, 0u64, Atomic[u64].of(0u64), Atomic[u64].of(0u64), dearFrom);
+  actors.parallelEach(0usize, n, &body, &uni t as *Tally as *u8);
+  var once = true;
+  var i = 0usize;
+  while i < n {
+    if *(marks + i) != 1u8 {
+      once = false;
+    }
+    i = i + 1usize;
+  }
+  expect(once, "each item ran exactly once");
+  libc.free(marks);
+  t
+}
+
+fn main() i32 {
+  actors.configure(actors.Options(workers: 8u32));
+  runOf(1000usize, 500usize);   // warm-up: starts the workers
+  // 1000 items, the dear ones from several places (a chunk may start anywhere, so the
+  // places include the ends of the chunk schedule: 255 = 1+2+...+128, and 511)
+  var from = List[usize]();
+  from.push(100usize); from.push(255usize); from.push(300usize); from.push(383usize);
+  from.push(511usize); from.push(600usize);
+  var worstFirst = 0u64;
+  var rep = 0usize;
+  while rep < from.len * 3usize {
+    let t = runOf(1000usize, from[rep % from.len]);
+    if t.dearFirst > worstFirst {
+      worstFirst = t.dearFirst;
+    }
+    rep = rep + 1usize;
+  }
+  // The caller's first call that holds a dear item holds a few of them (a chunk of
+  // inlineChunk = 8, or a piece taken after an early split: the worst of 18 loops
+  // was 54 at inlineChunk 8, 213 at 256 with a typical 60 to 160). Bound 100.
+  var tooMany = 0u64;
+  if worstFirst > 100u64 {
+    tooMany = worstFirst;
+  }
+  expectUInt(tooMany, 0u64, "500 dear items after 500 cheap: the caller's first call with dear items holds at most 100");
+  done()
+}

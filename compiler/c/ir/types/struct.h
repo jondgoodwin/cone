@@ -69,6 +69,8 @@ typedef struct StructNode {
     uint8_t callmut;        // On a callable trait (fnSigCallTrait): its '()' takes 'self: &mut', else 'self: &'
     struct FnSigNode *callsig;     // The signature a callable trait stands for; NULL for every other type
     struct GenericLateWhere *latewhere;  // An instance's members whose 'where' waits on an argument's layout, not yet decided (genericLateWhere); NULL once they are, and for every other type
+    INode *instgeneric;     // An instance: the generic it was made from (row 1409: the bounds it is held to), else NULL
+    Nodes *instargs;        // An instance: the type arguments it was made at
     struct StructNode *instfrom;   // The instance whose member check made this one (structInstanceNote); NULL for the first of a chain
     struct FnDclNode *instmeth;    // The member of instfrom whose check made it
     uint32_t instdepth;            // How many instances' member checks lie between it and the first of its chain

@@ -1,0 +1,53 @@
+// 'parallel each' over n items gives what the serial loop gives (row 1508: the
+// fixed cost of starting a small loop was reduced, and the result must not
+// change for any size around the cost guard and the split): n = 0, 1, 127, 128,
+// 129, 10,000 and 1,000,003, on 8 workers. parallelserial1 and parallelserial2 are
+// the same file on 1 and 2 workers (a process has one worker count).
+
+mod parallelserial8;
+
+import testing use *;
+import libc;
+import actors;
+
+fn value(i: usize) u64 {
+  var x = u64.from(i) + 1u64;
+  x = x * 6364136223846793005u64 + 1442695040888963407u64;
+  x ^ (x >> 29u64)
+}
+
+// Run the loop over n items; every item's slot written once, with its own value
+fn same(n: usize, label: &str) {
+  let par = libc.calloc(n + 1usize, 8usize) as *u64;
+  let hits = libc.calloc(n + 1usize, 1usize) as *u8;
+  parallel each i in 0usize ..< n {
+    *(par + i) = value(i);
+    *(hits + i) = *(hits + i) + 1u8;
+  }
+  var bad = 0u64;
+  var k = 0usize;
+  while k < n {
+    if *(par + k) != value(k) || *(hits + k) != 1u8 {
+      bad = bad + 1u64;
+    }
+    k = k + 1usize;
+  }
+  expectUInt(bad, 0u64, label);
+  expectUInt(u64.from(*(hits + n)), 0u64, label);   // nothing written past the end
+  libc.free(par as *u8);
+  libc.free(hits as *u8);
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: 8u32));
+  same(0usize, "n = 0");
+  same(1usize, "n = 1");
+  same(127usize, "n = 127");
+  same(128usize, "n = 128");
+  same(129usize, "n = 129");
+  same(10000usize, "n = 10,000");
+  same(1000003usize, "n = 1,000,003");
+  finalAll();
+  done()
+}

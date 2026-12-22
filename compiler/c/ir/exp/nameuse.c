@@ -77,6 +77,13 @@ INode *cloneNameUseNode(CloneState *cstate, NameUseNode *node) {
     newnode = memAllocBlk(sizeof(NameUseNode));
     memcpy(newnode, node, sizeof(NameUseNode));
     newnode->dclnode = cloneDclFix(node->dclnode);
+    // A generic type's own name, bare, inside the instance being made of it
+    // ('self: &mut List'): it holds what its arguments hold, each type
+    // parameter's borrows named ''+T' (row 1409), as 'List[T]' would
+    if (node->lifeuse == NULL && newnode->dclnode != node->dclnode && node->dclnode
+        && node->dclnode->tag == StructTag && ((StructNode*)node->dclnode)->genericinfo
+        && cstate->parms == ((StructNode*)node->dclnode)->genericinfo->parms && cstate->args)
+        lifeUseInstance(newnode, NULL, cstate->args);
     return (INode *)newnode;
 }
 
