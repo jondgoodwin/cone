@@ -771,6 +771,12 @@ static StructNode *lifeTpTemplate(StructNode *inst) {
     if (instnode == NULL || instnode->tag != FnCallTag || !isNameUseNode(((FnCallNode *)instnode)->objfn))
         return NULL;
     INode *dcl = nameUseGetDcl((NameUseNode *)((FnCallNode *)instnode)->objfn);
+    // A variant written with its arguments ('Ok[T, E](v)') names the variant: its enum is the generic
+    if (dcl && dcl != (INode *)inst && dcl->tag == StructTag && ((StructNode *)dcl)->basetrait) {
+        StructNode *base = structBaseTraitDcl((StructNode *)dcl);
+        if (base && base->genericinfo)
+            dcl = (INode *)base;
+    }
     return dcl && dcl != (INode *)inst && dcl->tag == StructTag && ((StructNode *)dcl)->genericinfo
         ? (StructNode *)dcl : NULL;
 }
@@ -905,7 +911,9 @@ static FieldDclNode *lifeTpTemplateField(StructNode *root, StructNode *owner, Fi
 }
 
 uint32_t lifeTpFieldSlots(StructNode *holder, FieldDclNode *field) {
-    if (field->lifeknown)
+    // An answer of 'all' may have been cached by a question asked before the template was
+    // ready, or of the field as a declared struct's: ask again, and keep only a better one
+    if (field->lifeknown && field->lifeslots != LifeAllSlots)
         return field->lifeslots;
     uint32_t mask = LifeAllSlots;
     StructNode *root = lifeTpSlotted((INode *)holder);
@@ -915,8 +923,10 @@ uint32_t lifeTpFieldSlots(StructNode *holder, FieldDclNode *field) {
         if (tplfield && tplfield->vtype)
             mask = lifeTpGather(tplfield->vtype, parms);
     }
-    field->lifeslots = mask;
-    field->lifeknown = 1;
+    if (mask != LifeAllSlots) {
+        field->lifeslots = mask;
+        field->lifeknown = 1;
+    }
     return mask;
 }
 
