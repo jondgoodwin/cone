@@ -1245,6 +1245,181 @@ fn clockFrequencyWindows() u64 {
   u64.from(freq)
 }
 
+// ---------------------------------------------------------------------------
+// SCHEDULER TRACE (row 1643): what each worker does and when, for finding stalls. OFF unless the
+// environment variable CONE_SCHED_TRACE is set to "<file prefix>|<seconds>": each worker, and the
+// monitor, then writes 16-byte events (a QPC tick, and a kind in the top byte with an argument below
+// it) into a ring of trCap events of its own, and a thread wakes <seconds> after the workers start,
+// writes <prefix>-<n>.bin for each (n = worker index, the monitor after the last), and the recording
+// stops. Off, each site costs one load of a thread-local and a branch.
+// Kinds: 1 busy begin, 2 busy end (arg turns), 3 long turn (arg ticks, at its end), 4 spin begin,
+// 5 spin end (arg 1 found), 6 futex park begin (arg timeout ms, 0 none), 7 park end (arg 1 own timer),
+// 8 port wait begin (arg ms), 9 port dequeue (arg got << 32 | ms), 10 wake sent (arg worker),
+// 11 port break posted, 12 monitor tick (arg microseconds since the last), 13 monitor find,
+// 17 port park begin (the poller's)
+// ---------------------------------------------------------------------------
+const trCap = 2097152u64;
+let trTab: Atomic[usize];       // one word per thread: the address of its buffer (0 none); the monitor's last
+let trCount: Atomic[u32];       // threads a slot is kept for
+let trStop: Atomic[u32];
+let trSecs: Atomic[u32];
+let trPrefix: Atomic[usize];    // the prefix's address (a NUL-ended copy), 0 off
+let trStart: Atomic[u64];
+var @threadlocal trBuf: usize = 0usize;
+var @threadlocal trN: u64 = 0u64;
+var @threadlocal trBusy: u64 = 0u64;
+var @threadlocal trTurns: u64 = 0u64;
+
+fn trEmit(kind: u64, arg: u64) {
+  let b = trBuf;
+  if b == 0usize || trStop.loadOrdered(MemOrder.Relaxed) != 0u32 {
+    return;
+  }
+  let p = b as *u64;
+  let n = trN;
+  let at = 2u64 + (n % trCap) * 2u64;
+  *(p + usize.from(at)) = clockTicks();
+  *(p + usize.from(at + 1u64)) = (kind << 56u64) | (arg & 0xFFFFFFFFFFFFFFu64);
+  trN = n + 1u64;
+  *p = n + 1u64;
+}
+
+fn trAttach(idx: u32) {
+  if trPrefix.load() == 0usize {
+    return;
+  }
+  let b = libc.calloc(usize.from(trCap * 2u64 + 2u64), 8usize) as usize;
+  if b == 0usize {
+    return;
+  }
+  trBuf = b;
+  trN = 0u64;
+  mem.atomicStore[usize]((trTab.load() + usize.from(idx) * 8usize) as *usize, b, MemOrder.SeqCst);
+}
+
+// the dump thread: after the seconds, writes every thread's ring and stops the recording
+fn trDumpMain(arg: WorkerArg) u32 {
+  let secs = u64.from(trSecs.load());
+  let freq = clockFrequency();
+  while clockTicks() - trStart.load() < secs * freq {
+    thread.sleep(time.Duration.fromMillis(100i64));
+  }
+  trStop.store(1u32);
+  thread.sleep(time.Duration.fromMillis(50i64));
+  let prefix = trPrefix.load() as *u8;
+  var plen = 0usize;
+  while *(prefix + plen) != 0u8 {
+    plen = plen + 1usize;
+  }
+  let path = libc.calloc(plen + 16usize, 1usize);
+  var i = 0u32;
+  while i < trCount.load() {
+    let b = mem.atomicLoad[usize]((trTab.load() + usize.from(i) * 8usize) as *usize, MemOrder.SeqCst);
+    if b != 0usize {
+      var k = 0usize;
+      while k < plen {
+        *(path + k) = *(prefix + k);
+        k = k + 1usize;
+      }
+      *(path + k) = 45u8;
+      var d = i;
+      if d >= 10u32 {
+        *(path + k + 1usize) = 48u8 + u8.from(d / 10u32);
+        *(path + k + 2usize) = 48u8 + u8.from(d % 10u32);
+        *(path + k + 3usize) = 0u8;
+      } else {
+        *(path + k + 1usize) = 48u8 + u8.from(d);
+        *(path + k + 2usize) = 0u8;
+      }
+      let f = libc.fopen(cstr.fromPtr(path), "wb");
+      if f as usize != 0usize {
+        let p = b as *u64;
+        let count = *p;
+        var hdr = Array[u64, 8]() <- fill 0u64;
+        hdr[0usize] = 0x434F4E4554524331u64;
+        hdr[1usize] = freq;
+        hdr[2usize] = clockTicks();
+        hdr[3usize] = u64.from(time.Timestamp.now().unixNanos());
+        hdr[4usize] = count;
+        hdr[5usize] = trCap;
+        hdr[6usize] = u64.from(i);
+        hdr[7usize] = u64.from(trCount.load());
+        libc.fwrite(&uni hdr as *u8, 8usize, 8usize, f);
+        if count <= trCap {
+          libc.fwrite((p + 2) as *u8, 16usize, usize.from(count), f);
+        } else {
+          let first = count % trCap;
+          libc.fwrite((p + usize.from(2u64 + first * 2u64)) as *u8, 16usize, usize.from(trCap - first), f);
+          libc.fwrite((p + 2) as *u8, 16usize, usize.from(first), f);
+        }
+        libc.fclose(f);
+      }
+    }
+    i = i + 1u32;
+  }
+  0u32
+}
+
+// startWorkers: reads CONE_SCHED_TRACE and starts the dump thread
+fn trStartUp(s: *Sched) {
+  let v = libc.getenv("CONE_SCHED_TRACE");
+  if v as usize == 0usize {
+    return;
+  }
+  var len = 0usize;
+  var bar = 0usize;
+  while *(v + len) != 0u8 {
+    if *(v + len) == 124u8 {
+      bar = len;
+    }
+    len = len + 1usize;
+  }
+  if bar == 0usize {
+    return;
+  }
+  let pre = libc.calloc(bar + 1usize, 1usize);
+  var k = 0usize;
+  while k < bar {
+    *(pre + k) = *(v + k);
+    k = k + 1usize;
+  }
+  var secs = 0u32;
+  var q = bar + 1usize;
+  while *(v + q) >= 48u8 && *(v + q) <= 57u8 {
+    secs = secs * 10u32 + u32.from(*(v + q) - 48u8);
+    q = q + 1usize;
+  }
+  let n = (*s).nworkers + 1u32;
+  trTab.store(libc.calloc(usize.from(n), 8usize) as usize);
+  trCount.store(n);
+  trSecs.store(secs);
+  trStart.store(clockTicks());
+  trPrefix.store(pre as usize);
+  thread.startWith(thread.Options(name: "actors trace dump"), WorkerArg(workerAt(s, 0u32)), &trDumpMain);
+}
+
+// CONE_TIMER_RES (row 1643, a local test, not for merging): timeBeginPeriod(1) at the start
+#if #os == .windows {
+  extern {
+    fn @c(system) LoadLibraryA(name: *u8) usize;
+  }
+}
+alias TimeBeginPeriod = &fn @c (ms: u32) u32;
+fn timerResStart() {
+  #if #os == .windows {
+    if libc.getenv("CONE_TIMER_RES") as usize != 0usize {
+      let m = LoadLibraryA(&"winmm.dll" as *u8);
+      if m != 0usize {
+        let f = GetProcAddress(m, &"timeBeginPeriod" as *u8);
+        if f != 0usize {
+          let g = f as *u8 as TimeBeginPeriod;
+          g(1u32);
+        }
+      }
+    }
+  }
+}
+
 // A panic, reported at the line calling 'die'
 fn die(msg: &str, file: &str = srcFile(), line: u32 = srcLine()) Never {
   panic(msg, file, line)
@@ -5560,6 +5735,7 @@ fn wakeClaim(s: *Sched, wp: *u64, bit: u64, i: u32, hint: u32) bool {
   if hint != 0u32 {
     mem.atomicStore[u32](&(*w).hint as *u32, hint, MemOrder.Relaxed);
   }
+  if trBuf != 0usize {trEmit(10u64, u64.from(i));}
   wakeMarked(w);
   true
 }
@@ -5697,7 +5873,23 @@ fn nothingWaits() bool {
 fn runActor(w: *Worker, h: *Header) {
   let s = (*w).sched;
   let run = (*h).run;
+  var t0 = 0u64;
+  if trBuf != 0usize {
+    t0 = clockTicks();
+    if trBusy == 0u64 {
+      trBusy = t0;
+      trTurns = 0u64;
+      trEmit(1u64, 0u64);
+    }
+  }
   let n = run(h, (*s).batch);
+  if t0 != 0u64 {
+    trTurns = trTurns + 1u64;
+    let dt = clockTicks() - t0;
+    if dt * 5000u64 > clockFrequency() {
+      trEmit(3u64, dt);
+    }
+  }
   let stat = (*w).stat;
   tally(&(*stat).messages, u64.from(n));
   tally(&(*stat).activations, 1u64);
@@ -5743,6 +5935,7 @@ fn spin(w: *Worker) bool {
   let stat = (*w).stat;
   tally(&(*stat).spins, 1u64);
   let start = clockTicks();
+  if trBuf != 0usize {trEmit(4u64, 0u64);}
   var found = false;
   while !found {
     // A look at the worker port, without waiting, on each step: while something
@@ -5759,6 +5952,7 @@ fn spin(w: *Worker) bool {
   // Sequentially consistent: the pairing with notify's read of 'spinning'
   // (the header, NO WAKE IS LOST) needs this before idle's next look
   np.sub(1u32);
+  if trBuf != 0usize {trEmit(5u64, if found {1u64} else {0u64});}
   if found {
     tally(&(*stat).spinsFound, 1u64);
   } else {
@@ -5945,6 +6139,10 @@ fn parkHoldHere(s: *Sched, w: *Worker, at: u32) {
 // tests/stopanywork.cone)
 fn idle(w: *Worker) bool {
   let s = (*w).sched;
+  if trBusy != 0u64 {
+    trEmit(2u64, trTurns);
+    trBusy = 0u64;
+  }
   if spin(w) {
     return (*s).stopping.load() == 0u32;
   }
@@ -6055,7 +6253,10 @@ fn idle(w: *Worker) bool {
   }
   let watch = watchDue();
   if poller {
-    return pollerPark(s, w, port, parkMs, watch);
+    if trBuf != 0usize {trEmit(17u64, u64.from(parkMs));}
+    let r = pollerPark(s, w, port, parkMs, watch);
+    if trBuf != 0usize {trEmit(7u64, 0u64);}
+    return r;
   }
   let timed = parkMs != 0u32;
   let cnUntil = if timed {time.Instant.now().nanos() + i64.from(parkMs) * 1000000i64} else {0i64};
@@ -6065,7 +6266,12 @@ fn idle(w: *Worker) bool {
   if watch < bound {
     bound = watch;
   }
-  futexPark(s, w, bound, parkMs, timed, cnUntil)
+  if trBuf != 0usize {
+    trEmit(6u64, if bound != noDue {u64.from((bound - time.Instant.now().nanos()) / 1000000i64)} else {u64.from(parkMs)});
+  }
+  let r = futexPark(s, w, bound, parkMs, timed, cnUntil);
+  if trBuf != 0usize {trEmit(7u64, 0u64);}
+  r
 }
 
 // The park on the worker's own futex word, published and looked: until it is
@@ -6190,6 +6396,7 @@ fn moveQueue(s: *Sched, w: *Worker) bool {
   }
   (*last).link = nullHeader();
   injectPush(s, first, last, count);
+  if trBuf != 0usize {trEmit(13u64, 0u64);}
   monitorFindsTotal.addOrdered(1u64, MemOrder.Relaxed);
   monitorMovedTotal.addOrdered(count, MemOrder.Relaxed);
   true
@@ -6246,6 +6453,8 @@ pub fn monitorTick() u32 {
 fn monitorMain(arg: WorkerArg) u32 {
   let s = (*arg.w).sched;
   let n = (*s).nworkers;
+  trAttach(n);
+  var trLast = clockTicks();
   let last = libc.calloc(usize.from(n), 8usize) as *u64;
   if last as usize == 0usize {
     die("actors: out of memory for the runtime");
@@ -6270,6 +6479,11 @@ fn monitorMain(arg: WorkerArg) u32 {
   var pause = i64.from(micros) * 1000i64;
   while (*s).stopping.load() == 0u32 {
     monitorPause(timer, time.Duration.fromNanos(pause));
+    if trBuf != 0usize {
+      let tn = clockTicks();
+      trEmit(12u64, (tn - trLast) * 1000000u64 / clockFrequency());
+      trLast = tn;
+    }
     // THE WORKERS' TIMERS: a parked worker's cells are the poller's to keep
     // (KEEPING TIME, poller.cone), and in the gap with nobody in the role the
     // monitor wakes their owner (THE GAP: portGap, below). A worker that is
@@ -6514,6 +6728,7 @@ fn workerMain(arg: WorkerArg) u32 {
   cone_setActorWorker(1u32);
   cnWorkerBegin();
   let s = (*w).sched;
+  trAttach((*w).index);
   while true {
     // The order (parallel.cone, WHERE TASKS WAIT): the loop pieces on top of this
     // worker's queue, then the pieces of a loop begun off the workers, then
@@ -6754,6 +6969,12 @@ fn @initpure init() {
   monitorFindsTotal = Atomic[u64].of(0u64);
   monitorMovedTotal = Atomic[u64].of(0u64);
   monitorTickNow = Atomic[u32].of(0u32);
+  trTab = Atomic[usize].of(0usize);
+  trCount = Atomic[u32].of(0u32);
+  trStop = Atomic[u32].of(0u32);
+  trSecs = Atomic[u32].of(0u32);
+  trPrefix = Atomic[usize].of(0usize);
+  trStart = Atomic[u64].of(0u64);
   statSlots = Atomic[usize].of(0usize);
   statWorkers = Atomic[u32].of(0u32);
   taskStealsTotal = Atomic[u64].of(0u64);
@@ -6923,6 +7144,8 @@ fn startWorkers() {
   statSlots.store(slots);
   statWorkers.store(n);
   running.store(s as usize);
+  timerResStart();
+  trStartUp(s);
   var i = 0u32;
   while i < n {
     let w = workerAt(s, i);
