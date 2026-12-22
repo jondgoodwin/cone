@@ -604,8 +604,12 @@ not happen today):
   global writes).
 - Lifetimes are dropped from types when types are compared (`refIsSame`;
   `refFindSuper` keeps the join's band and a shared name, as `refPermJoin`
-  does), so a generic `T`'s lifetime can be neither named nor checked,
-  and `'b + T` cannot yet be written.
+  does). Row 1409 (R2) closes the generic half: every type parameter's borrows
+  take one name of their own in an instance (`'+T`, `T + 'a` ordering it), a trait
+  bound ties it to the trait's arguments, and whether an item borrows its cursor is
+  asked once per instance. Still open: a closure's result borrowing from the
+  closure itself (Questions 61), and an instance is one per type argument, never
+  per lifetime.
 
 ## The kinds of reference, and what each is for
 

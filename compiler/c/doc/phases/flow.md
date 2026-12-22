@@ -1249,7 +1249,10 @@ every tag once the value is no longer of the struct, as does a call's result,
 a cast and any value built of others but a struct literal of a struct
 declaring lifetimes. So `p.word()` for `word(self: &mut) &'src Array[u8]` on a
 `Parser['src, 'ar]` carries what `p` holds in `'src`, not what it holds in
-`'ar`. A callee may move a borrow from one slot to another where its signature
+`'ar`. A value read through a reference field (`st: &'a mut Store[V]`) carries
+only the field's slots that its pointee holds (`lifeTargetSlots`): a `V` read out
+of the store holds what a `V` holds, not the reference's own `'a`, unless the
+pointee writes an unnamed borrow itself. A callee may move a borrow from one slot to another where its signature
 names them as one, or orders them beyond the struct's own order
 (`lifeSlotsApart`); after such a call what the struct holds is no longer known
 by slot, and its holder's tags are dropped (`pwCallMoves`).
@@ -1484,7 +1487,22 @@ the unnamed lifetime, which is a name like any other there (Rust's implied
 bounds; `lifeSigCheck`, `lifeImplied`), or a type parameter's lifetime bound
 says it: `T + 'a` is the pair `'+T >= 'a`, `'+T` the one name every borrow of
 `T`'s argument takes in the instance (`lifeRenamed`; ir/types/lifetime.h,
-"Lifetime bounds"). A lookup in a small order, no solver, and nothing else
+"Lifetime bounds"). Every type parameter of a function or struct takes such a
+name, `'+T`, whether or not it is bounded, so what a `T` holds is of a lifetime
+of its own that the signature orders: `viaLocal[T](dst: &mut &R, x: T)` storing
+`x` is refused in its body (write `T + 'a`). A trait bound ties the parameter to
+its trait's arguments (`I: Iterator[T]`: `'+I >= '+T`'s lifetimes and `'+T >=
+'+I`), and each instance adds `unnamed >= '+X` where the argument's method that
+meets the bound lends by its own reference to its result (`lifeInstanceLend`:
+a list's cursor does not, a lending one does), so chains over lending cursors
+give items borrowing the chain and chains over ordinary cursors do not. A
+parameter bounded by a function signature, or a closure argument, stays erased:
+the captures take the name of the reference that reaches them. A struct that
+writes a reference with no name in a field (`v: &T`, or `info: Info` where `Info`
+does) holds the signature's unnamed lifetime beside `'+T` wherever its use stands
+in a signature (`lifeGatherUse`, `lifeStructWritesUnnamed`): asked of the struct
+as declared, because a field `p: T` writes none, though `T = &str` makes it a
+reference, and that one is `'+T`. A lookup in a small order, no solver, and nothing else
 inferred. Both sides read one order, so a bound the callee relies on is one
 its callers carry loans by.
 
