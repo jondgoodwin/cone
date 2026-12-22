@@ -2744,6 +2744,25 @@ static PathSet *pwArgCarriesTo(FnSigNode *sig, uint32_t i, INode *wanted, PathSe
     return kept;
 }
 
+// pwArgCarriesTo for a call's result: where the result is a generic's instance whose type
+// parameters are slots, the loans the argument carries are tagged with the slots whose
+// lifetimes they may be held in by the signature (lifeCarrySlots); a result that tells its
+// slots apart by no name carries them untagged, as anywhere
+static PathSet *pwArgCarriesResult(FnSigNode *sig, uint32_t i, INode *wanted, PathSet *carried, int globalonly) {
+    PathSet *set = pwArgCarriesTo(sig, i, wanted, carried, globalonly);
+    if (set == NULL || sig == NULL || i >= sig->parms->used || wanted == NULL || !lifeTpSlotted(wanted))
+        return set;
+    uint32_t slots = lifeCarrySlots(sig, ((IExpNode *)nodesGet(sig->parms, i))->vtype, wanted);
+    if (slots == LifeAllSlots)
+        return pathSetUntagged(set);
+    PathSet *tagged = NULL;
+    for (uint32_t k = 0; k < LifeMaxSlots; ++k) {
+        if (slots & (1u << k))
+            tagged = pathSetUnion(tagged, pathSetRemake(set, RemakeTagged, k + 1, 0));
+    }
+    return tagged;
+}
+
 // Clear the tags of what a holder holds, and of what each holder its
 // reference points at whole holds: a call may move a borrow between the slots
 // of the struct it points at, where its signature does not name them apart
@@ -3480,8 +3499,7 @@ static void pwCallMoves(FnCallNode *call, FnSigNode *sig, Place *recvpl) {
             continue;
         INode *pointee = sig && at < sig->parms->used
             ? lifePointee(((IExpNode *)nodesGet(sig->parms, at))->vtype) : ((RefNode *)argtype)->vtexp;
-        // A type-parameter slot is named by no signature yet (R4): any writable borrow may swap them
-        if (lifeSlotted(((RefNode *)argtype)->vtexp) && lifeSlotsApart(sig, pointee))
+        if (lifeSlotted(((RefNode *)argtype)->vtexp) ? lifeSlotsApart(sig, pointee) : lifeTpSlotsApart(sig, pointee))
             continue;
         Place target;
         if (at == 0 && recvpl)
@@ -7210,7 +7228,7 @@ static PathSet *pwCall(FnCallNode *call) {
                 loanTiedAt(carried, *argsp, tiedfn);
         }
         if (carries)
-            result = pathSetUnion(result, pwArgCarriesTo(sig, argi, rettype, carried, globalonly));
+            result = pathSetUnion(result, pwArgCarriesResult(sig, argi, rettype, carried, globalonly));
         argsets[argi] = carried;
     }
     // What an argument was given by a store a later one made (pwLentGains).
@@ -7223,7 +7241,7 @@ static PathSet *pwCall(FnCallNode *call) {
         if (meth && i == 0)
             recvholds = argsets[0];
         else if (carries)
-            result = pathSetUnion(result, pwArgCarriesTo(sig, i, rettype, gain, globalonly));
+            result = pathSetUnion(result, pwArgCarriesResult(sig, i, rettype, gain, globalonly));
     }
     // Not where walking the arguments already refused something ('two(&uni s[i], &uni s[j])'):
     // that says it, and one fault is reported once
@@ -7329,7 +7347,7 @@ static PathSet *pwCall(FnCallNode *call) {
         // write by.
         if (recvloan && (pathSetHasLoan(fromrecv, recvloan) || recvstored))
             pwRecvShapeLent(call, &recvpl, recvloan);
-        result = pathSetUnion(result, fromrecv);
+        result = pathSetUnion(result, pwArgCarriesResult(sig, 0, rettype, recvholds, globalonly));
     }
     // The same for a reference any other argument was handed, where the result or
     // what was stored may hold a borrow into what that reference points at
@@ -7420,6 +7438,10 @@ static PathSet *pwCall(FnCallNode *call) {
     // What the result's borrows point at may be anything its arguments reach
     // ('h.r' returned from '&h'): every loan both near and far, and of no
     // struct's slot
+    // A generic's instance whose slots the signature tells apart keeps the tags the arguments
+    // were given (pwArgCarriesResult): a loan with none may be in any slot
+    if (sig && rettype && lifeTpSlotted(rettype))
+        return pathSetUnsure(result);
     return pathSetUntagged(pathSetUnsure(result));
 }
 
