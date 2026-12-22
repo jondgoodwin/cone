@@ -3,11 +3,16 @@
 //
 //   congo run packages/render/examples/hairshow.cone -- PREFIX
 //
-// writes PREFIX-bun.bmp (a bun of guides spiralling round a point on the crown, and a few loose guides falling from the
-// temples and the nape, whose strays and frizz are the flyaways), PREFIX-braid.bmp (one guide down the back, drawn as a braid:
-// three bundles of children weaving round it) and PREFIX-both.bmp (both heads, from behind). The guides are written here, as
-// rows of floats a guide ([seed, widthScale, points, 0, then the position and the normal of each point]); a program that
-// simulates its hair gets the same rows from strandflow's writeGuides.
+// writes, each as strands (PREFIX-NAME-strands.bmp) and as today's cards of the same guides (PREFIX-NAME-cards.bmp):
+//   bun      a bun of 90 guides spiralling round a point on the crown, tied to the head, and 10 loose guides falling from the
+//            temples and the nape that strandflow SIMULATES (a group riding the head's frame; their strays and frizz are the
+//            flyaways), the head still;
+//   bunturn  the same head mid-turn (75 degrees in 0.35 s): the bun's rows are turned with the head and rewritten with the
+//            simulated ones (HairStrands.writeGuides), the loose hair lagging behind;
+//   braid    one guide down the back, drawn as a braid (three bundles of children weaving round it), beside one card;
+// and PREFIX-both.bmp (both heads, from behind, strands only). The bun's and the braid's guides are written here, as rows of
+// floats a guide ([seed, widthScale, points, 0, then the position and the normal of each point]); the loose guides' rows come
+// from strandflow's writeGuides, and the cards' ribbons from the same rows.
 //
 // GPU_POWER_PREFERENCE=low-power runs it on the integrated GPU where there are two. With the Vulkan SDK, validation is on,
 // and must say nothing.
@@ -22,6 +27,9 @@ import mesh use Mesh;
 import gpu use *;
 import render use *;
 import path as filepath;
+import xpbdsoftbody use Collider;
+import clothrope use WindField;
+import strandflow use StrandSim, StrandStyle, StrandRoot, Medium, writeGuides, paintFibers;
 
 let W: u32 = 960u32;
 let H: u32 = 540u32;
@@ -45,9 +53,9 @@ fn scalp(centre: Vec3, polar: f32, azimuth: f32) Vec3 {
   centre + Vec3(sin(polar) * sin(azimuth), cos(polar), sin(polar) * cos(azimuth)) * 0.1
 }
 
-// The bun's guides and the loose ones: 'bun' guides from a ring of the crown, up and over to spiral twice round the bun at
-// 'centre' + (0, 0.12, -0.07); 'loose' guides falling from the temples and the nape. Sixteen points each.
-fn bunRows(centre: Vec3, bun: usize, loose: usize) List[f32] {
+// The bun's guides: 'bun' guides from a ring of the crown, up and over to spiral twice round the bun at 'centre' + (0, 0.12,
+// -0.07). Sixteen points each; written by this program, tied to the head.
+fn bunRows(centre: Vec3, bun: usize) List[f32] {
   var rows = List[f32]();
   // The tie: where the hair is gathered, high on the back of the head; the coil lies in the plane across the direction away
   // from the head there, its first point at the tie and its radius growing
@@ -86,31 +94,93 @@ fn bunRows(centre: Vec3, bun: usize, loose: usize) List[f32] {
     pushRow(&mut rows, f32.from(g + 1usize), &pts, &norms);
     g = g + 1usize;
   }
+  rows
+}
+
+// The loose guides: a strandflow simulation of 'count' strands of long hair rooted at the temples and the nape of the head at
+// 'centre', in a group that rides the head's frame (set each step). The head is a sphere they are pushed off.
+fn looseSim(count: usize) StrandSim {
+  var sim = StrandSim.make(Medium.air(WindField.breeze(Vec3(0.15, 0., 0.05))), 1u32);
+  var style = StrandStyle.hair();
+  style.length = 0.26;
+  style.lengthVar = 0.08;
+  style.segments = 12u32;
+  style.rootHold = 0.02;
+  style.bend = 1.0e-4;
+  style.bendTip = 6.;
+  style.goal = 3.;
+  style.goalTip = 0.3;
+  style.damping = 2.4;
+  style.hold = 0.1;
+  style.waveAmp = 0.006;
+  style.substeps = 6u32;
+  let g = sim.addGroup(Transform3(Vec3(0., 0., 0.), Quat.identity(), Vec3(1., 1., 1.)), style);
+  var roots = List[StrandRoot]();
   var l = 0usize;
-  while l < loose {
-    let t = f32.from(l) / f32.from(loose);
+  while l < count {
+    let t = f32.from(l) / f32.from(count);
     // temples (a side then the other, near the front) and the nape
     let side: f32 = if l % 2usize == 0usize { 1. } else { -1. };
     let polar: f32 = 1.55 + 0.6 * t;
-    let extra: f32 = if l >= loose / 2usize { 3.14159 } else { 0. };
+    let extra: f32 = if l >= count / 2usize { 3.14159 } else { 0. };
     let az: f32 = side * (1.2 + 0.7 * t) + extra;
-    let root = scalp(centre, polar, az);
-    var pts = List[Vec3]();
-    var norms = List[Vec3]();
-    var k = 0usize;
-    while k < 16usize {
-      let s = f32.from(k) / 15.;
-      // out from the head a little, then straight down with a wave
-      let p = root + Vec3(sin(az) * 0.04 * sin(1.5 * s), -0.2 * s * (1. + 0.4 * t), cos(az) * 0.04 * sin(1.5 * s))
-        + Vec3(0.012 * sin(9. * s + f32.from(l)), 0., 0.012 * cos(7. * s + f32.from(l)));
-      pts.push(p);
-      norms.push(Vec3(sin(az), 0.2, cos(az)).normalize());
-      k = k + 1usize;
-    }
-    pushRow(&mut rows, 100. + f32.from(l), &pts, &norms);
+    let p = scalp(Vec3(0., 0., 0.), polar, az);
+    let out = Vec3(sin(az), 0.2, cos(az)).normalize();
+    roots.push(StrandRoot(g, p, Vec3(sin(az) * 0.35, -1., cos(az) * 0.35).normalize(), out, 100u32 + u32.from(l)));
     l = l + 1usize;
   }
-  rows
+  sim.addStrands(&roots);
+  sim
+}
+
+// The head's yaw (radians) at time 't': still, then a sharp turn between 0.3 s and 0.65 s, and still again
+fn yawAt(t: f32) f32 {
+  let u = ((t - 0.3) / 0.35).clamp(0., 1.);
+  radians(75.) * u * u * (3. - 2. * u)
+}
+
+// Step the loose hair to 'to' seconds: its group rides the head turning about 'centre', the head sphere pushes it off.
+fn stepLoose(sim: &uni StrandSim, centre: Vec3, from: f32, to: f32) f32 {
+  var t = from;
+  while t < to {
+    let dt: f32 = 1. / 120.;
+    t = t + dt;
+    sim.setFrame(0usize, Transform3(centre, Quat.fromEulerXyz(Vec3(0., yawAt(t), 0.)), Vec3(1., 1., 1.)));
+    var shapes = List[Collider]();
+    shapes.push(Collider.sphere(centre, 0.1));
+    sim.setColliders(0usize, &shapes);
+    sim.step(dt);
+  }
+  t
+}
+
+// The program-written rows turned about 'centre' by 'rot': the bun and the braid ride the head
+fn turnedRows(rows: &List[f32], centre: Vec3, rot: Quat, maxPoints: usize) List[f32] {
+  var out = List[f32]();
+  let rowLen = 4usize + 6usize * maxPoints;
+  var r = 0usize;
+  while r * rowLen < rows.len() {
+    let b = r * rowLen;
+    let pts = usize.from(*rows[b + 2usize]);
+    var i = 0usize;
+    while i < rowLen {
+      if i >= 4usize && (i - 4usize) / 6usize < pts {
+        let f = b + i;
+        if (i - 4usize) % 6usize == 0usize {
+          let p = centre + rot * (Vec3(*rows[f], *rows[f + 1usize], *rows[f + 2usize]) - centre);
+          out.push(p.x); out.push(p.y); out.push(p.z);
+        } else if (i - 4usize) % 6usize == 3usize {
+          let n = rot * Vec3(*rows[f], *rows[f + 1usize], *rows[f + 2usize]);
+          out.push(n.x); out.push(n.y); out.push(n.z);
+        }
+      } else {
+        out.push(*rows[b + i]);
+      }
+      i = i + 1usize;
+    }
+    r = r + 1usize;
+  }
+  out
 }
 
 // One guide hanging down the back of the head from its nape, 24 points, swaying a little: the braid's axis
@@ -144,6 +214,81 @@ fn shoot(device: &uni Device, renderer: &uni Renderer, post: &uni Post, out: &Te
   let written = image.save(&filepath.Path.from(name.view()));
   print <- "Picture: "; printStr(name.view());
   if written { print <- "\n"; } else { print <- " could NOT be written\n"; }
+}
+
+// Today's cards of the same guides: one two-sided ribbon along each row's points, its face the row's frame, the width tapering
+// from 'width' to 'tipWidth' (strandflow's writeCards on rows that a program wrote, not a simulation)
+fn cardsOfRows(rows: &List[f32], maxPoints: usize, width: f32, tipWidth: f32) Mesh {
+  var out = Mesh();
+  let rowLen = 4usize + 6usize * maxPoints;
+  let cb = cos(0.61f);
+  let sb = sin(0.61f);
+  var r = 0usize;
+  while r * rowLen < rows.len() {
+    let b = r * rowLen;
+    let pts = usize.from(*rows[b + 2usize]);
+    let col = u32.from(*rows[b]) % 4u32;
+    let u0 = f32.from(col) / 4.;
+    let u1 = f32.from(col + 1u32) / 4.;
+    let base = out.positions.len();
+    var j = 0usize;
+    while j < pts {
+      let f = b + 4usize + j * 6usize;
+      let p = Vec3(*rows[f], *rows[f + 1usize], *rows[f + 2usize]);
+      let nn = Vec3(*rows[f + 3usize], *rows[f + 4usize], *rows[f + 5usize]);
+      let before = if j > 0usize { j - 1usize } else { j };
+      let after = if j + 1usize < pts { j + 1usize } else { j };
+      let fb = b + 4usize + before * 6usize;
+      let fa = b + 4usize + after * 6usize;
+      let t = (Vec3(*rows[fa], *rows[fa + 1usize], *rows[fa + 2usize]) - Vec3(*rows[fb], *rows[fb + 1usize], *rows[fb + 2usize])).normalize();
+      let side = t.cross(nn).normalize();
+      let s = f32.from(j) / f32.from(pts - 1usize);
+      let w = (width + (tipWidth - width) * s) * *rows[b + 1usize] * 0.5;
+      let l = p - side * w;
+      let rr = p + side * w;
+      out.positions.push(l); out.normals.push((nn * cb - side * sb).normalize()); out.uvs.push(Vec2(u0, s));
+      out.positions.push(rr); out.normals.push((nn * cb + side * sb).normalize()); out.uvs.push(Vec2(u1, s));
+      out.positions.push(l); out.normals.push((nn * (-cb) - side * sb).normalize()); out.uvs.push(Vec2(u0, s));
+      out.positions.push(rr); out.normals.push((nn * (-cb) + side * sb).normalize()); out.uvs.push(Vec2(u1, s));
+      j = j + 1usize;
+    }
+    var k = 0usize;
+    while k + 1usize < pts {
+      let a = u32.from(base + k * 4usize);
+      let c = a + 4u32;
+      out.indices.push(a); out.indices.push(a + 1u32); out.indices.push(c);
+      out.indices.push(a + 1u32); out.indices.push(c + 1u32); out.indices.push(c);
+      out.indices.push(a + 2u32); out.indices.push(c + 2u32); out.indices.push(a + 3u32);
+      out.indices.push(a + 3u32); out.indices.push(c + 2u32); out.indices.push(c + 3u32);
+      k = k + 1usize;
+    }
+    r = r + 1usize;
+  }
+  out
+}
+
+// The same frame twice: a head (the sphere at 'head') with the strand hair, and with the cards, written as PREFIX + tail +
+// "-strands.bmp" and "-cards.bmp"
+fn shootBoth(device: &uni Device, renderer: &uni Renderer, post: &uni Post, out: &Texture, depth: &Texture, camera: &Camera,
+    light: &Light, sphere: MeshHandle, skin: MaterialHandle, head: Vec3, hairMesh: MeshHandle, hairMat: MaterialHandle,
+    cardMesh: MeshHandle, cardMat: MaterialHandle, prefix: &String, tail: &str) {
+  var strands = DrawList();
+  strands.add(sphere, skin, Mat4.fromTranslation(head));
+  strands.add(hairMesh, hairMat, Mat4.identity());
+  var name = nameOf(prefix, tail);
+  name <- "-strands.bmp";
+  shoot(device, renderer, post, out, depth, camera, light, &strands, &name);
+  var cards = DrawList();
+  cards.add(sphere, skin, Mat4.fromTranslation(head));
+  cards.add(cardMesh, cardMat, Mat4.identity());
+  var cname = nameOf(prefix, tail);
+  cname <- "-cards.bmp";
+  shoot(device, renderer, post, out, depth, camera, light, &cards, &cname);
+}
+
+// Aim the camera at a point of a head that has turned by 'rot' about 'centre': the camera turns with it
+fn aim(camera: &uni Camera, centre: Vec3, rot: Quat, eye: Vec3, target: Vec3) {
+  camera.lookAt(centre + rot * eye, centre + rot * target, Vec3(0., 1., 0.));
 }
 
 fn nameOf(prefix: &String, tail: &str) String {
@@ -194,6 +339,7 @@ fn main(argc: i32, argv: **u8) i32 {
   renderer.setSky(&uni device, &sky);
   let light = sky.sunLight(Color(3.2, 2.9, 2.4, 1.), Color(0.05, 0.06, 0.08, 1.));
 
+
   // The heads: two spheres, a metre apart
   var sphereMesh = Mesh.sphere(0.1, 32);
   let sphere = renderer.addMesh(&uni device, &sphereMesh);
@@ -215,8 +361,17 @@ fn main(argc: i32, argv: **u8) i32 {
   bunStyle.lockRadius = 0.008;
   bunStyle.strayShare = 0.12;
   bunStyle.strayReach = 0.04;
-  let bunRowsA = bunRows(headA, 90usize, 10usize);
-  let bun = HairStrands.make(&uni renderer, &uni device, pipeline, &bunRowsA, 100usize, 16usize, &bunStyle, &levels);
+  // The guides of the bun: 90 written by this program, tied to the head (turned with it each frame), and 10 loose ones
+  // simulated by strandflow (a group that rides the head's frame), written each frame beside them
+  var sim = looseSim(10usize);
+  var simRows = List[f32]();
+  var t = stepLoose(&uni sim, headA, 0., 0.25);
+  let bunLocal = bunRows(headA, 90usize);
+  writeGuides(&sim, &uni simRows, 0usize, 1usize, 16usize);
+  var bunGuides = turnedRows(&bunLocal, headA, Quat.identity(), 16usize);
+  var s0 = 0usize;
+  while s0 < simRows.len() { bunGuides.push(*simRows[s0]); s0 = s0 + 1usize; }
+  let bun = HairStrands.make(&uni renderer, &uni device, pipeline, &bunGuides, 100usize, 16usize, &bunStyle, &levels);
   // A braid: one guide, three bundles of 12 children weaving round it
   var braidStyle = bunStyle;
   braidStyle.braid = true;
@@ -231,32 +386,63 @@ fn main(argc: i32, argv: **u8) i32 {
   print <- "Hair: bun "; print <- u64.from(*bun.triangles[0usize]); print <- " triangles, braid ";
   print <- u64.from(*braid.triangles[0usize]); print <- " triangles\n";
 
-  // The bun alone, from behind and above, close
-  var hairList = DrawList();
-  hairList.add(sphere, skin, Mat4.fromTranslation(headA));
-  hairList.add(*bun.meshes[0usize], *bun.materials[0usize], Mat4.identity());
+  // Today's cards, for the same guides: strandflow's fibre card texture, cut out
+  let fibres = paintFibers(4, 64, 256, 14, 5u32);
+  var img = Image(fibres.width, fibres.height, 4, List[u8]());
+  var px = 0usize;
+  while px < fibres.rgba.len() { img.pixels.push(*fibres.rgba[px]); px = px + 1usize; }
+  let tex = renderer.addCutoutTexture(&uni device, &img, 0.45);
+  var cardPbr = PbrMaterial.standard(Color(0.2, 0.1, 0.05, 1.), 0., 0.5);
+  cardPbr.texture = tex;
+  cardPbr.alphaMode = ALPHA_MASK;
+  cardPbr.alphaCutoff = 0.45;
+  cardPbr.specularScale = 0.4;
+  let cardMat = renderer.addPbrMaterial(&uni device, &cardPbr);
+
   var camera = Camera.make();
   camera.fov = radians(35.);
   camera.near = 0.1;
   camera.far = 100.;
   camera.background = Color(0.5, 0.65, 0.9, 1.);
-  camera.lookAt(headA + Vec3(0.18, 0.18, -0.55), headA + Vec3(0., 0.05, -0.05), Vec3(0., 1., 0.));
-  shoot(&uni device, &uni renderer, &uni post, &out, &depth, &camera, &light, &hairList, &nameOf(&prefix, "-bun.bmp"));
 
-  // The braid alone, down the back
-  var braidList = DrawList();
-  braidList.add(sphere, skin, Mat4.fromTranslation(headB));
-  braidList.add(*braid.meshes[0usize], *braid.materials[0usize], Mat4.identity());
-  camera.lookAt(headB + Vec3(0.1, -0.1, -0.55), headB + Vec3(0., -0.2, -0.05), Vec3(0., 1., 0.));
-  shoot(&uni device, &uni renderer, &uni post, &out, &depth, &camera, &light, &braidList, &nameOf(&prefix, "-braid.bmp"));
+  // The bun, from behind and above, close: the head still, then turned sharply and the loose hair swinging; each as strands
+  // and as cards of the same guides
+  var rot = Quat.identity();
+  var cards = cardsOfRows(&bunGuides, 16usize, 0.011, 0.004);
+  var cardMesh = renderer.addMesh(&uni device, &cards);
+  aim(&uni camera, headA, rot, Vec3(0.18, 0.18, -0.55), Vec3(0., 0.05, -0.05));
+  shootBoth(&uni device, &uni renderer, &uni post, &out, &depth, &camera, &light, sphere, skin, headA,
+    *bun.meshes[0usize], *bun.materials[0usize], cardMesh, cardMat, &prefix, "-bun");
 
-  // Both, from behind
+  t = stepLoose(&uni sim, headA, t, 0.52);
+  rot = Quat.fromEulerXyz(Vec3(0., yawAt(t), 0.));
+  writeGuides(&sim, &uni simRows, 0usize, 1usize, 16usize);
+  bunGuides = turnedRows(&bunLocal, headA, rot, 16usize);
+  s0 = 0usize;
+  while s0 < simRows.len() { bunGuides.push(*simRows[s0]); s0 = s0 + 1usize; }
+  let wrote = bun.writeGuides(&uni renderer, &uni device, &bunGuides);
+  cards = cardsOfRows(&bunGuides, 16usize, 0.011, 0.004);
+  cardMesh = renderer.addMesh(&uni device, &cards);
+  aim(&uni camera, headA, rot, Vec3(0.18, 0.18, -0.55), Vec3(0., 0.05, -0.05));
+  shootBoth(&uni device, &uni renderer, &uni post, &out, &depth, &camera, &light, sphere, skin, headA,
+    *bun.meshes[0usize], *bun.materials[0usize], cardMesh, cardMat, &prefix, "-bunturn");
+  print <- "Guides rewritten for the turn: "; if wrote { print <- "yes\n"; } else { print <- "NO\n"; }
+
+  // The braid, down the back; a card the width of the braid is today's
+  let braidCards = cardsOfRows(&braidRowsB, 24usize, 0.03, 0.012);
+  var braidCardMesh = renderer.addMesh(&uni device, &braidCards);
+  aim(&uni camera, headB, Quat.identity(), Vec3(0.1, -0.1, -0.55), Vec3(0., -0.2, -0.05));
+  shootBoth(&uni device, &uni renderer, &uni post, &out, &depth, &camera, &light, sphere, skin, headB,
+    *braid.meshes[0usize], *braid.materials[0usize], braidCardMesh, cardMat, &prefix, "-braid");
+
+  // Both, from behind (the bun as it was left, turned): strands only
   list.add(*bun.meshes[0usize], *bun.materials[0usize], Mat4.identity());
   list.add(*braid.meshes[0usize], *braid.materials[0usize], Mat4.identity());
   camera.fov = radians(40.);
   camera.lookAt(Vec3(0., 1.5, -1.6), Vec3(0., 1.4, 0.), Vec3(0., 1., 0.));
   shoot(&uni device, &uni renderer, &uni post, &out, &depth, &camera, &light, &list, &nameOf(&prefix, "-both.bmp"));
 
+  sim.stop();
   print <- "Vulkan failures: "; print <- u64.from(failures());
   print <- "; validation messages: "; print <- u64.from(validationMessages()); print <- "\n";
   0i32
