@@ -1,0 +1,237 @@
+// render's hair: guides drawn as many fine strands made on the GPU, on a real GPU with no window, into a 64 x 64
+// rgba8unorm texture read back (offscreen.cone's camera: at (0, 0, 3) looking at the origin, a 50 degree field of view,
+// background (0.2, 0.4, 0.6), stored (51, 102, 153)). A pixel "is hair" when it differs from the background. Only a failure
+// prints.
+//
+// Three guides (a vertical line each of eight points, from y = 0.6 to -0.6, at x = -0.3, 0 and 0.3, the frame's normal
+// toward the camera), in the rows strandflow's writeGuides writes: [seed, widthScale, points, 0, then position and normal of
+// each point]. Levels: 16 children of 8 points, and 4 children of 4 points.
+//
+//  1. The guides are drawn: hair is in the picture, in each of the three columns and nowhere above the guides; the
+//     renderer made one draw a level; the finer level has more triangles than the coarser.
+//  2. The same inputs make the same bits: the picture twice, and with another Hair made again from the same rows and style.
+//     Another seed makes another picture.
+//  3. Thin strands keep their width and lose their coverage: a style a strand as wide as a pixel covers more pixels than
+//     one a hundredth of that (which is still seen: at least a pixel's width is kept, with a share of its coverage), and
+//     the thin one differs from none at all.
+//  4. Fewer children cover fewer pixels (the coarser level of the thin style).
+//  5. New guides moved by writeGuides move the picture; the same guides written back bring it back.
+//  6. A style set later (a braid; another colour) changes the picture.
+//  7. A LodChain of the levels and cards: three levels, each with its own material.
+//
+// It needs a GPU driver with Vulkan 1.3 and SDL3.dll; with the Vulkan SDK, validation is on and must say nothing.
+
+mod hair;
+
+import testing use *;
+import libc;
+import geomath use *;
+import collections use *;
+import mesh use Mesh;
+import gpu use *;
+import render use *;
+
+// Guide rows of 'count' guides, eight points each, a vertical line at x = 'x0' + 0.3 g, shifted by 'shift' in x
+fn guideRows(count: usize, shift: f32) List[f32] {
+  var rows = List[f32]();
+  var g = 0usize;
+  while g < count {
+    rows.push(f32.from(g + 1usize)); rows.push(1.); rows.push(8.); rows.push(0.);
+    var j = 0usize;
+    while j < 8usize {
+      rows.push(-0.3 + 0.3 * f32.from(g) + shift); rows.push(0.6 - 1.2 * f32.from(j) / 7.); rows.push(0.);
+      rows.push(0.); rows.push(0.); rows.push(1.);
+      j = j + 1usize;
+    }
+    g = g + 1usize;
+  }
+  rows
+}
+
+// Whether pixel ('x', 'y') of the 64 x 64 rgba8 image at 'p' differs from the background
+fn isHair(p: *u8, x: usize, y: usize) bool {
+  let o = (y * 64usize + x) * 4usize;
+  let r = i64.from(*(p + o)) - 51i64;
+  let g = i64.from(*(p + o + 1usize)) - 102i64;
+  let b = i64.from(*(p + o + 2usize)) - 153i64;
+  let d = (if r < 0i64 { 0i64 - r } else { r }) + (if g < 0i64 { 0i64 - g } else { g }) + (if b < 0i64 { 0i64 - b } else { b });
+  d > 6i64
+}
+
+// The pixels of hair in columns 'x0' up to 'x1' (exclusive), rows 'y0' up to 'y1'
+fn countHair(p: *u8, x0: usize, x1: usize, y0: usize, y1: usize) usize {
+  var n = 0usize;
+  var y = y0;
+  while y < y1 {
+    var x = x0;
+    while x < x1 {
+      if isHair(p, x, y) { n = n + 1usize; }
+      x = x + 1usize;
+    }
+    y = y + 1usize;
+  }
+  n
+}
+
+fn snapshot(p: *u8) List[u8] {
+  var s = List[u8]();
+  var i = 0usize;
+  while i < 16384usize {
+    s.push(*(p + i));
+    i = i + 1usize;
+  }
+  s
+}
+
+fn same(a: &List[u8], b: &List[u8]) bool {
+  var i = 0usize;
+  while i < 16384usize {
+    if *a[i] != *b[i] { return false; }
+    i = i + 1usize;
+  }
+  true
+}
+
+fn drawFrame(renderer: &uni Renderer, device: &uni Device, color: &Texture, depth: &Texture, readback: &Buffer,
+    camera: &Camera, light: &Light, list: &DrawList) {
+  var encoder = device.createCommandEncoder();
+  renderer.render(device, &uni encoder, color, depth, camera, light, list);
+  encoder.copyTextureToBuffer(color, readback);
+  device.queue.submit(encoder.finish());
+  device.endFrame();
+  device.waitIdle();
+}
+
+fn main() i32 {
+  var instance = Instance.create("render hair");
+  require(instance.isValid(), "a Vulkan 1.3 instance");
+  var none = Surface.none();
+  var preference = POWER_PREFERENCE_HIGH_PERFORMANCE;
+  let env = libc.getenv("GPU_POWER_PREFERENCE");
+  if (env as usize) != 0usize {
+    if libc.strcmp(cstr.fromPtr(env), "low-power") == 0i32 { preference = POWER_PREFERENCE_LOW_POWER; }
+  }
+  var adapter = instance.requestAdapter(&none, preference);
+  require(adapter.isValid(), "an adapter");
+  var device = adapter.requestDevice();
+  require(device.isValid(), "a device");
+  let target = TextureDescriptor(64u32, 64u32, TEXTURE_FORMAT_RGBA8_UNORM,
+    TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_COPY_SRC);
+  var color = device.createTexture(&target);
+  let depthDesc = TextureDescriptor(64u32, 64u32, TEXTURE_FORMAT_DEPTH32_FLOAT, TEXTURE_USAGE_RENDER_ATTACHMENT);
+  var depth = device.createTexture(&depthDesc);
+  var readback = device.createBuffer(16384u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
+  let p = readback.mappedRange();
+  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  require(renderer.isValid(), "a renderer");
+  var camera = Camera.make();
+  camera.lookAt(Vec3(0., 0., 3.), Vec3(0., 0., 0.), Vec3(0., 1., 0.));
+  camera.background = Color(0.2, 0.4, 0.6, 1.);
+  let headOn = Light.directional(Vec3(0., 0., -1.), Color.gray(1.8849556), Color.gray(0.2));
+  let pipeline = hairPipeline(&uni renderer, &uni device);
+  require(renderer.hasPipeline(pipeline), "the hair pipeline made");
+
+  let rows = guideRows(3usize, 0.);
+  var levels = List[HairLevel]();
+  levels.push(HairLevel(16u32, 8u32));
+  levels.push(HairLevel(4u32, 4u32));
+  var thick = HairStyle.human();
+  thick.width = 0.05;
+  thick.strayShare = 0.;
+  var thin = HairStyle.human();
+  thin.strayShare = 0.;
+  var list = DrawList();
+
+  // ---- 1. Drawn ----
+  let hair = Hair.make(&uni renderer, &uni device, pipeline, &rows, 3usize, 8usize, &thick, &levels);
+  expectUInt(u64.from(hair.meshes.len()), 2u64, "a mesh a level");
+  expectUInt(u64.from(hair.materials.len()), 2u64, "a material a level");
+  expect(*hair.triangles[0usize] > *hair.triangles[1usize], "the finer level has more triangles");
+  expectUInt(u64.from(*hair.triangles[0usize]), 3u64 * 16u64 * 7u64 * 2u64, "its triangles: two a segment of each child");
+  list.add(*hair.meshes[0usize], *hair.materials[0usize], Mat4.identity());
+  drawFrame(&uni renderer, &uni device, &color, &depth, &readback, &camera, &headOn, &list);
+  expectUInt(u64.from(renderer.drawCalls), 1u64, "one draw");
+  let near = snapshot(p);
+  let left = countHair(p, 8usize, 24usize, 0usize, 64usize);
+  let middle = countHair(p, 24usize, 40usize, 0usize, 64usize);
+  let right = countHair(p, 40usize, 56usize, 0usize, 64usize);
+  expect(left > 20usize, "hair on the left");
+  expect(middle > 20usize, "hair in the middle");
+  expect(right > 20usize, "hair on the right");
+  expectUInt(u64.from(countHair(p, 0usize, 64usize, 0usize, 6usize)), 0u64, "none above the guides");
+  expectUInt(u64.from(countHair(p, 0usize, 4usize, 0usize, 64usize)), 0u64, "none beside them");
+  let full = countHair(p, 0usize, 64usize, 0usize, 64usize);
+
+  // ---- 2. The same bits ----
+  drawFrame(&uni renderer, &uni device, &color, &depth, &readback, &camera, &headOn, &list);
+  expect(same(&near, &snapshot(p)), "the same picture twice");
+  let again = Hair.make(&uni renderer, &uni device, pipeline, &rows, 3usize, 8usize, &thick, &levels);
+  list.clear();
+  list.add(*again.meshes[0usize], *again.materials[0usize], Mat4.identity());
+  drawFrame(&uni renderer, &uni device, &color, &depth, &readback, &camera, &headOn, &list);
+  expect(same(&near, &snapshot(p)), "the same picture from hair made again from the same inputs");
+  var other = HairStyle.human();
+  other.width = 0.05;
+  other.strayShare = 0.;
+  other.seed = 77u32;
+  again.setStyle(&uni renderer, &uni device, &other);
+  drawFrame(&uni renderer, &uni device, &color, &depth, &readback, &camera, &headOn, &list);
+  expect(!same(&near, &snapshot(p)), "another seed, another picture");
+  again.setStyle(&uni renderer, &uni device, &thick);
+  drawFrame(&uni renderer, &uni device, &color, &depth, &readback, &camera, &headOn, &list);
+  expect(same(&near, &snapshot(p)), "and the first seed back, the first picture");
+
+  // ---- 3. Thin strands ----
+  again.setStyle(&uni renderer, &uni device, &thin);
+  drawFrame(&uni renderer, &uni device, &color, &depth, &readback, &camera, &headOn, &list);
+  let thinCount = countHair(p, 0usize, 64usize, 0usize, 64usize);
+  expect(thinCount > 0usize, "thin strands are still seen");
+  expect(thinCount < full, "but cover fewer pixels than wide ones");
+  expect(thinCount * 2usize < full, "fewer than half as many");
+  let thinPicture = snapshot(p);
+
+  // ---- 4. Fewer children ----
+  list.clear();
+  list.add(*again.meshes[1usize], *again.materials[1usize], Mat4.identity());
+  drawFrame(&uni renderer, &uni device, &color, &depth, &readback, &camera, &headOn, &list);
+  let coarse = countHair(p, 0usize, 64usize, 0usize, 64usize);
+  expect(coarse > 0usize, "the coarser level is seen");
+  expect(coarse < thinCount, "and covers fewer pixels than the finer, of strands as thin");
+  expect(!same(&thinPicture, &snapshot(p)), "a different picture");
+
+  // ---- 5. New guides ----
+  list.clear();
+  list.add(*again.meshes[0usize], *again.materials[0usize], Mat4.identity());
+  again.setStyle(&uni renderer, &uni device, &thick);
+  let moved = guideRows(3usize, 0.1);
+  expect(again.writeGuides(&uni renderer, &uni device, &moved), "the moved guides written");
+  drawFrame(&uni renderer, &uni device, &color, &depth, &readback, &camera, &headOn, &list);
+  expect(!same(&near, &snapshot(p)), "the picture moved");
+  expect(countHair(p, 56usize, 64usize, 0usize, 64usize) > countHair(p, 0usize, 8usize, 0usize, 64usize), "to the right");
+  expect(again.writeGuides(&uni renderer, &uni device, &rows), "the first guides written again");
+  drawFrame(&uni renderer, &uni device, &color, &depth, &readback, &camera, &headOn, &list);
+  expect(same(&near, &snapshot(p)), "and the first picture is back");
+
+  // ---- 6. Another look ----
+  var braided = thick;
+  braided.braid = true;
+  braided.rootColor = Color(0.6, 0.3, 0.1, 1.);
+  braided.tipColor = Color(0.8, 0.5, 0.2, 1.);
+  again.setStyle(&uni renderer, &uni device, &braided);
+  drawFrame(&uni renderer, &uni device, &color, &depth, &readback, &camera, &headOn, &list);
+  expect(!same(&near, &snapshot(p)), "a braid of another colour is another picture");
+  expect(countHair(p, 0usize, 64usize, 0usize, 64usize) > 20usize, "and is seen");
+
+  // ---- 7. Levels of detail ----
+  let cards = Mesh.cube(0.1);
+  let cardsMesh = renderer.addMesh(&uni device, &cards);
+  let cardsMaterial = renderer.addMaterial(&uni device, &Material.plain(Color(0.5, 0.25, 1., 1.)));
+  let sizes = [40.0f, 12.];
+  let chain = again.lodChain(cardsMesh, cardsMaterial, &sizes, 0.1);
+  expectUInt(u64.from(chain.levels.len()), 3u64, "two hair levels and the cards");
+  expectUInt(u64.from(chain.materials.len()), 3u64, "a material each");
+
+  expectUInt(u64.from(failures()), 0u64, "no Vulkan call failed");
+  expectUInt(u64.from(validationMessages()), 0u64, "no validation message");
+  done()
+}
