@@ -757,14 +757,14 @@ pub struct Database is trust Move, Sendable, Shareable {
 
 fn addrOf[X](p: *X) u64 { u64.from(p as usize) }
 
-fn closeWork() Work[bool] {
-  Work[bool](fn(c: &Conn) Result[bool, SqliteError] { c.closeAt(); Ok[bool, SqliteError](true) })
+fn closeWork() Work[void] {
+  Work[void](fn(c: &Conn) Result[void, SqliteError] { c.closeAt(); Ok[void, SqliteError](nil) })
 }
 
-fn openWork(path: String, flags: i32) Work[bool] {
-  Work[bool](fn(c: &Conn) [path, flags] Result[bool, SqliteError] {
+fn openWork(path: String, flags: i32) Work[void] {
+  Work[void](fn(c: &Conn) [path, flags] Result[void, SqliteError] {
     c.openAt(path.view(), flags)?;
-    Ok[bool, SqliteError](true)
+    Ok[void, SqliteError](nil)
   })
 }
 
@@ -791,12 +791,12 @@ actor Opener {
     let lane = Lane(laneId);
     let p = String.from(path.view());
     let f = flags;
-    let r = await submit[bool](core, lane, openWork(p, f), IoLimits.none());
+    let r = await submit[void](core, lane, openWork(p, f), IoLimits.none());
     match r {
       case let Ok(z) { rp.answer(Ok[Database, SqliteError](Database(core, lane))); }
       case let Err(e) {
         // a failed open ends the connection it may have made and gives the lane and the state back
-        let c2 = await submit[bool](core, lane, closeWork(), IoLimits.none());
+        let c2 = await submit[void](core, lane, closeWork(), IoLimits.none());
         giveLaneBack(lane);
         trust coreRelease(core);
         rp.answer(Err[Database, SqliteError](e));
@@ -817,7 +817,7 @@ actor Closer {
   pub async fn go(self, rp: actors.ReplyOf[Result[void, SqliteError]]) {
     let core = trust usize.from(coreAt) as *Core;
     let lane = Lane(laneId);
-    let r = await submit[bool](core, lane, closeWork(), IoLimits.none());
+    let r = await submit[void](core, lane, closeWork(), IoLimits.none());
     giveLaneBack(lane);
     trust coreRelease(core);
     match r {
@@ -830,7 +830,7 @@ actor Closer {
   pub async fn dropped(self) {
     let core = trust usize.from(coreAt) as *Core;
     let lane = Lane(laneId);
-    let r = await submit[bool](core, lane, closeWork(), IoLimits.none());
+    let r = await submit[void](core, lane, closeWork(), IoLimits.none());
     giveLaneBack(lane);
     trust coreRelease(core);
   }
