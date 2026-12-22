@@ -1,0 +1,241 @@
+// The inverse FFT against a naive f64 DFT, for every size and in 1-D and 2-D, on random input, an impulse and a pure tone.
+// Written before the FFT was rewritten (row 1677): it passes for the old radix-2 loop and for the new one alike.
+//
+// 1. 1-D, n = 1 to 1024 (each power of two): worst error under 3e-5 of the output's rms, on random input.
+// 2. Impulses and tones, n = 2 to 1024: a unit at index 0 gives all ones; a unit at index 1 gives exp(2 pi i x / n); 2i at
+//    index 5 gives 2i exp(2 pi i 5 x / n).
+// 3. 2-D, n = 8, 16, 32, 64: the transform is the naive rows-then-columns DFT, to 3e-5 of the rms.
+// 4. 2-D at the cascade's own size (128), through scratch lists of n values: equals the naive 2-D sum at sampled points.
+// 5. Two calls on the same `Fft` value give the same bits (the plan is not used up).
+
+mod fftref;
+
+import testing use *;
+import collections use *;
+import oceanwaves use *;
+
+fn rnd(seed: &uni u32) f32 {
+  *seed = *seed * 1664525u32 + 1013904223u32;
+  f32.from(*seed >> 8u32) / 16777216. - 0.5
+}
+
+fn fabs(a: f64) f64 { if a < 0.0 { 0.0 - a } else { a } }
+
+// naive inverse DFT of the n values (re, im), in f64
+fn naive(re: &List[f64], im: &List[f64], n: usize, outR: &uni List[f64], outI: &uni List[f64]) {
+  var x = 0usize;
+  while x < n {
+    var sr = 0.0;
+    var si = 0.0;
+    var k = 0usize;
+    while k < n {
+      let a = 6.28318530717958647692 * f64.from((k * x) % n) / f64.from(n);
+      let c = a.cos();
+      let s = a.sin();
+      sr = sr + *re[k] * c - *im[k] * s;
+      si = si + *re[k] * s + *im[k] * c;
+      k = k + 1usize;
+    }
+    outR.set(x, sr);
+    outI.set(x, si);
+    x = x + 1usize;
+  }
+}
+
+fn zeros64(n: usize) List[f64] { var l = List[f64].withCapacity(n); l.resize(n, 0.0); l }
+fn zeros32(n: usize) List[f32] { var l = List[f32].withCapacity(n); l.resize(n, 0.f); l }
+
+// worst |a - b| over the lists, as a fraction of the rms of b
+fn worstOfRms(ar: &List[f32], ai: &List[f32], br: &List[f64], bi: &List[f64], n: usize) f64 {
+  var ss = 0.0;
+  var worst = 0.0;
+  var i = 0usize;
+  while i < n {
+    ss = ss + *br[i] * *br[i] + *bi[i] * *bi[i];
+    let d1 = fabs(f64.from(*ar[i]) - *br[i]);
+    let d2 = fabs(f64.from(*ai[i]) - *bi[i]);
+    if d1 > worst { worst = d1; }
+    if d2 > worst { worst = d2; }
+    i = i + 1usize;
+  }
+  worst / (ss / f64.from(n)).sqrt()
+}
+
+fn oneD(n: usize, seed0: u32) f64 {
+  var seed = seed0;
+  var r = zeros32(n);
+  var i = zeros32(n);
+  var rd = zeros64(n);
+  var id = zeros64(n);
+  var k = 0usize;
+  while k < n {
+    let a = rnd(&uni seed);
+    let b = rnd(&uni seed);
+    r.set(k, a); i.set(k, b); rd.set(k, f64.from(a)); id.set(k, f64.from(b));
+    k = k + 1usize;
+  }
+  var orr = zeros64(n);
+  var oi = zeros64(n);
+  naive(&rd, &id, n, &uni orr, &uni oi);
+  let f = Fft.make(n);
+  f.inverse1(r.viewUni(), i.viewUni());
+  worstOfRms(&r, &i, &orr, &oi, n)
+}
+
+fn twoD(n: usize, seed0: u32) f64 {
+  var seed = seed0;
+  let t = n * n;
+  var r = zeros32(t);
+  var i = zeros32(t);
+  var rd = zeros64(t);
+  var id = zeros64(t);
+  var k = 0usize;
+  while k < t {
+    let a = rnd(&uni seed);
+    let b = rnd(&uni seed);
+    r.set(k, a); i.set(k, b); rd.set(k, f64.from(a)); id.set(k, f64.from(b));
+    k = k + 1usize;
+  }
+  // naive: rows, then columns
+  var lr = zeros64(n);
+  var li = zeros64(n);
+  var orr = zeros64(n);
+  var oi = zeros64(n);
+  var z = 0usize;
+  while z < n {
+    var x = 0usize;
+    while x < n { lr.set(x, *rd[z * n + x]); li.set(x, *id[z * n + x]); x = x + 1usize; }
+    naive(&lr, &li, n, &uni orr, &uni oi);
+    x = 0usize;
+    while x < n { rd.set(z * n + x, *orr[x]); id.set(z * n + x, *oi[x]); x = x + 1usize; }
+    z = z + 1usize;
+  }
+  var x = 0usize;
+  while x < n {
+    z = 0usize;
+    while z < n { lr.set(z, *rd[z * n + x]); li.set(z, *id[z * n + x]); z = z + 1usize; }
+    naive(&lr, &li, n, &uni orr, &uni oi);
+    z = 0usize;
+    while z < n { rd.set(z * n + x, *orr[z]); id.set(z * n + x, *oi[z]); z = z + 1usize; }
+    x = x + 1usize;
+  }
+  var row = zeros32(n);
+  var rowI = zeros32(n);
+  let f = Fft.make(n);
+  f.inverse2(&uni r, &uni i, &uni row, &uni rowI);
+  worstOfRms(&r, &i, &rd, &id, t)
+}
+
+fn main() i32 {
+  var n = 1usize;
+  var worst = 0.0;
+  while n <= 1024usize {
+    let e = oneD(n, 777u32 + u32.from(n));
+    if e > worst { worst = e; }
+    n = n * 2usize;
+  }
+  expect(worst < 0.00003, "1-D, n = 1 to 1024: the inverse FFT is the naive DFT to 3e-5 of the rms");
+  var bad = 0usize;
+  n = 2usize;
+  while n <= 1024usize {
+    let f = Fft.make(n);
+    var r = zeros32(n);
+    var i = zeros32(n);
+    r.set(0usize, 1.f);
+    f.inverse1(r.viewUni(), i.viewUni());
+    var x = 0usize;
+    while x < n { if fabs(f64.from(*r[x]) - 1.0) > 0.000001 || fabs(f64.from(*i[x])) > 0.000001 { bad = bad + 1usize; } x = x + 1usize; }
+    var r2 = zeros32(n);
+    var i2 = zeros32(n);
+    r2.set(1usize, 1.f);
+    f.inverse1(r2.viewUni(), i2.viewUni());
+    x = 0usize;
+    while x < n {
+      let a = 6.28318530717958647692 * f64.from(x) / f64.from(n);
+      if fabs(f64.from(*r2[x]) - a.cos()) > 0.000003 || fabs(f64.from(*i2[x]) - a.sin()) > 0.000003 { bad = bad + 1usize; }
+      x = x + 1usize;
+    }
+    if n >= 8usize {
+      var r3 = zeros32(n);
+      var i3 = zeros32(n);
+      i3.set(5usize, 2.f);
+      f.inverse1(r3.viewUni(), i3.viewUni());
+      x = 0usize;
+      while x < n {
+        let a = 6.28318530717958647692 * f64.from((5usize * x) % n) / f64.from(n);
+        if fabs(f64.from(*r3[x]) + 2.0 * a.sin()) > 0.000006 || fabs(f64.from(*i3[x]) - 2.0 * a.cos()) > 0.000006 { bad = bad + 1usize; }
+        x = x + 1usize;
+      }
+    }
+    n = n * 2usize;
+  }
+  expect(bad == 0usize, "impulse at 0, tones at index 1 and (5, times 2i): exp(2 pi i k x / n), n = 2 to 1024");
+  var w2 = 0.0;
+  n = 8usize;
+  while n <= 64usize {
+    let e = twoD(n, 4242u32 + u32.from(n));
+    if e > w2 { w2 = e; }
+    n = n * 2usize;
+  }
+  expect(w2 < 0.00003, "2-D, n = 8 to 64: rows then columns of the naive DFT, to 3e-5 of the rms");
+  let n4 = 128usize;
+  var seed = 99u32;
+  var r = zeros32(n4 * n4);
+  var i = zeros32(n4 * n4);
+  var k = 0usize;
+  while k < n4 * n4 { r.set(k, rnd(&uni seed)); i.set(k, rnd(&uni seed)); k = k + 1usize; }
+  var r0 = zeros32(n4 * n4);
+  var i0 = zeros32(n4 * n4);
+  k = 0usize;
+  while k < n4 * n4 { r0.set(k, *r[k]); i0.set(k, *i[k]); k = k + 1usize; }
+  var row = zeros32(n4);
+  var rowI = zeros32(n4);
+  let f = Fft.make(n4);
+  f.inverse2(&uni r, &uni i, &uni row, &uni rowI);
+  var worst4 = 0.0;
+  var ss4 = 0.0;
+  k = 0usize;
+  while k < n4 * n4 { ss4 = ss4 + f64.from(*r[k] * *r[k] + *i[k] * *i[k]); k = k + 1usize; }
+  let rms4 = (ss4 / f64.from(n4 * n4)).sqrt();
+  var pt = 0usize;
+  while pt < 12usize {
+    let zx = (pt * 37usize + 5usize) % n4;
+    let xx = (pt * 91usize + 11usize) % n4;
+    var sr = 0.0;
+    var si = 0.0;
+    var kz = 0usize;
+    while kz < n4 {
+      var kx = 0usize;
+      while kx < n4 {
+        let a = 6.28318530717958647692 * (f64.from((kz * zx) % n4) + f64.from((kx * xx) % n4)) / f64.from(n4);
+        let c = a.cos();
+        let s = a.sin();
+        let vr = f64.from(*r0[kz * n4 + kx]);
+        let vi = f64.from(*i0[kz * n4 + kx]);
+        sr = sr + vr * c - vi * s;
+        si = si + vr * s + vi * c;
+        kx = kx + 1usize;
+      }
+      kz = kz + 1usize;
+    }
+    let d = fabs(f64.from(*r[zx * n4 + xx]) - sr) + fabs(f64.from(*i[zx * n4 + xx]) - si);
+    if d > worst4 { worst4 = d; }
+    pt = pt + 1usize;
+  }
+  expect(worst4 / rms4 < 0.0001, "2-D n = 128 at 12 sampled points equals the naive 2-D sum, to 1e-4 of the rms");
+  var ra = zeros32(256usize);
+  var ia = zeros32(256usize);
+  var rb = zeros32(256usize);
+  var ib = zeros32(256usize);
+  seed = 5u32;
+  k = 0usize;
+  while k < 256usize { let a = rnd(&uni seed); let b = rnd(&uni seed); ra.set(k, a); ia.set(k, b); rb.set(k, a); ib.set(k, b); k = k + 1usize; }
+  let g = Fft.make(256usize);
+  g.inverse1(ra.viewUni(), ia.viewUni());
+  g.inverse1(rb.viewUni(), ib.viewUni());
+  var same = true;
+  k = 0usize;
+  while k < 256usize { if *ra[k] != *rb[k] || *ia[k] != *ib[k] { same = false; } k = k + 1usize; }
+  expect(same, "two calls of the same Fft on the same input give the same bits");
+  done()
+}
