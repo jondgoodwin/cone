@@ -1,0 +1,35 @@
+// Row 1409, ruling 6 follow-up (batch #2543): a value read out of storage reached through
+// 'self' carries what the type parameter holds ('+V), not the borrow 'self' holds of the
+// storage ('a). 'Drain['a, K, V].next' reads (K, V) out of a store it borrows mutably and
+// returns the pair: accepted for V = &i64, as collections' DictDrain is under --allmethods.
+//
+// Verdict: accept; prints ok.
+// Basis: a read through a reference field carries what its pointee holds, not the reference's
+// own lifetime; master accepted it. Branch before the fix: error 1064 at 'Some[(K, V)]((k, v))'.
+
+mod lifetime_generic_drain_pair;
+
+import stdio use *;
+
+struct Entry[K, V] { key: K; value: V; }
+struct Store[K, V] { slots: *Entry[K, V]; n: usize; }
+struct Drain['a, K, V] {
+  st: &'a mut Store[K, V];
+  pos: usize;
+
+  fn next(self: &mut) Option[(K, V)] {
+    if pos >= st.n { return None; }
+    let slot = (st.slots + pos) as &uni Entry[K, V];
+    pos = pos + 1usize;
+    let k = mem.readRaw(&slot.key as *K);
+    let v = mem.readRaw(&slot.value as *V);
+    Some[(K, V)]((k, v))
+  }
+}
+
+fn main() {
+  var s = Store[i64, &i64](null, 0usize);
+  var d = Drain[i64, &i64](&mut s, 0usize);
+  let o = d.next();
+  printStr("ok\n");
+}

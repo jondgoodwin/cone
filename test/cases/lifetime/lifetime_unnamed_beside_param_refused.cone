@@ -1,0 +1,35 @@
+// Row 1409, ruling 6: the caller holds the unnamed borrow too. 'private(&r)' for T = &i64
+// keeps 'r' lent while the result is used, and what the &i64 points at too.
+//
+// Verdict: refuse: ErrorFrozen where the value lent as x is changed; ErrorFrozen where what the
+// &i64 points at ends while the result is still used.
+// Basis: as lifetime_unnamed_beside_param; the body and the caller ask the one question.
+
+mod lifetime_unnamed_beside_param_refused;
+
+import stdio use *;
+
+struct Private[T] { v: &T; pub fn get(self: &) &T { v } }
+fn private[T](x: &T) Private[T] { Private[T](x) }
+
+fn changed() {
+  let n = 1;
+  var r = &n;
+  let p = private(&r);
+  r = &n;               //~ ErrorFrozen "may not be changed"
+  printInt(**p.get());
+}
+
+fn ends() {
+  let o = 0;
+  let refo = &o;
+  var p = private(&refo);
+  {
+    let n = 1;          //~ ErrorFrozen "goes out of scope while 'p'"
+    let r = &n;         //~ ErrorFrozen "goes out of scope while 'p'"
+    p = private(&r);
+  }
+  printInt(**p.get());
+}
+
+fn main() { changed(); ends(); }
