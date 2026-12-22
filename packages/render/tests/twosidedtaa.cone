@@ -1,0 +1,157 @@
+// The velocity pass of temporal anti-aliasing draws a two-sided physically
+// based material's back face (its no-cull twins): a square facing +z, seen
+// from behind, moves 0.1 along x between two frames, the motion list naming
+// it. The velocity texture (rgba16float; the alpha is a marker, 1 where a
+// moving object was drawn) at the middle of the screen holds the motion for a
+// two-sided material, opaque and cut out, and nothing for the single-sided
+// one (whose back is culled, in the colour pass and the velocity pass alike).
+//
+// It needs a GPU driver with Vulkan 1.3 and SDL3.dll; with the Vulkan SDK,
+// validation and synchronization validation are on, and must say nothing.
+
+mod twosidedtaa;
+
+import testing use *;
+import geomath use *;
+import collections use *;
+import mesh use Mesh;
+import gpu use *;
+import render use *;
+import renderdata use Image;
+
+const SIDE = 64u32;
+
+// A half-float (16 bits) as a float
+fn halfToFloat(h: u16) f32 {
+  let bits = u32.from(h);
+  let exponent = (bits >> 10u32) & 31u32;
+  let sign = if (bits & 0x8000u32) != 0u32 { -1.f } else { 1. };
+  if exponent == 0u32 { return 0.; }
+  let f = (((bits & 0x3FFu32) << 13u32) | ((exponent + 112u32) << 23u32));
+  sign * (f32.fromBits(f))
+}
+
+// A renderer, its post and image-quality objects, a target and a readback
+struct Rig {
+  renderer: Renderer;
+  post: Post;
+  fx: ImageFx;
+  color: Texture;
+}
+
+// A square one metre across facing +z, uvs (x + 0.5, 0.5 - y)
+fn square() Mesh {
+  var m = Mesh();
+  let corners = [Vec3(-0.5, -0.5, 0.), Vec3(0.5, -0.5, 0.), Vec3(0.5, 0.5, 0.), Vec3(-0.5, 0.5, 0.)];
+  var i = 0usize;
+  while i < 4usize {
+    let c = corners[i];
+    m.positions.push(c);
+    m.normals.push(Vec3(0., 0., 1.));
+    m.uvs.push(Vec2(c.x + 0.5, 0.5 - c.y));
+    i = i + 1usize;
+  }
+  m.indices.push(0u32); m.indices.push(1u32); m.indices.push(2u32);
+  m.indices.push(0u32); m.indices.push(2u32); m.indices.push(3u32);
+  m
+}
+
+// Three frames of the square moving 0.1 along x a frame, the motion list
+// naming where it was; the velocity texture's middle pixel afterwards: its x
+// (the motion, in uv) and its marker
+fn velocityAt(device: &uni Device, rig: &uni Rig, camera: &Camera, light: &Light, mesh: MeshHandle,
+    material: MaterialHandle, x: &uni f32, marker: &uni f32) {
+  rig.fx.cutHistory();
+  var f = 0u32;
+  while f < 3u32 {
+    var list = DrawList();
+    list.add(mesh, material, Mat4.fromTranslation(Vec3(0.1 * f32.from(f), 0., 0.)));
+    if f > 0u32 { rig.fx.motion.add(0usize, Mat4.fromTranslation(Vec3(0.1 * f32.from(f - 1u32), 0., 0.))); }
+    var encoder = device.createCommandEncoder();
+    rig.fx.render(device, &uni encoder, &uni rig.renderer, &uni rig.post, camera, light, &list, &rig.color);
+    device.queue.submit(encoder.finish());
+    device.endFrame();
+    device.waitIdle();
+    f = f + 1u32;
+  }
+  var back = device.createBuffer(u64.from(SIDE) * u64.from(SIDE) * 8u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
+  var encoder = device.createCommandEncoder();
+  encoder.copyTextureToBuffer(&rig.fx.taa.velocity, &back);
+  device.queue.submit(encoder.finish());
+  device.endFrame();
+  device.waitIdle();
+  let vp = back.mappedRange() as *u16;
+  let at = (usize.from(SIDE) / 2usize * usize.from(SIDE) + usize.from(SIDE) / 2usize) * 4usize;
+  *x = halfToFloat(*(vp + at));
+  *marker = halfToFloat(*(vp + at + 3usize));
+}
+
+fn main() i32 {
+  var instance = Instance.create("twosidedtaa");
+  require(instance.isValid(), "a Vulkan 1.3 instance");
+  var none = Surface.none();
+  var adapter = instance.requestAdapter(&none, POWER_PREFERENCE_HIGH_PERFORMANCE);
+  require(adapter.isValid(), "an adapter");
+  var device = adapter.requestDevice();
+  require(device.isValid(), "a device");
+
+  let targetDesc = TextureDescriptor(SIDE, SIDE, TEXTURE_FORMAT_RGBA8_UNORM_SRGB,
+    TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_COPY_SRC);
+  var color = device.createTexture(&targetDesc);
+  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var post = Post.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, SIDE, SIDE);
+  require(renderer.isValid() && post.isValid(), "a renderer and its post-processing");
+  var fx = ImageFx.create(&uni device, &renderer, &uni post);
+  require(fx.isValid(), "an image-quality object");
+  var rig = Rig(renderer, post, fx, color);
+  var s = FxSettings.off();
+  s.aa = AA_TAA;
+  s.taa.sharpness = 0.;
+  rig.fx.configure(&s);
+  rig.renderer.environmentStrength = 0.;
+
+  // From straight behind the square
+  var camera = Camera.make();
+  camera.fov = radians(40.);
+  camera.lookAt(Vec3(0., 0., -3.), Vec3(0., 0., 0.), Vec3(0., 1., 0.));
+  camera.background = Color(0., 0., 0., 1.);
+  let light = Light.directional(Vec3(0., -0.2, 0.9797959), Color.gray(1.), Color.gray(0.));
+
+  var squareMesh = square();
+  let mesh = rig.renderer.addMesh(&uni device, &squareMesh);
+  let white = Color(0.8, 0.8, 0.8, 1.);
+  let single = PbrMaterial.standard(white, 0., 0.7);
+  var two = single;
+  two.twoSided = true;
+  // A texture with nothing cut away, for the cut-out pipelines
+  var whole = Image(1, 1, 4, List[u8]());
+  whole.pixels.push(255u8); whole.pixels.push(255u8); whole.pixels.push(255u8); whole.pixels.push(255u8);
+  let wholeTexture = rig.renderer.addCutoutTexture(&uni device, &whole, 0.5);
+  var singleCut = single.cutOut(0.5);
+  singleCut.texture = wholeTexture;
+  var twoCut = two.cutOut(0.5);
+  twoCut.texture = wholeTexture;
+  let singleM = rig.renderer.addPbrMaterial(&uni device, &single);
+  let twoM = rig.renderer.addPbrMaterial(&uni device, &two);
+  let singleCutM = rig.renderer.addPbrMaterial(&uni device, &singleCut);
+  let twoCutM = rig.renderer.addPbrMaterial(&uni device, &twoCut);
+
+  var x = 0.f;
+  var marker = 0.f;
+  velocityAt(&uni device, &uni rig, &camera, &light, mesh, singleM, &uni x, &uni marker);
+  expectBool(marker < 0.5, true, "single-sided, seen from behind: no velocity (the back is culled)");
+  velocityAt(&uni device, &uni rig, &camera, &light, mesh, twoM, &uni x, &uni marker);
+  eprint <- "measured: two-sided opaque velocity "; eprint <- x; eprint <- ", marker "; eprint <- marker; eprint <- "\n";
+  expectBool(marker > 0.5, true, "two-sided, seen from behind: the velocity pass draws the back");
+  // 0.1 along world x is 0.1 / (2 x 3 tan 20 = 2.18) of the screen, and the screen's right is -x from behind
+  expectBool(x.abs() > 0.02 && x.abs() < 0.07, true, "and writes its motion in uv");
+  velocityAt(&uni device, &uni rig, &camera, &light, mesh, singleCutM, &uni x, &uni marker);
+  expectBool(marker < 0.5, true, "single-sided cut-out: no velocity either");
+  velocityAt(&uni device, &uni rig, &camera, &light, mesh, twoCutM, &uni x, &uni marker);
+  expectBool(marker > 0.5, true, "two-sided cut-out: the velocity pass draws the back");
+  expectBool(x.abs() > 0.02 && x.abs() < 0.07, true, "and writes its motion in uv");
+
+  expectUInt(u64.from(failures()), 0u64, "no Vulkan call failed");
+  expectUInt(u64.from(validationMessages()), 0u64, "no validation message");
+  done()
+}
