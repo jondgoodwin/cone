@@ -1,0 +1,83 @@
+// An owner in one long turn (THE STEAL RULE, case 3 of the header): one actor stays 20 ms in its turn, and
+// the hundred actors it has just sent to are queued behind it, on its own worker's queue, with three
+// other workers asleep. The queue's head does not move while the turn lasts, so the workers must take
+// the hundred out from behind it: all of them must have run within 5 ms of the turn's start. The workers
+// rest between rounds so that they are asleep when the turn begins; a round that misses is counted, and a
+// loaded machine may cost one or two of twenty.
+
+mod longturn;
+
+import testing use *;
+import collections use List;
+import time use Instant, Duration;
+import thread;
+import actors;
+
+const workers = 4u32;
+const cells = 100u64;
+const rounds = 20u64;
+
+let ran: Atomic[u64];
+let tookNs: Atomic[u64];
+let cellsAt: Atomic[usize];
+
+fn @initpure init() {
+  ran = Atomic[u64].of(0u64);
+  tookNs = Atomic[u64].of(0u64);
+  cellsAt = Atomic[usize].of(0usize);
+}
+
+actor Cell {
+  pub async fn hit(self) {
+    ran.add(1u64);
+  }
+}
+
+actor Driver {
+  // Send to every cell, then stay in this turn for 20 ms, noting when the last of them ran
+  pub async fn go(self) {
+    let all = cellsAt.load() as *List[Cell] as &List[Cell];
+    ran.store(0u64);
+    tookNs.store(0u64);
+    let t0 = Instant.now();
+    var i = 0usize;
+    while i < all.len() {
+      all[i].hit();
+      i = i + 1usize;
+    }
+    while t0.elapsed() < Duration.fromMillis(20i64) {
+      if tookNs.load() == 0u64 && ran.load() >= cells {
+        tookNs.store(t0.elapsed().nanos() as u64);
+      }
+    }
+  }
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: workers));
+  var all = List[Cell]();
+  var i = 0u64;
+  while i < cells {
+    all <- Cell();
+    i = i + 1u64;
+  }
+  cellsAt.store(&uni all as *List[Cell] as usize);
+  let d = Driver();
+  var slow = 0u64;
+  var r = 0u64;
+  while r < rounds {
+    d.go();
+    actors.waitUntilIdle();
+    let t = tookNs.load();
+    if t == 0u64 || t > 5000000u64 {
+      slow = slow + 1u64;
+    }
+    thread.sleep(Duration.fromMillis(5i64));
+    r = r + 1u64;
+  }
+  expectUInt(ran.load(), cells, "the last round ran every cell");
+  expect(slow <= 2u64, "the cells behind a long turn ran within 5 ms of its start, in all but two rounds");
+  finalAll();
+  done()
+}
