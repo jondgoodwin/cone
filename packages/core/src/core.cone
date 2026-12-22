@@ -547,7 +547,7 @@ pub struct @opaque str {
   /// Prefer this to `bytes as &str`, which checks nothing.
   pub fn fromUtf8(b: &Array[u8]) Result[&str, Utf8Error] inline {
     let bad = utf8BadAt(b);
-    if bad == b.len { Ok[&str, Utf8Error](b as &str) }
+    if bad == b.len { Ok[&str, Utf8Error](trust b as &str) }
     else { Err[&str, Utf8Error](Utf8Error(bad)) }
   }
 
@@ -585,7 +585,7 @@ pub struct @opaque str {
   pub fn slice(self: &, start: usize, end: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &str inline {
     strCheckRange(self, start, end, file, line);
     let b: &Array[u8] = self;
-    &b[start..<end] as &str
+    trust &b[start..<end] as &str
   }
 
   /// The text from byte `start` to the end: `&s[start..]`.
@@ -677,7 +677,7 @@ pub struct @opaque str {
     let b: &Array[u8] = self;
     var a = 0usize;
     while a < b.len && strIsSpace(b[a]) { a = a + 1usize; }
-    &b[a..] as &str
+    trust &b[a..] as &str
   }
 
   /// The text without the ASCII whitespace at its end.
@@ -685,7 +685,7 @@ pub struct @opaque str {
     let b: &Array[u8] = self;
     var e = b.len;
     while e > 0usize && strIsSpace(b[e - 1usize]) { e = e - 1usize; }
-    &b[..<e] as &str
+    trust &b[..<e] as &str
   }
 
   /// The text without the ASCII whitespace at its start and its end.
@@ -695,7 +695,7 @@ pub struct @opaque str {
     var e = b.len;
     while a < e && strIsSpace(b[a]) { a = a + 1usize; }
     while e > a && strIsSpace(b[e - 1usize]) { e = e - 1usize; }
-    &b[a..<e] as &str
+    trust &b[a..<e] as &str
   }
 
   /// The pieces between each `sep`, as borrows of this text (nothing copied): a
@@ -720,7 +720,7 @@ pub struct @opaque str {
     let n: &Array[u8] = sep;
     match self.findFrom(sep, 0usize) {
       case let Some(at) {
-        Some[(&str, &str)]((&b[..<at] as &str, &b[at + n.len..] as &str))
+        Some[(&str, &str)]((trust &b[..<at] as &str, trust &b[at + n.len..] as &str))
       }
       case is None[usize] {None}
     }
@@ -814,7 +814,7 @@ pub struct @opaque Array[T] is GcTraceElements {
       panic("Array.split: the index is past the end");
     }
     let p = self as *T;
-    (mem.sliceFromParts[T](p, at), mem.sliceFromParts[T](p + at, self.len - at))
+    (trust mem.sliceFromParts[T](p, at), trust mem.sliceFromParts[T](p + at, self.len - at))
   }
 
   /// Gives a cursor over the elements, front to back: `next` gives a borrow of each.
@@ -901,9 +901,9 @@ pub struct @opaque Array[T] is GcTraceElements {
     var j = self.len;
     while i + 1usize < j {
       j = j - 1usize;
-      let held = mem.readRaw[T](p + i);
-      mem.writeRaw[T](p + i, mem.readRaw[T](p + j));
-      mem.writeRaw[T](p + j, held);
+      let held = trust mem.readRaw[T](p + i);
+      trust mem.writeRaw[T](p + i, mem.readRaw[T](p + j));
+      trust mem.writeRaw[T](p + j, held);
       i = i + 1usize;
     }
   }
@@ -915,7 +915,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     if start > end || end > self.len {
       panic("Array.slice: the range is not within the elements", file, line);
     }
-    mem.sliceFromParts[T]((self as *T) + start, end - start)
+    trust mem.sliceFromParts[T]((self as *T) + start, end - start)
   }
 
   /// The elements from `start` up to but not including `end`, as a slice for changing them in place. The same panics as `slice`.
@@ -923,7 +923,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     if start > end || end > self.len {
       panic("Array.sliceMut: the range is not within the elements", file, line);
     }
-    mem.sliceFromPartsMut[T]((self as *T) + start, end - start)
+    trust mem.sliceFromPartsMut[T]((self as *T) + start, end - start)
   }
 
   /// Gives a borrow of the first element, or None when there are none; `last` of the last.
@@ -948,10 +948,10 @@ pub struct @opaque Array[T] is GcTraceElements {
     var i = 0usize;
     if mem.needsFinal[T]() {
       // Each element it replaces is finalized, as 'copyFrom' does
-      while i < self.len { mem.finalize[T](p + i); mem.writeRaw[T](p + i, v); i = i + 1usize; }
+      while i < self.len { trust mem.finalize[T](p + i); trust mem.writeRaw[T](p + i, v); i = i + 1usize; }
     }
     else {
-      while i < self.len { mem.writeRaw[T](p + i, v); i = i + 1usize; }
+      while i < self.len { trust mem.writeRaw[T](p + i, v); i = i + 1usize; }
     }
   }
 
@@ -1066,13 +1066,13 @@ pub struct @opaque Array[T] is GcTraceElements {
       var k = 0usize;
       while k < n {
         let i = if dest > start { n - 1usize - k } else { k };
-        let c = *(p + (start + i));
-        mem.finalize[T](p + (dest + i));
-        mem.writeRaw[T](p + (dest + i), c);
+        let c = trust *(p + (start + i));
+        trust mem.finalize[T](p + (dest + i));
+        trust mem.writeRaw[T](p + (dest + i), c);
         k = k + 1usize;
       }
     }
-    else if end > start { mem.moveRaw[T](p + dest, p + start, end - start); }
+    else if end > start { trust mem.moveRaw[T](p + dest, p + start, end - start); }
   }
 
   /// The runs of n consecutive elements, each starting one after the last, as slices
@@ -1125,7 +1125,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     var i = 0usize;
     while i + needle.len <= self.len {
       var j = 0usize;
-      while j < needle.len && ((p + i + j) as &T) == ((q + j) as &T) { j = j + 1usize; }
+      while j < needle.len && (trust (p + i + j) as &T) == (trust (q + j) as &T) { j = j + 1usize; }
       if j == needle.len { return Some[usize](i); }
       i = i + 1usize;
     }
@@ -1141,7 +1141,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     while i > 0usize {
       i = i - 1usize;
       var j = 0usize;
-      while j < needle.len && ((p + i + j) as &T) == ((q + j) as &T) { j = j + 1usize; }
+      while j < needle.len && (trust (p + i + j) as &T) == (trust (q + j) as &T) { j = j + 1usize; }
       if j == needle.len { return Some[usize](i); }
     }
     None
@@ -1152,7 +1152,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     let p = self as *T;
     var i = 0usize;
     while i < self.len {
-      if pred((p + i) as &T) { return Some[usize](i); }
+      if pred(trust (p + i) as &T) { return Some[usize](i); }
       i = i + 1usize;
     }
     None
@@ -1176,11 +1176,11 @@ pub struct @opaque Array[T] is GcTraceElements {
   // Is element i before element j by 'order'?
   fn lessAt[F: fn(a: &T, b: &T) i32](self: &, i: usize, j: usize, order: &F) bool inline {
     let p = self as *T;
-    order((p + i) as &T, (p + j) as &T) < 0i32
+    order(trust (p + i) as &T, trust (p + j) as &T) < 0i32
   }
 
   // Exchange two elements
-  fn swapAt(self: &mut, i: usize, j: usize) {
+  fn swapAt(self: &mut, i: usize, j: usize) trust {
     if i != j {
       let p = self as *T;
       let held = mem.readRaw[T](p + i);
@@ -1195,7 +1195,7 @@ pub struct @opaque Array[T] is GcTraceElements {
   // written back. Harmless while a panic ends the program with nothing unwound
   // (doc/design/panics.md); once panics unwind, this needs a hole guard that
   // writes 'held' back on unwind (Rust's CopyOnDrop pattern).
-  fn insertTail[F: fn(a: &T, b: &T) i32](self: &mut, i: usize, order: &F) inline {
+  fn insertTail[F: fn(a: &T, b: &T) i32](self: &mut, i: usize, order: &F) inline trust {
     let p = self as *T;
     if i > 0usize && order((p + i) as &T, (p + i - 1usize) as &T) < 0i32 {
       let held = mem.readRaw[T](p + i);
@@ -1210,7 +1210,7 @@ pub struct @opaque Array[T] is GcTraceElements {
   }
 
   // Move the first element right, past the smaller elements after it
-  fn insertHead[F: fn(a: &T, b: &T) i32](self: &mut, order: &F) {
+  fn insertHead[F: fn(a: &T, b: &T) i32](self: &mut, order: &F) trust {
     let p = self as *T;
     let n = self.len;
     if n >= 2usize && order((p + 1usize) as &T, p as &T) < 0i32 {
@@ -1237,7 +1237,7 @@ pub struct @opaque Array[T] is GcTraceElements {
   // Order two elements in place, with no branch (the places they are read from are chosen, not
   // the values): both are read before either is written, and the comparison comes before any
   // read, so a comparison that panics leaves both where they were
-  fn ce[F: fn(a: &T, b: &T) i32](self: &mut, i: usize, j: usize, order: &F) inline {
+  fn ce[F: fn(a: &T, b: &T) i32](self: &mut, i: usize, j: usize, order: &F) inline trust {
     let p = self as *T;
     let swap = order((p + j) as &T, (p + i) as &T) < 0i32;
     // choose which place each is read from, so each value is moved once, whichever way it went
@@ -1349,11 +1349,11 @@ pub struct @opaque Array[T] is GcTraceElements {
       // copy on the stack (Rust's small_sort_network does the same for 18 to 32)
       let p = self as *T;
       let half = n / 2usize;
-      mem.sliceFromPartsMut[T](p, half).leafSortBy(order);
-      mem.sliceFromPartsMut[T](p + half, n - half).leafSortBy(order);
+      trust mem.sliceFromPartsMut[T](p, half).leafSortBy(order);
+      trust mem.sliceFromPartsMut[T](p + half, n - half).leafSortBy(order);
       var raw = Array[u64, 32]() <- fill 0u64;
       let tmp = &uni raw as *T;
-      mem.moveRaw(tmp, p, n);
+      trust mem.moveRaw(tmp, p, n);
       // during the merge an element may live only in 'tmp', which no collector reaches: root it
       // as 'smallSortStable' does (a type with nothing traced registers nothing)
       var root = SortScratch[T](tmp, n, null);
@@ -1419,9 +1419,9 @@ pub struct @opaque Array[T] is GcTraceElements {
     var x = a;
     var y = b;
     var z = c;
-    if self.lessAt(y, x, order) { let t = x; x = y; y = t; *swaps = *swaps + 1usize; }
-    if self.lessAt(z, y, order) { let t = y; y = z; z = t; *swaps = *swaps + 1usize; }
-    if self.lessAt(y, x, order) { let t = x; x = y; y = t; *swaps = *swaps + 1usize; }
+    if self.lessAt(y, x, order) { let t = x; x = y; y = t; trust { *swaps = *swaps + 1usize; } }
+    if self.lessAt(z, y, order) { let t = y; y = z; z = t; trust { *swaps = *swaps + 1usize; } }
+    if self.lessAt(y, x, order) { let t = x; x = y; y = t; trust { *swaps = *swaps + 1usize; } }
     y
   }
 
@@ -1486,7 +1486,7 @@ pub struct @opaque Array[T] is GcTraceElements {
       if n < 50usize { return false; }
       self.swapAt(i - 1usize, i);
       self.insertTail(i - 1usize, order);
-      mem.sliceFromPartsMut[T](p + i, n - i).insertHead(order);
+      trust mem.sliceFromPartsMut[T](p + i, n - i).insertHead(order);
       steps = steps + 1usize;
     }
     false
@@ -1495,7 +1495,7 @@ pub struct @opaque Array[T] is GcTraceElements {
   // Partition around the element at 'pivot': those before it are put before the pivot
   // and the rest after, so the pivot lands at the returned position. Also whether the
   // elements were already in that arrangement
-  fn partitionBy[F: fn(a: &T, b: &T) i32](self: &mut, pivot: usize, order: &F) (usize, bool) {
+  fn partitionBy[F: fn(a: &T, b: &T) i32](self: &mut, pivot: usize, order: &F) (usize, bool) trust {
     let n = self.len;
     self.swapAt(0usize, pivot);
     var l = 1usize;
@@ -1532,7 +1532,7 @@ pub struct @opaque Array[T] is GcTraceElements {
   // Gather the elements equal to the pivot at the front, answering how many: the
   // sort then skips them. Used when the pivot equals the one just below it, which
   // says the input has many equal elements
-  fn partitionEqual[F: fn(a: &T, b: &T) i32](self: &mut, pivot: usize, order: &F) usize {
+  fn partitionEqual[F: fn(a: &T, b: &T) i32](self: &mut, pivot: usize, order: &F) usize trust {
     let n = self.len;
     self.swapAt(0usize, pivot);
     var l = 1usize;
@@ -1569,7 +1569,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     var wasPartitioned = true;
     var limit = limitIn;
     while true {
-      let v = mem.sliceFromPartsMut[T](base + start, n);
+      let v = trust mem.sliceFromPartsMut[T](base + start, n);
       if n <= v.leafMax() {
         v.leafSortBy(order);
         return;
@@ -1586,7 +1586,7 @@ pub struct @opaque Array[T] is GcTraceElements {
       if wasBalanced && wasPartitioned && likelySorted {
         if v.partialInsertionSort(order) { return; }
       }
-      if pred != null && order(pred as &T, (base + start + pivot) as &T) >= 0i32 {
+      if pred != null && order(trust pred as &T, trust (base + start + pivot) as &T) >= 0i32 {
         let equal = v.partitionEqual(pivot, order);
         start = start + equal;
         n = n - equal;
@@ -1596,7 +1596,7 @@ pub struct @opaque Array[T] is GcTraceElements {
         wasPartitioned = was;
         let smaller = if mid < n - mid { mid } else { n - mid };
         wasBalanced = smaller >= n / 8usize;
-        mem.sliceFromPartsMut[T](base + start, mid).pdqSort(order, pred, wasBalanced, limit);
+        trust mem.sliceFromPartsMut[T](base + start, mid).pdqSort(order, pred, wasBalanced, limit);
         pred = base + start + mid;
         start = start + mid + 1usize;
         n = n - mid - 1usize;
@@ -1616,7 +1616,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     var wasBalanced = true;
     var limit = self.splitLimit();
     while true {
-      let v = mem.sliceFromPartsMut[T](base + start, n);
+      let v = trust mem.sliceFromPartsMut[T](base + start, n);
       if n <= 10usize {
         v.insertionSortBy(order);
         return;
@@ -1630,7 +1630,7 @@ pub struct @opaque Array[T] is GcTraceElements {
         limit = limit - 1u32;
       }
       let pivot, likelySorted = v.choosePivot(order);
-      if pred != null && order(pred as &T, (base + start + pivot) as &T) >= 0i32 {
+      if pred != null && order(trust pred as &T, trust (base + start + pivot) as &T) >= 0i32 {
         let equal = v.partitionEqual(pivot, order);
         if idx < equal { return; }
         start = start + equal;
@@ -1749,12 +1749,12 @@ pub struct @opaque Array[T] is GcTraceElements {
     let p = self as *T;
     if start + 1usize >= n { return n - start; }
     var end = start + 2usize;
-    if order((p + start + 1usize) as &T, (p + start) as &T) < 0i32 {
-      while end < n && order((p + end) as &T, (p + end - 1usize) as &T) < 0i32 { end = end + 1usize; }
-      mem.sliceFromPartsMut[T](p + start, end - start).reverse();
+    if order(trust (p + start + 1usize) as &T, trust (p + start) as &T) < 0i32 {
+      while end < n && order(trust (p + end) as &T, trust (p + end - 1usize) as &T) < 0i32 { end = end + 1usize; }
+      trust mem.sliceFromPartsMut[T](p + start, end - start).reverse();
     }
     else {
-      while end < n && order((p + end) as &T, (p + end - 1usize) as &T) >= 0i32 { end = end + 1usize; }
+      while end < n && order(trust (p + end) as &T, trust (p + end - 1usize) as &T) >= 0i32 { end = end + 1usize; }
     }
     end - start
   }
@@ -1771,7 +1771,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     var more = true;
     while more && known + step <= len {
       let e = if rev { base - (known + step) } else { base + (known + step - 1usize) };
-      let r = if swap { order(key as &T, e as &T) } else { order(e as &T, key as &T) };
+      let r = if swap { order(trust key as &T, trust e as &T) } else { order(trust e as &T, trust key as &T) };
       if (if wantNeg { r < 0i32 } else { r >= 0i32 }) {
         known = known + step;
         step = step << 1usize;
@@ -1784,7 +1784,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     while known < hi {
       let mid = known + (hi - known) / 2usize;
       let e = if rev { base - (mid + 1usize) } else { base + mid };
-      let r = if swap { order(key as &T, e as &T) } else { order(e as &T, key as &T) };
+      let r = if swap { order(trust key as &T, trust e as &T) } else { order(trust e as &T, trust key as &T) };
       if (if wantNeg { r < 0i32 } else { r >= 0i32 }) { known = mid + 1usize; } else { hi = mid; }
     }
     known
@@ -1798,7 +1798,7 @@ pub struct @opaque Array[T] is GcTraceElements {
   // the processor runs their compares and loads side by side, where one chain waits on its
   // own compare for each next load. Each works in blocks of 16 plain steps and gallops after
   // a block that one run won whole, as the one-directional merge does, but never past its half
-  fn mergeBoth[F: fn(a: &T, b: &T) i32](self: &mut, lo: usize, mid: usize, hi: usize, buf: *T, order: &F) {
+  fn mergeBoth[F: fn(a: &T, b: &T) i32](self: &mut, lo: usize, mid: usize, hi: usize, buf: *T, order: &F) trust {
     let p = self as *T;
     let na = mid - lo;
     let nb = hi - mid;
@@ -2035,7 +2035,7 @@ pub struct @opaque Array[T] is GcTraceElements {
   // Get the merge buffer from 'scratch' into 'root.buf', unless there is one already
   fn needBuf(self: &, scratch: *MemRegion, root: &uni SortScratch[T]) {
     if root.buf == null {
-      root.buf = (scratch as &MemRegion).allocate(self.bufElems() * mem.sizeof[T](), mem.alignof[T]()) as *T;
+      root.buf = (trust scratch as &MemRegion).allocate(self.bufElems() * mem.sizeof[T](), mem.alignof[T]()) as *T;
       if root.buf == null { panic("sort: no memory for the merge buffer"); }
     }
   }
@@ -2045,7 +2045,7 @@ pub struct @opaque Array[T] is GcTraceElements {
   // none yet, for the caller to reuse and give back). Nothing happens, and no buffer is
   // got, when the two are already in order. A merge that fits the buffer whole goes from
   // both ends instead (mergeBoth)
-  fn mergeRuns[F: fn(a: &T, b: &T) i32](self: &mut, lo: usize, mid: usize, hi: usize, scratch: *MemRegion, root: &uni SortScratch[T], order: &F) {
+  fn mergeRuns[F: fn(a: &T, b: &T) i32](self: &mut, lo: usize, mid: usize, hi: usize, scratch: *MemRegion, root: &uni SortScratch[T], order: &F) trust {
     let p = self as *T;
     if order((p + mid) as &T, (p + mid - 1usize) as &T) >= 0i32 { return; }
     self.needBuf(scratch, root);
@@ -2175,7 +2175,7 @@ pub struct @opaque Array[T] is GcTraceElements {
   // 'root.buf' if there is none yet)
   fn sortUnsorted[F: fn(a: &T, b: &T) i32](self: &mut, start: usize, len: usize, scratch: *MemRegion, root: &uni SortScratch[T], order: &F) {
     // (taken before 'needBuf': what it may store into 'self' is not part of the range)
-    let part = mem.sliceFromPartsMut[T]((self as *T) + start, len);
+    let part = trust mem.sliceFromPartsMut[T]((self as *T) + start, len);
     self.needBuf(scratch, root);
     part.stableQuick(root.buf, self.bufElems(), scratch, root, null, 2u32 * (64u32 - u32.from(u64.from(len).leadingZeros())), order);
   }
@@ -2185,7 +2185,7 @@ pub struct @opaque Array[T] is GcTraceElements {
   // element to 'buf', the first side from the front and the others from the back; the others are
   // then copied back reversed. The array is only read until then, so a comparison that panics
   // leaves it as it was. Answers how many are in the first side
-  fn stablePartition[F: fn(a: &T, b: &T) i32](self: &mut, buf: *T, pivot: *T, orEqual: bool, order: &F) usize {
+  fn stablePartition[F: fn(a: &T, b: &T) i32](self: &mut, buf: *T, pivot: *T, orEqual: bool, order: &F) usize trust {
     let n = self.len;
     let p = self as *T;
     let bias = if orEqual { 1i32 } else { 0i32 };
@@ -2219,7 +2219,7 @@ pub struct @opaque Array[T] is GcTraceElements {
   // Sort the 4 elements at 'from' into dst[0..4], stably (Rust's sort4_stable): five
   // comparisons, each element copied once, and the places read from are chosen, not the
   // values. The array is only read
-  fn sort4To[F: fn(a: &T, b: &T) i32](self: &, from: usize, dst: *T, order: &F) inline {
+  fn sort4To[F: fn(a: &T, b: &T) i32](self: &, from: usize, dst: *T, order: &F) inline trust {
     let v = (self as *T) + from;
     let c1 = order((v + 1usize) as &T, v as &T) < 0i32;
     let c2 = order((v + 3usize) as &T, (v + 2usize) as &T) < 0i32;
@@ -2247,7 +2247,7 @@ pub struct @opaque Array[T] is GcTraceElements {
   fn sort8To[F: fn(a: &T, b: &T) i32](self: &, from: usize, dst: *T, tmp: *T, order: &F) {
     self.sort4To(from, tmp, order);
     self.sort4To(from + 4usize, tmp + 4usize, order);
-    mem.sliceFromPartsMut[T](dst, 8usize).mergeFromBothEnds(tmp, order);
+    trust mem.sliceFromPartsMut[T](dst, 8usize).mergeFromBothEnds(tmp, order);
   }
 
   // Fill this slice from 'src', which holds as many elements, the halves [0, n/2) and [n/2, n)
@@ -2256,7 +2256,7 @@ pub struct @opaque Array[T] is GcTraceElements {
   // is only read. If the two chains do not meet (an 'order' that is not a consistent order),
   // some element was written twice and another not at all: merge again in one direction,
   // which always writes each once
-  fn mergeFromBothEnds[F: fn(a: &T, b: &T) i32](self: &mut, src: *T, order: &F) {
+  fn mergeFromBothEnds[F: fn(a: &T, b: &T) i32](self: &mut, src: *T, order: &F) trust {
     let n = self.len;
     let dst = self as *T;
     let half = n / 2usize;
@@ -2314,17 +2314,17 @@ pub struct @opaque Array[T] is GcTraceElements {
     let half = n / 2usize;
     self.sort8To(0usize, scratch, scratch + n, order);
     self.sort8To(half, scratch + half, scratch + n + 8usize, order);
-    let lo = mem.sliceFromPartsMut[T](scratch, half);
+    let lo = trust mem.sliceFromPartsMut[T](scratch, half);
     var i = 8usize;
     while i < half {
-      mem.moveRaw(scratch + i, p + i, 1usize);
+      trust mem.moveRaw(scratch + i, p + i, 1usize);
       lo.insertTail(i, order);
       i = i + 1usize;
     }
-    let hi = mem.sliceFromPartsMut[T](scratch + half, n - half);
+    let hi = trust mem.sliceFromPartsMut[T](scratch + half, n - half);
     i = 8usize;
     while i < n - half {
-      mem.moveRaw(scratch + half + i, p + half + i, 1usize);
+      trust mem.moveRaw(scratch + half + i, p + half + i, 1usize);
       hi.insertTail(i, order);
       i = i + 1usize;
     }
@@ -2345,7 +2345,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     var n = self.len;
     var pred = predIn;
     while n > 32usize {
-      let v = mem.sliceFromPartsMut[T](base + start, n);
+      let v = trust mem.sliceFromPartsMut[T](base + start, n);
       if limit == 0u32 {
         v.sortRuns(order, scratch, false, root);
         return;
@@ -2360,8 +2360,8 @@ pub struct @opaque Array[T] is GcTraceElements {
         b = v.median3(b - 1usize, b, b + 1usize, &uni swaps as *usize, order);
         c = v.median3(c - 1usize, c, c + 1usize, &uni swaps as *usize, order);
       }
-      let held = mem.readRaw[T]((base + start) + v.median3(a, b, c, &uni swaps as *usize, order));
-      if pred != null && order(pred as &T, &held) >= 0i32 {
+      let held = trust mem.readRaw[T]((base + start) + v.median3(a, b, c, &uni swaps as *usize, order));
+      if pred != null && order(trust pred as &T, &held) >= 0i32 {
         let equal = v.stablePartition(buf, &held, true, order);
         mem.forget[T](held);
         start = start + equal;
@@ -2370,13 +2370,13 @@ pub struct @opaque Array[T] is GcTraceElements {
       }
       else {
         let mid = v.stablePartition(buf, &held, false, order);
-        mem.sliceFromPartsMut[T](base + start, mid).stableQuick(buf, cap, scratch, root, pred, limit - 1u32, order);
-        mem.sliceFromPartsMut[T](base + start + mid, n - mid).stableQuick(buf, cap, scratch, root, &held, limit - 1u32, order);
+        trust mem.sliceFromPartsMut[T](base + start, mid).stableQuick(buf, cap, scratch, root, pred, limit - 1u32, order);
+        trust mem.sliceFromPartsMut[T](base + start + mid, n - mid).stableQuick(buf, cap, scratch, root, &held, limit - 1u32, order);
         mem.forget[T](held);
         return;
       }
     }
-    let tail = mem.sliceFromPartsMut[T](base + start, n);
+    let tail = trust mem.sliceFromPartsMut[T](base + start, n);
     if n >= 16usize && mem.sizeof[T]() <= 16usize && cap >= n + 16usize {
       tail.smallSortStable(buf, root, order);
     }
@@ -2438,7 +2438,7 @@ pub struct @opaque Array[T] is GcTraceElements {
         }
         else if len < 32usize && pos + len < n {
           let end = if n - pos < 32usize { n } else { pos + 32usize };
-          let part = mem.sliceFromPartsMut[T](p + pos, end - pos);
+          let part = trust mem.sliceFromPartsMut[T](p + pos, end - pos);
           var i = len;
           while i < part.len { part.insertTail(i, order); i = i + 1usize; }
           len = end - pos;
@@ -2485,7 +2485,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     var root = SortScratch[T](null, 0usize, null);
     self.sortRuns(order, scratch, true, &uni root);
     if root.buf != null {
-      (scratch as &MemRegion).release(root.buf as *u8, self.bufElems() * mem.sizeof[T]());
+      trust (scratch as &MemRegion).release(root.buf as *u8, self.bufElems() * mem.sizeof[T]());
     }
     #if #debug {
       if !self.isSortedBy(order) {
@@ -2529,7 +2529,7 @@ pub struct @opaque Array[T] is GcTraceElements {
       let p = self as *T;
       var i = 0usize;
       while i < self.len {
-        if (i < k && order((p + k) as &T, (p + i) as &T) < 0i32) || (i > k && order((p + i) as &T, (p + k) as &T) < 0i32) {
+        if (i < k && order(trust (p + k) as &T, trust (p + i) as &T) < 0i32) || (i > k && order(trust (p + i) as &T, trust (p + k) as &T) < 0i32) {
           panic("selectNthBy: the comparison is not a consistent order", file, line);
         }
         i = i + 1usize;
@@ -2572,7 +2572,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     var hi = self.len;
     while lo < hi {
       let mid = lo + (hi - lo) / 2usize;
-      if pred((p + mid) as &T) { lo = mid + 1usize; } else { hi = mid; }
+      if pred(trust (p + mid) as &T) { lo = mid + 1usize; } else { hi = mid; }
     }
     lo
   }
@@ -2585,9 +2585,9 @@ pub struct @opaque Array[T] is GcTraceElements {
     var hi = self.len;
     while lo < hi {
       let mid = lo + (hi - lo) / 2usize;
-      if probe((p + mid) as &T) < 0i32 { lo = mid + 1usize; } else { hi = mid; }
+      if probe(trust (p + mid) as &T) < 0i32 { lo = mid + 1usize; } else { hi = mid; }
     }
-    (lo, lo < self.len && probe((p + lo) as &T) == 0i32)
+    (lo, lo < self.len && probe(trust (p + lo) as &T) == 0i32)
   }
 
   /// Searches an array sorted in natural order: the first position not before x (where it would be
@@ -2598,9 +2598,9 @@ pub struct @opaque Array[T] is GcTraceElements {
     var hi = self.len;
     while lo < hi {
       let mid = lo + (hi - lo) / 2usize;
-      if orderNatural[T]((p + mid) as &T, &x) < 0i32 { lo = mid + 1usize; } else { hi = mid; }
+      if orderNatural[T](trust (p + mid) as &T, &x) < 0i32 { lo = mid + 1usize; } else { hi = mid; }
     }
-    (lo, lo < self.len && orderNatural[T]((p + lo) as &T, &x) == 0i32)
+    (lo, lo < self.len && orderNatural[T](trust (p + lo) as &T, &x) == 0i32)
   }
 
   /// The elements as rows of `N`: `a.asArrays[3]()` is the same memory seen as a slice of
@@ -2618,7 +2618,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     }
     let p = self as *T;
     let q = p as *Array[T, N];
-    mem.sliceFromParts[Array[T, N]](q, self.len / N)
+    trust mem.sliceFromParts[Array[T, N]](q, self.len / N)
   }
 
   /// Gives the elements as rows of N, for changing in place: `asArrays` as a `&mut` slice (a method cannot be told apart by its
@@ -2633,7 +2633,7 @@ pub struct @opaque Array[T] is GcTraceElements {
     }
     let p = self as *T;
     let q = p as *Array[T, N];
-    mem.sliceFromPartsMut[Array[T, N]](q, self.len / N)
+    trust mem.sliceFromPartsMut[Array[T, N]](q, self.len / N)
   }
 }
 
@@ -2710,7 +2710,7 @@ pub struct ArrayChunks['a, T] is Iterator[&Array[T]] {
     let from = pos + k * size;
     let left = items.len - from;
     let count = if left < size { left } else { size };
-    mem.sliceFromParts[T]((items as *T) + from, count)
+    trust mem.sliceFromParts[T]((items as *T) + from, count)
   }
 
   /// The next run, or None after the last.
@@ -2718,7 +2718,7 @@ pub struct ArrayChunks['a, T] is Iterator[&Array[T]] {
     if pos >= items.len { return None; }
     let left = items.len - pos;
     let count = if left < size { left } else { size };
-    let c = mem.sliceFromParts[T]((items as *T) + pos, count);
+    let c = trust mem.sliceFromParts[T]((items as *T) + pos, count);
     pos = pos + count;
     Some[&Array[T]](c)
   }
@@ -2731,8 +2731,8 @@ pub struct ArrayChunks['a, T] is Iterator[&Array[T]] {
     }
     let cut = if at == self.len() { items.len } else { pos + at * size };
     let p = items as *T;
-    (ArrayChunks[T](mem.sliceFromParts[T](p, cut), size, pos),
-      ArrayChunks[T](mem.sliceFromParts[T](p + cut, items.len - cut), size, 0usize))
+    (ArrayChunks[T](trust mem.sliceFromParts[T](p, cut), size, pos),
+      ArrayChunks[T](trust mem.sliceFromParts[T](p + cut, items.len - cut), size, 0usize))
   }
 
   /// Gives the runs with their numbers, counted from 0 as the runs it gives are.
@@ -2805,7 +2805,7 @@ pub struct ArrayMutChunks['a, T] is Iterator[&mut Array[T]] {
     let from = pos + k * size;
     let left = items.len - from;
     let count = if left < size { left } else { size };
-    mem.sliceFromPartsMut[T]((items as *T) + from, count)
+    trust mem.sliceFromPartsMut[T]((items as *T) + from, count)
   }
 
   /// The next run, or None after the last.
@@ -2813,7 +2813,7 @@ pub struct ArrayMutChunks['a, T] is Iterator[&mut Array[T]] {
     if pos >= items.len { return None; }
     let left = items.len - pos;
     let count = if left < size { left } else { size };
-    let c = mem.sliceFromPartsMut[T]((items as *T) + pos, count);
+    let c = trust mem.sliceFromPartsMut[T]((items as *T) + pos, count);
     pos = pos + count;
     Some[&mut Array[T]](c)
   }
@@ -2825,8 +2825,8 @@ pub struct ArrayMutChunks['a, T] is Iterator[&mut Array[T]] {
     }
     let cut = if at == self.len() { items.len } else { pos + at * size };
     let p = items as *T;
-    (ArrayMutChunks[T](mem.sliceFromPartsMut[T](p, cut), size, pos),
-      ArrayMutChunks[T](mem.sliceFromPartsMut[T](p + cut, items.len - cut), size, 0usize))
+    (ArrayMutChunks[T](trust mem.sliceFromPartsMut[T](p, cut), size, pos),
+      ArrayMutChunks[T](trust mem.sliceFromPartsMut[T](p + cut, items.len - cut), size, 0usize))
   }
 
   /// The runs with their numbers, counted from 0 as the runs it gives are.
@@ -2952,7 +2952,7 @@ struct SortScratch[T] is GcTraceElements {
   buf: *T;
 
   fn gcTraceElements(self: &mut) ArrayMutItems[T] {
-    ArrayMutItems[T](mem.sliceFromPartsMut[T](p, n), 0usize)
+    ArrayMutItems[T](trust mem.sliceFromPartsMut[T](p, n), 0usize)
   }
 }
 
@@ -2985,7 +2985,7 @@ pub struct ArrayMutItems['a, T] is Iterator[&mut T] {
     if pos + k >= items.len {
       panic("ArrayMutItems.at: the item is past the end");
     }
-    &mut *((items as *T) + (pos + k))
+    trust &mut *((items as *T) + (pos + k))
   }
 
   /// The items with their positions: the item is a `&mut` too.
@@ -3023,7 +3023,7 @@ pub struct MutItemsIndexed['a, T] is Iterator[(usize, &mut T)] {
     if i >= items.len {
       panic("MutItemsIndexed.at: the item is past the end");
     }
-    (i, &mut *((items as *T) + i))
+    (i, trust &mut *((items as *T) + i))
   }
 }
 
@@ -3042,7 +3042,7 @@ pub struct ArrayUniItems['a, T] {
     if pos >= items.len { return None; }
     let i = pos;
     pos = i + 1usize;
-    Some[&uni T](((items as *T) + i) as &uni T)
+    Some[&uni T](trust ((items as *T) + i) as &uni T)
   }
 }
 
@@ -3057,7 +3057,7 @@ pub struct ArrayUniChunks['a, T] {
     if pos >= items.len { return None; }
     let left = items.len - pos;
     let count = if left < size { left } else { size };
-    let c = mem.sliceFromPartsUni[T]((items as *T) + pos, count);
+    let c = trust mem.sliceFromPartsUni[T]((items as *T) + pos, count);
     pos = pos + count;
     Some[&uni Array[T]](c)
   }
@@ -3314,7 +3314,7 @@ pub struct cstr {
   /// inside the text would end the string early for C, so it is a panic.
   pub fn fromOwned(owner: &Uni[str], file: &Array[u8] = srcFile(), line: u32 = srcLine()) cstr inline {
     let b: &Array[u8] = &**owner;
-    if libc.memchr(b as *u8, 0i32, b.len) != null {
+    if trust libc.memchr(b as *u8, 0i32, b.len) != null {
       panic("cstr: text holding a NUL byte cannot be a C string", file, line);
     }
     cstr(b as *u8)
@@ -3324,7 +3324,9 @@ pub struct cstr {
   pub fn ptr(self) *u8 inline { p }
 
   /// Gives how many bytes come before the NUL.
-  pub fn len(self) usize inline { libc.strlen(self) }
+  ///
+  /// The caller promises that the pointer is still live and a NUL ends its bytes.
+  pub fn @needstrust len(self) usize inline { trust libc.strlen(self) }
 
   /// Its text, found by scanning for the NUL and not checked to be UTF-8 (text
   /// is UTF-8 by convention).
@@ -3332,7 +3334,9 @@ pub struct cstr {
   /// Copy it into a String to keep it. A cstr is a
   /// pointer, held by value; the text is the bytes it points at, so the view
   /// does not borrow the cstr itself.
-  pub fn view(self) &str inline { mem.sliceFromParts(p, libc.strlen(self)) as &str }
+  ///
+  /// The caller promises that the pointer is live, a NUL ends its bytes, and they stay unchanged as long as the view is used.
+  pub fn @needstrust view(self) &str inline { trust mem.sliceFromParts(p, libc.strlen(self)) as &str }
 }
 
 // A panic unless start up to end is a range of the text between characters.
@@ -3365,7 +3369,7 @@ fn strBytesAt(a: &Array[u8], at: usize, b: &Array[u8]) bool inline {
   }
   var i = 0usize;
   while i < n {
-    if mem.readRaw[u8](pa + i) != mem.readRaw[u8](pb + i) { return false; }
+    if trust mem.readRaw[u8](pa + i) != trust mem.readRaw[u8](pb + i) { return false; }
     i = i + 1usize;
   }
   true
@@ -3373,7 +3377,7 @@ fn strBytesAt(a: &Array[u8], at: usize, b: &Array[u8]) bool inline {
 
 // Eight bytes at p, little-endian: read a byte at a time so that no alignment is
 // assumed, which the code generator merges into one load
-fn strRead8(p: *u8) u64 inline {
+fn strRead8(p: *u8) u64 inline trust {
   u64.from(mem.readRaw[u8](p))
     | (u64.from(mem.readRaw[u8](p + 1usize)) << 8u64)
     | (u64.from(mem.readRaw[u8](p + 2usize)) << 16u64)
@@ -3390,7 +3394,7 @@ fn strRead8(p: *u8) u64 inline {
 fn strFindByte(b: &Array[u8], from: usize, to: usize, c: u8) usize inline {
   if from >= to { return to; }
   let base = b as *u8;
-  let p = libc.memchr(base + from, i32.from(c), to - from);
+  let p = trust libc.memchr(base + from, i32.from(c), to - from);
   if p as usize == 0usize { return to; }
   (p as usize) - (base as usize)
 }
@@ -3439,7 +3443,7 @@ pub struct Utf8Error is Error {
 
 // The index of the first byte of b that is not part of a well-formed UTF-8 character, or b.len when all of it is.
 // ASCII, which most text is, goes eight bytes at a time: the eight read are tested for a high bit together.
-fn utf8BadAt(b: &Array[u8]) usize inline {
+fn utf8BadAt(b: &Array[u8]) usize inline trust {
   let n = b.len;
   let p = b as *u8;
   var i = 0usize;
@@ -3555,7 +3559,7 @@ pub struct StrChars['a] is Iterator[char] {
 // to be on character boundaries (the split cursors' pieces)
 fn strPiece(t: &str, start: usize, end: usize) &str inline {
   let b: &Array[u8] = t;
-  &b[start..<end] as &str
+  trust &b[start..<end] as &str
 }
 
 /// A cursor over the pieces of a text between a separator (splitOn): `next` gives
@@ -3577,27 +3581,27 @@ pub struct StrSplit['a] is Iterator[&str] {
     if n.len == 0usize {
       if !started {
         started = true;
-        return Some[&str](&b[pos..<pos] as &str);
+        return Some[&str](trust &b[pos..<pos] as &str);
       }
       if pos >= b.len {
         done = true;
-        return Some[&str](&b[pos..] as &str);
+        return Some[&str](trust &b[pos..] as &str);
       }
       let start = pos;
       pos = pos + strCharWidth(b, pos);
-      return Some[&str](&b[start..<pos] as &str);
+      return Some[&str](trust &b[start..<pos] as &str);
     }
     // The same search 'splitOnce' makes, so a faster 'findFrom' speeds both
     match text.findFrom(sep, pos) {
       case let Some(i) {
         let start = pos;
         pos = i + n.len;
-        return Some[&str](&b[start..<i] as &str);
+        return Some[&str](trust &b[start..<i] as &str);
       }
       case is None[usize] {}
     }
     done = true;
-    Some[&str](&b[pos..] as &str)
+    Some[&str](trust &b[pos..] as &str)
   }
 }
 
@@ -3618,12 +3622,12 @@ pub struct StrSplitChar['a] is Iterator[&str] {
       if strCharValue(b, i, width) == ch {
         let start = pos;
         pos = i + width;
-        return Some[&str](&b[start..<i] as &str);
+        return Some[&str](trust &b[start..<i] as &str);
       }
       i = i + width;
     }
     done = true;
-    Some[&str](&b[pos..] as &str)
+    Some[&str](trust &b[pos..] as &str)
   }
 }
 
@@ -3683,7 +3687,7 @@ pub struct StrWords['a] is Iterator[&str] {
     let start = i;
     while i < b.len && !strIsSpace(b[i]) { i = i + 1usize; }
     pos = i;
-    Some[&str](&b[start..<i] as &str)
+    Some[&str](trust &b[start..<i] as &str)
   }
 }
 
@@ -4237,7 +4241,7 @@ pub fn @intrinsic srcLine() u32;
 pub extern {
   // End the program, reporting msg and where
   /// End the program, reporting `msg` and where the call is written. Never returns.
-  fn @c("cone_panic") panic(msg: &str, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Never;
+  fn @c("cone_panic") panic(msg: &str, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Never trust;
   // The function a panic calls once its line is written, before the program
   // ends: to log it, say, or report it elsewhere. Setting it is atomic, from
   // any thread and at any time, and the last one set is the one called. It
@@ -4394,20 +4398,26 @@ pub struct @opaque RawBlocks {
   }
   #if #defined("MEMSTATS") {
     /// The block resized from `oldBytes` to `newBytes`, which may move; its contents up to the smaller size are kept. Panics when the request cannot be met.
-    pub fn resize(block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 inline {
+    ///
+    /// The caller promises that `block` came from `alloc` or `resize` with `oldBytes` and `align`, and is not used again.
+    pub fn @needstrust resize(block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 inline {
       memstatsAsking(22u32, newBytes);
-      let p = rawBlockResize(block, oldBytes, newBytes, align);
+      let p = trust rawBlockResize(block, oldBytes, newBytes, align);
       memstatsAsking(0u32, 0usize);
       p
     }
   } #else {
     /// The block resized from `oldBytes` to `newBytes`, which may move; its contents up to the smaller size are kept. Panics when the request cannot be met.
-    pub fn resize(block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 inline {
-      rawBlockResize(block, oldBytes, newBytes, align)
+    ///
+    /// The caller promises that `block` came from `alloc` or `resize` with `oldBytes` and `align`, and is not used again.
+    pub fn @needstrust resize(block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 inline {
+      trust rawBlockResize(block, oldBytes, newBytes, align)
     }
   }
   /// Give a block from `alloc` or `resize` back.
-  pub fn release(block: *u8) inline {rawBlockRelease(block);}
+  ///
+  /// The caller promises that `block` came from them, is released once, and is not used again.
+  pub fn @needstrust release(block: *u8) inline {trust rawBlockRelease(block);}
   /// A block of `bytes` at `align`, owned by the returned AlignedBlock, which frees it when it dies.
   pub fn allocAligned(bytes: usize, align: usize) AlignedBlock inline {
     AlignedBlock(rawBlockAllocAligned(bytes, align), bytes, align)
@@ -4419,7 +4429,7 @@ pub struct @opaque RawBlocks {
 ///
 /// The address is
 /// reached through `addr`, for a pool's own trusted code; it is no owner and must
-/// not outlive the block. (`addr` is not yet inside `trust`, which is not built.)
+/// not outlive the block. (A pointer does no harm until it is used, so `addr` needs no `trust`; its user's `trust` does.)
 pub struct AlignedBlock is Move {
   base: *u8;
   bytes: usize;
@@ -4429,7 +4439,7 @@ pub struct AlignedBlock is Move {
   pub fn addr(self: &) *u8 inline {base}
 
   fn final(self: &uni) inline {
-    rawBlockReleaseAligned(self.base);
+    trust rawBlockReleaseAligned(self.base);
   }
 }
 
@@ -4439,14 +4449,14 @@ pub struct AlignedBlock is Move {
 // outermost kind set wins, so RawBlocks (22) names a block only when no region
 // above it did. In a MEMSTATS build only; a normal build has none of this.
 #if #defined("MEMSTATS") {
-  extern fn @c("memstats_asking") memstatsAsking(kind: u32, elem: usize);
+  extern fn @c("memstats_asking") memstatsAsking(kind: u32, elem: usize) trust;
 }
 
 extern {
-  fn @noalias @c("cone_rawBlockAlloc") rawBlockAlloc(bytes: usize, align: usize) *u8;
+  fn @noalias @c("cone_rawBlockAlloc") rawBlockAlloc(bytes: usize, align: usize) *u8 trust;
   fn @c("cone_rawBlockResize") rawBlockResize(block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8;
   fn @c("cone_rawBlockRelease") rawBlockRelease(block: *u8);
-  fn @noalias @c("cone_rawBlockAllocAligned") rawBlockAllocAligned(bytes: usize, align: usize) *u8;
+  fn @noalias @c("cone_rawBlockAllocAligned") rawBlockAllocAligned(bytes: usize, align: usize) *u8 trust;
   fn @c("cone_rawBlockReleaseAligned") rawBlockReleaseAligned(block: *u8);
 }
 
@@ -4474,7 +4484,7 @@ pub struct Uni is RegionRef, Move {
   } #else {
     fn @noalias alloc(size: usize) *u8 inline {RawBlocks.alloc(size, 16usize)}
   }
-  fn free(self: &uni Uni) inline {RawBlocks.release(self as *u8);}
+  fn free(self: &uni Uni) inline {trust RawBlocks.release(self as *u8);}
 }
 
 /// `Rc` counts its owners in its header.
@@ -4512,7 +4522,7 @@ pub struct Rc is RegionRef {
     cnt
   }
   fn dealiasRef(self: &uni Rc) bool inline {cnt = cnt - 1u32; cnt == 0u32}
-  fn free(self: &uni Rc) inline {RawBlocks.release(self as *u8);}
+  fn free(self: &uni Rc) inline {trust RawBlocks.release(self as *u8);}
   // A trace reached this object, which holds what a collector traces, in the
   // collection whose epoch is 'mode': true the first time in that collection,
   // so a value reached by two owners, or round a cycle, is traced once. A
@@ -4649,7 +4659,9 @@ pub struct MemRegion {
   }
   #if #defined("MEMSTATS") {
     /// Resize a block of this region from `oldBytes` to `newBytes`, through its `resizeFn`.
-    pub fn resize(self: &, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 inline {
+    ///
+    /// The caller promises that `block` is one of this region's, of `oldBytes` at `align`, and is not used again.
+    pub fn @needstrust resize(self: &, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 inline {
       let f = resizeFn;
       memstatsAsking(32u32, newBytes);
       let p = f(self as *MemRegion, block, oldBytes, newBytes, align);
@@ -4658,13 +4670,17 @@ pub struct MemRegion {
     }
   } #else {
     /// Resize a block of this region from `oldBytes` to `newBytes`, through its `resizeFn`.
-    pub fn resize(self: &, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 inline {
+    ///
+    /// The caller promises that `block` is one of this region's, of `oldBytes` at `align`, and is not used again.
+    pub fn @needstrust resize(self: &, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 inline {
       let f = resizeFn;
       f(self as *MemRegion, block, oldBytes, newBytes, align)
     }
   }
   /// Give a block of `bytes` back to this region, through its `releaseFn`.
-  pub fn release(self: &, block: *u8, bytes: usize) inline {
+  ///
+  /// The caller promises that `block` is one of this region's, of `bytes`, released once and not used again.
+  pub fn @needstrust release(self: &, block: *u8, bytes: usize) inline {
     let f = releaseFn;
     f(self as *MemRegion, block, bytes);
   }
@@ -4685,7 +4701,7 @@ extern let cone_heapRegion: MemRegion;
 // The compiler calls this by name (typelit.c).
 /// The heap's region, which a construction of a CarriesRegion type that names no
 /// region is handed.
-pub fn heapRegion() *MemRegion inline {&cone_heapRegion as *MemRegion}
+pub fn heapRegion() *MemRegion inline {trust &cone_heapRegion as *MemRegion}
 
 /// A type's record: what only the compiler knows about a value's type, for a
 /// region that must act on values whose types it cannot name.
@@ -4808,7 +4824,7 @@ pub struct @opaque mem {
   /// Makes the owner of `n` elements at `p`, which the caller allocated and gives
   /// up.
   ///
-  /// Needs `trust` once that is built. The block is one of the heap's, which
+  /// Needs `trust`: the caller promises `p` is a block of `n` elements from the heap. It is one of the heap's, which
   /// `Uni` gives back (collections' `freeze`)
   pub fn @intrinsic uniArrayFromParts[T](p: *T, n: usize) Uni[Array[T]];
   /// Whether a and b hold equal elements: the same count, and each element
@@ -4848,7 +4864,7 @@ pub struct @opaque mem {
   pub fn arrayHash[A, T](a: &A, h: &uni Hasher) {
     if sizeof[T]() == 0usize {return;}
     let n = sizeof[A]() / sizeof[T]();
-    let items = sliceFromParts[T](a as *A as *T, n);
+    let items = trust sliceFromParts[T](a as *A as *T, n);
     var i = 0usize;
     while i < n {
       items[i].hash(h);
@@ -4856,7 +4872,7 @@ pub struct @opaque mem {
     }
   }
   /// Move the T at p out, leaving the slot dead; nothing there is finalized.
-  pub fn @intrinsic readRaw[T](p: *T) T {*p}
+  pub fn @intrinsic readRaw[T](p: *T) T trust {*p}
   /// Move value into the slot at p, which holds nothing live: nothing is finalized.
   pub fn @intrinsic writeRaw[T](p: *T, value: T);
   /// Hint that the T at p will soon be read: llvm.prefetch, for reading, high locality, the
@@ -4880,7 +4896,7 @@ pub struct @opaque mem {
   /// stays inside one container (a shift, a swap, a merge in a scratch block the container
   /// owns): a collector traces a container whole, so the move tells it nothing. A move into a
   /// different container, which may already be marked, is `moveRawInto`
-  pub fn @intrinsic moveRaw[T](to: *T, from: *T, count: usize) {
+  pub fn @intrinsic moveRaw[T](to: *T, from: *T, count: usize) trust {
     if to < from {
       var i = 0usize;
       while i < count {
@@ -4904,7 +4920,7 @@ pub struct @opaque mem {
   /// For a type with no such reference
   /// it is moveRaw exactly
   pub fn @intrinsic moveRawInto[T](to: *T, from: *T, count: usize) {
-    mem.moveRaw[T](to, from, count);
+    trust mem.moveRaw[T](to, from, count);
   }
 
   /// The atomic operations on the T at p, each indivisible: no other thread
@@ -4915,40 +4931,40 @@ pub struct @opaque mem {
   /// integer or a bool). The order is a constant MemOrder. A read-modify-write answers the
   /// value p held before it, and add and sub wrap. The fallback bodies are the
   /// plain operations, which are right only while one thread reaches p.
-  pub fn @intrinsic atomicLoad[T](p: *T, order: MemOrder) T {*p}
+  pub fn @intrinsic atomicLoad[T](p: *T, order: MemOrder) T trust {*p}
   /// Store `value` at `p`.
-  pub fn @intrinsic atomicStore[T](p: *T, value: T, order: MemOrder) {*p = value;}
+  pub fn @intrinsic atomicStore[T](p: *T, value: T, order: MemOrder) trust {*p = value;}
   /// Store `value` at `p`, answering the value it held.
-  pub fn @intrinsic atomicSwap[T](p: *T, value: T, order: MemOrder) T {
+  pub fn @intrinsic atomicSwap[T](p: *T, value: T, order: MemOrder) T trust {
     let old = *p; *p = value; old
   }
   /// Add `value` to the integer at `p` (wrapping), answering the value it held.
-  pub fn @intrinsic atomicAdd[T](p: *T, value: T, order: MemOrder) T {
+  pub fn @intrinsic atomicAdd[T](p: *T, value: T, order: MemOrder) T trust {
     let old = *p; *p = old + value; old
   }
   /// Subtract `value` from the integer at `p` (wrapping), answering the value it held.
-  pub fn @intrinsic atomicSub[T](p: *T, value: T, order: MemOrder) T {
+  pub fn @intrinsic atomicSub[T](p: *T, value: T, order: MemOrder) T trust {
     let old = *p; *p = old - value; old
   }
   /// Bitwise and `value` into the value at `p`, answering the value it held.
-  pub fn @intrinsic atomicAnd[T](p: *T, value: T, order: MemOrder) T {
+  pub fn @intrinsic atomicAnd[T](p: *T, value: T, order: MemOrder) T trust {
     let old = *p; *p = old & value; old
   }
   /// Bitwise or `value` into the value at `p`, answering the value it held.
-  pub fn @intrinsic atomicOr[T](p: *T, value: T, order: MemOrder) T {
+  pub fn @intrinsic atomicOr[T](p: *T, value: T, order: MemOrder) T trust {
     let old = *p; *p = old | value; old
   }
   /// Bitwise xor `value` into the value at `p`, answering the value it held.
-  pub fn @intrinsic atomicXor[T](p: *T, value: T, order: MemOrder) T {
+  pub fn @intrinsic atomicXor[T](p: *T, value: T, order: MemOrder) T trust {
     let old = *p; *p = old ^ value; old
   }
   /// Store the lesser of `value` and the value at `p`, answering the value it held.
   /// The comparison is as T's is: signed for a signed T.
-  pub fn @intrinsic atomicMin[T](p: *T, value: T, order: MemOrder) T {
+  pub fn @intrinsic atomicMin[T](p: *T, value: T, order: MemOrder) T trust {
     let old = *p; if value < old {*p = value;} old
   }
   /// Store the greater of `value` and the value at `p`, answering the value it held.
-  pub fn @intrinsic atomicMax[T](p: *T, value: T, order: MemOrder) T {
+  pub fn @intrinsic atomicMax[T](p: *T, value: T, order: MemOrder) T trust {
     let old = *p; if value > old {*p = value;} old
   }
   /// Store desired at p if it holds expected: the value p held, and whether
@@ -4956,7 +4972,7 @@ pub struct @opaque mem {
   ///
   /// `failure` is the order when it was not
   pub fn @intrinsic atomicCompareSwap[T](p: *T, expected: T, desired: T,
-      success: MemOrder, failure: MemOrder) T, bool {
+      success: MemOrder, failure: MemOrder) T, bool trust {
     let old = *p;
     if old == expected {
       *p = desired;
@@ -5213,54 +5229,54 @@ pub struct Atomic[T] is AtomicValue, Move where T is Integer || T is bool || T i
 
   /// The value.
   pub fn load(self: &opaq) T {
-    mem.atomicLoad[T](self as *T, MemOrder.SeqCst)
+    trust mem.atomicLoad[T](self as *T, MemOrder.SeqCst)
   }
   /// Replace the value with `v`.
   pub fn store(self: &opaq, v: T) {
-    mem.atomicStore[T](self as *T, v, MemOrder.SeqCst);
+    trust mem.atomicStore[T](self as *T, v, MemOrder.SeqCst);
   }
   /// Replace the value with `v`, answering the value it held.
   pub fn swap(self: &opaq, v: T) T {
-    mem.atomicSwap[T](self as *T, v, MemOrder.SeqCst)
+    trust mem.atomicSwap[T](self as *T, v, MemOrder.SeqCst)
   }
   /// Add `v` (wrapping), answering the value it held.
   pub fn add(self: &opaq, v: T) T where T is Integer {
-    mem.atomicAdd[T](self as *T, v, MemOrder.SeqCst)
+    trust mem.atomicAdd[T](self as *T, v, MemOrder.SeqCst)
   }
   /// Subtract `v` (wrapping), answering the value it held.
   pub fn sub(self: &opaq, v: T) T where T is Integer {
-    mem.atomicSub[T](self as *T, v, MemOrder.SeqCst)
+    trust mem.atomicSub[T](self as *T, v, MemOrder.SeqCst)
   }
   /// Replace the value with the lesser of it and `v`, answering the value it held.
   pub fn min(self: &opaq, v: T) T where T is Integer {
-    mem.atomicMin[T](self as *T, v, MemOrder.SeqCst)
+    trust mem.atomicMin[T](self as *T, v, MemOrder.SeqCst)
   }
   /// Replace the value with the greater of it and `v`, answering the value it held.
   pub fn max(self: &opaq, v: T) T where T is Integer {
-    mem.atomicMax[T](self as *T, v, MemOrder.SeqCst)
+    trust mem.atomicMax[T](self as *T, v, MemOrder.SeqCst)
   }
   /// Bitwise and `v` into the value, answering the value it held.
   pub fn bitAnd(self: &opaq, v: T) T where T is Integer || T is bool {
-    mem.atomicAnd[T](self as *T, v, MemOrder.SeqCst)
+    trust mem.atomicAnd[T](self as *T, v, MemOrder.SeqCst)
   }
   /// Bitwise or `v` into the value, answering the value it held.
   pub fn bitOr(self: &opaq, v: T) T where T is Integer || T is bool {
-    mem.atomicOr[T](self as *T, v, MemOrder.SeqCst)
+    trust mem.atomicOr[T](self as *T, v, MemOrder.SeqCst)
   }
   /// Bitwise xor `v` into the value, answering the value it held.
   pub fn bitXor(self: &opaq, v: T) T where T is Integer || T is bool {
-    mem.atomicXor[T](self as *T, v, MemOrder.SeqCst)
+    trust mem.atomicXor[T](self as *T, v, MemOrder.SeqCst)
   }
   /// Replace the value with `desired` if it is `expected`: answers the value it held, and whether the replacement was made.
   pub fn compareSwap(self: &opaq, expected: T, desired: T) T, bool {
-    mem.atomicCompareSwap[T](self as *T, expected, desired, MemOrder.SeqCst, MemOrder.SeqCst)
+    trust mem.atomicCompareSwap[T](self as *T, expected, desired, MemOrder.SeqCst, MemOrder.SeqCst)
   }
 
   /// The same operations with the ordering named.
   ///
   /// Each arm passes its ordering
   /// as a constant, as core's operations require.
-  pub fn loadOrdered(self: &opaq, order: MemOrder) T {
+  pub fn loadOrdered(self: &opaq, order: MemOrder) T trust {
     match order {
       case is MemOrder.Relaxed {mem.atomicLoad[T](self as *T, MemOrder.Relaxed)}
       case is MemOrder.Acquire {mem.atomicLoad[T](self as *T, MemOrder.Acquire)}
@@ -5272,7 +5288,7 @@ pub struct Atomic[T] is AtomicValue, Move where T is Integer || T is bool || T i
     }
   }
   /// `store` with the ordering named; a panic for Acquire or AcqRel.
-  pub fn storeOrdered(self: &opaq, v: T, order: MemOrder) {
+  pub fn storeOrdered(self: &opaq, v: T, order: MemOrder) trust {
     match order {
       case is MemOrder.Relaxed {mem.atomicStore[T](self as *T, v, MemOrder.Relaxed);}
       case is MemOrder.Release {mem.atomicStore[T](self as *T, v, MemOrder.Release);}
@@ -5281,7 +5297,7 @@ pub struct Atomic[T] is AtomicValue, Move where T is Integer || T is bool || T i
     }
   }
   /// `swap` with the ordering named.
-  pub fn swapOrdered(self: &opaq, v: T, order: MemOrder) T {
+  pub fn swapOrdered(self: &opaq, v: T, order: MemOrder) T trust {
     match order {
       case is MemOrder.Relaxed {mem.atomicSwap[T](self as *T, v, MemOrder.Relaxed)}
       case is MemOrder.Acquire {mem.atomicSwap[T](self as *T, v, MemOrder.Acquire)}
@@ -5291,7 +5307,7 @@ pub struct Atomic[T] is AtomicValue, Move where T is Integer || T is bool || T i
     }
   }
   /// `add` with the ordering named.
-  pub fn addOrdered(self: &opaq, v: T, order: MemOrder) T where T is Integer {
+  pub fn addOrdered(self: &opaq, v: T, order: MemOrder) T where T is Integer trust {
     match order {
       case is MemOrder.Relaxed {mem.atomicAdd[T](self as *T, v, MemOrder.Relaxed)}
       case is MemOrder.Acquire {mem.atomicAdd[T](self as *T, v, MemOrder.Acquire)}
@@ -5301,7 +5317,7 @@ pub struct Atomic[T] is AtomicValue, Move where T is Integer || T is bool || T i
     }
   }
   /// `sub` with the ordering named.
-  pub fn subOrdered(self: &opaq, v: T, order: MemOrder) T where T is Integer {
+  pub fn subOrdered(self: &opaq, v: T, order: MemOrder) T where T is Integer trust {
     match order {
       case is MemOrder.Relaxed {mem.atomicSub[T](self as *T, v, MemOrder.Relaxed)}
       case is MemOrder.Acquire {mem.atomicSub[T](self as *T, v, MemOrder.Acquire)}
@@ -5311,7 +5327,7 @@ pub struct Atomic[T] is AtomicValue, Move where T is Integer || T is bool || T i
     }
   }
   /// `min` with the ordering named.
-  pub fn minOrdered(self: &opaq, v: T, order: MemOrder) T where T is Integer {
+  pub fn minOrdered(self: &opaq, v: T, order: MemOrder) T where T is Integer trust {
     match order {
       case is MemOrder.Relaxed {mem.atomicMin[T](self as *T, v, MemOrder.Relaxed)}
       case is MemOrder.Acquire {mem.atomicMin[T](self as *T, v, MemOrder.Acquire)}
@@ -5321,7 +5337,7 @@ pub struct Atomic[T] is AtomicValue, Move where T is Integer || T is bool || T i
     }
   }
   /// `max` with the ordering named.
-  pub fn maxOrdered(self: &opaq, v: T, order: MemOrder) T where T is Integer {
+  pub fn maxOrdered(self: &opaq, v: T, order: MemOrder) T where T is Integer trust {
     match order {
       case is MemOrder.Relaxed {mem.atomicMax[T](self as *T, v, MemOrder.Relaxed)}
       case is MemOrder.Acquire {mem.atomicMax[T](self as *T, v, MemOrder.Acquire)}
@@ -5331,7 +5347,7 @@ pub struct Atomic[T] is AtomicValue, Move where T is Integer || T is bool || T i
     }
   }
   /// `bitAnd` with the ordering named.
-  pub fn bitAndOrdered(self: &opaq, v: T, order: MemOrder) T where T is Integer || T is bool {
+  pub fn bitAndOrdered(self: &opaq, v: T, order: MemOrder) T where T is Integer || T is bool trust {
     match order {
       case is MemOrder.Relaxed {mem.atomicAnd[T](self as *T, v, MemOrder.Relaxed)}
       case is MemOrder.Acquire {mem.atomicAnd[T](self as *T, v, MemOrder.Acquire)}
@@ -5341,7 +5357,7 @@ pub struct Atomic[T] is AtomicValue, Move where T is Integer || T is bool || T i
     }
   }
   /// `bitOr` with the ordering named.
-  pub fn bitOrOrdered(self: &opaq, v: T, order: MemOrder) T where T is Integer || T is bool {
+  pub fn bitOrOrdered(self: &opaq, v: T, order: MemOrder) T where T is Integer || T is bool trust {
     match order {
       case is MemOrder.Relaxed {mem.atomicOr[T](self as *T, v, MemOrder.Relaxed)}
       case is MemOrder.Acquire {mem.atomicOr[T](self as *T, v, MemOrder.Acquire)}
@@ -5351,7 +5367,7 @@ pub struct Atomic[T] is AtomicValue, Move where T is Integer || T is bool || T i
     }
   }
   /// `bitXor` with the ordering named.
-  pub fn bitXorOrdered(self: &opaq, v: T, order: MemOrder) T where T is Integer || T is bool {
+  pub fn bitXorOrdered(self: &opaq, v: T, order: MemOrder) T where T is Integer || T is bool trust {
     match order {
       case is MemOrder.Relaxed {mem.atomicXor[T](self as *T, v, MemOrder.Relaxed)}
       case is MemOrder.Acquire {mem.atomicXor[T](self as *T, v, MemOrder.Acquire)}
@@ -5365,7 +5381,7 @@ pub struct Atomic[T] is AtomicValue, Move where T is Integer || T is bool || T i
   /// `failure` is the ordering when `desired` is not stored, which is a load: it may
   /// be Relaxed, Acquire or SeqCst, and no stronger than `success`.
   pub fn compareSwapOrdered(self: &opaq, expected: T, desired: T,
-      success: MemOrder, failure: MemOrder) T, bool {
+      success: MemOrder, failure: MemOrder) T, bool trust {
     let p = self as *T;
     match failure {
       case is MemOrder.Relaxed {
@@ -5513,7 +5529,7 @@ pub extern {
   // thread, and the same for the rest of the process. Never 0. A table that
   // keeps this seed visits its entries in a different order on every run
   /// The seed this process hashes with, drawn at random from the OS the first time anything asks and the same for the rest of the process. Never 0.
-  fn @c("cone_hashSeed") processSeed() u64;
+  fn @c("cone_hashSeed") processSeed() u64 trust;
 }
 
 /// The algorithm.
@@ -5586,9 +5602,9 @@ pub struct Hasher {
       b = (Hasher.read4(p + (len - 4usize)) << 32u64) | Hasher.read4(p + (len - 4usize - q));
     }
     else if len > 0usize {
-      a = (u64.from(mem.readRaw[u8](p)) << 16u64)
-        | (u64.from(mem.readRaw[u8](p + (len >> 1usize))) << 8u64)
-        | u64.from(mem.readRaw[u8](p + (len - 1usize)));
+      a = (u64.from(trust mem.readRaw[u8](p)) << 16u64)
+        | (u64.from(trust mem.readRaw[u8](p + (len >> 1usize))) << 8u64)
+        | u64.from(trust mem.readRaw[u8](p + (len - 1usize)));
     }
     mem.mulFold(
       a ^ s ^ 0x8bb84b93962eacc9u64,
@@ -5625,9 +5641,9 @@ pub struct Hasher {
         b = (Hasher.read4(p + (len - 4usize)) << 32u64) | Hasher.read4(p + (len - 4usize - q));
       }
       else if len > 0usize {
-        a = (u64.from(mem.readRaw[u8](p)) << 16u64)
-          | (u64.from(mem.readRaw[u8](p + (len >> 1usize))) << 8u64)
-          | u64.from(mem.readRaw[u8](p + (len - 1usize)));
+        a = (u64.from(trust mem.readRaw[u8](p)) << 16u64)
+          | (u64.from(trust mem.readRaw[u8](p + (len >> 1usize))) << 8u64)
+          | u64.from(trust mem.readRaw[u8](p + (len - 1usize)));
       }
     }
     else {
@@ -5664,7 +5680,7 @@ pub struct Hasher {
   }
 
   // Four and eight bytes at p, little-endian, however p is aligned
-  fn read4(p: *u8) u64 inline {
+  fn read4(p: *u8) u64 inline trust {
     u64.from(mem.readRaw[u8](p))
       | (u64.from(mem.readRaw[u8](p + 1usize)) << 8u64)
       | (u64.from(mem.readRaw[u8](p + 2usize)) << 16u64)
@@ -5703,20 +5719,20 @@ pub struct FloatText {
   /// The shortest text that reads back as `x`.
   pub fn init(self: &new, x: f64) inline {
     var b = Array[u8, 24]() <- fill 0u8;
-    let n = floatShortest(&uni b as *u8, x);
+    let n = trust floatShortest(&uni b as *u8, x);
     *self = FloatText(len: n, bytes: b);
   }
 
   /// The shortest text that reads back as the f32 `x`.
   pub fn ofF32(x: f32) FloatText inline {
     var b = Array[u8, 24]() <- fill 0u8;
-    let n = floatShortest32(&uni b as *u8, x);
+    let n = trust floatShortest32(&uni b as *u8, x);
     FloatText(len: n, bytes: b)
   }
 
   /// Gives the text written so far.
   pub fn text(self: &) &str inline {
-    mem.sliceFromParts[u8](&bytes as *u8, len) as &str
+    trust mem.sliceFromParts[u8](&bytes as *u8, len) as &str
   }
 
   /// Gives the digits and exponent of the shortest text, for a caller that lays the
@@ -5728,7 +5744,7 @@ pub struct FloatText {
       return FloatDigits(digits: 0u64, exponent: 0i32, negative: negative);
     }
     var dg = 0u64;
-    let e = floatDigits(&uni dg as *u64, x);
+    let e = trust floatDigits(&uni dg as *u64, x);
     FloatDigits(digits: dg, exponent: i32.from(e), negative: negative)
   }
 
@@ -5740,7 +5756,7 @@ pub struct FloatText {
       return FloatDigits(digits: 0u64, exponent: 0i32, negative: negative);
     }
     var dg = 0u64;
-    let e = floatDigits32(&uni dg as *u64, x);
+    let e = trust floatDigits32(&uni dg as *u64, x);
     FloatDigits(digits: dg, exponent: i32.from(e), negative: negative)
   }
 }
@@ -5886,7 +5902,10 @@ pub struct TextOut {
   /// `done` is the address of the function that
   /// takes the record away when the writer dies (a TextDone), 0 for none; `tag`
   /// and `owner` are the maker's, read back by that function.
-  pub fn record(done: usize, owner: *u8, tag: u32) TextOut inline {
+  ///
+  /// The caller promises that a nonzero `done` is the address of a TextDone that is
+  /// still valid when the writer dies, and that `owner` suits it.
+  pub fn @needstrust record(done: usize, owner: *u8, tag: u32) TextOut inline {
     TextOut(null, 0usize, textInlineBytes, 0u32, tag, 0usize, done, owner, 0usize, null, null,
       Array[u8, 128]() <- fill 0u8, 0u32, 0u32)
   }
@@ -5897,7 +5916,10 @@ pub struct TextOut {
   /// `spill` (the address of a TextSpill, 0 for none) is called when the writer
   /// needs more bytes than `cap` leaves, and `done` (a TextDone) when the
   /// writer dies.
-  pub fn over(base: *u8, len: usize, cap: usize, owner: *u8, spill: usize, done: usize) TextOut inline {
+  ///
+  /// The caller promises that `base` points at `cap` bytes that outlive the writer, and
+  /// that a nonzero `spill` or `done` is the address of a TextSpill or TextDone, valid for as long.
+  pub fn @needstrust over(base: *u8, len: usize, cap: usize, owner: *u8, spill: usize, done: usize) TextOut inline {
     TextOut(base, len, cap, if spill == 0usize {2u32} else {1u32}, 0u32, spill, done, owner, 0usize, null, null,
       Array[u8, 128]() <- fill 0u8, 0u32, 0u32)
   }
@@ -5937,7 +5959,9 @@ pub struct TextOut {
   pub fn used(self: &) usize inline {len}
 
   /// Sets where the window now is, after a lender's spill has made room.
-  pub fn setBuffer(self: &uni, base: *u8, cap: usize) inline {
+  ///
+  /// The caller promises that `base` points at `cap` bytes that outlive the writer.
+  pub fn @needstrust setBuffer(self: &uni, base: *u8, cap: usize) inline {
     self.base = base;
     self.cap = cap;
   }
@@ -5955,14 +5979,16 @@ pub struct TextOut {
   }
 
   /// Writes these bytes, whole or cut at the end of a window.
-  pub fn writeBytes(self: &uni, p: *u8, n: usize) inline {
+  ///
+  /// The caller promises that `p` points at `n` readable bytes.
+  pub fn @needstrust writeBytes(self: &uni, p: *u8, n: usize) inline {
     var count = n;
     if !self.room(n) {
       if len >= cap {return;}
       count = cap - len;
     }
     if count > 0usize {
-      mem.moveRaw[u8](self.dest() + len, p, count);
+      trust mem.moveRaw[u8](self.dest() + len, p, count);
       len = len + count;
     }
   }
@@ -5973,13 +5999,13 @@ pub struct TextOut {
   /// sent through its own `toText`.)
   pub fn writeStr overload `<-`(self: &uni, s: &str) inline {
     let b: &Array[u8] = s;
-    self.writeBytes(b as *u8, b.len);
+    trust self.writeBytes(b as *u8, b.len);
   }
 
   /// Write one byte.
   pub fn putByte(self: &uni, b: u8) inline {
     if !self.room(1usize) {return;}
-    mem.writeRaw[u8](self.dest() + len, b);
+    trust mem.writeRaw[u8](self.dest() + len, b);
     len = len + 1usize;
   }
 
@@ -5997,7 +6023,7 @@ pub struct TextOut {
     var rest = n;
     while i > 0usize {
       i = i - 1usize;
-      mem.writeRaw[u8](at + i, u8.from(rest % 10u64) + '0');
+      trust mem.writeRaw[u8](at + i, u8.from(rest % 10u64) + '0');
       rest = rest / 10u64;
     }
     len = len + count;
@@ -6153,7 +6179,7 @@ pub struct TextOut {
     // its death is its lender's `done`, called here without the trip through the runtime's textFinish.
     if (mode & 3u32) != 0u32 && (mode & 12u32) != 12u32 {
       if done != 0usize {
-        let finish = done as TextDone;
+        let finish = trust done as TextDone;
         finish(self);
       }
     }
@@ -6226,9 +6252,9 @@ pub fn debugArray[T](self: &Array[T], out: &uni TextOut) {
 extern {
   // Make room in the writer for 'need' more bytes (a record chains a block on;
   // a window asks its lender): whether there is now
-  fn @c("cone_textGrow") textGrow(out: &uni TextOut, need: usize) bool;
+  fn @c("cone_textGrow") textGrow(out: &uni TextOut, need: usize) bool trust;
   // The writer dies: call its maker's function, free its blocks
-  fn @c("cone_textFinish") textFinish(out: &uni TextOut);
+  fn @c("cone_textFinish") textFinish(out: &uni TextOut) trust;
 }
 
 // -------- errors --------
@@ -6283,11 +6309,11 @@ pub trait Error {
   /// `inline`, so a program is given a body only where
   /// it calls it: a program that never meets an Error carries none.
   pub fn reportFailure(e: &<Error) inline {
-    var out = TextOut.record(0usize, null, 2u32);
+    var out = trust TextOut.record(0usize, null, 2u32);
     out <- "Error: ";
     e.report(&uni out);
     out <- "\n";
-    mainErrorRecord(&uni out);
+    trust mainErrorRecord(&uni out);
   }
 }
 
@@ -6433,8 +6459,8 @@ fn nbrParseFloat[T: Float](text: &str) Result[T, NumberConvError[T]] {
   var wide = 0.0;
   var narrow = 0.0f32;
   var ok = false;
-  if mem.sizeof[T]() == 4usize { ok = parseF32(text.bytes() as *u8, n, &uni narrow as *f32); }
-  else { ok = parseF64(text.bytes() as *u8, n, &uni wide as *f64); }
+  if mem.sizeof[T]() == 4usize { ok = trust parseF32(text.bytes() as *u8, n, &uni narrow as *f32); }
+  else { ok = trust parseF64(text.bytes() as *u8, n, &uni wide as *f64); }
   let v = if mem.sizeof[T]() == 4usize { T.from(narrow) } else { T.from(wide) };
   if !special && !ok {
     return Err[T, NumberConvError[T]](if neg {NumberConvError.TooSmall[T]} else {NumberConvError.TooLarge[T]});

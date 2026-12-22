@@ -36,8 +36,8 @@ most consequential thing this note settles.
 4. **Where a rule is unenforced, the corpus records it by establishing the
    opposite** — a scenario that compiles a violation clean. So a scenario that
    starts failing may be one a fix correctly invalidated.
-5. **The safe/unsafe boundary is not yet drawn.** `trust` does not exist, and
-   the operations it would gate are unguarded already.
+5. **The safe/unsafe boundary is not yet drawn.** `trust` is a keyword whose cover is
+   recorded and reported, not yet refused, so the operations it gates are unguarded still.
 
 ## The scorecard
 
@@ -67,7 +67,7 @@ most consequential thing this note settles.
 | freezing a borrow's source | **partly** | the loan walk (`flowpath.c`, `flowloan.c`, `ErrorFrozen`): a borrow held in a local, bare or inside a struct, `Option`, array or list the local holds (put there by building the value, by a store into it or through a reference to it, or by a call handed a `&mut` of it), freezes its source until the borrow's last use, on each path — for a source reached as `uni`, against a change, a move, a borrow that would conflict, the source's end, and, for an `&uni` borrow, a read (a `mut` borrow of it is an alias loan: against a move, an `&uni`/`&imm` borrow, the source's end and a change of shape); for one reached through a shared path (a `&mut`/`&ro` reference, a `Rc[mut, T]` owner), only against what would end it and an `&uni`/`&imm` borrow. A borrow a call returns freezes every argument as that argument's borrow would (`list[0usize]` keeps `list` loaned read-only), except that a container declaring `NoLoanMut` or `NoLoanRead` (the arena) keeps only its life (`a.alloc(v)`); an owning reference coerced to a borrow freezes its owner (to a `&uni`, as the borrow `&uni *o` built by type check, not a move), and a `&uni` variable passed where a `&`, `&mut` or `&uni` is wanted is borrowed from (`&mut *r`, built by type check), a fresh and shorter loan, and so frozen, not moved; a call's arguments are checked against each other, a method receiver's mutable borrow two-phase; a holder whose `final` may read its borrow uses it as it dies (Rust's drop check; a collection's elements, behind a raw pointer, are taken as finalized only). Not yet: an element borrow through a shared path |
 | array and slice bounds | **yes** | `genlBoundsCheck`, per dimension, and a range's start, end and count (`genlSubslice`): a failed check panics, naming the values it compared (`genlPanic`) |
 | **raw pointer** bounds | **no** | unchecked by construction |
-| raw pointer deref / arithmetic gated by `trust` | **no** | `trust` is not a keyword and has no parse rule |
+| raw pointer deref / arithmetic gated by `trust` | **partly** | `trust` is a keyword whose cover is recorded and reported (`--report-trust`), not yet refused |
 | allocation failure | **yes** | null test then a panic naming the size asked for, unless `?` asked for an `Option` |
 | what may cross threads | **partly** | the built-in marker `Sendable`, which `thread.start` and sync's channel types ask of what they carry (`ErrorNotSendable`): refused are a borrow of any permission (but an `imm`, `opaq` or `uni` borrow that lasts the whole program crosses, where a generic bounds its parameter `+ 'static` or an actor's parameter is written `'static`, if what it reaches does), an owner that may be aliased without a `RaceSafe` permission or in a region not declaring `ThreadSafe` (`Rc[imm, T]`, `Arc[mut, T]`), a traced reference, and a raw pointer, anywhere a value holds them, through owning references too (`refThreadBinds`, `itypeThreadBound`). A type declaring `Sendable` is taken on trust. Not checked: a `var` global reached from several threads, what a started thread makes for itself (`Gc` on a thread), and anything crossing by a route that does not ask (a raw pointer cast, an `extern` call) |
 | a value shared between threads reached only under its lock | **yes**, through a lock permission | `Arc[Mutex, T]`, `Arc[Rwlock, T]` (and `Rc[Rwcell, T]` on one thread): the reference reads, writes, lends and calls nothing on its value (`ErrorLockAccess`); a borrow through it takes the lock and holds it to the end of its statement, or, where a local's initializer made it, to its last use on each path (`borrowLockPlace`, `pwLockPoint`), the guard it reads through dying at the end of its statement or block; the borrow is refused returned, stored outward or used after its guard (`ErrorEscape`, `ErrorFrozen`). A plain `Mutex` held as a value guards nothing the compiler sees. Not prevented: deadlock |
@@ -110,6 +110,8 @@ operations, `safe-intrinsics.html`), compile with or without it.
 `@needstrust` (a function marked so is a site at each call or taking as a value
 outside `trust`; its own body is not trusted) and `is trust` (it vouches for the
 whole `is` list of a struct) are built, and only reported, not refused.
+`core` is the first package swept, with its unchecked spots marked and its functions
+that need a promise marked `@needstrust`; the other packages follow in rows 1310 to 1315.
 
 **Spellings.** `trust` before an expression takes one operand with its suffixes
 and `as` chain, not binary operators, so `trust *p = v` covers the write and not
