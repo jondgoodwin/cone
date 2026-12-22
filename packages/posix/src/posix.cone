@@ -219,19 +219,19 @@ pub extern let ENOTEMPTY: i32;
 /// Windows: the runtime's own spellings of POSIX functions, callable on Windows alone.
 pub extern {
   /// The system's `_stat64` call, declared here for use from Cone.
-  fn _stat64(path: cstr, buf: &uni WinStat64) i32;
+  fn _stat64(path: cstr, buf: &uni WinStat64) i32 trust;
   /// The system's `_chdir` call, declared here for use from Cone.
-  fn _chdir(path: cstr) i32;
+  fn _chdir(path: cstr) i32 trust;
   /// The system's `_rmdir` call, declared here for use from Cone.
-  fn _rmdir(path: cstr) i32;
+  fn _rmdir(path: cstr) i32 trust;
   /// The system's `_unlink` call, declared here for use from Cone.
-  fn _unlink(path: cstr) i32;
+  fn _unlink(path: cstr) i32 trust;
   /// The system's `_popen` call, declared here for use from Cone.
-  fn _popen(command: cstr, mode: cstr) *libc.FILE;
+  fn _popen(command: cstr, mode: cstr) *libc.FILE trust;
   /// The system's `_pclose` call, declared here for use from Cone.
   fn _pclose(stream: *libc.FILE) i32;
 }
-extern fn _mkdir(path: cstr) i32;
+extern fn _mkdir(path: cstr) i32 trust;
 extern fn _getcwd(buf: *u8, size: i32) *u8;
 extern fn _fullpath(resolved: *u8, path: cstr, size: usize) *u8;
 extern fn _wgetenv(name: *u16) *u16;
@@ -248,17 +248,17 @@ extern {
 // of one C name must agree, and a program may import both packages
 extern {
   fn @c("stat") linuxStat(path: cstr, buf: *u8) i32;
-  fn @c("lstat") linuxLstat(path: cstr, buf: &uni LinuxStat) i32;
-  fn @c("chdir") linuxChdir(path: cstr) i32;
-  fn @c("rmdir") linuxRmdir(path: cstr) i32;
-  fn @c("unlink") linuxUnlink(path: cstr) i32;
-  fn @c("mkdir") linuxMkdir(path: cstr, mode: u32) i32;
+  fn @c("lstat") linuxLstat(path: cstr, buf: &uni LinuxStat) i32 trust;
+  fn @c("chdir") linuxChdir(path: cstr) i32 trust;
+  fn @c("rmdir") linuxRmdir(path: cstr) i32 trust;
+  fn @c("unlink") linuxUnlink(path: cstr) i32 trust;
+  fn @c("mkdir") linuxMkdir(path: cstr, mode: u32) i32 trust;
   fn @c("getcwd") linuxGetcwd(buf: *u8, size: usize) *u8;
   fn @c("realpath") linuxRealpath(path: cstr, resolved: *u8) *u8;
   fn @c("getenv") linuxGetenv(name: cstr) *u8;
-  fn @c("setenv") linuxSetenv(name: cstr, value: cstr, overwrite: i32) i32;
-  fn @c("unsetenv") linuxUnsetenv(name: cstr) i32;
-  fn @c("popen") linuxPopen(command: cstr, mode: cstr) *libc.FILE;
+  fn @c("setenv") linuxSetenv(name: cstr, value: cstr, overwrite: i32) i32 trust;
+  fn @c("unsetenv") linuxUnsetenv(name: cstr) i32 trust;
+  fn @c("popen") linuxPopen(command: cstr, mode: cstr) *libc.FILE trust;
   fn @c("pclose") linuxPclose(stream: *libc.FILE) i32;
   fn @c("opendir") linuxOpendir(name: cstr) *u8;
   fn @c("readdir") linuxReaddir(dir: *u8) *LinuxDirent;
@@ -320,7 +320,7 @@ pub fn @c("cone_posix_stat") stat(path: cstr, buf: &uni Stat) i32 {
   }
   #else {
     var raw = emptyLinuxStat();
-    let r = linuxStat(path, &uni raw as *u8);
+    let r = trust linuxStat(path, &uni raw as *u8);
     if r == 0i32 {*buf = statOfLinux(&raw);}
     r
   }
@@ -350,8 +350,9 @@ pub fn mkdir(path: cstr, mode: u32) i32 inline {
 /// getcwd(buf, size): the runtime's `_getcwd` takes the size as an `int`. With
 /// a null `buf` and a size of 0 both answer a block from malloc for the caller
 /// to free.
-pub fn getcwd(buf: *u8, size: usize) *u8 inline {
-  #if #os == .windows {_getcwd(buf, i32.from(size))} #else {linuxGetcwd(buf, size)}
+/// The caller promises `buf` is null, or has room for `size` bytes.
+pub fn @needstrust getcwd(buf: *u8, size: usize) *u8 inline {
+  #if #os == .windows {trust _getcwd(buf, i32.from(size))} #else {trust linuxGetcwd(buf, size)}
 }
 
 /// realpath(path, resolved): the runtime's `_fullpath(resolved, path, size)`
@@ -366,8 +367,9 @@ pub fn getcwd(buf: *u8, size: usize) *u8 inline {
 pub const PATH_MAX = 4096usize;
 const winPathMax = 260usize;
 /// The system's `realpath` call, declared here for use from Cone.
-pub fn realpath(path: cstr, resolved: *u8) *u8 inline {
-  #if #os == .windows {_fullpath(resolved, path, winPathMax)} #else {linuxRealpath(path, resolved)}
+/// The caller promises `resolved` is null, or has room for PATH_MAX bytes.
+pub fn @needstrust realpath(path: cstr, resolved: *u8) *u8 inline {
+  #if #os == .windows {trust _fullpath(resolved, path, winPathMax)} #else {trust linuxRealpath(path, resolved)}
 }
 
 // ---------------------------------------------------------------------------
@@ -398,7 +400,7 @@ var @threadlocal envAnswerSize = 0usize;
 
 /// getenv(name): the variable's value, in a block overwritten by the same
 /// thread's next call, as POSIX allows; null when it is not set.
-pub fn @c("cone_posix_getenv") getenv(name: cstr) *u8 {
+pub fn @c("cone_posix_getenv") getenv(name: cstr) *u8 trust {
   #if #os == .windows {
     let nameLen = MultiByteToWideChar(utf8Page, invalidUtf8Fails, name.ptr(), -1i32, null, 0i32);
     if nameLen == 0i32 {return null;};
@@ -428,7 +430,7 @@ pub fn @c("cone_posix_getenv") getenv(name: cstr) *u8 {
 ///
 /// On Windows it returns 0, or an error number where
 /// POSIX returns -1.
-pub fn @c("cone_posix_setenv") setenv(name: cstr, value: cstr, overwrite: i32) i32 {
+pub fn @c("cone_posix_setenv") setenv(name: cstr, value: cstr, overwrite: i32) i32 trust {
   #if #os == .windows {
     let nameLen = MultiByteToWideChar(utf8Page, invalidUtf8Fails, name.ptr(), -1i32, null, 0i32);
     if nameLen == 0i32 {return EINVAL;};
@@ -478,8 +480,9 @@ pub fn popen(command: cstr, mode: cstr) *libc.FILE inline {
   #if #os == .windows {_popen(command, mode)} #else {linuxPopen(command, mode)}
 }
 /// The system's `pclose` call, declared here for use from Cone.
-pub fn pclose(stream: *libc.FILE) i32 inline {
-  #if #os == .windows {_pclose(stream)} #else {linuxPclose(stream)}
+/// The caller promises `stream` is a live one from `popen`, not yet closed.
+pub fn @needstrust pclose(stream: *libc.FILE) i32 inline {
+  #if #os == .windows {trust _pclose(stream)} #else {trust linuxPclose(stream)}
 }
 
 // ---------------------------------------------------------------------------
@@ -513,7 +516,7 @@ pub const _A_SUBDIR = 0x10u32;
 
 pub extern {
   /// The system's `_findfirst64` call, declared here for use from Cone.
-  fn _findfirst64(pattern: cstr, info: &uni FindData64) isize;
+  fn _findfirst64(pattern: cstr, info: &uni FindData64) isize trust;
   /// The system's `_findnext64` call, declared here for use from Cone.
   fn _findnext64(handle: isize, info: &uni FindData64) i32;
   /// The system's `_findclose` call, declared here for use from Cone.
@@ -537,7 +540,7 @@ fn emptyFindData() FindData64 {
 
 // Whether a C string holds '*' or '?', which '_findfirst64' would read as a
 // pattern rather than a name
-fn hasWildcard(cpath: cstr) bool {
+fn hasWildcard(cpath: cstr) bool trust {
   let path = cpath.ptr();
   var i = 0usize;
   while path[i] != 0u8 {
@@ -632,7 +635,7 @@ fn emptyDirent() dirent {
 /// opendir(name): opens a directory for `readdir`, or answers null with
 /// errno set: ENOENT where nothing has that name, ENOTDIR where a file does.
 /// On Windows it lists the pattern `name/*`.
-pub fn @c("cone_posix_opendir") opendir(cname: cstr) *DIR {
+pub fn @c("cone_posix_opendir") opendir(cname: cstr) *DIR trust {
   #if #os == .windows {
     var st = emptyStat();
     if stat(cname, &uni st) != 0i32 {return null;};
@@ -682,7 +685,8 @@ pub fn @c("cone_posix_opendir") opendir(cname: cstr) *DIR {
 /// readdir(dir): the next entry, `.` and `..` among them in no promised
 /// order, or null after the last, errno left as it was. The entry is the
 /// directory's own, overwritten by the next call and freed by `closedir`.
-pub fn @c("cone_posix_readdir") readdir(dir: *DIR) *dirent {
+/// The caller promises `dir` is a live one from `opendir`, not yet closed, and used by one thread at a time.
+pub fn @c("cone_posix_readdir") @needstrust readdir(dir: *DIR) *dirent trust {
   // 'dir' is a raw pointer from opendir; the caller's promise, as in C, is that one DIR is used by one thread at a time
   let d = dir as &uni DIR;
   #if #os == .windows {
@@ -717,7 +721,8 @@ pub fn @c("cone_posix_readdir") readdir(dir: *DIR) *dirent {
 }
 
 /// closedir(dir): ends the listing and frees what `opendir` allocated.
-pub fn @c("cone_posix_closedir") closedir(dir: *DIR) i32 {
+/// The caller promises `dir` is a live one from `opendir`, not yet closed, and used by one thread at a time.
+pub fn @c("cone_posix_closedir") @needstrust closedir(dir: *DIR) i32 trust {
   // 'dir' is a raw pointer from opendir; the caller's promise, as in C, is that one DIR is used by one thread at a time
   let d = dir as &uni DIR;
   var result = 0i32;
