@@ -5030,6 +5030,8 @@ struct Sched {
   pub ageMode: u32;
   /// the age bound in the clock's ticks (CONE_AGE_US)
   pub ageTicks: u64;
+  /// row 1645: what a steal costs, in ticks (CONE_COST_NS), for the age rule's mode 16
+  pub costTicks: u64;
   /// the test hook holdNextPark's state: 0 off; beside spinCap, which spin reads, so the park's look at it finds the line already read
   pub parkHold: Atomic[u32];
   /// THE SPIN's bound in the clock's ticks (Options.spinMicros); 0: no spin
@@ -5411,7 +5413,16 @@ fn ageOk(v: *Worker, hd: u64, t: u64, now: u64, bound: u64) bool {
   if dt < bound / 4u64 {
     return false;
   }
-  if (t - hd) * dt > bound * (hd - h0) {
+  let sc = (*v).sched;
+  if ((*sc).ageMode & 16u32) != 0u32 {
+    // Row 1645: what the thief would take (half the queue) at the owner's mean turn (dt over
+    // the heads that moved) is worth more than what a steal costs
+    let n = t - hd;
+    let k = n - n / 2u64;
+    if k * dt > (*sc).costTicks * (hd - h0) {
+      return true;
+    }
+  } else if (t - hd) * dt > bound * (hd - h0) {
     return true;
   }
   if dt >= 4u64 * bound {
@@ -5666,14 +5677,15 @@ fn parkedBit(w: *Worker) u64 {
 // the taker's own queue and the inject queue counted once, and a chain of
 // wakes could end with an actor left in the queue of a third worker, busy in a
 // turn that does not end
-fn foundAway(w: *Worker) {
+fn foundAway(w: *Worker) bool {
   let s = (*w).sched;
   (*w).woken = 0u32;
   (*s).searching.store(0u32);
   if (*s).injectLen.load() != 0u64 || (*w).tail.load() != (*w).head.load()
       || taskWork(s) || anyWork(s) {
-    notify(s);
+    return notify(s);
   }
+  false
 }
 
 // The next actor for w to run from its own queue or the inject queue, or 0
@@ -5725,9 +5737,17 @@ fn stealActor(w: *Worker) *Header {
   while i < n {
     let v = workerAt(s, (r % n + i) % n);
     if v as usize != w as usize {
+      let t0 = clockTicks();
+      let before = (*w).tail.load();
       let got = stealFrom(w, v);
+      let t1 = clockTicks();
       if got as usize != 0usize {
-        foundAway(w);
+        let st = (*w).stat;
+        tally(&(*st).stealTicks, t1 - t0);
+        tally(&(*st).stolen, (*w).tail.load() - before + 1u64);
+        let woke = foundAway(w);
+        tally(&(*st).wakeTicks, clockTicks() - t1);
+        if woke {tally(&(*st).wakes, 1u64);}
         return got;
       }
     }
@@ -6779,6 +6799,11 @@ pub struct Stats {
   pub reparks: u64 = 0u64;
   /// times a notify chose a worker already leaving the park with work seen: it woke nobody new
   pub marksSpent: u64 = 0u64;
+  /// TRIAL (row 1645): see StatSlot
+  pub stealTicks: u64 = 0u64;
+  pub stolen: u64 = 0u64;
+  pub wakeTicks: u64 = 0u64;
+  pub wakes: u64 = 0u64;
   /// the monitor's finds: times it found a worker holding one turn for a whole tick with actors waiting in its queue, and moved the queue to the inject queue (THE MONITOR)
   pub monitorFinds: u64 = 0u64;
   /// the actors those moves took off the queues
@@ -6838,8 +6863,13 @@ struct StatSlot {
   pub reparks: Atomic[u64];
   /// parks left with work seen after a notify had marked the worker
   pub marksSpent: Atomic[u64];
+  /// TRIAL (row 1645): clock ticks spent in stealFrom calls that took (the take and the move), the actors taken, ticks in the foundAway after them, and the wakes they made
+  pub stealTicks: Atomic[u64];
+  pub stolen: Atomic[u64];
+  pub wakeTicks: Atomic[u64];
+  pub wakes: Atomic[u64];
   /// a slot is two cache lines, so that no two workers' slots share one (startWorkers checks)
-  pub gap: Array[u8, 56];
+  pub gap: Array[u8, 24];
 }
 
 let statSlots: Atomic[usize];   // the address of the first slot, or 0 before the workers have started
@@ -7043,6 +7073,7 @@ fn startWorkers() {
   var ageUs = envNum(libc.getenv("CONE_AGE_US"));
   if ageUs == 0u64 {ageUs = u64.from(chosenSpinMicros.load());}
   (*s).ageTicks = clockFrequency() * ageUs / 1000000u64;
+  (*s).costTicks = clockFrequency() * envNum(libc.getenv("CONE_COST_NS")) / 1000000000u64;
   let chosenIE = chosenInjectEvery.load();
   (*s).injectEvery = if chosenIE == 0u32 {defaultInjectEvery} else {chosenIE};
   (*s).wakeOnPush = chosenWakeOnPush.load();
@@ -7741,6 +7772,10 @@ pub fn stats() Stats {
     st.parks = st.parks + (*slot).parks.loadOrdered(MemOrder.Relaxed);
     st.reparks = st.reparks + (*slot).reparks.loadOrdered(MemOrder.Relaxed);
     st.marksSpent = st.marksSpent + (*slot).marksSpent.loadOrdered(MemOrder.Relaxed);
+    st.stealTicks = st.stealTicks + (*slot).stealTicks.loadOrdered(MemOrder.Relaxed);
+    st.stolen = st.stolen + (*slot).stolen.loadOrdered(MemOrder.Relaxed);
+    st.wakeTicks = st.wakeTicks + (*slot).wakeTicks.loadOrdered(MemOrder.Relaxed);
+    st.wakes = st.wakes + (*slot).wakes.loadOrdered(MemOrder.Relaxed);
     i = i + 1u32;
   }
   st.refused = refusedSends.loadOrdered(MemOrder.Relaxed);
