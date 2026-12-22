@@ -2156,7 +2156,7 @@ class Scenarios(unittest.TestCase):
         write(pkg / "congo.toml", head + '[link.linux]\nlibraries = ["a"]\n[extra.linux]\n')
         run = self.congo("build", cwd=pkg, ok=False)
         self.assertIn("[extra] is not part of a Congo manifest, which holds [package],"
-                      " [link] and [build].", run.stderr)
+                      " [link], [native] and [build].", run.stderr)
         write(pkg / "congo.toml", head + '[package.x]\nk = 1\n')
         run = self.congo("build", cwd=pkg, ok=False)
         self.assertIn("'x' is not a [package] key; the keys are name, version, output,"
