@@ -1,0 +1,237 @@
+// Hair: simulated guide strands drawn as many fine strands made on the GPU (hair.slang).
+//
+// A card is one textured ribbon a guide: it reads as hair at a few metres and as spiky ribbons close up. Here every guide
+// (a strand of strandflow's simulation, a lock) is expanded on the GPU into 'children' fine strands, each a ribbon that is always
+// at least a pixel wide, and lit by a hair lobe. What goes up each frame is only the guides' points and frames, as strandflow's
+// writeGuides writes them (about 60 KB for 300 guides of 16 points); the strands are made by the vertex stage from a mesh that
+// holds only ids and that is built once.
+//
+// THE PIECES. A HairStyle is the look (colour, widths, locks, strays, frizz, the lobe). A Hair is one head of hair or mane: the guide
+// field (an r32float texture of a row a guide, which render reads in the vertex stage as custom pipelines do), and a mesh and
+// a material for each LEVEL OF DETAIL (fewer children and fewer points a child with distance). 'hairPipeline' makes the one
+// pipeline every Hair shares. 'lodChain' puts the levels, and the cards beyond them, in a LodChain for a scene.
+//
+// WHAT IT IS NOT. It is a custom material: drawn in the main pass only. Hair casts no shadow in the sun's map and has no TAA
+// velocity (the camera's motion alone moves it in the history); it receives the sun's shadows and shades itself a little
+// by its depth in the lock. The gpu package has no MSAA, so the fade of a strand thinner than a pixel is a stable dither that TAA
+// resolves, where alpha to coverage would do it with MSAA.
+
+/// How many strands a level of detail makes and how finely.
+pub struct HairLevel {
+  /// Strands made from each guide.
+  pub children: u32;
+  /// Points along each strand.
+  pub points: u32;
+}
+
+/// The look of hair as data: its strands, their locks and strays, and its colour and its lobe. `human` and `horse` are starting points.
+pub struct HairStyle {
+  /// A seed: another seed makes other strands from the same guides.
+  pub seed: u32 = 1u32;
+  /// A strand's width at the root, in metres (a hair of a head is about 0.00008; this draws it thicker and fades it by its
+  /// share of the pixel; a horse's is coarser).
+  pub width: f32 = 0.0012;
+  /// The width at the tip, a share of the root's.
+  pub tipWidth: f32 = 0.35;
+  /// The least width on the screen, in pixels: a strand thinner than this keeps it and loses its coverage.
+  pub minPixels: f32 = 1.0;
+  /// The radius, in metres, of the lock of children about a guide at the root: the lock tapers toward the tip, so it comes to a point.
+  pub lockRadius: f32 = 0.012;
+  /// A child's length is the guide's less up to this share of it.
+  pub lengthJitter: f32 = 0.1;
+  /// The share of children that are strays (flyaways and tufts), whose offset grows toward the tip.
+  pub strayShare: f32 = 0.06;
+  /// How far, in metres, a stray reaches at its tip.
+  pub strayReach: f32 = 0.05;
+  /// The wander of every child in the frame, in metres at the tip.
+  pub frizz: f32 = 0.0015;
+  /// Turns of that wander along a child.
+  pub frizzTurns: f32 = 3.;
+  /// A braid: three bundles of children weaving round the guide.
+  pub braid: bool = false;
+  /// The braid's radius in metres.
+  pub braidRadius: f32 = 0.012;
+  /// The braid's turns for each point of the guide.
+  pub braidTurns: f32 = 0.16;
+  /// The colour at the root, linear.
+  pub rootColor: Color = Color(0.05, 0.03, 0.02, 1.);
+  /// The colour at the tip.
+  pub tipColor: Color = Color(0.2, 0.12, 0.07, 1.);
+  /// How much darker the root is (0 to 1): the scalp's shade.
+  pub rootDark: f32 = 0.5;
+  /// A share by which each child's colour differs from the next's (0 to 1).
+  pub colorVariation: f32 = 0.2;
+  /// The primary highlight's sharpness (white) and the secondary's (tinted by the hair), the Kajiya-Kay exponents.
+  pub primaryExponent: f32 = 120.;
+  /// The secondary highlight's sharpness.
+  pub secondaryExponent: f32 = 36.;
+  /// How far along the strand the primary highlight is moved, by the lock's normal, and the secondary's, the other way.
+  pub primaryShift: f32 = -0.05;
+  /// The secondary highlight's shift.
+  pub secondaryShift: f32 = 0.12;
+  /// How strong each highlight is, against the diffuse.
+  pub primaryStrength: f32 = 0.5;
+  /// The secondary highlight's strength.
+  pub secondaryStrength: f32 = 1.2;
+  /// Light seen through hair from behind: its strength (light hair wants more).
+  pub transmission: f32 = 0.3;
+  /// How dark the core of a lock is against its outside (0 to 1): self-shadowing by depth in the lock.
+  pub lockShadow: f32 = 0.55;
+  /// The ambient light's share.
+  pub ambient: f32 = 1.;
+  /// Whether it looks up the sun's shadow map.
+  pub shadows: bool = true;
+
+  /// Fine long hair of a head: dark brown, many strands thinly, a few flyaways.
+  pub fn human() HairStyle { HairStyle() }
+
+  /// A horse's mane and tail: coarser, wider locks, black.
+  pub fn horse() HairStyle {
+    var h = HairStyle();
+    h.width = 0.0028;
+    h.lockRadius = 0.022;
+    h.strayShare = 0.05;
+    h.strayReach = 0.07;
+    h.frizz = 0.0035;
+    h.rootColor = Color(0.012, 0.01, 0.009, 1.);
+    h.tipColor = Color(0.035, 0.03, 0.026, 1.);
+    h.primaryExponent = 90.;
+    h.secondaryExponent = 30.;
+    h
+  }
+}
+
+fn hairSqrt(x: f32) f32 { x.sqrt() }
+
+// The 144 bytes of parameters (hair.slang's Params) of 'style' at the level 'level' of a chain whose finest is 'finest':
+// a coarser level has thicker strands, and less frizz.
+fn hairParams(style: &HairStyle, level: HairLevel, finest: HairLevel) List[f32] {
+  var p = List[f32]();
+  let widen = hairSqrt(f32.from(finest.children) / f32.from(level.children));
+  let ptsShare = f32.from(level.points) / f32.from(finest.points);
+  p.push(widen); p.push(f32.from(level.points)); p.push(f32.from(style.seed % 65536u32)); p.push(style.lockRadius);
+  p.push(style.width); p.push(style.tipWidth); p.push(style.minPixels); p.push(style.lengthJitter);
+  p.push(style.strayShare); p.push(style.strayReach); p.push(style.frizz * ptsShare); p.push(style.frizzTurns);
+  p.push(if style.braid { 1. } else { 0. }); p.push(style.braidRadius); p.push(style.braidTurns); p.push(0.);
+  p.push(style.rootColor.red); p.push(style.rootColor.green); p.push(style.rootColor.blue); p.push(style.rootDark);
+  p.push(style.tipColor.red); p.push(style.tipColor.green); p.push(style.tipColor.blue); p.push(style.colorVariation);
+  p.push(style.primaryExponent); p.push(style.secondaryExponent); p.push(style.primaryShift); p.push(style.secondaryShift);
+  p.push(style.primaryStrength); p.push(style.secondaryStrength); p.push(style.transmission); p.push(style.lockShadow);
+  p.push(style.ambient); p.push(if style.shadows { 1. } else { 0. }); p.push(0.); p.push(0.);
+  p
+}
+
+// A level's mesh: for each guide and child, a strip of 'points' pairs of vertices, each vertex's position holding its ids
+// (guide, child, 2 * point + side)
+fn hairLevelMesh(guides: usize, level: HairLevel) Mesh {
+  var m = Mesh();
+  let pts = usize.from(level.points);
+  var g = 0usize;
+  while g < guides {
+    var c = 0u32;
+    while c < level.children {
+      let base = u32.from(m.positions.len());
+      var k = 0usize;
+      while k < pts {
+        m.positions.push(Vec3(f32.from(g), f32.from(c), f32.from(2usize * k)));
+        m.positions.push(Vec3(f32.from(g), f32.from(c), f32.from(2usize * k + 1usize)));
+        k = k + 1usize;
+      }
+      k = 0usize;
+      while k + 1usize < pts {
+        let a = base + u32.from(2usize * k);
+        m.indices.push(a); m.indices.push(a + 1u32); m.indices.push(a + 2u32);
+        m.indices.push(a + 1u32); m.indices.push(a + 3u32); m.indices.push(a + 2u32);
+        k = k + 1usize;
+      }
+      c = c + 1u32;
+    }
+    g = g + 1usize;
+  }
+  m
+}
+
+/// The pipeline every `Hair` of the renderer is drawn with (made once; a second call makes a second).
+pub fn hairPipeline(renderer: &uni Renderer, device: &uni Device) PipelineHandle {
+  let sampleTypes = [TEXTURE_SAMPLE_TYPE_UNFILTERABLE_FLOAT];
+  let desc = CustomPipeline(spirv: &HAIR_SPIRV, textures: &sampleTypes, streams: 1u32, paramBytes: 144u64,
+    cullMode: CULL_MODE_NONE);
+  renderer.addPipeline(device, &desc)
+}
+
+/// One head of hair or mane: its guide field and, for each level of detail, a mesh and a material. Draw a level's mesh with its
+/// material in a `DrawList`, or give the whole to a scene as a `LodChain` (`lodChain`).
+pub struct Hair {
+  /// The guides' field: a row a guide, `rowFloats` wide.
+  pub field: TextureHandle;
+  /// The guides.
+  pub guides: usize;
+  /// The room for points in a row.
+  pub maxPoints: usize;
+  /// The levels, finest first.
+  pub levels: List[HairLevel];
+  /// A mesh for each level.
+  pub meshes: List[MeshHandle];
+  /// A material for each level.
+  pub materials: List[MaterialHandle];
+  /// The triangles a level draws.
+  pub triangles: List[usize];
+
+  /// Make hair of `guides` guides of at most `maxPoints` points, whose rows are in `rows` (strandflow's `writeGuides`; the
+  /// floats of every row, `guideRowFloats(maxPoints)` each), as `style` says, at each of `levels` (the finest first). None of
+  /// its meshes or materials is a handle if `pipeline` was not made.
+  pub fn make(renderer: &uni Renderer, device: &uni Device, pipeline: PipelineHandle, rows: &List[f32], guides: usize,
+      maxPoints: usize, style: &HairStyle, levels: &List[HairLevel]) Hair {
+    let rowFloats = 4usize + 6usize * maxPoints;
+    var h = Hair(TextureHandle.none(), guides, maxPoints, List[HairLevel](), List[MeshHandle](), List[MaterialHandle](),
+      List[usize]());
+    let view = rows.view();
+    h.field = renderer.addFieldTexture(device, u32.from(rowFloats), u32.from(guides), &view);
+    let maps = [h.field];
+    var i = 0usize;
+    while i < levels.len() {
+      let level = *levels[i];
+      let mesh = hairLevelMesh(guides, level);
+      h.triangles.push(mesh.indices.len() / 3usize);
+      h.meshes.push(renderer.addMesh(device, &mesh));
+      let params = hairParams(style, level, *levels[0usize]);
+      h.materials.push(renderer.addCustomMaterial(device, pipeline, &params.view(), &maps));
+      h.levels.push(level);
+      i = i + 1usize;
+    }
+    h
+  }
+
+  /// This frame's guides: `rows` as `make` was given them (the same count and room).
+  pub fn writeGuides(self: &, renderer: &uni Renderer, device: &uni Device, rows: &List[f32]) bool {
+    let view = rows.view();
+    renderer.writeFieldTexture(device, field, &view)
+  }
+
+  /// A new style for every level, from the next submission on.
+  pub fn setStyle(self: &, renderer: &uni Renderer, device: &uni Device, style: &HairStyle) {
+    var i = 0usize;
+    while i < materials.len() {
+      let params = hairParams(style, *levels[i], *levels[0usize]);
+      renderer.setCustomParams(device, *materials[i], &params.view());
+      i = i + 1usize;
+    }
+  }
+
+  /// A `LodChain` of the levels and then, as the last, `cards` drawn with `cardsMaterial` (strandflow's cards, say): level i
+  /// is used while the object is `sizes[i]` pixels or more across (one size a level, then one for the cards' level is not
+  /// needed: the cards are used below the last size).
+  pub fn lodChain(self: &, cards: MeshHandle, cardsMaterial: MaterialHandle, sizes: &List[f32], hysteresis: f32) LodChain {
+    var chain = LodChain.empty(hysteresis);
+    var i = 0usize;
+    while i < meshes.len() {
+      chain.addWithMaterial(*meshes[i], *materials[i], if i < sizes.len() { *sizes[i] } else { 0. });
+      i = i + 1usize;
+    }
+    chain.addWithMaterial(cards, cardsMaterial, 0.);
+    chain
+  }
+}
+
+// spirv-begin hair.spv HAIR_SPIRV
+// spirv-end
