@@ -1,0 +1,160 @@
+// aio.adoptRaw and Pipe.changesIn (row 1529, for the directory watcher): an operating-system handle given to aio's table
+// is read like a pipe end. The same four lines on both systems:
+//
+//   Windows: a directory opened with CreateFileW (FILE_LIST_DIRECTORY, backup semantics, overlapped) and adopted; its
+//            changes asked (Pipe.changesIn) are the system's FILE_NOTIFY_INFORMATION records.
+//   Linux:   the read end of a pipe from pipe(2), adopted; the changes asked are the pipe read.
+//
+// 1. Adopted: Ok.
+// 2. Nothing has changed (nothing written): the wait answers TimedOut at its deadline (200 ms).
+// 3. A file made in the directory (Windows: its record is "added", action 1 at offset 4), 5 bytes written to the pipe
+//    (Linux): the wait answers with bytes, and the first byte of the answer is the one the system gave (Windows: the
+//    record's length is not 0; Linux: 5 bytes, "hello").
+// 4. A wait pending when another actor cancels it: Cancelled.
+//
+// The Windows directory is removed at the end.
+
+mod dirchanges;
+
+import testing use *;
+import collections use List, String;
+import path use Path;
+import fs;
+import libc;
+import time use Instant, Duration;
+import sync use Channel, Sender, Receiver;
+import iocore use IoError;
+import iobuf use IoBuf;
+import actors;
+import aio use IoLimits;
+
+#if #os == .windows {
+  extern {
+    fn @c(system) CreateFileW(name: *u16, access: u32, share: u32, sa: *u8, disposition: u32, flags: u32, template: usize) usize;
+    fn @c(system) MultiByteToWideChar(page: u32, flags: u32, from: *u8, fromLen: i32, to: *u16, toLen: i32) i32;
+  }
+} #else {
+  extern {
+    fn @c pipe(fds: *i32) i32;
+    fn @c write(fd: i32, buf: *u8, n: usize) isize;
+  }
+}
+
+// What the test hands the main actor: the writer's end (Linux) and the folder's path
+let other: Atomic[u64];   // Linux: the pipe's write end
+
+fn @initpure init() {
+  other = Atomic[u64].of(0u64);
+}
+
+// The raw handle to give aio: Windows, the folder opened; Linux, a pipe's read end (the write end kept in 'other')
+fn rawOf(dir: &Path) usize {
+  #if #os == .windows {
+    var c = String.from(dir.view());
+    let n = trust MultiByteToWideChar(65001u32, 0u32, c.cstr().ptr(), -1i32, null, 0i32);
+    let wide = libc.malloc(usize.from(n) * 2usize) as *u16;
+    trust MultiByteToWideChar(65001u32, 0u32, c.cstr().ptr(), -1i32, wide, n);
+    // FILE_LIST_DIRECTORY, share read | write | delete, OPEN_EXISTING, BACKUP_SEMANTICS | OVERLAPPED
+    let h = trust CreateFileW(wide, 1u32, 7u32, null, 3u32, 0x42000000u32, 0usize);
+    libc.free(wide as *u8);
+    h
+  } #else {
+    var fds = Array[i32, 2]() <- fill 0i32;
+    trust pipe(&[]fds as *i32);
+    other.store(u64.from(fds[1usize]));
+    usize.from(fds[0usize])
+  }
+}
+
+// What the system is made to report: a file in the folder (Windows), 5 bytes into the pipe (Linux)
+fn makeChange(dir: &Path) {
+  #if #os == .windows {
+    _ = fs.writeFile(&dir.join("made.txt"), "hello");
+  } #else {
+    trust write(i32.from(other.load()), "hello".ptr(), 5usize);
+  }
+}
+
+actor Canceller {
+  pub async fn cancelFor(self, p: aio.Pipe) {
+    var i = 0u32;
+    while i < 20u32 {
+      p.cancelRead();
+      let z = await aio.sleep(Duration.fromMillis(50i64));
+      i = i + 1u32;
+    }
+  }
+}
+
+actor Tester {
+  pub async fn run(self, dir: Path, out: Sender[u64]) {
+    var p = aio.Pipe.none();
+    match await aio.adoptRaw(rawOf(&dir)) {
+      case var Ok(pp) { p <-> pp; out.send(1u64); }
+      case is Err { out.send(0u64); return; }
+    }
+
+    // 2. Nothing has changed
+    let idle = await p.changesIn(IoBuf(4096usize), true, IoLimits.until(Instant.now() + Duration.fromMillis(200i64)));
+    match &idle {
+      case let &Err(e) { out.send(if e.isTimedOut() {1u64} else {2u64}); }
+      else { out.send(0u64); }
+    }
+
+    // 3. A change made
+    makeChange(&dir);
+    let got = await p.changesIn(IoBuf(4096usize), true, IoLimits.until(Instant.now() + Duration.fromMillis(10000i64)));
+    match &got {
+      case let &Ok(b) {
+        #if #os == .windows {
+          // the first record: NextEntryOffset, Action (1: added), FileNameLength, the name
+          out.send(if b.len() > 12usize && b.view()[4usize] == 1u8 {1u64} else {0u64});
+        } #else {
+          out.send(if b.len() == 5usize && b.view()[0usize] == 'h' {1u64} else {0u64});
+        }
+      }
+      else { out.send(0u64); }
+    }
+    // Windows: a second wait for the change's other records is not needed; the file's write may add one more, and
+    // any left are answered to this wait or the next, so they are drained before the cancel test.
+    #if #os == .windows {
+      var more = true;
+      while more {
+        let r = await p.changesIn(IoBuf(4096usize), true, IoLimits.until(Instant.now() + Duration.fromMillis(200i64)));
+        match &r { case let &Ok(b) { } else { more = false; } }
+      }
+    }
+
+    // 4. A wait cancelled
+    let k = Canceller();
+    let waiting = p.changes(IoBuf(4096usize), true);
+    k.cancelFor(p);
+    let c = await waiting;
+    match &c {
+      case let &Err(e) { out.send(if e.isCancelled() {1u64} else {2u64}); }
+      else { out.send(0u64); }
+    }
+  }
+}
+
+fn take(rx: &uni Receiver[u64]) u64 { rx.recv() || 999u64 }
+
+fn main() i32 {
+  initAll();
+  var tx: Sender[u64];
+  var rx: Receiver[u64];
+  tx, rx = Channel[u64].make();
+  var dir = Path.from("");
+  var temp: Option[fs.TempDir] = None;
+  match fs.tempDir() {
+    case var Ok(t) { dir = t.path().clone(); temp = Some[fs.TempDir](t); }
+    case is Err { require(false, "tempDir"); }
+  }
+  let t = Tester();
+  t.run(dir.clone(), tx.clone());
+  expectUInt(take(&uni rx), 1u64, "1: the handle adopted");
+  expectUInt(take(&uni rx), 1u64, "2: nothing changed: TimedOut");
+  expectUInt(take(&uni rx), 1u64, "3: a change made: the system's bytes");
+  expectUInt(take(&uni rx), 1u64, "4: a wait pending, cancelled: Cancelled");
+  done()
+}
