@@ -1079,9 +1079,19 @@ static void pwSlotStep(Place *pl, NameUseNode *fielduse) {
     if (tagtype == NULL)
         return;
     INode *dcl = tagtype->tag == NameUseTag ? ((NameUseNode *)tagtype)->dclnode : tagtype;
-    if (dcl == NULL || dcl->tag != StructTag || ((StructNode *)dcl)->lifeparms == NULL)
+    if (dcl == NULL || dcl->tag != StructTag)
         return;
     FieldDclNode *field = (FieldDclNode *)fielduse->dclnode;
+    if (((StructNode *)dcl)->lifeparms == NULL) {
+        // A generic instance's type parameters are its slots (row 1410)
+        if (((StructNode *)dcl)->instnode == NULL && ((StructNode *)dcl)->basetrait == NULL)
+            return;
+        if (field == NULL || field->tag != FieldDclTag || field->hop || !lifeTpSlotted(dcl))
+            return;
+        pl->slotted = (StructNode *)dcl;
+        pl->slots = lifeTpFieldSlots(pl->slotted, field);
+        return;
+    }
     if (field == NULL || field->tag != FieldDclTag || field->hop)
         return;
     pl->slotted = (StructNode *)dcl;
@@ -2653,7 +2663,7 @@ static PathSet *pwStoreEscapes(INode *lval, Place *pl, PathSet *holds, INode *rv
         if (ctype && (ctype->tag == RefTag || ctype->tag == VirtRefTag))
             ctype = itypeGetTypeDcl(((RefNode *)ctype)->vtexp);
         pwStoreApart(lval, pathVars[pl->var].holds, pl->far,
-            pl->slotted && !pl->far ? pl->slots : 0, holds, LoanEscapeStore, pwByParm(pathVars[pl->var].var),
+            pl->slotted && pl->slotted->lifeparms && !pl->far ? pl->slots : 0, holds, LoanEscapeStore, pwByParm(pathVars[pl->var].var),
             ctype && !itypeDropReadsBorrow(ctype));
         if (lval->tag == DerefTag)
             pwBoundHolds(rval, ((IExpNode *)lval)->vtype, holds);
@@ -3466,11 +3476,12 @@ static void pwCallMoves(FnCallNode *call, FnSigNode *sig, Place *recvpl) {
         INode *arg = nodesGet(call->args, at);
         INode *argtype = iexpGetTypeDcl(arg);
         if (!pwIsBorrowed(argtype) || !(permGetFlags(((RefNode *)argtype)->perm) & MayWrite)
-            || lifeSlotted(((RefNode *)argtype)->vtexp) == NULL)
+            || (lifeSlotted(((RefNode *)argtype)->vtexp) == NULL && !lifeTpSlotted(((RefNode *)argtype)->vtexp)))
             continue;
         INode *pointee = sig && at < sig->parms->used
             ? lifePointee(((IExpNode *)nodesGet(sig->parms, at))->vtype) : ((RefNode *)argtype)->vtexp;
-        if (lifeSlotsApart(sig, pointee))
+        // A type-parameter slot is named by no signature yet (R4): any writable borrow may swap them
+        if (lifeSlotted(((RefNode *)argtype)->vtexp) && lifeSlotsApart(sig, pointee))
             continue;
         Place target;
         if (at == 0 && recvpl)
@@ -8951,12 +8962,16 @@ static PathSet *pwValue(INode **nodep, int move) {
         uint32_t mark = loanFlightMark();
         Nodes *elems = node->tag == VTupleTag ? ((TupleNode *)node)->elems : ((FnCallNode *)node)->args;
         StructNode *slotted = node->tag == TypeLitTag ? lifeSlotted(((IExpNode *)node)->vtype) : NULL;
+        StructNode *tpslotted = node->tag == TypeLitTag && !slotted ? lifeTpSlotted(((IExpNode *)node)->vtype) : NULL;
         StructNode *litstruct = node->tag == TypeLitTag ? (StructNode *)itypeGetTypeDcl(((IExpNode *)node)->vtype) : NULL;
         if (litstruct && litstruct->tag != StructTag)
             litstruct = NULL;
         uint32_t localorder[8];
         uint32_t *order = pwOrder(elems, localorder);
         uint32_t nelems = elems ? elems->used : 0;
+        // A variant's instance holds its tag field ahead of the fields the literal gives
+        uint32_t tpoff = tpslotted && litstruct && litstruct != tpslotted && litstruct->fields.used > nelems
+            ? litstruct->fields.used - nelems : 0;
         // The parts, to be asked where borrows meet in one value (pwJoinStores)
         INode *localparts[8];
         PathSet *localsets[8];
@@ -8986,7 +9001,9 @@ static PathSet *pwValue(INode **nodep, int move) {
             }
             flight[fieldi] = loanFlightPushOf(carried, 0, *valp);
             uint32_t tag = 0;
-            if (slotted && fieldi < slotted->fields.used)
+            if (tpslotted && litstruct && fieldi + tpoff < litstruct->fields.used)
+                tag = lifeTpFieldTag(litstruct, (FieldDclNode *)nodelistGet(&litstruct->fields, fieldi + tpoff));
+            else if (slotted && fieldi < slotted->fields.used)
                 tag = lifeFieldTag(slotted, (FieldDclNode *)nodelistGet(&slotted->fields, fieldi));
             carried = tag ? pathSetRemake(carried, RemakeTagged, tag, 0) : pathSetUntagged(carried);
             holds = pathSetUnion(holds, carried);
@@ -8999,7 +9016,9 @@ static PathSet *pwValue(INode **nodep, int move) {
             if (join)
                 joinsets[fieldi] = pathSetUnion(joinsets[fieldi], gain);
             uint32_t tag = 0;
-            if (slotted && fieldi < slotted->fields.used)
+            if (tpslotted && litstruct && fieldi + tpoff < litstruct->fields.used)
+                tag = lifeTpFieldTag(litstruct, (FieldDclNode *)nodelistGet(&litstruct->fields, fieldi + tpoff));
+            else if (slotted && fieldi < slotted->fields.used)
                 tag = lifeFieldTag(slotted, (FieldDclNode *)nodelistGet(&slotted->fields, fieldi));
             holds = pathSetUnion(holds, tag ? pathSetRemake(gain, RemakeTagged, tag, 0) : pathSetUntagged(gain));
         }
@@ -9106,7 +9125,16 @@ static PathSet *pwValue(INode **nodep, int move) {
                     && (((StructNode *)from)->flags & TraitType))
                 holds = pwGlobalRead(((IExpNode *)node)->vtype, holds);
         }
-        return pwCarries(((IExpNode *)node)->vtype) ? pathSetUntagged(holds) : NULL;
+        if (!pwCarries(((IExpNode *)node)->vtype))
+            return NULL;
+        // An enum made one of its own variants holds the slots of the same type parameters
+        // (row 1410): its loans keep their tags; any other conversion is of no struct's slot
+        if (pathLoans) {
+            StructNode *tproot = lifeTpSlotted(((IExpNode *)node)->vtype);
+            if (tproot && tproot == lifeTpSlotted(((IExpNode *)((CastNode *)node)->exp)->vtype))
+                return holds;
+        }
+        return pathSetUntagged(holds);
     }
     case IsTag:
         pwValue(&((CastNode *)node)->exp, 0);

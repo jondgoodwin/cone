@@ -192,6 +192,14 @@ uint32_t lifeTargetSlots(struct StructNode *strnode, uint32_t slots, INode *reft
 // holding none or several
 uint32_t lifeFieldTag(struct StructNode *strnode, struct FieldDclNode *field);
 
+// A generic instance declaring no lifetimes: each type parameter of its generic is a slot
+// (row 1410). 'lifeTpSlotted' answers the instance holding the fields (a variant's enum), or
+// NULL; 'lifeTpFieldSlots' the slots a field's type holds (LifeAllSlots where not known), and
+// 'lifeTpFieldTag' the one slot as a loan's tag, or 0
+struct StructNode *lifeTpSlotted(INode *type);
+uint32_t lifeTpFieldSlots(struct StructNode *holder, struct FieldDclNode *field);
+uint32_t lifeTpFieldTag(struct StructNode *holder, struct FieldDclNode *field);
+
 // What a store through a value of this type lands in: what a borrowed
 // reference points at, or else the value itself
 INode *lifePointee(INode *type);
