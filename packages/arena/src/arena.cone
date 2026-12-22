@@ -328,14 +328,25 @@ struct ArenaCore is GcTraceElements {
   // twice the request, so a block that keeps growing finds the room for its next
   // doubling where it is, and is copied once for every block it fills, not at
   // every growth.
-  fn resize(self: &uni, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 {
-    if block as usize == 0usize { return self.place(newBytes, align); }
+  fn resize(self: &uni, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 inline {
     let at = block as usize;
-    // 'at <= top <= limit' when the first holds, so 'limit - at' does not wrap
-    if at + oldBytes == top && newBytes <= limit - at {
-      top = at + newBytes;
-      return block;
+    if at == 0usize {
+      self.place(newBytes, align)
     }
+    // 'at <= top <= limit' when the first holds, so 'limit - at' does not wrap
+    else if at + oldBytes == top && newBytes <= limit - at {
+      top = at + newBytes;
+      block
+    }
+    else {
+      self.resizeMove(block, oldBytes, newBytes, align)
+    }
+  }
+
+  // The rest of resize, out of line so that the cases above stay a few instructions in
+  // regionResize with no registers saved: a block that is not the last, or does not fit,
+  // is allocated again and the bytes copied.
+  fn resizeMove(self: &uni, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 {
     let start = roundUp(top, align);
     if start > limit || newBytes > limit - start {
       self.grow(doubled(needBytes(0usize, newBytes, align)));
