@@ -731,8 +731,9 @@ beside it, refusing any path that leaves the folder. With the copy cached, a
 build uses **no network**; with no network and no copy, the build stops
 saying what to download from where. A fetched library's runtime DLLs are copied
 beside the program as `[link] runtime` DLLs are (above). Linux fetched shared
-libraries are linked by their path but not put on a run path: nothing fetches
-on Linux yet.
+libraries are linked by their path but not put on a run path: `quic` fetches
+OpenSSL 3.5 on Linux, and its `build_ngtcp2.py` copies the libraries it needs
+beside ngtcp2.
 
 **Every build reports.** A build that links writes `build/native.txt` (beside
 `debug/` or `release/`), one line for each native library of the program and
