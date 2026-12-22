@@ -4,21 +4,61 @@ version = "0.1.0"
 output = "library"
 reaches = ["tls"]
 
+# OpenSSL 3.5 or later, declared by name and version (tools/congo/README.md,
+# "Native libraries"). Windows: Congo fetches CPython's signed build of
+# OpenSSL 3.5.9, the same pin tls names (two packages naming one library:
+# the higher version wins, and the fetch is shared). Linux: the system's
+# OpenSSL when it is 3.5 or later; else conda-forge's build of 3.5.9
+# (linux-64, built for glibc 2.17 and later), pinned by the SHA-256 of its
+# .conda file, which Congo unpacks (needs the zstd program or Python 3.14).
+# Its compiled-in default folders for certificates are conda's build paths, so
+# a program names its trust anchors itself.
+[native.openssl]
+version = "3.5"
+licence = "Apache-2.0"
+
+[native.openssl.linux]
+libraries = ["ssl", "crypto"]
+
+[native.openssl.linux.fetch]
+url = "https://conda.anaconda.org/conda-forge/linux-64/openssl-3.5.9-h781a0a9_0.conda"
+version = "3.5.9"
+sha256 = "2f46a2753a354bd3d5bcda405623f0b3b51e67ed9f3c2f13aa3bc1fa78bc19bb"
+paths = ["lib"]
+
+[native.openssl.windows]
+libraries = ["libssl", "libcrypto"]
+runtime = ["libssl-3", "libcrypto-3"]
+
+[native.openssl.windows.fetch]
+url = "https://raw.githubusercontent.com/python/cpython-bin-deps/openssl-bin-3.5.9/amd64/"
+version = "3.5.9"
+signer = "Python Software Foundation"
+
+[native.openssl.windows.fetch.files]
+"libssl-3.dll" = "8957182a9c385bfd9f3f790921de2ddc614cf91f99edbed4e9e5446a46504e32"
+"libcrypto-3.dll" = "75495fe0e079ab00d49be740d3c710a0b94e3f74f9648cb7cc9f768fc7f52319"
+"libssl.lib" = "01752aede9145e6acb6e24d8d173d72d960f5e3d0d89b3618b24a8b64bf9ec7c"
+"libcrypto.lib" = "4db850f374711397dab048c4c0cf04d4efb1f96d1a56c24e42ef8aec814e87be"
+"LICENSE.txt" = "ed72ce2b51ee58f117e5a021e2e04af158857f40269fbc03491f0b2a99dbcc96"
+
 # Windows: ngtcp2 1.22.1 and its OpenSSL 3.5 crypto helper, built by
 # `python tools/deps/build_ngtcp2.py` into deps/ngtcp2/ at the repository's
-# root (git ignores it), over the OpenSSL 3.5.9 package tls uses (deps/openssl,
-# from tools/deps/fetch.py). The four DLLs are copied beside every program that
-# imports quic, at any depth.
+# root (git ignores it), over the OpenSSL 3.5.9 headers from
+# tools/deps/fetch.py. Building from source as a fallback is a later row. The
+# two DLLs are copied beside every program that imports quic, at any depth.
 [link.windows]
-libraries = ["ngtcp2_crypto_ossl", "ngtcp2", "libssl", "libcrypto"]
-paths = ["../../deps/ngtcp2", "../../deps/openssl"]
-runtime = ["ngtcp2_crypto_ossl", "ngtcp2", "libssl-3", "libcrypto-3"]
+libraries = ["ngtcp2_crypto_ossl", "ngtcp2"]
+paths = ["../../deps/ngtcp2"]
+runtime = ["ngtcp2_crypto_ossl", "ngtcp2"]
 
-# Linux: needs OpenSSL 3.5 or later (see the package's header, WINDOWS AND
-# LINUX); Ubuntu 24.04's own is 3.0, which cannot carry QUIC. ngtcp2 built
-# against an OpenSSL 3.5 prefix by `python3 tools/deps/build_ngtcp2.py
-# --openssl <prefix>` lands in deps/ngtcp2/ with that OpenSSL's libraries,
-# which this names; a program runs with LD_LIBRARY_PATH set to that folder.
+# Linux: ngtcp2 1.22.1 and its OpenSSL 3.5 crypto helper, built from source by
+# `python3 tools/deps/build_ngtcp2.py --openssl <prefix>` into deps/ngtcp2/
+# (see the package's header, WINDOWS AND LINUX). <prefix> is the system's
+# OpenSSL 3.5 or, where Congo fetched it (`congo native` in this package does),
+# <cache>/openssl/3.5.9-2f46a2753a35/tree, <cache> being ~/.cache/congo/native.
+# The script puts that OpenSSL's libraries beside ngtcp2's; a program runs with
+# LD_LIBRARY_PATH set to that folder.
 [link.linux]
-libraries = ["ngtcp2_crypto_ossl", "ngtcp2", "ssl", "crypto"]
+libraries = ["ngtcp2_crypto_ossl", "ngtcp2"]
 paths = ["../../deps/ngtcp2"]
