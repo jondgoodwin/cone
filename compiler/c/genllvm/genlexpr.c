@@ -2871,6 +2871,8 @@ LLVMValueRef genlLocalVar(GenState *gen, VarDclNode *var) {
         VarDclNode *matchvar = (VarDclNode *)((NameUseNode *)flowMatchBound((INode *)var))->dclnode;
         assert(matchvar->llvmvar);
         var->llvmvar = matchvar->llvmvar;
+        // The binding is one more name for that slot, which a debugger reads by its own
+        genlDiVar(gen, var, var->llvmvar, 0);
         genlDropFlagBegin(gen, var, DropFlagWhole);
         return LLVMBuildLoad2(gen->builder, genlType(gen, var->vtype), var->llvmvar, "");
     }

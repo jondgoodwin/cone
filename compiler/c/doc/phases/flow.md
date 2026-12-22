@@ -1266,9 +1266,16 @@ an enum's variants, tags each such field's loans with its slot; a read of that
 field, or `case let Err(e)` of the enum, carries only that slot's loans and the
 untagged. A field the generic writes as a borrow of its own, or as something it
 cannot tell, holds every slot. A conversion between an enum and its own variants
-keeps the tags; every other conversion, a call's result and a value built of
-others drop them, and so does a call handed the value as `&mut` (`pwCallMoves`).
-The lifetimes stay in signatures and loan tags and not in the instance's key;
+keeps the tags; every other conversion and a value built of others drop them.
+A call's result of such a type (row 1411, `pwArgCarriesResult`) is tagged by slot
+through the signature: each slot takes the loans of the arguments whose lifetimes
+flow to the lifetimes the signature writes in that slot's type argument
+(`lifeCarrySlots`, asked once per slot where `lifeCarry` asks for the whole result),
+and an argument that flows to every slot, or to none the signature names, is carried
+untagged. A call handed the value as `&mut` drops its tags unless the signature
+names the slots apart (`lifeTpSlotsApart`, as `lifeSlotsApart` for declared
+slots; `pwCallMoves`). The callee needs nothing new: its body is checked against
+the names its result type writes. The lifetimes stay in signatures and loan tags and not in the instance's key;
 a type parameter that also carries a declared lifetime (`Cursor['a, T]`) is not
 slotted this way.
 
@@ -1364,7 +1371,9 @@ enough, a method's receiver included. It is taken only where all of these hold:
   arena holds, are not such slots;
 - the callee's body may put it there: the parameter's own lifetime flows to one
   its pointee holds, or one name ties them (the question `loanStoredApart` asks
-  of that body). A method with `self: &mut` on a struct declaring lifetimes ties
+  of that body; a store into a field of a generic instance whose type arguments
+  are the slots is tested against that field's slot alone, so a borrow of `'s`
+  stored where the signature writes `'n` is refused). A method with `self: &mut` on a struct declaring lifetimes ties
   nothing, and leaves no loan;
 - the loan is one the argument itself borrows (a near loan), and not of an arena.
 
