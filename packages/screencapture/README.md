@@ -80,7 +80,8 @@ picture). An Obsidian window of 1024 x 800 enlarged to 1600 x 1000: the first fr
 it) took 5.4 ms shared and 35.9 ms by the CPU path; the next frame 2.3 ms shared and 12.6 ms by the CPU path. (An earlier
 measure of the CPU path, a 1310 x 877 window changing every 25 ms: 6.4 ms to 800 x 500 and 12.3 ms to 1600 x 1000.) Windows
 delivers a frame only when the source changes, so each "next frame" is the one frame (the second) that a still window gave
-in 40 seconds: indicative, not an average. The CPU path's cost grows with the picture's size (most of it is the scaling and
+in 40 seconds: indicative, not an average (a repeat gave 7.6 and 2.5 ms shared, and 42.6 ms for the CPU path's first frame
+with no second one). The CPU path's cost grows with the picture's size (most of it is the scaling and
 the copy back); the shared path's is a copy and a blit on the GPU.
 
 **The shared path's scale is the GPU's**: one linear blit in linear light, so a shrink to less than half the frame skips
