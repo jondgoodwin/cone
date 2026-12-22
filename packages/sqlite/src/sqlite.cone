@@ -8,10 +8,11 @@
 //! the `Stmt` binds, `step`, the column reads, `rows`, `exec`, `changes`, `lastInsertRowid`. Code between the statements (read counts,
 //! decide, then write) is plain Cone in `work`. `db.transact(work)` is the same between `BEGIN IMMEDIATE` and `COMMIT`, and rolls
 //! back when `work` answers an `Err`. `db.query` and `db.execute` are one statement as one call. The `Conn` and its `Stmt`s cannot
-//! leave `work` (they are not Sendable, and a `Stmt` borrows its `Conn`), so nothing touches the connection from another thread.
+//! leave `work` (neither is Sendable, and `work` is handed only a `&Conn`), so nothing touches the connection from another thread.
 //!
-//! A deadline (`callIn(work, IoLimits.until(t))`) or a cancel stops a long query: the caller's side calls `sqlite3_interrupt` on the
-//! connection and the call answers an `Interrupted` error. A job still queued is taken out without running.
+//! A deadline (`callIn(work, IoLimits.until(t))`) stops a long query: the caller's side calls `sqlite3_interrupt` on the
+//! connection and the call answers an `Interrupted` error. A cancel of a call still queued takes the job out without running; a cancel
+//! of a call already running is answered when the job ends (it does not interrupt).
 //!
 //! The library is the system's: `winsqlite3.dll` on Windows 10 and later, `libsqlite3` on Linux. No SQLite source is built here.
 //!
@@ -377,7 +378,7 @@ pub struct Conn {
 }
 
 /// A prepared statement, made by `Conn.prepare`: bind its parameters (counted from 1), `step` it, and read the columns of the
-/// current row (counted from 0). It borrows its `Conn`, so it cannot outlive `work`.
+/// current row (counted from 0). It is not Sendable, so it cannot leave `work`.
 pub struct Stmt is Move {
   h: *u8;
   c: Conn;
@@ -698,8 +699,9 @@ pub struct Database is trust Move, Sendable, Shareable {
   /// `Stmt` (the types refuse that).
   pub fn call[T: Sendable](self: &, work: Work[T]) actors.Awaitable[Result[T, SqliteError]] { submit[T](core, lane, work, IoLimits.none()) }
 
-  /// `call` with a deadline or a cancel group (`IoLimits`): when it passes, a running query is stopped with `sqlite3_interrupt` and the
-  /// call answers an `Interrupted` error; a job still queued is taken out without running.
+  /// `call` with a deadline or a cancel group (`IoLimits`): when the deadline passes, a running query is stopped with `sqlite3_interrupt`
+  /// and the call answers an `Interrupted` error; a job still queued is taken out without running (on a deadline or a cancel). A cancel
+  /// of a call already running is answered when the job ends, without an interrupt.
   pub fn callIn[T: Sendable](self: &, work: Work[T], lim: IoLimits) actors.Awaitable[Result[T, SqliteError]] { submit[T](core, lane, work, lim) }
 
   /// `call` between `BEGIN IMMEDIATE` and `COMMIT`: when 'work' answers an `Err` the transaction is rolled back.
