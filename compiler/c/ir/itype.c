@@ -2854,6 +2854,9 @@ char *itypeName(INode *type) {
         return "a reference";
     case TTupleTag:
         return "a tuple";
+    case VoidTag:
+        // A type with no declaration to name it: a type argument, 'Result[void, E]', spells it so
+        return "void";
     default:
         break;
     }

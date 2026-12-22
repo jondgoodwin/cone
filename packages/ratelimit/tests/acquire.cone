@@ -1,0 +1,116 @@
+// acquire: 100 actors on a runtime of 2 workers each take one permit from one bucket (20 a second, a burst of 50), on the real
+// clock, and are answered when the rate allows: the first 50 at once, then one every 50 ms, the last at about 2.5 s.
+//
+// What is checked: every actor is answered; sorted by time, the k-th answer is never before its exact due time (50 at the start,
+// then k-49 steps of 50 ms) and never more than a second after it (a loaded machine is allowed some slack); and a `Ticker` actor
+// that sleeps 20 ms a hundred times meanwhile, on the same two workers, is never more than 250 ms late. That last one is the
+// "no worker busy while they wait" check: 100 actors are waiting at once on two workers, so if `acquire` held a worker (a sleeping
+// thread, a spin) the ticker would be starved for seconds. A permit larger than the burst is refused at once, not awaited.
+//
+// The clock is the real one: `acquire` waits on the timer service, which runs on the steady clock (see shared.cone), so exact
+// times are tested on `check` in the other tests and here only the order and the coarse (50 ms) spacing.
+mod acquire;
+
+import testing use *;
+import thread;
+import time use Duration, Instant;
+import sync use Channel, Sender, Receiver;
+import collections use List;
+import actors;
+import aio;
+import ratelimit use Shared, TokenBucket;
+
+const nActors = 100u32;
+const burst = 50u32;
+const stepNs = 50000000u64;
+const slackNs = 1000000000u64;
+
+actor Waiter {
+  lim: Shared[TokenBucket];
+  t0: Instant;
+  out: Sender[u64];
+
+  pub async fn run(self) {
+    match lim.acquire(1u32) {
+      case let Ok(w) {
+        let r = await w;
+        out.send(t0.elapsed().nanos() as u64);
+      }
+      case let Err(e) {
+        out.send(0u64);
+      }
+    }
+  }
+}
+
+actor Ticker {
+  out: Sender[u64];
+
+  pub async fn run(self) {
+    var worst = 0u64;
+    var i = 0u32;
+    while i < 100u32 {
+      let d = Duration.fromMillis(20i64);
+      let t = Instant.now();
+      let r = await aio.sleep(d);
+      let late = (t.elapsed() - d).nanos();
+      if late > 0i64 && u64.from(late) > worst {worst = u64.from(late);}
+      i = i + 1u32;
+    }
+    out.send(worst);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: 2u32));
+  var tx: Sender[u64];
+  var rx: Receiver[u64];
+  tx, rx = Channel[u64].make();
+  var ttx: Sender[u64];
+  var trx: Receiver[u64];
+  ttx, trx = Channel[u64].make();
+
+  let t0 = Instant.now();
+  let lim = Shared.real(TokenBucket.perSecond(20u32, burst));
+
+  // A request that can never be granted is refused at once
+  match lim.acquire(burst + 1u32) {
+    case is Ok {expect(false, "n larger than the burst is refused, not awaited");}
+    case let Err(e) {expectUInt(u64.from(e.n), u64.from(burst + 1u32), "n larger than the burst is refused, not awaited");}
+  }
+
+  let tick = Ticker(ttx);
+  tick.run();
+  var k = 0u32;
+  while k < nActors {
+    let w = Waiter(lim.share(), t0, tx.clone());
+    w.run();
+    k = k + 1u32;
+  }
+
+  var times = List[u64]();
+  k = 0u32;
+  while k < nActors {
+    times.push(rx.recv() || 0u64);
+    k = k + 1u32;
+  }
+  times.sort();
+  var early = 0u32;
+  var late = 0u32;
+  k = 0u32;
+  while k < nActors {
+    let due = if k < burst {0u64} else {u64.from(k - burst + 1u32) * stepNs};
+    let at = *times[usize.from(k)];
+    if at < due {early = early + 1u32;}
+    if at > due + slackNs {late = late + 1u32;}
+    k = k + 1u32;
+  }
+  expectUInt(u64.from(times.len()), 100u64, "all 100 actors were answered");
+  expectUInt(u64.from(early), 0u64, "no answer came before its permit was due");
+  expectUInt(u64.from(late), 0u64, "no answer came more than a second after its permit was due");
+  expect(*times[99usize] >= 2450000000u64, "the last answer waited for the rate: at least 2.45 s");
+  let worst = trx.recv() || 999999999999u64;
+  expect(worst < 250000000u64, "the ticker, on the same 2 workers, was never 250 ms late while 100 actors waited");
+  done()
+}

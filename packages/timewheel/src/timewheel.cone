@@ -272,8 +272,8 @@ pub struct Expiry {
 // Whether a goes strictly before b: deadline order, ties in the order armed
 // (no two timers have the same seq, so this is a total order)
 fn goesBefore(a: *Expiry, b: *Expiry) bool {
-  let x = a as &Expiry;
-  let y = b as &Expiry;
+  let x = trust a as &Expiry;
+  let y = trust b as &Expiry;
   let xn = x.deadline.nanos();
   let yn = y.deadline.nanos();
   xn < yn || (xn == yn && x.seq < y.seq)
@@ -293,13 +293,13 @@ fn sortExpiries(p: *Expiry, spare: *Expiry, n: usize) {
     let hi = if lo + 16usize < n {lo + 16usize} else {n};
     var j = lo + 1usize;
     while j < hi {
-      let held = *(p + j);
+      let held = trust *(p + j);
       var k = j;
       while k > lo && goesBefore(&held as *Expiry, p + (k - 1usize)) {
-        *(p + k) = *(p + (k - 1usize));
+        trust { *(p + k) = *(p + (k - 1usize)); }
         k = k - 1usize;
       }
-      *(p + k) = held;
+      trust *(p + k) = held;
       j = j + 1usize;
     }
     lo = hi;
@@ -317,12 +317,12 @@ fn sortExpiries(p: *Expiry, spare: *Expiry, n: usize) {
       var b = mid;
       var k = lo;
       while a < mid && b < hi {
-        if goesBefore(from + b, from + a) { *(to + k) = *(from + b); b = b + 1usize; }
-        else { *(to + k) = *(from + a); a = a + 1usize; }
+        if goesBefore(from + b, from + a) { trust { *(to + k) = *(from + b); } b = b + 1usize; }
+        else { trust { *(to + k) = *(from + a); } a = a + 1usize; }
         k = k + 1usize;
       }
-      while a < mid { *(to + k) = *(from + a); a = a + 1usize; k = k + 1usize; }
-      while b < hi { *(to + k) = *(from + b); b = b + 1usize; k = k + 1usize; }
+      while a < mid { trust { *(to + k) = *(from + a); } a = a + 1usize; k = k + 1usize; }
+      while b < hi { trust { *(to + k) = *(from + b); } b = b + 1usize; k = k + 1usize; }
       lo = hi;
     }
     let was = from;
@@ -332,7 +332,7 @@ fn sortExpiries(p: *Expiry, spare: *Expiry, n: usize) {
   }
   if from != p {
     var c = 0usize;
-    while c < n { *(p + c) = *(from + c); c = c + 1usize; }
+    while c < n { trust { *(p + c) = *(from + c); } c = c + 1usize; }
   }
 }
 
@@ -390,7 +390,7 @@ struct Entry {
 // ---------------------------------------------------------------------------
 
 /// A hierarchical timing wheel: arms timers with deadlines and says which have expired as time moves on.
-pub struct Wheel is Sendable {
+pub struct Wheel is trust Sendable {
   origin: i64;                  // nanoseconds of tick 0
   nowNs: i64;                   // the latest instant expired was given
   elapsed: u64;                 // the tick the wheel has reached
@@ -488,7 +488,7 @@ pub struct Wheel is Sendable {
     let g = slop[usize.from(lane)];
     if g > 1u64 { fire = ((fire + g - 1u64) / g) * g; }
     let i = self.alloc(ns, token);
-    ((ents + usize.from(i)) as &uni Entry).fire = fire;
+    trust ((ents + usize.from(i)) as &uni Entry).fire = fire;
     self.place(i);
     armed = armed + 1u64;
     self.idOf(i)
@@ -509,7 +509,7 @@ pub struct Wheel is Sendable {
   pub fn cancel(self: &uni, id: TimerId) bool {
     if !self.isPending(id) { return false; }
     let i = id.index;
-    let p = (ents + usize.from(i)) as &uni Entry;
+    let p = trust (ents + usize.from(i)) as &uni Entry;
     if p.state == stWheel { self.unlink(i); } else { self.heapRemove(p.pos); }
     self.release(i);
     cancelled = cancelled + 1u64;
@@ -520,13 +520,13 @@ pub struct Wheel is Sendable {
   /// Whether a timer is armed and has neither fired nor been cancelled
   pub fn isPending(self: &, id: TimerId) bool {
     if id.index >= high { return false; }
-    let p = (ents + usize.from(id.index)) as &Entry;
+    let p = trust (ents + usize.from(id.index)) as &Entry;
     p.gen == id.gen && p.state != stFree
   }
 
   /// Whether a pending timer is in the precise set
   pub fn isPrecise(self: &, id: TimerId) bool {
-    self.isPending(id) && ((ents + usize.from(id.index)) as &Entry).state == stPrecise
+    self.isPending(id) && trust ((ents + usize.from(id.index)) as &Entry).state == stPrecise
   }
 
   // ----- When to wake -----
@@ -542,7 +542,7 @@ pub struct Wheel is Sendable {
       if d == noTick { return None; }
       return Some[Instant](self.tickInstant(d));
     }
-    let p = ((ents + usize.from(*(heap))) as &Entry).at;
+    let p = trust ((ents + usize.from(*(heap))) as &Entry).at;
     if d != noTick && self.tickInstant(d).nanos() < p {
       return Some[Instant](self.tickInstant(d));
     }
@@ -553,7 +553,7 @@ pub struct Wheel is Sendable {
   /// high-resolution timer for; None when the set is empty
   pub fn nextPrecise(self: &) Option[Instant] {
     if heapLen == 0u32 { return None; }
-    Some[Instant](Instant.fromNanos(((ents + usize.from(*(heap))) as &Entry).at))
+    Some[Instant](Instant.fromNanos(trust ((ents + usize.from(*(heap))) as &Entry).at))
   }
 
   /// The next tick the wheel needs, None when it holds nothing
@@ -577,8 +577,8 @@ pub struct Wheel is Sendable {
     let nowTick = u64.from((nowNs - origin) / tickNanos);
     // The precise set: everything at or before now
     while heapLen > 0u32 {
-      let top = *(heap);
-      let p = (ents + usize.from(top)) as &Entry;
+      let top = trust *(heap);
+      let p = trust (ents + usize.from(top)) as &Entry;
       if p.at > nowNs { break; }
       self.heapRemove(0u32);
       self.deliver(top);
@@ -603,7 +603,7 @@ pub struct Wheel is Sendable {
     out.reserve(n);
     var k = 0usize;
     while k < n {
-      out.push(*(batch + k));
+      out.push(trust *(batch + k));
       k = k + 1usize;
     }
     batchLen = 0u32;
@@ -616,7 +616,7 @@ pub struct Wheel is Sendable {
   // ----- Inside -----
 
   fn idOf(self: &, i: u32) TimerId {
-    TimerId(i, ((ents + usize.from(i)) as &Entry).gen)
+    TimerId(i, trust ((ents + usize.from(i)) as &Entry).gen)
   }
 
   fn tickInstant(self: &, t: u64) Instant {
@@ -627,15 +627,15 @@ pub struct Wheel is Sendable {
   fn alloc(self: &uni, at: i64, token: u64) u32 {
     var i = free;
     if i != noEntry {
-      free = ((ents + usize.from(i)) as &Entry).next;
+      free = trust ((ents + usize.from(i)) as &Entry).next;
     }
     else {
       if high == cap { self.grow(); }
       i = high;
       high = high + 1u32;
-      mem.writeRaw(ents + usize.from(i), Entry(0i64, 0u64, 0u64, 0u64, noEntry, noEntry, epoch, stFree, 0u32));
+      trust mem.writeRaw(ents + usize.from(i), Entry(0i64, 0u64, 0u64, 0u64, noEntry, noEntry, epoch, stFree, 0u32));
     }
-    let p = (ents + usize.from(i)) as &uni Entry;
+    let p = trust (ents + usize.from(i)) as &uni Entry;
     p.at = at;
     p.token = token;
     p.seq = seq;
@@ -649,7 +649,7 @@ pub struct Wheel is Sendable {
   // An entry back on the free list, its generation moved on so that no id
   // of the timer it held names it again
   fn release(self: &uni, i: u32) {
-    let p = (ents + usize.from(i)) as &uni Entry;
+    let p = trust (ents + usize.from(i)) as &uni Entry;
     p.gen = if p.gen == 4294967295u32 {1u32} else {p.gen + 1u32};
     if p.gen > maxGen { maxGen = p.gen; }
     p.state = stFree;
@@ -663,10 +663,10 @@ pub struct Wheel is Sendable {
   // above every one given, so an id from before names nothing after it
   fn shrinkIfEmpty(self: &uni) {
     if live != 0u32 || cap <= shrinkAbove { return; }
-    libc.free(ents as *u8);
-    libc.free(heap as *u8);
-    libc.free(batch as *u8);
-    libc.free(spare as *u8);
+    trust libc.free(ents as *u8);
+    trust libc.free(heap as *u8);
+    trust libc.free(batch as *u8);
+    trust libc.free(spare as *u8);
     ents = null;
     heap = null;
     batch = null;
@@ -683,7 +683,7 @@ pub struct Wheel is Sendable {
 
   fn grow(self: &uni) {
     let want = if cap == 0u32 {64u32} else {cap * 2u32};
-    let fresh = libc.realloc(ents as *u8, usize.from(want) * mem.sizeof[Entry]());
+    let fresh = trust libc.realloc(ents as *u8, usize.from(want) * mem.sizeof[Entry]());
     if fresh as usize == 0usize { panic("timewheel: out of memory"); }
     ents = fresh as *Entry;
     cap = want;
@@ -691,7 +691,7 @@ pub struct Wheel is Sendable {
 
   // Put entry i, whose fire tick is after elapsed, in its slot
   fn place(self: &uni, i: u32) {
-    let p = (ents + usize.from(i)) as &uni Entry;
+    let p = trust (ents + usize.from(i)) as &uni Entry;
     let lvl = levelFor(elapsed, p.fire);
     let slot = (p.fire >> (slotBits * lvl)) & slotMask;
     let k = usize.from(lvl * 64u64 + slot);
@@ -700,17 +700,17 @@ pub struct Wheel is Sendable {
     p.pos = u32.from(k);
     p.prev = noEntry;
     p.next = h;
-    if h != noEntry { ((ents + usize.from(h)) as &uni Entry).prev = i; }
+    if h != noEntry { trust ((ents + usize.from(h)) as &uni Entry).prev = i; }
     heads[k] = i;
     occ[usize.from(lvl)] = occ[usize.from(lvl)] | (1u64 << slot);
   }
 
   // Take entry i out of its slot's list
   fn unlink(self: &uni, i: u32) {
-    let p = (ents + usize.from(i)) as &Entry;
+    let p = trust (ents + usize.from(i)) as &Entry;
     let k = usize.from(p.pos);
     if p.prev != noEntry {
-      ((ents + usize.from(p.prev)) as &uni Entry).next = p.next;
+      trust ((ents + usize.from(p.prev)) as &uni Entry).next = p.next;
     }
     else {
       heads[k] = p.next;
@@ -720,7 +720,7 @@ pub struct Wheel is Sendable {
       }
     }
     if p.next != noEntry {
-      ((ents + usize.from(p.next)) as &uni Entry).prev = p.prev;
+      trust ((ents + usize.from(p.next)) as &uni Entry).prev = p.prev;
     }
   }
 
@@ -767,7 +767,7 @@ pub struct Wheel is Sendable {
     occ[usize.from(lvl)] = occ[usize.from(lvl)] & ~(1u64 << slot);
     elapsed = d;
     while i != noEntry {
-      let p = (ents + usize.from(i)) as &Entry;
+      let p = trust (ents + usize.from(i)) as &Entry;
       let nx = p.next;
       if p.fire <= d {
         self.deliver(i);
@@ -782,18 +782,18 @@ pub struct Wheel is Sendable {
 
   // Entry i fires: into the batch, and back to the free list
   fn deliver(self: &uni, i: u32) {
-    let p = (ents + usize.from(i)) as &Entry;
+    let p = trust (ents + usize.from(i)) as &Entry;
     if batchLen == batchCap {
       let want = if batchCap == 0u32 {64u32} else {batchCap * 2u32};
       let size = usize.from(want) * mem.sizeof[Expiry]();
-      let b = libc.realloc(batch as *u8, size);
-      let s = libc.realloc(spare as *u8, size);
+      let b = trust libc.realloc(batch as *u8, size);
+      let s = trust libc.realloc(spare as *u8, size);
       if b as usize == 0usize || s as usize == 0usize { panic("timewheel: out of memory"); }
       batch = b as *Expiry;
       spare = s as *Expiry;
       batchCap = want;
     }
-    *(batch + usize.from(batchLen)) = Expiry(TimerId(i, p.gen), p.token, Instant.fromNanos(p.at), p.seq);
+    trust *(batch + usize.from(batchLen)) = Expiry(TimerId(i, p.gen), p.token, Instant.fromNanos(p.at), p.seq);
     batchLen = batchLen + 1u32;
     self.release(i);
   }
@@ -801,26 +801,26 @@ pub struct Wheel is Sendable {
   // ----- The precise set: a binary heap of entries, by deadline then seq -----
 
   fn before(self: &, a: u32, b: u32) bool {
-    let pa = (ents + usize.from(a)) as &Entry;
-    let pb = (ents + usize.from(b)) as &Entry;
+    let pa = trust (ents + usize.from(a)) as &Entry;
+    let pb = trust (ents + usize.from(b)) as &Entry;
     pa.at < pb.at || (pa.at == pb.at && pa.seq < pb.seq)
   }
 
   fn heapSet(self: &uni, pos: u32, i: u32) {
-    *(heap + usize.from(pos)) = i;
-    let p = (ents + usize.from(i)) as &uni Entry;
+    trust *(heap + usize.from(pos)) = i;
+    let p = trust (ents + usize.from(i)) as &uni Entry;
     p.pos = pos;
   }
 
   fn heapPush(self: &uni, i: u32) {
     if heapLen == heapCap {
       let want = if heapCap == 0u32 {16u32} else {heapCap * 2u32};
-      let fresh = libc.realloc(heap as *u8, usize.from(want) * 4usize);
+      let fresh = trust libc.realloc(heap as *u8, usize.from(want) * 4usize);
       if fresh as usize == 0usize { panic("timewheel: out of memory"); }
       heap = fresh as *u32;
       heapCap = want;
     }
-    ((ents + usize.from(i)) as &uni Entry).state = stPrecise;
+    trust ((ents + usize.from(i)) as &uni Entry).state = stPrecise;
     heapLen = heapLen + 1u32;
     self.heapSet(heapLen - 1u32, i);
     self.siftUp(heapLen - 1u32);
@@ -830,7 +830,7 @@ pub struct Wheel is Sendable {
   fn heapRemove(self: &uni, pos: u32) {
     heapLen = heapLen - 1u32;
     if pos == heapLen { return; }
-    let last = *(heap + usize.from(heapLen));
+    let last = trust *(heap + usize.from(heapLen));
     self.heapSet(pos, last);
     self.siftDown(pos);
     self.siftUp(pos);
@@ -838,10 +838,10 @@ pub struct Wheel is Sendable {
 
   fn siftUp(self: &uni, from: u32) {
     var pos = from;
-    let i = *(heap + usize.from(pos));
+    let i = trust *(heap + usize.from(pos));
     while pos > 0u32 {
       let parent = (pos - 1u32) / 2u32;
-      let pi = *(heap + usize.from(parent));
+      let pi = trust *(heap + usize.from(parent));
       if !self.before(i, pi) { break; }
       self.heapSet(pos, pi);
       pos = parent;
@@ -851,14 +851,14 @@ pub struct Wheel is Sendable {
 
   fn siftDown(self: &uni, from: u32) {
     var pos = from;
-    let i = *(heap + usize.from(pos));
+    let i = trust *(heap + usize.from(pos));
     while true {
       let l = pos * 2u32 + 1u32;
       if l >= heapLen { break; }
       var c = l;
       let r = l + 1u32;
-      if r < heapLen && self.before(*(heap + usize.from(r)), *(heap + usize.from(l))) { c = r; }
-      let ci = *(heap + usize.from(c));
+      if r < heapLen && self.before(trust *(heap + usize.from(r)), trust *(heap + usize.from(l))) { c = r; }
+      let ci = trust *(heap + usize.from(c));
       if !self.before(ci, i) { break; }
       self.heapSet(pos, ci);
       pos = c;
@@ -868,9 +868,9 @@ pub struct Wheel is Sendable {
 
   // Its death: the blocks go; pending timers simply never fire
   fn final(self: &uni) {
-    libc.free(ents as *u8);
-    libc.free(heap as *u8);
-    libc.free(batch as *u8);
-    libc.free(spare as *u8);
+    trust libc.free(ents as *u8);
+    trust libc.free(heap as *u8);
+    trust libc.free(batch as *u8);
+    trust libc.free(spare as *u8);
   }
 }

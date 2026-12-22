@@ -1,0 +1,153 @@
+// partner: a client that respects another service's limits. It caps its own calls to a partner API (an `acquire` before each:
+// 20 a second, a burst of 2), and when the partner answers 429 it reads the `Retry-After` field, tells its limiter to grant
+// nothing until then (`pauseFor`), and carries on: the next `acquire` waits out the pause.
+//
+// The partner is a server on this machine that answers its 4th request 429, "Retry-After: 1", and every other 200. The program
+// makes 5 calls, the 4th of them twice (the retry after the pause), prints each answer and exits 0 when the sequence is
+//
+//   call 1..3: 200   call 4: 429 (pausing 1 s)   call 4 again: 200, at least 1 s later   call 5: 200
+//
+// and 1 otherwise. Run it with
+//
+//   congo run --example partner
+//
+// It uses the loopback only, ends by itself in about a second, and is built (not run) by 'congo test'; the test `examplepartner` is a copy of it that runs under 'congo test'
+// (its output and exit status are what is checked), so keep the two the same but for the 'mod' line.
+
+mod examplepartner;
+
+import stdio use *;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import collections use String;
+import time use Duration, Instant, Timestamp;
+import iocore use SocketAddr;
+import http use *;
+import httpclient use Request;
+import actors;
+import aio;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, HttpClient;
+import ratelimit use Shared, TokenBucket, PauseUntil, parseRetryAfter;
+
+// The partner's side: counts the requests it has had
+let seen: Atomic[u32];
+
+fn @initpure init() {
+  seen = Atomic[u32].of(0u32);
+}
+
+actor Partner is HttpHandler {
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let n = seen.add(1u32);
+    if n == 3u32 {
+      var head = ResponseHead.make(429u16);
+      head.headers.add("Retry-After", "1");
+      HttpResponse.of(head, String.from("too many calls\n"))
+    } else {
+      HttpResponse.bytes(200u16, String.from("fine\n"))
+    }
+  }
+}
+
+fn makePartner() HttpHandler {
+  let a = Partner();
+  let r: HttpHandler = a;
+  r
+}
+
+// Our side
+actor Caller {
+  client: HttpClient;
+  server: Server;
+
+  pub async fn run(self, done: OneshotSender[i32]) {
+    let routes = HttpRoutes.make().respond("", "/", &makePartner);
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(routes));
+    var res = r;
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {
+        var d = done;
+        d.send(1i32);
+        return;
+      }
+    }
+    var url = String.from("http://127.0.0.1:");
+    url.appendUInt(u64.from(server.port()));
+    url.append("/");
+
+    // Our own cap on calls to the partner, and the pause the partner may ask for
+    let lim = Shared.real(PauseUntil.around(TokenBucket.perSecond(20u32, 2u32)));
+    var good = true;
+    var call = 1u32;
+    var retried = false;
+    var pausedAt = Instant.now();
+    while call <= 5u32 {
+      // wait for a permit: a timer, not a sleeping worker
+      match lim.acquire(1u32) {
+        case let Ok(w) {let z = await w;}
+        case is Err {good = false; break;}
+      }
+      let f = await client.get(url.view());
+      var status = 0u16;
+      var retry = String();
+      match f {
+        case let Ok(resp) {
+          status = resp.status;
+          match resp.headers.get("Retry-After") {
+            case let Some(v) {retry = String.from(v as &str);}
+            else {}
+          }
+        }
+        else {}
+      }
+      printStr("call ");
+      printUInt(u64.from(call));
+      printStr(if retried {" again: "} else {": "});
+      printUInt(u64.from(status));
+      if status == 429u16 {
+        match parseRetryAfter(retry.view(), Timestamp.now()) {
+          case let Ok(wait) {
+            lim.pauseFor(wait);
+            pausedAt = Instant.now();
+            printStr(", pausing ");
+            printInt(wait.nanos() / 1000000000i64);
+            printStr(" s");
+            retried = true;
+          }
+          case is Err {good = false; break;}
+        }
+      } else {
+        if retried {
+          // the pause was kept: this answer is at least a second after the 429
+          let held = pausedAt.elapsed() >= Duration.fromMillis(990i64);
+          printStr(if held {", after the pause"} else {", TOO SOON"});
+          if !held {good = false;}
+          retried = false;
+        }
+        call = call + 1u32;
+      }
+      printStr("\n");
+    }
+    server.close();
+    var d = done;
+    d.send(if good {0i32} else {1i32});
+  }
+}
+
+fn main() i32 {
+  initAll();
+  var tx: OneshotSender[i32];
+  var rx: OneshotReceiver[i32];
+  tx, rx = Oneshot[i32].make();
+  {
+    let c = Caller(HttpClient.standard(), Server.none());
+    c.run(tx);
+  }
+  var code = 1i32;
+  match rx.recv() {
+    case let Some(c) {code = c;}
+    case is None[i32] {}
+  }
+  finalAll();
+  code
+}

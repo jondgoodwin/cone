@@ -1,0 +1,44 @@
+//! A compact binary format on core's `Serialize` and `Deserialize`: no field names, varint integers, the fields of a record
+//! in the order its type declares them.
+//!
+//! A type that says `is Serialize` and `is Deserialize[Self]` goes to bytes and back with no code of its own: `toCompact(&v)` and
+//! `fromCompact[T](bytes)`. A program of postcard's or bincode's kind gets the same: the bytes carry no types and no
+//! names, so the reader must be reading the type that was written. `toDescribed` and `fromDescribed` are the
+//! self-describing mode (the CBOR way): each value carries a kind byte and each record its field names, so a reader can read by name
+//! and skip what it does not have, for a larger output.
+//!
+//! **Experimental.** The encoding may change until row 1655's conclusions; it is not a stable wire format.
+//!
+//! ```cone
+//! mod pointdemo;
+//! import collections use List;
+//! import compact use toCompact, fromCompact;
+//!
+//! struct Point is Serialize, Deserialize[Point] { pub x: i32; pub y: i32; }
+//!
+//! fn main() i32 {
+//!   let bytes = toCompact(&Point(3i32, -4i32));   // [6, 7]
+//!   match fromCompact[Point](bytes.view()) {
+//!     case let Ok(p) { /* p.x == 3, p.y == -4 */ }
+//!     case is Err { }
+//!   }
+//!   0i32
+//! }
+//! ```
+//!
+//! # What it has
+//!
+//! - [`toCompact`] and [`fromCompact`] (and `fromCompactIn`, into a region): the positional mode, on [`CompactSerializer`] and [`CompactDeserializer`].
+//! - [`toDescribed`] and [`fromDescribed`]: the self-describing mode, on [`DescribedSerializer`] and [`DescribedDeserializer`].
+//! - The README has the encoding byte by byte and what a read checks.
+//!
+//! # Choices
+//!
+//! - A read is a `DataError`, never a panic or a read past the end of the bytes: each length is checked against the bytes that remain,
+//!   text must be UTF-8, a varint must be in its shortest form, nesting is limited to 256, and the bytes of a value must end with it.
+//! - A list of values that occupy no bytes (a struct with no fields) is written but not read back in the positional mode,
+//!   because a length is checked against the bytes that remain on the guess that each element takes at least one.
+
+mod compact;
+
+import collections use List, String;
