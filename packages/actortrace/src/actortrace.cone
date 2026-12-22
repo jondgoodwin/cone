@@ -266,11 +266,13 @@ fn putName(e: *KindEntry, name: &str) {
   }
 }
 
-fn addKind(st: *State, id: u32, name: &str, layer: u32, level: u32) trust {
-  let e = &(*st).kinds as *KindEntry + usize.from(id);
-  (*e).used = 1u32;
-  (*e).layer = layer;
-  (*e).level = level;
+fn addKind(st: *State, id: u32, name: &str, layer: u32, level: u32) {
+  let e = trust { &(*st).kinds as *KindEntry + usize.from(id) };
+  trust {
+    (*e).used = 1u32;
+    (*e).layer = layer;
+    (*e).level = level;
+  }
   putName(e, name);
 }
 
@@ -321,10 +323,10 @@ pub fn register(name: &str, layer: u32, level: u32) Kind {
 }
 
 /// Name a layer, for the file's header
-pub fn nameLayer(layer: u32, name: &str) trust {
+pub fn nameLayer(layer: u32, name: &str) {
   let st = ensure();
-  let e = (&(*st).layers as *KindEntry) + usize.from(layer);
-  (*e).used = 1u32;
+  let e = trust { (&(*st).layers as *KindEntry) + usize.from(layer) };
+  trust { (*e).used = 1u32; }
   putName(e, name);
 }
 
@@ -663,11 +665,13 @@ struct LogState {
   busy: u64;
 }
 
-fn logWrite(p: *u8, n: usize) trust {
+fn logWrite(p: *u8, n: usize) {
   let st = state();
   if n != 0usize {
-    libc.fwrite(p, 1usize, n, (*st).file);
-    (*st).bytes = (*st).bytes + u64.from(n);
+    trust {
+      libc.fwrite(p, 1usize, n, (*st).file);
+      (*st).bytes = (*st).bytes + u64.from(n);
+    }
   }
 }
 
@@ -699,13 +703,17 @@ fn sendLog(st: *State, m: LogMsg) trust {
   actors.send[LogMsg]((*st).logger, m);
 }
 
-fn startLogger(st: *State) trust {
+fn startLogger(st: *State) {
   let ls = actors.makeActor[LogState, LogMsg](&logDispatch);
-  mem.writeRaw[LogState](ls, LogState(0u64, 0u64));
-  (*st).loggerState = ls;
+  trust {
+    mem.writeRaw[LogState](ls, LogState(0u64, 0u64));
+    (*st).loggerState = ls;
+  }
   let mb = actors.startActor[LogState, LogMsg](ls);
   actors.untrace[LogMsg](mb);
-  mem.writeRaw[Arc[opaq, actors.Mailbox[LogMsg]]](&(*st).logger as *(Arc[opaq, actors.Mailbox[LogMsg]]), mb);
+  trust {
+    mem.writeRaw[Arc[opaq, actors.Mailbox[LogMsg]]](&(*st).logger as *(Arc[opaq, actors.Mailbox[LogMsg]]), mb);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -840,16 +848,18 @@ fn formatLine(st: *State, p: *u8, t: u64, kind: u32, worker: u32, tid: u32, id: 
 }
 
 // The slot's text goes to the file, under the file's lock
-fn flushText(st: *State, sl: *Slot) trust {
-  if (*sl).used == 0usize {
+fn flushText(st: *State, sl: *Slot) {
+  if trust ((*sl).used == 0usize) {
     return;
   }
-  lockWord(&(*st).fileLock as *u32);
-  libc.fwrite((*sl).buf, 1usize, (*sl).used, (*st).file);
-  (*st).bytes = (*st).bytes + u64.from((*sl).used);
-  unlockWord(&(*st).fileLock as *u32);
-  addAtomic(&(*st).written as *u64, 0u64);
-  (*sl).used = 0usize;
+  trust {
+    lockWord(&(*st).fileLock as *u32);
+    libc.fwrite((*sl).buf, 1usize, (*sl).used, (*st).file);
+    (*st).bytes = (*st).bytes + u64.from((*sl).used);
+    unlockWord(&(*st).fileLock as *u32);
+    addAtomic(&(*st).written as *u64, 0u64);
+    (*sl).used = 0usize;
+  }
 }
 
 fn sinkText(kind: u32, worker: u32, tid: u32, id: u64, arg: u64) {
@@ -1046,16 +1056,18 @@ pub fn finish() Totals {
 
 /// A MEASUREMENT AID, for timing a record that is dropped: make the drop path
 /// the only path: every buffer is full and there is no spare. What is recorded afterwards is lost
-pub fn forceFull() trust {
+pub fn forceFull() {
   let st = state();
-  if (*st).method == methodBuffers {
+  if trust ((*st).method == methodBuffers) {
     while popSpare(st) as usize != 0usize { }
     var i = 0usize;
-    while i < usize.from((*st).nslots) {
+    while trust (i < usize.from((*st).nslots)) {
       let sl = slotAt(st, i);
-      (*sl).saved = (*sl).used;
-      (*sl).used = blockBytes;
-      (*st).forced = 1u32;
+      trust {
+        (*sl).saved = (*sl).used;
+        (*sl).used = blockBytes;
+        (*st).forced = 1u32;
+      }
       i = i + 1usize;
     }
   }

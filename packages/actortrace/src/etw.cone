@@ -44,9 +44,9 @@ fn etwRegister(provider: *u8, handle: *u64) u32 trust {
   #if #os == .windows {EventRegister(provider, null, null, handle)} #else {1u32}
 }
 
-fn etwSetInfo(handle: u64, info: *u8, size: u32) trust {
+fn etwSetInfo(handle: u64, info: *u8, size: u32) {
   #if #os == .windows {
-    EventSetInformation(handle, 2u32, info, size);
+    trust { EventSetInformation(handle, 2u32, info, size); }
   }
 }
 
@@ -54,9 +54,9 @@ fn etwEnabled(handle: u64, descriptor: *u8) u8 trust {
   #if #os == .windows {EventEnabled(handle, descriptor)} #else {0u8}
 }
 
-fn etwWrite(handle: u64, descriptor: *u8, data: *u8) trust {
+fn etwWrite(handle: u64, descriptor: *u8, data: *u8) {
   #if #os == .windows {
-    EventWriteTransfer(handle, descriptor, null, null, 3u32, data);
+    trust { EventWriteTransfer(handle, descriptor, null, null, 3u32, data); }
   }
 }
 
@@ -155,44 +155,48 @@ fn etwStart(st: *State) {
 
 // C: an event, if a session listens. The 24 bytes of fields are copied into the
 // worker's scratch, with the three data descriptors
-fn sinkEtw(kind: u32, worker: u32, tid: u32, id: u64, arg: u64) trust {
+fn sinkEtw(kind: u32, worker: u32, tid: u32, id: u64, arg: u64) {
   let st = state();
   if !gate(st, kind, worker) {
     return;
   }
-  let ev = (*st).etwEvents;
+  let ev = trust (*st).etwEvents;
   let m = ev + usize.from(kind) * etwEventBytes;
   let desc = m + etwDescOffset;
-  if (*st).etwCheck && etwEnabled((*st).etwReg, desc) == 0u8 {
+  if trust ((*st).etwCheck && etwEnabled((*st).etwReg, desc) == 0u8) {
     return;
   }
   let si = slotIndex(st, worker);
-  let shared = usize.from(worker) >= usize.from((*st).nslots) - 1usize;
+  let shared = trust { usize.from(worker) >= usize.from((*st).nslots) - 1usize };
   let sl = slotAt(st, si);
   if shared {
-    lockWord(&(*sl).lock as *u32);
+    trust { lockWord(&(*sl).lock as *u32); }
   }
-  let sc = (*st).etwScratch + si * etwScratchBytes;
+  let sc = trust { (*st).etwScratch + si * etwScratchBytes };
   // The fields, end to end: kind u16, worker u16, actor u32, id u64, arg u64
-  mem.writeRaw[u16](sc as *u16, u16.from(kind));
-  mem.writeRaw[u16]((sc + 2usize) as *u16, u16.from(worker));
-  mem.writeRaw[u32]((sc + 4usize) as *u32, tid);
-  mem.writeRaw[u64]((sc + 8usize) as *u64, id);
-  mem.writeRaw[u64]((sc + 16usize) as *u64, arg);
+  trust {
+    mem.writeRaw[u16](sc as *u16, u16.from(kind));
+    mem.writeRaw[u16]((sc + 2usize) as *u16, u16.from(worker));
+    mem.writeRaw[u32]((sc + 4usize) as *u32, tid);
+    mem.writeRaw[u64]((sc + 8usize) as *u64, id);
+    mem.writeRaw[u64]((sc + 16usize) as *u64, arg);
+  }
   // The descriptors: provider metadata (type 2), event metadata (type 1), the fields
   let dd = sc + 32usize;
-  mem.writeRaw[u64](dd as *u64, u64.from(ev as usize));
-  mem.writeRaw[u32]((dd + 8usize) as *u32, u32.from(*(ev) ) | (u32.from(*(ev + 1usize)) << 8u32));
-  mem.writeRaw[u32]((dd + 12usize) as *u32, 2u32);
-  mem.writeRaw[u64]((dd + 16usize) as *u64, u64.from(m as usize));
-  mem.writeRaw[u32]((dd + 24usize) as *u32, u32.from(*(m)) | (u32.from(*(m + 1usize)) << 8u32));
-  mem.writeRaw[u32]((dd + 28usize) as *u32, 1u32);
-  mem.writeRaw[u64]((dd + 32usize) as *u64, u64.from(sc as usize));
-  mem.writeRaw[u32]((dd + 40usize) as *u32, 24u32);
-  mem.writeRaw[u32]((dd + 44usize) as *u32, 0u32);
-  etwWrite((*st).etwReg, desc, dd);
-  (*sl).count = (*sl).count + 1u64;
+  trust {
+    mem.writeRaw[u64](dd as *u64, u64.from(ev as usize));
+    mem.writeRaw[u32]((dd + 8usize) as *u32, u32.from(*(ev) ) | (u32.from(*(ev + 1usize)) << 8u32));
+    mem.writeRaw[u32]((dd + 12usize) as *u32, 2u32);
+    mem.writeRaw[u64]((dd + 16usize) as *u64, u64.from(m as usize));
+    mem.writeRaw[u32]((dd + 24usize) as *u32, u32.from(*(m)) | (u32.from(*(m + 1usize)) << 8u32));
+    mem.writeRaw[u32]((dd + 28usize) as *u32, 1u32);
+    mem.writeRaw[u64]((dd + 32usize) as *u64, u64.from(sc as usize));
+    mem.writeRaw[u32]((dd + 40usize) as *u32, 24u32);
+    mem.writeRaw[u32]((dd + 44usize) as *u32, 0u32);
+    etwWrite((*st).etwReg, desc, dd);
+    (*sl).count = (*sl).count + 1u64;
+  }
   if shared {
-    unlockWord(&(*sl).lock as *u32);
+    trust { unlockWord(&(*sl).lock as *u32); }
   }
 }

@@ -324,22 +324,24 @@ fn addrFind(st: *State, at: u64) *AddrEntry {
 }
 
 // A block made or moved to an address: the first free or removed slot (the table, filled over a half, drops it)
-fn addrPut(st: *State, at: u64, cap: u64, birth: u64, grows: u64) trust {
-  if (*st).addrs == null || (*st).addrLive > u32.from(addrSlots / 2usize) {
-    (*st).addrDropped = (*st).addrDropped + 1u64;
+fn addrPut(st: *State, at: u64, cap: u64, birth: u64, grows: u64) {
+  if trust ((*st).addrs == null || (*st).addrLive > u32.from(addrSlots / 2usize)) {
+    trust { (*st).addrDropped = (*st).addrDropped + 1u64; }
     return;
   }
   var i = addrHash(at);
   while true {
-    let e = (*st).addrs + i;
-    if (*e).addr == 0u64 || (*e).addr == 1u64 || (*e).addr == at {
-      if (*e).addr != at {
-        (*st).addrLive = (*st).addrLive + 1u32;
+    let e = trust { (*st).addrs + i };
+    if trust ((*e).addr == 0u64 || (*e).addr == 1u64 || (*e).addr == at) {
+      if trust ((*e).addr != at) {
+        trust { (*st).addrLive = (*st).addrLive + 1u32; }
       }
-      (*e).addr = at;
-      (*e).cap = cap;
-      (*e).birth = birth;
-      (*e).grows = grows;
+      trust {
+        (*e).addr = at;
+        (*e).cap = cap;
+        (*e).birth = birth;
+        (*e).grows = grows;
+      }
       return;
     }
     i = i + 1usize;
@@ -390,12 +392,14 @@ pub fn install() bool {
 
 // --- the output buffer: appended under the sample lock only ---
 
-fn putByte(st: *State, b: u8) trust {
-  if (*st).bufUsed == bufBytes {
+fn putByte(st: *State, b: u8) {
+  if trust ((*st).bufUsed == bufBytes) {
     drain(st);
   }
-  *((*st).buf + (*st).bufUsed) = b;
-  (*st).bufUsed = (*st).bufUsed + 1usize;
+  trust {
+    *((*st).buf + (*st).bufUsed) = b;
+    (*st).bufUsed = (*st).bufUsed + 1usize;
+  }
 }
 
 fn putStr(st: *State, s: &str) {
@@ -681,62 +685,72 @@ fn sample(st: *State, now: u64, all: bool) {
   unlockSample(st);
 }
 
-fn doSample(st: *State, now: u64, all: bool) trust {
-  if (*st).file == null {
+fn doSample(st: *State, now: u64, all: bool) {
+  if trust ((*st).file == null) {
     return;
   }
-  mem.atomicStore[u64](&(*st).nextSample as *u64, now + (*st).period, MemOrder.Relaxed);
+  trust {
+    mem.atomicStore[u64](&(*st).nextSample as *u64, now + (*st).period, MemOrder.Relaxed);
+  }
   // sum every thread's table into the merged one
-  let m = (*st).merged;
+  let m = trust (*st).merged;
   var i = 0usize;
   while i < mergedSlots {
     let e = m + i;
-    (*e).count = 0u64;
-    (*e).sumN = 0u64;
-    (*e).maxN = 0u64;
-    (*e).sumAux = 0u64;
-    (*e).maxAux = 0u64;
-    (*e).lastAux = 0u64;
-    (*e).lastT = 0u64;
-    (*e).ex1 = 0u64;
-    (*e).ex2 = 0u64;
-    (*e).ex3 = 0u64;
-    (*e).ex4 = 0u64;
+    trust {
+      (*e).count = 0u64;
+      (*e).sumN = 0u64;
+      (*e).maxN = 0u64;
+      (*e).sumAux = 0u64;
+      (*e).maxAux = 0u64;
+      (*e).lastAux = 0u64;
+      (*e).lastT = 0u64;
+      (*e).ex1 = 0u64;
+      (*e).ex2 = 0u64;
+      (*e).ex3 = 0u64;
+      (*e).ex4 = 0u64;
+    }
     i = i + 1usize;
   }
   var dropped = 0u64;
-  var nth = usize.from(mem.atomicLoad[u32](&(*st).nthreads as *u32, MemOrder.Acquire));
+  var nth = trust usize.from(mem.atomicLoad[u32](&(*st).nthreads as *u32, MemOrder.Acquire));
   if nth > maxThreads {
     nth = maxThreads;
   }
   var t = 0usize;
   while t < nth {
-    let l = (*st).locals[t] as *Local;
-    dropped = dropped + (*l).dropped;
+    let l = trust (*st).locals[t] as *Local;
+    trust { dropped = dropped + (*l).dropped; }
     var j = 0usize;
     while j < slots {
-      let src = (*l).entries + j;
-      if mem.atomicLoad[u32](&(*src).used as *u32, MemOrder.Acquire) != 0u32 {
-        let d = slotFor(m, mergedSlots, &mut (*st).mergedFilled as *u32, (*src).kind, (*src).elem, (*src).who, (*src).inst);
+      let src = trust { (*l).entries + j };
+      if trust (mem.atomicLoad[u32](&(*src).used as *u32, MemOrder.Acquire) != 0u32) {
+        let d = trust slotFor(m, mergedSlots, &mut (*st).mergedFilled as *u32, (*src).kind, (*src).elem, (*src).who, (*src).inst);
         if d == null {
-          (*st).mergedDropped = (*st).mergedDropped + 1u64;
+          trust { (*st).mergedDropped = (*st).mergedDropped + 1u64; }
         } else {
-          (*d).count = (*d).count + (*src).count;
-          (*d).sumN = (*d).sumN + (*src).sumN;
-          if (*src).maxN > (*d).maxN {
-            (*d).maxN = (*src).maxN;
+          trust {
+            (*d).count = (*d).count + (*src).count;
+            (*d).sumN = (*d).sumN + (*src).sumN;
           }
-          (*d).ex1 = (*d).ex1 + (*src).ex1;
-          (*d).ex2 = (*d).ex2 + (*src).ex2;
-          (*d).ex3 = (*d).ex3 + (*src).ex3;
-          (*d).ex4 = (*d).ex4 + (*src).ex4;
-          (*d).sumAux = (*d).sumAux + (*src).sumAux;
-          if (*src).maxAux > (*d).maxAux {
-            (*d).maxAux = (*src).maxAux;
+          if trust ((*src).maxN > (*d).maxN) {
+            trust { (*d).maxN = (*src).maxN; }
           }
-          if (*src).lastT >= (*d).lastT {
-            (*d).lastT = (*src).lastT;
-            (*d).lastAux = (*src).lastAux;
+          trust {
+            (*d).ex1 = (*d).ex1 + (*src).ex1;
+            (*d).ex2 = (*d).ex2 + (*src).ex2;
+            (*d).ex3 = (*d).ex3 + (*src).ex3;
+            (*d).ex4 = (*d).ex4 + (*src).ex4;
+            (*d).sumAux = (*d).sumAux + (*src).sumAux;
+          }
+          if trust ((*src).maxAux > (*d).maxAux) {
+            trust { (*d).maxAux = (*src).maxAux; }
+          }
+          if trust ((*src).lastT >= (*d).lastT) {
+            trust {
+              (*d).lastT = (*src).lastT;
+              (*d).lastAux = (*src).lastAux;
+            }
           }
         }
       }
@@ -744,54 +758,54 @@ fn doSample(st: *State, now: u64, all: bool) trust {
     }
     t = t + 1usize;
   }
-  (*st).samples = (*st).samples + 1u64;
+  trust { (*st).samples = (*st).samples + 1u64; }
   putStr(st, if all {"{\"s\":\"total\",\"t\":"} else {"{\"s\":\"sample\",\"t\":"});
   putU64(st, now);
   putStr(st, ",\"dropped\":");
-  putU64(st, dropped + (*st).mergedDropped);
+  trust { putU64(st, dropped + (*st).mergedDropped); }
   putStr(st, ",\"keys\":[");
   var first = true;
   i = 0usize;
   while i < mergedSlots {
     let e = m + i;
-    if (*e).used != 0u32 && (*e).count != 0u64 && (all || (*e).count != (*e).prev) {
+    if trust ((*e).used != 0u32 && (*e).count != 0u64 && (all || (*e).count != (*e).prev)) {
       if !first {
         putByte(st, 44u8);
       }
       first = false;
       putStr(st, "\n{\"k\":\"");
-      let info = (*st).kinds[usize.from((*e).kind)] as &trace.Info;
+      let info = trust (*st).kinds[usize.from((*e).kind)] as &trace.Info;
       putText(st, info.name);
       putStr(st, "\",\"e\":");
-      putU64(st, (*e).elem);
+      trust { putU64(st, (*e).elem); }
       putStr(st, ",\"a\":");
-      putU64(st, (*e).who);
+      trust { putU64(st, (*e).who); }
       putStr(st, ",\"i\":");
-      putU64(st, (*e).inst);
+      trust { putU64(st, (*e).inst); }
       putStr(st, ",\"c\":");
-      putU64(st, (*e).count);
+      trust { putU64(st, (*e).count); }
       putStr(st, ",\"n\":");
-      putU64(st, (*e).sumN);
+      trust { putU64(st, (*e).sumN); }
       putStr(st, ",\"nx\":");
-      putU64(st, (*e).maxN);
+      trust { putU64(st, (*e).maxN); }
       putStr(st, ",\"x\":");
-      putU64(st, (*e).sumAux);
+      trust { putU64(st, (*e).sumAux); }
       putStr(st, ",\"xx\":");
-      putU64(st, (*e).maxAux);
+      trust { putU64(st, (*e).maxAux); }
       putStr(st, ",\"xl\":");
-      putU64(st, (*e).lastAux);
-      if (*e).ex1 != 0u64 || (*e).ex2 != 0u64 || (*e).ex3 != 0u64 || (*e).ex4 != 0u64 {
+      trust { putU64(st, (*e).lastAux); }
+      if trust ((*e).ex1 != 0u64 || (*e).ex2 != 0u64 || (*e).ex3 != 0u64 || (*e).ex4 != 0u64) {
         putStr(st, ",\"mv\":");
-        putU64(st, (*e).ex1);
+        trust { putU64(st, (*e).ex1); }
         putStr(st, ",\"mc\":");
-        putU64(st, (*e).ex2);
+        trust { putU64(st, (*e).ex2); }
         putStr(st, ",\"lf\":");
-        putU64(st, (*e).ex3);
+        trust { putU64(st, (*e).ex3); }
         putStr(st, ",\"gr\":");
-        putU64(st, (*e).ex4);
+        trust { putU64(st, (*e).ex4); }
       }
       putByte(st, 125u8);
-      (*e).prev = (*e).count;
+      trust { (*e).prev = (*e).count; }
     }
     i = i + 1usize;
   }

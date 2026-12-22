@@ -395,11 +395,13 @@ fn classOf(h: *Heap, n: usize) usize {
 fn treeAddr(h: *Heap, ti: usize) usize trust { h.metaBase + ti * h.treeStride }
 fn flagPtr(h: *Heap, ti: usize, k: usize) *u8 trust { (h.flags + ti * h.chunksPerTree + k) as *u8 }
 
-fn ensureFirst(h: *Heap, ti: usize) trust {
+fn ensureFirst(h: *Heap, ti: usize) {
   let f = flagPtr(h, ti, 0usize);
-  if *f == 0u8 {
-    if !osplat.commit(treeAddr(h, ti), h.firstBytes) { osplat.fatal(); }
-    *f = 1u8;
+  if trust (*f == 0u8) {
+    trust {
+      if !osplat.commit(treeAddr(h, ti), h.firstBytes) { osplat.fatal(); }
+      *f = 1u8;
+    }
   }
 }
 
@@ -544,22 +546,26 @@ fn ensureDesc(h: *Heap, p: *Pool, page: usize) trust {
 fn pageDue(d: *Desc, now: u64, delay: u64) bool trust { now - d.since >= delay }
 
 // Decommits pages lo .. lo+count-1, all empty and committed (in tree 72), in ONE system call. Pool lock held.
-fn decommitRun(h: *Heap, p: *Pool, lo: usize, count: usize) trust {
+fn decommitRun(h: *Heap, p: *Pool, lo: usize, count: usize) {
   osplat.decommit(pageAddr(h, lo), count << pageShift);
-  p.decommitCalls = p.decommitCalls + 1u64;
+  trust { p.decommitCalls = p.decommitCalls + 1u64; }
   var i = lo;
   while i < lo + count {
     let d = descOf(h, i);
-    p.committedBytes = p.committedBytes - u64.from(d.commit);
-    d.state = stDecommitted;
-    d.commit = 0u32;
-    d.dirty = 0u32;
+    trust {
+      p.committedBytes = p.committedBytes - u64.from(d.commit);
+      d.state = stDecommitted;
+      d.commit = 0u32;
+      d.dirty = 0u32;
+    }
     btClear(h, treeEmpty, i);
     btSet(h, treeDecommitted, i);
     i = i + 1usize;
   }
-  p.nEmpty = p.nEmpty - u64.from(count);
-  p.nDecommitted = p.nDecommitted + u64.from(count);
+  trust {
+    p.nEmpty = p.nEmpty - u64.from(count);
+    p.nDecommitted = p.nDecommitted + u64.from(count);
+  }
 }
 
 // Decommits one contiguous run of empty pages, highest address first, that have been empty at least 'delay'
@@ -640,19 +646,21 @@ fn poolTake(h: *Heap, need: usize) usize {
 
 // an empty page comes back. Called under a class lock; takes the pool lock. With give-back 'now' it is
 // decommitted at once.
-fn poolPut(h: *Heap, page: usize, now: u64) trust {
+fn poolPut(h: *Heap, page: usize, now: u64) {
   let p = poolOf(h);
   osplat.lock(p as usize);
   let d = descOf(h, page);
-  d.state = stEmpty;
-  d.cls = 0xFFFFFFFFu32;
-  d.since = now;
+  trust {
+    d.state = stEmpty;
+    d.cls = 0xFFFFFFFFu32;
+    d.since = now;
+  }
   btSet(h, treeEmpty, page);
-  p.nEmpty = p.nEmpty + 1u64;
-  if h.mode == modeNow {
+  trust { p.nEmpty = p.nEmpty + 1u64; }
+  if trust (h.mode == modeNow) {
     decommitRun(h, p, page, 1usize);
-  } else if h.mode == modeDelay {
-    giveRun(h, p, now, h.delayMs, 16usize, 64usize);
+  } else if trust (h.mode == modeDelay) {
+    trust { giveRun(h, p, now, h.delayMs, 16usize, 64usize); }
   }
   osplat.unlock(p as usize);
 }
@@ -681,21 +689,29 @@ fn timerFired(inst: usize, ctx: usize, timer: usize) {
 // sentinel: an arm that finds it returns, because the thread that is making the timer arms it right after.
 const timerCreating = 1usize;
 
-fn armTimer(h: *Heap, ms: u64) trust {
+fn armTimer(h: *Heap, ms: u64) {
   let t = timerOf(h);
   osplat.lock(t as usize);
-  if t.armed != 0usize || t.handle == timerCreating { osplat.unlock(t as usize); return; }
-  if t.handle == 0usize {
-    t.handle = timerCreating;
+  trust {
+    if t.armed != 0usize || t.handle == timerCreating { osplat.unlock(t as usize); return; }
+  }
+  if trust (t.handle == 0usize) {
+    trust { t.handle = timerCreating; }
     osplat.unlock(t as usize);
-    hookCall(h.hookTimer, 0usize);                   // tests only: an allocation inside the creation, reaching armTimer again
+    trust {
+      hookCall(h.hookTimer, 0usize);                   // tests only: an allocation inside the creation, reaching armTimer again
+    }
     let created = osplat.timerCreate(&timerFired, h as usize);
     osplat.lock(t as usize);
-    t.handle = created;                              // 0 when it could not be made: a later arm tries again
+    trust {
+      t.handle = created;                              // 0 when it could not be made: a later arm tries again
+    }
   }
-  if t.handle != 0usize && t.armed == 0usize {
-    t.armed = 1usize;
-    osplat.timerArm(t.handle, ms);
+  if trust (t.handle != 0usize && t.armed == 0usize) {
+    trust {
+      t.armed = 1usize;
+      osplat.timerArm(t.handle, ms);
+    }
   }
   osplat.unlock(t as usize);
 }
@@ -712,45 +728,49 @@ fn armIfWaiting(h: *Heap) trust {
 // ---------------------------------------------------------------------------
 
 // retire a class's spare to the pool when it has been empty past the delay. Class lock held.
-fn checkSpare(h: *Heap, c: *Class) trust {
-  if h.mode == modeDelay {
+fn checkSpare(h: *Heap, c: *Class) {
+  if trust (h.mode == modeDelay) {
     let now = osplat.tick();
-    let d = descOf(h, c.spare);
-    if now - d.since >= h.delayMs {
-      let page = c.spare;
-      c.spare = none;
+    let d = trust descOf(h, c.spare);
+    if trust (now - d.since >= h.delayMs) {
+      let page = trust c.spare;
+      trust { c.spare = none; }
       poolPut(h, page, now);
     }
   }
 }
 
-fn lockClass(h: *Heap, c: *Class) trust {
+fn lockClass(h: *Heap, c: *Class) {
   if !osplat.tryLock(c as usize) {
     osplat.lock(c as usize);
-    c.waits = c.waits + 1u64;
+    trust { c.waits = c.waits + 1u64; }
   }
-  if c.spare != none { checkSpare(h, c); }
+  trust { if c.spare != none { checkSpare(h, c); } }
 }
 
 // An empty page gives its class a spare (when none is kept; at 'now' too, which hands it back at the next collect:
 // a worker's park or the timer, never here), else goes to the pool.
 // Class lock held; the page has no live cell and no bit in the class's tree.
-fn retirePage(h: *Heap, c: *Class, page: usize, d: *Desc) trust {
-  d.freeHead = 0usize;          // the free list is dropped: the next class may have another cell size
-  d.bump = 0u32;                // ... and the bump starts again. The dirty mark stays.
-  if c.cur == page { c.cur = none; }
-  c.pages = c.pages - 1u64;
-  c.retired = c.retired + 1u64;
+fn retirePage(h: *Heap, c: *Class, page: usize, d: *Desc) {
+  trust {
+    d.freeHead = 0usize;          // the free list is dropped: the next class may have another cell size
+    d.bump = 0u32;                // ... and the bump starts again. The dirty mark stays.
+    if c.cur == page { c.cur = none; }
+    c.pages = c.pages - 1u64;
+    c.retired = c.retired + 1u64;
+  }
   let now = osplat.tick();
-  if c.spare == none {
-    c.spare = page; d.state = stEmpty; d.since = now;
+  if trust (c.spare == none) {
+    trust { c.spare = page; d.state = stEmpty; d.since = now; }
     return;
   }
-  if page < c.spare {
+  if trust (page < c.spare) {
     // keep the lower page, so the top empties
-    let old = c.spare;
-    c.spare = page; d.state = stEmpty; d.since = now;
-    poolPut(h, old, descOf(h, old).since);
+    let old = trust c.spare;
+    trust {
+      c.spare = page; d.state = stEmpty; d.since = now;
+      poolPut(h, old, descOf(h, old).since);
+    }
     return;
   }
   poolPut(h, page, now);
@@ -1333,21 +1353,25 @@ fn lfCollect(h: *Heap, force: bool, delay: u64) u64 {
 }
 
 /// the shim hands the heap its two small-cell functions (for the calls that come through Cone: a large block shrinking to a small one, aligned cells)
-pub fn cnm_lf_set(hh: usize, alloc: usize, free: usize, debug: usize) trust {
+pub fn cnm_lf_set(hh: usize, alloc: usize, free: usize, debug: usize) {
   let h = hh as *Heap;
-  h.lfDebug = debug;
-  h.lfAlloc = alloc;
-  h.lfFree = free;
+  trust {
+    h.lfDebug = debug;
+    h.lfAlloc = alloc;
+    h.lfFree = free;
+  }
 }
 /// tests only: functions called inside a detach (between the exchange and the scan), inside a retire after the page was
 /// found wholly free and before its words are claimed, inside a retire after the page is RETIRED, before its generation rises, and
 /// in "after a free" past the generation test (class lock held, page state loaded, nothing scanned yet)
-pub fn cnm_lf_set_hooks(hh: usize, detach: usize, retire: usize, claim: usize, after: usize) trust {
+pub fn cnm_lf_set_hooks(hh: usize, detach: usize, retire: usize, claim: usize, after: usize) {
   let h = hh as *Heap;
-  h.hookDetach = detach;
-  h.hookRetire = retire;
-  h.hookClaim = claim;
-  h.hookAfter = after;
+  trust {
+    h.hookDetach = detach;
+    h.hookRetire = retire;
+    h.hookClaim = claim;
+    h.hookAfter = after;
+  }
 }
 // tests only (row 550): a function called, with the timer lock released and the timer's handle the creation sentinel,
 /// just before the timer is made; a test makes it allocate and free, so that armIfWaiting reaches armTimer again
@@ -1372,9 +1396,9 @@ pub fn cnm_park_ms(hh: usize) u64 trust {
   1u64
 }
 /// statistics the shim keeps for the heap: calloc calls and bytes filled, small allocations by threads that are not workers
-pub fn cnm_lf_set_counts(hh: usize, callocs: u64, callocBytes: u64, nonWorker: u64) trust {
+pub fn cnm_lf_set_counts(hh: usize, callocs: u64, callocBytes: u64, nonWorker: u64) {
   let h = hh as *Heap;
-  h.callocs = callocs; h.callocBytes = callocBytes; h.nonWorker = nonWorker;
+  trust { h.callocs = callocs; h.callocBytes = callocBytes; h.nonWorker = nonWorker; }
 }
 
 // ---------------------------------------------------------------------------
@@ -1402,12 +1426,14 @@ fn largeFind(l: *Large, addr: usize) usize trust {
   none
 }
 
-fn largeInsertRaw(l: *Large, src: *LEntry) trust {
-  var i = hashSlot(l, src.addr);
-  while entryAt(l, i).addr != 0usize { i = (i + 1usize) & (l.cap - 1usize); }
+fn largeInsertRaw(l: *Large, src: *LEntry) {
+  var i = trust hashSlot(l, src.addr);
+  trust { while entryAt(l, i).addr != 0usize { i = (i + 1usize) & (l.cap - 1usize); } }
   let e = entryAt(l, i);
-  e.addr = src.addr; e.base = src.base; e.reserved = src.reserved;
-  e.committed = src.committed; e.size = src.size; e.stamp = src.stamp;
+  trust {
+    e.addr = src.addr; e.base = src.base; e.reserved = src.reserved;
+    e.committed = src.committed; e.size = src.size; e.stamp = src.stamp;
+  }
 }
 
 // false when the table cannot grow
@@ -1488,12 +1514,14 @@ fn cCommit(l: *Large, k: u64) trust { l.sysCalls = l.sysCalls + k; l.nCommit = l
 fn cDecommit(l: *Large, k: u64) trust { l.sysCalls = l.sysCalls + k; l.nDecommit = l.nDecommit + k; }
 fn cRelease(l: *Large, k: u64) trust { l.sysCalls = l.sysCalls + k; l.nRelease = l.nRelease + k; }
 
-fn cacheRelease(h: *Heap, l: *Large, i: usize) trust {
+fn cacheRelease(h: *Heap, l: *Large, i: usize) {
   let e = cacheAt(h, i);
-  l.cachedBytes = l.cachedBytes - e.committed;
-  osplat.release(e.base, e.reserved);
+  trust {
+    l.cachedBytes = l.cachedBytes - e.committed;
+    osplat.release(e.base, e.reserved);
+  }
   cRelease(l, 1u64);
-  e.addr = 0usize;
+  trust { e.addr = 0usize; }
 }
 
 // release the oldest decommitted entry (or the oldest of all when none is decommitted)
@@ -1510,12 +1538,14 @@ fn cacheEvict(h: *Heap, l: *Large, wantDecommitted: bool) {
   if best != none { cacheRelease(h, l, best); }
 }
 
-fn cacheDecommit(l: *Large, e: *LEntry) trust {
-  if e.committed != 0usize {
-    osplat.decommit(e.addr, e.committed);
+fn cacheDecommit(l: *Large, e: *LEntry) {
+  if trust (e.committed != 0usize) {
+    trust { osplat.decommit(e.addr, e.committed); }
     cDecommit(l, 1u64);
-    l.cachedBytes = l.cachedBytes - e.committed;
-    e.committed = 0usize;
+    trust {
+      l.cachedBytes = l.cachedBytes - e.committed;
+      e.committed = 0usize;
+    }
   }
 }
 
@@ -1866,61 +1896,79 @@ pub fn cnm_defaults(s: *Settings) trust {
 }
 
 /// Reads CNMALLOC (for example "giveback=now,reserve=32g,largecap=16m,stats") into s. buf is 1024 bytes of scratch.
-pub fn cnm_readEnv(s: *Settings, buf: usize) trust {
+pub fn cnm_readEnv(s: *Settings, buf: usize) {
   let n = osplat.getEnv("CNMALLOC", buf, 1000usize);
   if n == 0usize { return; }
   let end = buf + n;
   var a = buf;
   while a < end {
     var z = a;
-    while z < end && *(z as *u8) != 44u8 { z = z + 1usize; }
+    trust { while z < end && *(z as *u8) != 44u8 { z = z + 1usize; } }
     let len = z - a;
-    if len >= 9usize && strncmp(a as *u8, "giveback=", 9usize) == 0i32 {
+    if trust (len >= 9usize && strncmp(a as *u8, "giveback=", 9usize) == 0i32) {
       let v = a + 9usize;
-      if strncmp(v as *u8, "now", 3usize) == 0i32 { s.mode = modeNow; }
-      else if strncmp(v as *u8, "never", 5usize) == 0i32 { s.mode = modeNever; }
-      else if strncmp(v as *u8, "delay:", 6usize) == 0i32 { s.mode = modeDelay; s.delayMs = u64.from(parseNum(v + 6usize, z)); }
-    } else if len >= 11usize && strncmp(a as *u8, "largeslack=", 11usize) == 0i32 {
-      s.largeSlack = parseNum(a + 11usize, z);
-    } else if len >= 8usize && strncmp(a as *u8, "reserve=", 8usize) == 0i32 {
-      s.reserve = parseNum(a + 8usize, z);
-    } else if len >= 9usize && strncmp(a as *u8, "largecap=", 9usize) == 0i32 {
-      s.largeCap = parseNum(a + 9usize, z);
-    } else if len >= 13usize && strncmp(a as *u8, "largereserve=", 13usize) == 0i32 {
-      s.largeReserve = parseNum(a + 13usize, z);
-      if s.largeReserve < 1usize { s.largeReserve = 1usize; }
-      if s.largeReserve > 64usize { s.largeReserve = 64usize; }
-    } else if len >= 16usize && strncmp(a as *u8, "largereservecap=", 16usize) == 0i32 {
-      s.largeReserveCap = parseNum(a + 16usize, z);
-      if s.largeReserveCap < 1048576usize { s.largeReserveCap = 1048576usize; }
-      if s.largeReserveCap > 68719476736usize { s.largeReserveCap = 68719476736usize; }
-    } else if len >= 15usize && strncmp(a as *u8, "design=lockfree", 15usize) == 0i32 {
-      s.design = 2usize;
-    } else if len >= 11usize && strncmp(a as *u8, "design=lock", 11usize) == 0i32 {
-      s.design = 1usize;
-    } else if len >= 6usize && strncmp(a as *u8, "slots=", 6usize) == 0i32 {
-      s.slotCap = parseNum(a + 6usize, z);
-      if s.slotCap < 1usize { s.slotCap = 1usize; }
-      if s.slotCap > lfMaxSlots { s.slotCap = lfMaxSlots; }
-    } else if len >= 8usize && strncmp(a as *u8, "relistq=", 8usize) == 0i32 {
-      s.relistq = parseNum(a + 8usize, z);
-      if s.relistq < 1usize { s.relistq = 1usize; }
-      if s.relistq > 64usize { s.relistq = 64usize; }
-    } else if len >= 7usize && strncmp(a as *u8, "relist=", 7usize) == 0i32 {
-      s.relist = parseNum(a + 7usize, z);
-      if s.relist < 1usize { s.relist = 1usize; }
-      if s.relist > 64usize { s.relist = 64usize; }
-    } else if len >= 11usize && strncmp(a as *u8, "collisions=", 11usize) == 0i32 {
-      s.collLimit = parseNum(a + 11usize, z);
-      if s.collLimit < 1usize { s.collLimit = 1usize; }
-    } else if len >= 6usize && strncmp(a as *u8, "cache=", 6usize) == 0i32 {
-      s.cacheCap = parseNum(a + 6usize, z);
-      if s.cacheCap > 1024usize { s.cacheCap = 1024usize; }
-    } else if len >= 10usize && strncmp(a as *u8, "cache_max=", 10usize) == 0i32 {
-      s.cacheMax = parseNum(a + 10usize, z);
-      if s.cacheMax > maxSmall { s.cacheMax = maxSmall; }
-    } else if len >= 5usize && strncmp(a as *u8, "stats", 5usize) == 0i32 {
-      s.stats = 1usize;
+      trust {
+        if strncmp(v as *u8, "now", 3usize) == 0i32 { s.mode = modeNow; }
+        else if strncmp(v as *u8, "never", 5usize) == 0i32 { s.mode = modeNever; }
+        else if strncmp(v as *u8, "delay:", 6usize) == 0i32 { s.mode = modeDelay; s.delayMs = u64.from(parseNum(v + 6usize, z)); }
+      }
+    } else if trust (len >= 11usize && strncmp(a as *u8, "largeslack=", 11usize) == 0i32) {
+      trust { s.largeSlack = parseNum(a + 11usize, z); }
+    } else if trust (len >= 8usize && strncmp(a as *u8, "reserve=", 8usize) == 0i32) {
+      trust { s.reserve = parseNum(a + 8usize, z); }
+    } else if trust (len >= 9usize && strncmp(a as *u8, "largecap=", 9usize) == 0i32) {
+      trust { s.largeCap = parseNum(a + 9usize, z); }
+    } else if trust (len >= 13usize && strncmp(a as *u8, "largereserve=", 13usize) == 0i32) {
+      trust {
+        s.largeReserve = parseNum(a + 13usize, z);
+        if s.largeReserve < 1usize { s.largeReserve = 1usize; }
+        if s.largeReserve > 64usize { s.largeReserve = 64usize; }
+      }
+    } else if trust (len >= 16usize && strncmp(a as *u8, "largereservecap=", 16usize) == 0i32) {
+      trust {
+        s.largeReserveCap = parseNum(a + 16usize, z);
+        if s.largeReserveCap < 1048576usize { s.largeReserveCap = 1048576usize; }
+        if s.largeReserveCap > 68719476736usize { s.largeReserveCap = 68719476736usize; }
+      }
+    } else if trust (len >= 15usize && strncmp(a as *u8, "design=lockfree", 15usize) == 0i32) {
+      trust { s.design = 2usize; }
+    } else if trust (len >= 11usize && strncmp(a as *u8, "design=lock", 11usize) == 0i32) {
+      trust { s.design = 1usize; }
+    } else if trust (len >= 6usize && strncmp(a as *u8, "slots=", 6usize) == 0i32) {
+      trust {
+        s.slotCap = parseNum(a + 6usize, z);
+        if s.slotCap < 1usize { s.slotCap = 1usize; }
+        if s.slotCap > lfMaxSlots { s.slotCap = lfMaxSlots; }
+      }
+    } else if trust (len >= 8usize && strncmp(a as *u8, "relistq=", 8usize) == 0i32) {
+      trust {
+        s.relistq = parseNum(a + 8usize, z);
+        if s.relistq < 1usize { s.relistq = 1usize; }
+        if s.relistq > 64usize { s.relistq = 64usize; }
+      }
+    } else if trust (len >= 7usize && strncmp(a as *u8, "relist=", 7usize) == 0i32) {
+      trust {
+        s.relist = parseNum(a + 7usize, z);
+        if s.relist < 1usize { s.relist = 1usize; }
+        if s.relist > 64usize { s.relist = 64usize; }
+      }
+    } else if trust (len >= 11usize && strncmp(a as *u8, "collisions=", 11usize) == 0i32) {
+      trust {
+        s.collLimit = parseNum(a + 11usize, z);
+        if s.collLimit < 1usize { s.collLimit = 1usize; }
+      }
+    } else if trust (len >= 6usize && strncmp(a as *u8, "cache=", 6usize) == 0i32) {
+      trust {
+        s.cacheCap = parseNum(a + 6usize, z);
+        if s.cacheCap > 1024usize { s.cacheCap = 1024usize; }
+      }
+    } else if trust (len >= 10usize && strncmp(a as *u8, "cache_max=", 10usize) == 0i32) {
+      trust {
+        s.cacheMax = parseNum(a + 10usize, z);
+        if s.cacheMax > maxSmall { s.cacheMax = maxSmall; }
+      }
+    } else if trust (len >= 5usize && strncmp(a as *u8, "stats", 5usize) == 0i32) {
+      trust { s.stats = 1usize; }
     }
     a = z + 1usize;
   }
@@ -2112,25 +2160,29 @@ pub fn cnm_fork_child(hh: usize) {
 }
 
 /// Gives every reservation back (tests only: a process's heap is never destroyed)
-pub fn cnm_destroy(hh: usize) trust {
+pub fn cnm_destroy(hh: usize) {
   let h = hh as *Heap;
   let t = timerOf(h);
-  if t.handle > timerCreating { osplat.timerClose(t.handle); }
+  trust { if t.handle > timerCreating { osplat.timerClose(t.handle); } }
   let l = largeOf(h);
   var i = 0usize;
-  while i < cacheSlots { if cacheAt(h, i).addr != 0usize { osplat.release(cacheAt(h, i).base, cacheAt(h, i).reserved); } i = i + 1usize; }
+  trust {
+    while i < cacheSlots { if cacheAt(h, i).addr != 0usize { osplat.release(cacheAt(h, i).base, cacheAt(h, i).reserved); } i = i + 1usize; }
+  }
   var j = 0usize;
-  while l.table != 0usize && j < l.cap {
+  while trust (l.table != 0usize && j < l.cap) {
     let e = entryAt(l, j);
-    if e.addr != 0usize { osplat.release(e.base, e.reserved); }
+    trust { if e.addr != 0usize { osplat.release(e.base, e.reserved); } }
     j = j + 1usize;
   }
-  if l.table != 0usize { osplat.release(l.table, l.tableBytes); }
-  if h.design == 2usize { osplat.release(h.d2Base, h.d2Reserve); osplat.release(h.lf, lfHeadBytes + nClasses * lfClsStride); }
-  osplat.release(h.metaBase, h.metaReserve);
-  osplat.release(h.descBase, h.descReserve);
-  osplat.release(h.base, h.size);
-  osplat.release(h.region, regionBytes);
+  trust {
+    if l.table != 0usize { osplat.release(l.table, l.tableBytes); }
+    if h.design == 2usize { osplat.release(h.d2Base, h.d2Reserve); osplat.release(h.lf, lfHeadBytes + nClasses * lfClsStride); }
+    osplat.release(h.metaBase, h.metaReserve);
+    osplat.release(h.descBase, h.descReserve);
+    osplat.release(h.base, h.size);
+    osplat.release(h.region, regionBytes);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2417,9 +2469,11 @@ pub fn cnm_batch_free(hh: usize, cl: usize, head: usize, n: usize) {
 
 /// The shim publishes its caches' totals before the counters are read or printed: bytes held now, hits, misses
 /// (an allocate that found its list empty), batch returns (a push over the cap) and batch fills (= misses that got cells).
-pub fn cnm_set_cache_stats(hh: usize, bytes: u64, hits: u64, misses: u64, returns: u64, fills: u64) trust {
+pub fn cnm_set_cache_stats(hh: usize, bytes: u64, hits: u64, misses: u64, returns: u64, fills: u64) {
   let h = hh as *Heap;
-  h.cBytes = bytes; h.cHits = hits; h.cMisses = misses; h.cReturns = returns; h.cFills = fills;
+  trust {
+    h.cBytes = bytes; h.cHits = hits; h.cMisses = misses; h.cReturns = returns; h.cFills = fills;
+  }
 }
 
 // ---------------------------------------------------------------------------
