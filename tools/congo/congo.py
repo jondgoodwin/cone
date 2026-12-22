@@ -97,7 +97,10 @@ CONGO_DIR = Path(__file__).resolve().parent
 # compiler's build tree
 REPO = CONGO_DIR.parent.parent
 REPO_PACKAGES = REPO / "packages"
-REPO_CONEC = REPO / "build" / "x64-release" / ("conec.exe" if IS_WINDOWS else "conec")
+# The repository's own build of the compiler, where CLAUDE.md's build steps put it: build/x64-release on Windows
+# and Linux, build/arm64-release on macOS (Apple silicon)
+REPO_BUILD = REPO / "build" / ("arm64-release" if HOST_OS == "macos" else "x64-release")
+REPO_CONEC = REPO_BUILD / ("conec.exe" if IS_WINDOWS else "conec")
 # The fetched-dependencies folder, which tools/deps/fetch.py fills and git
 # ignores: one folder per dependency (deps/openssl/), where Congo looks for a
 # runtime DLL after [link] paths. CONE_DEPS names another
@@ -1096,10 +1099,18 @@ class Index:
 
 
 def remove_tree(folder: Path) -> None:
-    """Delete a folder, git's read-only files included (Windows will not otherwise)."""
+    """Delete a folder, read-only files (git's, which Windows will not delete) and
+    read-only folders (whose entries only root may delete elsewhere) included."""
     def writable_then_remove(func, path, _exc):
         os.chmod(path, 0o700)
         func(path)
+    if not IS_WINDOWS and folder.is_dir() and not folder.is_symlink():
+        os.chmod(folder, 0o700)
+        for root, folders, _ in os.walk(folder):      # top down: a folder is opened up before it is read
+            for name in folders:
+                inner = os.path.join(root, name)
+                if not os.path.islink(inner):
+                    os.chmod(inner, 0o700)
     shutil.rmtree(folder, onerror=writable_then_remove)
 
 
@@ -1544,7 +1555,7 @@ def description(unit: Unit, mode: str, output: str, out: Path,
 
 def find_conec() -> Path:
     """CONEC names the compiler; else the Cone repository's own build,
-    build/x64-release/conec.exe; else 'conec' on PATH."""
+    build/x64-release/conec.exe (build/arm64-release/conec on macOS); else 'conec' on PATH."""
     named = os.environ.get("CONEC")
     if named:
         path = Path(named)
@@ -2227,10 +2238,14 @@ class Linker:
         # over the C library's, and its thread-locals are initial-exec). And the executable exports the shim's own names,
         # cnmalloc_*, to dlsym(RTLD_DEFAULT) (the actors runtime and conestd's heap region look them up), through
         # --dynamic-list: not --export-dynamic, which would export every symbol of every program. No program has such a
-        # name unless it links the shim, so the list is harmless to the rest.
+        # name unless it links the shim, so the list is harmless to the rest. Apple's linker has no --dynamic-list, and
+        # cnmalloc is Linux's alone, so a macOS link names no list.
         extra = shlex.split(os.environ.get("CONGO_LINK_EXTRA", ""))
-        dynamic = exe.with_name(exe.name + ".dynlist")
-        dynamic.write_text("{\n  cnmalloc_*;\n};\n")
+        exports = []
+        if HOST_OS != "macos":
+            dynamic = exe.with_name(exe.name + ".dynlist")
+            dynamic.write_text("{\n  cnmalloc_*;\n};\n")
+            exports = [f"-Wl,--dynamic-list={dynamic}"]
         # A release link drops the sections no live code reaches, as Windows' /OPT:REF does: the compiler gives every
         # symbol a section of its own for this. The symbols the dynamic list exports stay roots. Debug links are left alone.
         strip_unreached = (["-Wl,-dead_strip"] if HOST_OS == "macos" else ["-Wl,--gc-sections"]) if release else []
@@ -2238,7 +2253,7 @@ class Linker:
         return [driver, *map(str, objs), *extra, str(self.conestd),
                 *(f"-L{p}" for p in paths), *(f"-l{lib}" for lib in libraries),
                 *([f"-fsanitize={SANITIZE[0]}"] if SANITIZE[0] else []),
-                f"-Wl,--dynamic-list={dynamic}", *strip_unreached,
+                *exports, *strip_unreached,
                 "-o", str(exe), "-lm", "-lpthread", "-ldl"]   # -ldl: dlsym, in libc itself since glibc 2.34 (heapregion.c, actors)
 
 
@@ -4391,7 +4406,7 @@ def hang_head(repo: Path) -> str:
 def capture_hang(pid: int, label: str, repo: Path) -> None:
     """With CONE_HANG_DIR set, save what a test about to be stopped for its
     time was doing: a minidump and a thread list on Windows, gdb's stacks (else
-    /proc's) on Linux, in files named <label>-<head>-<time>. Whatever goes
+    /proc's) on Linux, sample's on macOS, in files named <label>-<head>-<time>. Whatever goes
     wrong here is one line on stderr: it never changes the verdict or holds
     up the stop. Unset, it does nothing."""
     folder = os.environ.get("CONE_HANG_DIR")
@@ -4405,6 +4420,8 @@ def capture_hang(pid: int, label: str, repo: Path) -> None:
         notes = [f"process {pid}", f"label {label}", f"repo {repo}"]
         if IS_WINDOWS:
             notes += hang_windows(pid, dest / (base + ".dmp"))
+        elif HOST_OS == "macos":
+            notes += hang_macos(pid)
         else:
             notes += hang_linux(pid)
         (dest / (base + ".txt")).write_text("\n".join(notes) + "\n", encoding="utf-8")
@@ -4495,6 +4512,13 @@ def hang_windows(pid: int, dump: Path, stacks: bool = True) -> list[str]:
     finally:
         k.CloseHandle(process)
     return lines
+
+
+def hang_macos(pid: int) -> list[str]:
+    """Every thread's stack, by macOS's own 'sample' over one second."""
+    out = subprocess.run(["/usr/bin/sample", str(pid), "1", "-file", "/dev/stdout"],
+                         capture_output=True, text=True, timeout=60)
+    return ["sample:", out.stdout, out.stderr]
 
 
 def hang_linux(pid: int) -> list[str]:

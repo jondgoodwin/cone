@@ -1090,6 +1090,8 @@ named `<package>-<test>-<head>-<yyyymmdd-HHMMSS>`, the head being
 - Linux: a `.txt` with `gdb -p <pid> -batch -ex "thread apply all bt"` when
   gdb is installed; else each thread's `comm`, `wchan`, `stat` and (when
   readable, usually only as root) kernel `stack` from `/proc`.
+- macOS: a `.txt` with every thread's stack, from the system's own
+  `/usr/bin/sample` over one second.
 
 A capture that fails prints one line on stderr and goes on: the test is still
 stopped and still reported as timed out.
@@ -1244,7 +1246,7 @@ Visual Studio's environment, in the Congo home (below).
 ## What Congo needs on the machine
 
 - **`conec`**: the one `CONEC` names; else the repository's own build,
-  `build/x64-release/conec.exe` (Congo warns when it is older than the
+  `build/x64-release/conec.exe`, on macOS `build/arm64-release/conec` (Congo warns when it is older than the
   compiler's sources — a stale compiler fails good code); else `conec` on
   `PATH`.
 - **`conestd`**, the runtime library: the one `CONESTD` names, else the one
