@@ -1,0 +1,104 @@
+// A watcher waiting on next() holds no worker (row 1529): on a runtime of ONE worker, an actor awaits the next batch
+// of a watcher that sees nothing change, and another actor keeps answering pings (and sleeping between them) meanwhile.
+// Then a change is made and the waiting actor gets it.
+
+mod pingtest;
+
+import testing use *;
+import collections use List, String;
+import path use Path;
+import fs;
+import time use Duration;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import actors;
+import aio;
+import fswatch use *;
+import libc;
+import stdio use printStr;
+
+actor Watchdog {
+  pub async fn guard(self) {
+    let z = await aio.sleep(Duration.fromSeconds(60i64));
+    printStr("WATCHDOG: a wait never ended\n");
+    libc.exit(2i32);
+  }
+}
+
+actor Pong {
+  var n: u64;
+  fn init(self: &new) { *self = Self(n: 0u64); }
+  pub async fn ping(self) u64 { n = n + 1u64; n }
+}
+
+actor Waiter {
+  pub async fn wait(self, root: Path, ready: OneshotSender[u64], out: OneshotSender[u64]) {
+    var o = WatchOptions.defaults();
+    o.backend = WatchBackend.Native;
+    o.debounce = Duration.fromMillis(50i64);
+    var l = List[Path]();
+    l.push(root.clone());
+    match await Watcher.over(&l, &o) {
+      case let Ok(w) {
+        var r = ready;
+        r.send(1u64);
+        var count = 0u64;
+        match await w.next() {
+          case let Ok(batch) { count = u64.from(batch.len()); }
+          case is Err { count = 999u64; }
+        }
+        var d = out;
+        d.send(count);
+        w.close();
+      }
+      case is Err {
+        var d = out;
+        d.send(777u64);
+      }
+    }
+  }
+}
+
+actor Pinger {
+  pub async fn run(self, p: Pong, out: OneshotSender[u64]) {
+    var last = 0u64;
+    var i = 0u32;
+    while i < 20u32 {
+      last = await p.ping();
+      let z = await aio.sleep(Duration.fromMillis(10i64));
+      i = i + 1u32;
+    }
+    var d = out;
+    d.send(last);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: 1u32));
+  var root = Path.from("");
+  var temp: Option[fs.TempDir] = None;
+  match fs.tempDir() {
+    case var Ok(t) { root = t.path().clone(); temp = Some[fs.TempDir](t); }
+    case is Err { require(false, "tempDir"); }
+  }
+  let dog = Watchdog();
+  dog.guard();
+  var rt: OneshotSender[u64];
+  var rr: OneshotReceiver[u64];
+  rt, rr = Oneshot[u64].make();
+  var wt: OneshotSender[u64];
+  var wr: OneshotReceiver[u64];
+  wt, wr = Oneshot[u64].make();
+  var pt: OneshotSender[u64];
+  var pr: OneshotReceiver[u64];
+  pt, pr = Oneshot[u64].make();
+  let w = Waiter();
+  w.wait(root.clone(), rt, wt);
+  expectUInt(rr.recv() || 0u64, 1u64, "the watcher is armed");
+  let pinger = Pinger();
+  pinger.run(Pong(), pt);
+  expectUInt(pr.recv() || 0u64, 20u64, "20 pings answered on one worker while the watcher waited");
+  _ = fs.writeFile(&root.join("x.txt"), "a");
+  expectUInt(wr.recv() || 0u64, 1u64, "then the change reaches the waiting actor");
+  done()
+}
