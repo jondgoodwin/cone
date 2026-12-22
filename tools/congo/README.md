@@ -626,7 +626,9 @@ one copied:
    `python tools/deps/fetch.py` puts the prebuilt libraries it fetches,
    pinned and verified (`deps/openssl/` holds OpenSSL 3.5's `libssl-3.dll`
    and `libcrypto-3.dll`, with their import libraries; the script's header
-   says what it fetches and how it checks it). Git ignores the folder;
+   says what it fetches and how it checks it). Packages no longer need it for
+   OpenSSL (their `[native]` fetch does it); only `tools/deps/build_ngtcp2.py`
+   still builds over it. Git ignores the folder;
 3. the folders `LIB` lists, where an import library's own DLL usually sits
    beside it (SDL3's development kit keeps `SDL3.dll` beside `SDL3.lib`);
 4. the folders `PATH` lists.
