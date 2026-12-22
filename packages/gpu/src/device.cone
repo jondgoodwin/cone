@@ -23,6 +23,13 @@ pub struct Device {
   /// `Adapter.requestDeviceVia`), for shading rate images and `beginRenderPassWithDepthAndRate`;
   /// when false the device draws exactly as it always did.
   pub fragmentShadingRate: bool = false;
+  /// Whether the device can import a Direct3D 11 texture (`importWin32Texture`): it was made by this
+  /// layer on Windows with VK_KHR_external_memory_win32 and the GPU names its adapter (`adapterLuid`).
+  /// False everywhere else.
+  pub win32Sharing: bool = false;
+  /// The Windows adapter's locally unique id (the LUID's 8 bytes, low byte first), which a Direct3D 11
+  /// device must be made on for `importWin32Texture` to take its textures; 0 when `win32Sharing` is false.
+  pub adapterLuid: u64 = 0u64;
   /// The pixels across one texel of a shading rate image covers, at the least the GPU allows; set
   /// when `fragmentShadingRate` is.
   pub shadingRateTexelWidth: u32 = 0u32;
@@ -369,6 +376,72 @@ pub struct Device {
     result.backend.views = newViews(desc.mipLevelCount * (desc.depthOrArrayLayers + 2u32) + 8u32);
     let cmd = uploadCommands(&uni queue);
     if !isNull(cmd) { firstLayout(&backend.fns, cmd, image, kind); }
+    result
+  }
+
+  /// Answers a texture that is a Direct3D 11 texture's own memory, imported through its shared NT handle
+  /// (Windows only: `win32Sharing` must be true). The Direct3D texture is made with the miscellaneous
+  /// flags `D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE` on the adapter named by
+  /// `adapterLuid`, and its handle comes from `IDXGIResource1.CreateSharedHandle`; `format` is the layer's
+  /// format that has the same bytes as the Direct3D one (`TEXTURE_FORMAT_BGRA8_UNORM_SRGB` for
+  /// `DXGI_FORMAT_B8G8R8A8_UNORM_SRGB`). The texture can be sampled and be the source of a copy or a blit
+  /// (`TEXTURE_USAGE_TEXTURE_BINDING | TEXTURE_USAGE_COPY_SRC`). What Direct3D writes to it is seen after
+  /// Direct3D's work is finished (a flush and a wait on its side); the program must keep Direct3D from
+  /// writing it while a submitted command reads it. The handle is not consumed: the caller closes it,
+  /// whenever it likes, after this returns. Check `isValid`.
+  pub fn importWin32Texture(self: &uni, handle: usize, width: u32, height: u32, format: u32) Texture {
+    var result = Texture(TextureBackend(vulkan.Image(0u64), vulkan.ImageView(0u64), KIND_NONE, true,
+      backend.device, backend.fns, vulkan.DeviceMemory(0u64)), width, height, format,
+      TEXTURE_USAGE_TEXTURE_BINDING | TEXTURE_USAGE_COPY_SRC, 1u32, 1u32, TEXTURE_DIMENSION_2D);
+    if !self.isValid() { return result; }
+    if !win32Sharing || !backend.fns.hasWin32Memory() {
+      fail("importWin32Texture: the device was not made with VK_KHR_external_memory_win32 (see Device.win32Sharing)");
+      return result;
+    }
+    let vkf = vkFormat(format);
+    if handle == 0usize || width == 0u32 || height == 0u32 || vkf == vulkan.FORMAT_UNDEFINED {
+      fail("importWin32Texture: a handle, a size, and a format offered are needed");
+      return result;
+    }
+    let external = vulkan.ExternalMemoryImageCreateInfo(handleTypes: vulkan.EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT);
+    let ici = vulkan.ImageCreateInfo(pNext: &external as *u8, flags: 0u32, imageType: vulkan.IMAGE_TYPE_2D, format: vkf,
+      extent: vulkan.Extent3D(width, height, 1u32), mipLevels: 1u32, arrayLayers: 1u32,
+      usage: vulkan.IMAGE_USAGE_SAMPLED_BIT | vulkan.IMAGE_USAGE_TRANSFER_SRC_BIT, pQueueFamilyIndices: null);
+    var image = vulkan.Image(0u64);
+    if !check(backend.fns.createImage(backend.device, &ici, nullp(), &uni image), "vkCreateImage") { return result; }
+    result.backend.image = image;
+    var req = zeroed[vulkan.MemoryRequirements]();
+    backend.fns.getImageMemoryRequirements(backend.device, image, &uni req);
+    var hp = vulkan.MemoryWin32HandlePropertiesKHR();
+    if !check(backend.fns.getMemoryWin32HandlePropertiesKHR(backend.device, vulkan.EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT,
+        handle, &uni hp), "vkGetMemoryWin32HandlePropertiesKHR") { return result; }
+    let bits = req.memoryTypeBits & hp.memoryTypeBits;
+    var typeIndex = memoryType(&queue.backend.memory, bits, vulkan.MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if typeIndex == 0xFFFFFFFFu32 { typeIndex = memoryType(&queue.backend.memory, bits, 0u32); }
+    if typeIndex == 0xFFFFFFFFu32 {
+      fail("importWin32Texture: no memory type suits the Direct3D texture");
+      return result;
+    }
+    let dedicated = vulkan.MemoryDedicatedAllocateInfo(image: image, buffer: vulkan.Buffer(0u64));
+    let import = vulkan.ImportMemoryWin32HandleInfoKHR(pNext: &dedicated as *u8,
+      handleType: vulkan.EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT, handle: handle);
+    let mai = vulkan.MemoryAllocateInfo(pNext: &import as *u8, allocationSize: req.size, memoryTypeIndex: typeIndex);
+    var memory = vulkan.DeviceMemory(0u64);
+    if !check(backend.fns.allocateMemory(backend.device, &mai, nullp(), &uni memory), "vkAllocateMemory") { return result; }
+    result.backend.memory = memory;
+    if !check(backend.fns.bindImageMemory(backend.device, image, memory, 0u64), "vkBindImageMemory") { return result; }
+    var view = vulkan.ImageView(0u64);
+    let vci = vulkan.ImageViewCreateInfo(image: image, viewType: vulkan.IMAGE_VIEW_TYPE_2D, format: vkf,
+      components: vulkan.ComponentMapping(), subresourceRange: vulkan.ImageSubresourceRange(aspectMask: aspectOf(vkf),
+      levelCount: 1u32, layerCount: 1u32));
+    if !check(backend.fns.createImageView(backend.device, &vci, nullp(), &uni view), "vkCreateImageView") { return result; }
+    result.backend.view = view;
+    result.backend.kind = KIND_SAMPLED;
+    result.backend.mipCount = 1u32;
+    result.backend.layerCount = 1u32;
+    result.backend.views = newViews(8u32);
+    let cmd = uploadCommands(&uni queue);
+    if !isNull(cmd) { firstLayout(&backend.fns, cmd, image, KIND_SAMPLED); }
     result
   }
 
