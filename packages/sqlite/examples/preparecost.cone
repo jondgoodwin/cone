@@ -1,0 +1,108 @@
+// What preparing again on every call costs: a group commit of about 20 rows, written through 5 statements prepared inside the
+// `transact` work, on a file database in WAL mode (as a store's writer would). Each work times its own 5 `prepare`s; the program
+// adds them up beside the whole commit's time, and prints the prepares' share. 7 rounds of 300 commits each.
+// Run: congo run --example preparecost --release
+
+mod preparecost;
+
+import stdio use *;
+import collections use String;
+import actors;
+import fs;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import time use Instant;
+import sqlite use *;
+
+fn insertInto(c: &Conn, table: &str) Result[Stmt, SqliteError] {
+  var sql = String();
+  sql.append("insert into ");
+  sql.append(table);
+  sql.append(" (a, b) values (?1, ?2)");
+  c.prepare(sql.view())
+}
+
+// One commit: 5 prepares (timed, and answered), then 4 rows through each statement.
+fn commit(c: &Conn, base: i64) Result[i64, SqliteError] {
+  let t0 = Instant.now();
+  var s0 = insertInto(c, "t0")?;
+  var s1 = insertInto(c, "t1")?;
+  var s2 = insertInto(c, "t2")?;
+  var s3 = insertInto(c, "t3")?;
+  var s4 = insertInto(c, "t4")?;
+  let prep = (Instant.now() - t0).nanos();
+  var k = 0i64;
+  while k < 4i64 {
+    s0.bindInt(1i32, base + k)?; s0.bindText(2i32, "row zero")?; s0.step()?; s0.reset()?;
+    s1.bindInt(1i32, base + k)?; s1.bindText(2i32, "row one")?; s1.step()?; s1.reset()?;
+    s2.bindInt(1i32, base + k)?; s2.bindText(2i32, "row two")?; s2.step()?; s2.reset()?;
+    s3.bindInt(1i32, base + k)?; s3.bindText(2i32, "row three")?; s3.step()?; s3.reset()?;
+    s4.bindInt(1i32, base + k)?; s4.bindText(2i32, "row four")?; s4.step()?; s4.reset()?;
+    k = k + 1i64;
+  }
+  Ok[i64, SqliteError](prep)
+}
+
+fn say(s: &str, n: u64) {
+  var line = String();
+  line.append(s);
+  line.appendUInt(n);
+  line.append("\n");
+  printStr(line.view());
+}
+
+actor Timer {
+  pub async fn run(self, done: OneshotSender[u64]) {
+    var dn = done;
+    let td = match fs.tempDir() { case let Ok(t) { t } case let Err(e) { dn.send(0u64); return; } };
+    let path = td.path().join("preparecost.db");
+    var db = match await Database.open(path.view()) {
+      case let Ok(d) { d }
+      case let Err(e) { dn.send(0u64); return; }
+    };
+    let w = await db.query("pragma journal_mode=wal", Values());
+    var t = 0i64;
+    while t < 5i64 {
+      var sql = String();
+      sql.append("create table t");
+      sql.appendInt(t);
+      sql.append(" (a integer, b text)");
+      let m = await db.execute(sql.view(), Values());
+      t = t + 1i64;
+    }
+    var round = 0i64;
+    while round < 8i64 {
+      var prepNs = 0i64;
+      var n = 0i64;
+      let t0 = Instant.now();
+      while n < 300i64 {
+        let base = n * 4i64;
+        let r = await db.transact[i64](Work[i64](fn(c: &Conn) [base] Result[i64, SqliteError] { commit(c, base) }));
+        prepNs = prepNs + (match r { case let Ok(p) { p } case let Err(e) { 0i64 } });
+        n = n + 1i64;
+      }
+      let totalNs = (Instant.now() - t0).nanos();
+      if round > 0i64 {   // round 0 warms the file and the thread
+        say("round ", u64.from(round));
+        say("  us per commit: ", u64.from(totalNs / 300i64 / 1000i64));
+        say("  us in the 5 prepares: ", u64.from(prepNs / 300i64 / 1000i64));
+        say("  prepare share, per thousand: ", u64.from(prepNs * 1000i64 / totalNs));
+      }
+      round = round + 1i64;
+    }
+    let c = await db.close();
+    dn.send(1u64);
+  }
+}
+
+fn main() i32 {
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  {
+    let t = Timer();
+    t.run(tx);
+  }
+  let ok = rx.recv() || 0u64;
+  if ok == 0u64 { printStr("failed\n"); return 1; }
+  0
+}
