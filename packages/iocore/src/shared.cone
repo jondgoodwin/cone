@@ -585,7 +585,7 @@ pub struct Shared is Move, Sendable {
           code = 0u32;
         }
       } #else {
-        code = lxWatch(port, (*e).raw, h.index, h.gen);
+        code = trust lxWatch(port, (*e).raw, h.index, h.gen);
       }
     }
     self.unlock(h);
@@ -749,7 +749,7 @@ pub struct Shared is Move, Sendable {
     } #else {
       stampIssued(p, now);
       var a = addr;
-      already = sysConnect(fdOf(s), &mut a as *u8, u32.from(a.size)) == 0i32;
+      already = trust sysConnect(fdOf(s), &mut a as *u8, u32.from(a.size)) == 0i32;
       if !already {
         let err = lastErrno();
         if err != inprogress {
@@ -827,11 +827,11 @@ pub struct Shared is Move, Sendable {
   // issueNot: it would block, nothing of the record changed; else answered
   fn lxAccept(self: &, e: *SEntry, p: *OpCore, now: Instant) u32 {
     #if #os == .windows {issueNot} #else {
-    let r = p as &mut OpCore;
-    let fd = fdOf((*e).raw);
-    var s = sysAccept4(fd, null, null, nonBlock | epollCloexec);
+    let r = trust p as &mut OpCore;
+    let fd = trust fdOf((*e).raw);
+    var s = trust sysAccept4(fd, null, null, nonBlock | epollCloexec);
     while s < 0i32 && (lastErrno() == eintr || lastErrno() == econnaborted) {
-      s = sysAccept4(fd, null, null, nonBlock | epollCloexec);
+      s = trust sysAccept4(fd, null, null, nonBlock | epollCloexec);
     }
     if s < 0i32 {
       let err = lastErrno();
@@ -840,7 +840,7 @@ pub struct Shared is Move, Sendable {
       return answeredHere(p, diag.outcomeFailed, 0usize, u32.from(err));
     }
     stampIssued(p, now);
-    r.family = (*e).family;
+    r.family = trust (*e).family;
     let sock = usize.from(s);
     noDelay(sock);
     self.adoptAccepted(p, sock, false)
@@ -1167,7 +1167,7 @@ pub struct Shared is Move, Sendable {
     #if #os == .windows {return true;} #else {
     if !self.lock(h) {return true;}
     let e = self.entry(h.index);
-    let hint = (*e).worker == 0u8 || ((*e).bits & (bitData | bitEnd)) != 0u8;
+    let hint = trust (*e).worker == 0u8 || trust ((*e).bits & (bitData | bitEnd)) != 0u8;
     self.unlock(h);
     hint
     }
@@ -1216,8 +1216,8 @@ pub struct Shared is Move, Sendable {
     let e = self.entry(h.index);
     var code = noSuchHandle();
     var fd = -1i32;
-    if (*e).kind == hFile && (*e).closing == 0u8 && (*e).worker != 0u8 {
-      fd = sysFcntl(fdOf((*e).raw), fDupfdCloexec, 0i32);
+    if trust (*e).kind == hFile && trust (*e).closing == 0u8 && trust (*e).worker != 0u8 {
+      fd = trust sysFcntl(fdOf((*e).raw), fDupfdCloexec, 0i32);
       code = if fd < 0i32 {u32.from(lastErrno())} else {0u32};
     }
     self.unlockShared(h);
@@ -1460,7 +1460,7 @@ pub struct Shared is Move, Sendable {
       #if #os == .windows {
         if mode == tryPublic {return issueNot;}
       } #else {
-        if mode != tryRetry && (if k == diag.kindSend || k == diag.kindPipeWrite {(*e).swait} else {(*e).rwait}) as usize != 0usize {return issueNot;}
+        if mode != tryRetry && trust (if k == diag.kindSend || k == diag.kindPipeWrite {(*e).swait} else {(*e).rwait}) as usize != 0usize {return issueNot;}
       }
     }
     // A send on a worker-side socket that is held, or has sends waiting ahead of it, is not tried. The
@@ -1468,9 +1468,9 @@ pub struct Shared is Move, Sendable {
     // no such rule, the kernel orders what it holds; a datagram operation, a receive as much as a send, is
     // started under the shared lock, STARTED UNDER THE SHARED LOCK)
     #if #os != .windows {
-      if udp && (*e).worker != 0u8 && k == diag.kindSendTo {
-        if ((*e).bits & bitHold) != 0u8 {return issueNot;}
-        if mode != tryRetry && (*e).swait as usize != 0usize {return issueNot;}
+      if udp && trust (*e).worker != 0u8 && k == diag.kindSendTo {
+        if trust ((*e).bits & bitHold) != 0u8 {return issueNot;}
+        if mode != tryRetry && trust (*e).swait as usize != 0usize {return issueNot;}
       }
     }
     // A deadline or a group done with is answered by the Loop, as at a start
@@ -1486,7 +1486,7 @@ pub struct Shared is Move, Sendable {
       self.winStart(e, r.handle.index, p, now, started)
     } #else {
       if acc {return self.lxAccept(e, p, now);}
-      if conn {return lxConnected(p, (*e).raw, now);}
+      if conn {return trust lxConnected(p, (*e).raw, now);}
       // THE READ HINT (bits, above): a worker-side stream's receive that has no hint does not look
       let rd = tcpWorker && (k == diag.kindRecv || k == diag.kindRecvReady);
       var room = 0usize;
@@ -1499,20 +1499,20 @@ pub struct Shared is Move, Sendable {
             stampIssued(p, now);
             return answeredHere(p, diag.outcomeDone, 0usize, 0u32);
           }
-          if ((*e).bits & (bitData | bitEnd)) == 0u8 {return issueNot;}
+          if trust ((*e).bits & (bitData | bitEnd)) == 0u8 {return issueNot;}
         }
       }
-      let got = lxIssue(p, (*e).raw, now, (*e).worker != 0u8);
+      let got = trust lxIssue(p, (*e).raw, now, (*e).worker != 0u8);
       if rd {
         if got == issueNot {
           // would block: nothing is left until the next edge
-          (*e).bits = (*e).bits & (0xFFu8 - bitData);
+          trust (*e).bits = trust (*e).bits & (0xFFu8 - bitData);
         } else if got == issueDone && r.status == diag.outcomeDone {
           // bytes, or the end: a full buffer leaves more behind, no edge to say so
           if k == diag.kindRecv && r.n > 0usize && r.n < room {
-            (*e).bits = (*e).bits & (0xFFu8 - bitData);
+            trust (*e).bits = trust (*e).bits & (0xFFu8 - bitData);
           } else {
-            (*e).bits = (*e).bits | bitData;
+            trust (*e).bits = trust (*e).bits | bitData;
           }
         }
       }
@@ -1661,7 +1661,7 @@ pub struct Shared is Move, Sendable {
     #if #os == .windows {return;} #else {
     if !self.lock(h) {return;}
     let e = self.entry(h.index);
-    (*e).bits = if on {(*e).bits | bitHold} else {(*e).bits & (0xFFu8 - bitHold)};
+    trust (*e).bits = if on {trust (*e).bits | bitHold} else {trust (*e).bits & (0xFFu8 - bitHold)};
     self.unlock(h);
     }
   }
@@ -1680,11 +1680,11 @@ pub struct Shared is Move, Sendable {
     let h = Handle(index, gen);
     if !self.lock(h) {return;}
     let e = self.entry(index);
-    if (*e).worker != 0u8 && (*e).closing == 0u8 {
+    if trust (*e).worker != 0u8 && trust (*e).closing == 0u8 {
       // THE READ HINT (bits): every read edge says bytes may be there, and a close or failure says so for good,
       // whether a read waits or not
-      if (events & (epollIn | epollErr | epollHup | epollRdHup)) != 0u32 {(*e).bits = (*e).bits | bitData;}
-      if (events & (epollErr | epollHup | epollRdHup)) != 0u32 {(*e).bits = (*e).bits | bitEnd;}
+      if (events & (epollIn | epollErr | epollHup | epollRdHup)) != 0u32 {trust (*e).bits = trust (*e).bits | bitData;}
+      if (events & (epollErr | epollHup | epollRdHup)) != 0u32 {trust (*e).bits = trust (*e).bits | bitEnd;}
       if (events & (epollIn | epollErr | epollHup | epollRdHup)) != 0u32 {self.drainWaits(e, true, out);}
       if (events & (epollOut | epollErr | epollHup)) != 0u32 {self.drainWaits(e, false, out);}
     }
@@ -2193,10 +2193,10 @@ fn askWaiting(sh: &Shared, h: Handle, write: bool, n: &uni usize, epoch: u32, as
     var tail = null as *OpCore;
     var q = head;
     while q as usize != 0usize {
-      let next = (*q).hnext;
-      if (*q).cepoch < upTo {
+      let next = trust (*q).hnext;
+      if trust (*q).cepoch < upTo {
         unlistWait(e, q);
-        if tail as usize == 0usize {chain = q;} else {(*tail).hnext = q;}
+        if tail as usize == 0usize {chain = q;} else {trust (*tail).hnext = q;}
         tail = q;
         *n = *n + 1usize;
       }
@@ -2585,14 +2585,14 @@ fn winIssueGather(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
 // answered, Done with the socket or Failed with SO_ERROR's number
 #if #os != .windows {
 fn lxConnected(p: *OpCore, raw: usize, now: Instant) u32 {
-  let r = p as &mut OpCore;
+  let r = trust p as &mut OpCore;
   var err = 0i32;
   var len = 4i32;
-  if getsockopt(raw, solSocketLx, soError, &mut err as *u8, &uni len) != 0i32 {err = lastErrno();}
+  if trust getsockopt(raw, solSocketLx, soError, &mut err as *u8, &uni len) != 0i32 {err = lastErrno();}
   if err == 0i32 {
     var a = Array[u8, 28]() <- fill 0u8;
     var alen = 28i32;
-    if getpeername(raw, &mut a as *u8, &uni alen) != 0i32 {
+    if trust getpeername(raw, &mut a as *u8, &uni alen) != 0i32 {
       if lastErrno() == enotconn {return issueNot;}
       err = lastErrno();
     }
@@ -2608,7 +2608,7 @@ fn lxConnected(p: *OpCore, raw: usize, now: Instant) u32 {
 // Linux: the receive or send on the non-blocking descriptor raw
 #if #os != .windows {
 fn lxIssue(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
-  let r = p as &mut OpCore;
+  let r = trust p as &mut OpCore;
   let fd = fdOf(raw);
   // A send of a worker-side stream goes on from the byte 'done' reached, once it is in flight (stamped):
   // a try after a partial send, or the edge's retry (TCP ON THE WORKER PORT). The first try starts at 0
@@ -2618,8 +2618,8 @@ fn lxIssue(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
     // and says how (the Loop's lxTry: siginfo_t's si_code at 8, si_pid at 16, si_status at 24; si_pid
     // stays 0 when nothing has ended yet)
     var si = Array[i32, 32]() <- fill 0i32;
-    var rc = sysWaitid(pPidfd, u32.from(fd), &mut si as *u8, wExited | wNoHang);
-    while rc < 0i32 && lastErrno() == eintr {rc = sysWaitid(pPidfd, u32.from(fd), &mut si as *u8, wExited | wNoHang);}
+    var rc = trust sysWaitid(pPidfd, u32.from(fd), &mut si as *u8, wExited | wNoHang);
+    while rc < 0i32 && lastErrno() == eintr {rc = trust sysWaitid(pPidfd, u32.from(fd), &mut si as *u8, wExited | wNoHang);}
     if rc < 0i32 {
       stampIssued(p, now);
       return answeredHere(p, diag.outcomeFailed, 0usize, u32.from(lastErrno()));
@@ -2633,16 +2633,16 @@ fn lxIssue(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
   if r.kind == diag.kindRecvReady {
     // Data to read, or the end of the stream, without taking either
     var probe = 0u8;
-    var n = sysRecv(fd, &mut probe as *u8, 1usize, msgPeek);
-    while n < 0i64 && lastErrno() == eintr {n = sysRecv(fd, &mut probe as *u8, 1usize, msgPeek);}
+    var n = trust sysRecv(fd, &mut probe as *u8, 1usize, msgPeek);
+    while n < 0i64 && lastErrno() == eintr {n = trust sysRecv(fd, &mut probe as *u8, 1usize, msgPeek);}
     if n < 0i64 && lastErrno() == eagain {return issueNot;}
     stampIssued(p, now);
     if n >= 0i64 {return answeredHere(p, diag.outcomeDone, 0usize, 0u32);}
     return answeredHere(p, diag.outcomeFailed, 0usize, u32.from(lastErrno()));
   }
   if r.kind == diag.kindRecv {
-    var n = sysRecv(fd, r.bufBase() + r.bufLen(), r.bufRoom(), 0i32);
-    while n < 0i64 && lastErrno() == eintr {n = sysRecv(fd, r.bufBase() + r.bufLen(), r.bufRoom(), 0i32);}
+    var n = trust sysRecv(fd, r.bufBase() + r.bufLen(), r.bufRoom(), 0i32);
+    while n < 0i64 && lastErrno() == eintr {n = trust sysRecv(fd, r.bufBase() + r.bufLen(), r.bufRoom(), 0i32);}
     if n < 0i64 && lastErrno() == eagain {return issueNot;}
     stampIssued(p, now);
     if n >= 0i64 {
@@ -2653,8 +2653,8 @@ fn lxIssue(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
   }
   if r.kind == diag.kindPipeRead {
     // Bytes, or 0: the write end is closed (the end of the stream), as the Loop's lxTry
-    var n = sysRead(fd, r.bufBase() + r.bufLen(), r.bufRoom());
-    while n < 0i64 && lastErrno() == eintr {n = sysRead(fd, r.bufBase() + r.bufLen(), r.bufRoom());}
+    var n = trust sysRead(fd, r.bufBase() + r.bufLen(), r.bufRoom());
+    while n < 0i64 && lastErrno() == eintr {n = trust sysRead(fd, r.bufBase() + r.bufLen(), r.bufRoom());}
     if n < 0i64 && lastErrno() == eagain {return issueNot;}
     stampIssued(p, now);
     if n >= 0i64 {
@@ -2671,7 +2671,7 @@ fn lxIssue(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
     var sent = from;
     var failed = 0i32;
     while sent < len && failed == 0i32 {
-      let n = sysWrite(fd, r.bufBase() + sent, len - sent);
+      let n = trust sysWrite(fd, r.bufBase() + sent, len - sent);
       if n >= 0i64 {
         sent = sent + usize.from(n);
       } else {
@@ -2695,11 +2695,11 @@ fn lxIssue(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
     // is told from one that fitted exactly
     let room = r.bufRoom();
     let from = r.sockAddr();
-    (*from).size = 28i32;
-    var n = sysRecvfrom(fd, r.bufBase() + r.bufLen(), room, msgTrunc, from as *u8, &mut (*from).size as *u32);
+    trust (*from).size = 28i32;
+    var n = trust sysRecvfrom(fd, r.bufBase() + r.bufLen(), room, msgTrunc, from as *u8, &mut (*from).size as *u32);
     while n < 0i64 && lastErrno() == eintr {
-      (*from).size = 28i32;
-      n = sysRecvfrom(fd, r.bufBase() + r.bufLen(), room, msgTrunc, from as *u8, &mut (*from).size as *u32);
+      trust (*from).size = 28i32;
+      n = trust sysRecvfrom(fd, r.bufBase() + r.bufLen(), room, msgTrunc, from as *u8, &mut (*from).size as *u32);
     }
     if n < 0i64 && lastErrno() == eagain {return issueNot;}
     stampIssued(p, now);
@@ -2724,9 +2724,9 @@ fn lxIssue(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
     // One datagram, whole or not at all
     let to = r.sockAddr();
     let len = r.bufLen();
-    var n = sysSendto(fd, r.bufBase(), len, msgNoSignal, to as *u8, u32.from((*to).size));
+    var n = trust sysSendto(fd, r.bufBase(), len, msgNoSignal, to as *u8, u32.from((*to).size));
     while n < 0i64 && lastErrno() == eintr {
-      n = sysSendto(fd, r.bufBase(), len, msgNoSignal, to as *u8, u32.from((*to).size));
+      n = trust sysSendto(fd, r.bufBase(), len, msgNoSignal, to as *u8, u32.from((*to).size));
     }
     if n < 0i64 && lastErrno() == eagain {return issueNot;}
     stampIssued(p, now);
@@ -2745,7 +2745,7 @@ fn lxIssue(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
     while sentg < glen && failedg == 0i32 {
       let cnt = r.gatherSpans(sentg, &mut spans as *Span, gatherBatch);
       var msg = MsgHdrLx(null, 0u32, 0u32, &mut spans as *Span, cnt, null, 0usize, 0i32, 0i32);
-      let n = sysSendmsg(fd, &mut msg as *MsgHdrLx, msgNoSignal);
+      let n = trust sysSendmsg(fd, &mut msg as *MsgHdrLx, msgNoSignal);
       if n >= 0i64 {
         sentg = sentg + usize.from(n);
       } else {
@@ -2772,7 +2772,7 @@ fn lxIssue(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
   var sent = from;
   var failed = 0i32;
   while sent < len && failed == 0i32 {
-    let n = sysSend(fd, data + sent, len - sent, msgNoSignal);
+    let n = trust sysSend(fd, data + sent, len - sent, msgNoSignal);
     if n >= 0i64 {
       sent = sent + usize.from(n);
     } else {

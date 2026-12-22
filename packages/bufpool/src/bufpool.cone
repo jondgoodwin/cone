@@ -359,13 +359,13 @@ fn osAllocSlab(first: usize) *u8, *u8 {
     bufCommit.emit(u64.from(slabBytes), u64.from(first + page), 0u64, 0u64);
     return aligned as *u8, r;
   } #else {
-    let p = mmap(null, total, protReadWrite, mapPrivateAnonymous, 0i32 - 1i32, 0i64);
+    let p = trust mmap(null, total, protReadWrite, mapPrivateAnonymous, 0i32 - 1i32, 0i64);
     if p as usize == mapFailed {return null, null;}
     let aligned = (p as usize + page + slabBytes - 1usize) & (0usize - slabBytes);
     let head = aligned - page - p as usize;
-    if head > 0usize {munmap(p, head);}
+    if head > 0usize {trust munmap(p, head);}
     let tail = p as usize + total - (aligned + slabBytes);
-    if tail > 0usize {munmap((aligned + slabBytes) as *u8, tail);}
+    if tail > 0usize {trust munmap((aligned + slabBytes) as *u8, tail);}
     liveBlocks.addOrdered(1u64, MemOrder.Relaxed);
     liveBytes.addOrdered(u64.from(first), MemOrder.Relaxed);
     bufReserve.emit(u64.from(slabBytes), u64.from(total), 0u64, 0u64);
@@ -377,7 +377,7 @@ fn osAllocSlab(first: usize) *u8, *u8 {
 // A slab's whole reservation back to the OS: 'osBase' is what osAllocSlab
 // answered second, 'committed' the bytes of its blocks that are committed now
 fn osFreeSlab(osBase: *u8, committed: usize) {
-  #if #os == .windows {trust VirtualFree(osBase, 0usize, memRelease);} #else {munmap(osBase, slabBytes + page);}
+  #if #os == .windows {trust VirtualFree(osBase, 0usize, memRelease);} #else {trust munmap(osBase, slabBytes + page);}
   liveBlocks.subOrdered(1u64, MemOrder.Relaxed);
   liveBytes.subOrdered(u64.from(committed), MemOrder.Relaxed);
   bufRelease.emit(u64.from(slabBytes), u64.from(committed + page), 0u64, u64.from(slabBytes + slabBytes + page));
@@ -407,8 +407,8 @@ fn osDecommit(addr: *u8, bytes: usize) {
   #if #os == .windows {
     trust VirtualFree(addr, bytes, memDecommit);
   } #else {
-    madvise(addr, bytes, madvDontNeed);
-    mprotect(addr, bytes, protNone);
+    trust madvise(addr, bytes, madvDontNeed);
+    trust mprotect(addr, bytes, protNone);
   }
   liveBytes.subOrdered(u64.from(bytes), MemOrder.Relaxed);
   bufRelease.emit(u64.from(slabBytes), u64.from(bytes), 0u64, 0u64);
@@ -420,7 +420,7 @@ fn osRecommit(addr: *u8, bytes: usize) bool {
   #if #os == .windows {
     ok = trust VirtualAlloc(addr, bytes, memCommit, pageReadWrite) as usize != 0usize;
   } #else {
-    ok = mprotect(addr, bytes, protReadWrite) == 0i32;
+    ok = trust mprotect(addr, bytes, protReadWrite) == 0i32;
   }
   if ok {
     liveBytes.addOrdered(u64.from(bytes), MemOrder.Relaxed);
@@ -435,7 +435,7 @@ fn osAlloc(size: usize) *u8 {
   #if #os == .windows {
     b = trust VirtualAlloc(null, size, memCommit | memReserve, pageReadWrite);
   } #else {
-    b = mmap(null, size, protReadWrite, mapPrivateAnonymous, 0i32 - 1i32, 0i64);
+    b = trust mmap(null, size, protReadWrite, mapPrivateAnonymous, 0i32 - 1i32, 0i64);
     if b as usize == mapFailed {b = null;}
   }
   if b as usize != 0usize {
@@ -448,7 +448,7 @@ fn osAlloc(size: usize) *u8 {
 }
 
 fn osFree(block: *u8, size: usize) {
-  #if #os == .windows {trust VirtualFree(block, 0usize, memRelease);} #else {munmap(block, size);}
+  #if #os == .windows {trust VirtualFree(block, 0usize, memRelease);} #else {trust munmap(block, size);}
   liveBlocks.subOrdered(1u64, MemOrder.Relaxed);
   liveBytes.subOrdered(u64.from(size), MemOrder.Relaxed);
   bufRelease.emit(0u64, u64.from(size), 0u64, u64.from(size));

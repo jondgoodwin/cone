@@ -279,7 +279,7 @@ pub struct Loop {
       }
       entries = trust libc.malloc(usize.from(batch) * mem.sizeof[OverlappedEntry]()) as *OverlappedEntry;
     } #else {
-      events = libc.malloc(usize.from(batch) * mem.sizeof[EpollEvent]()) as *EpollEvent;
+      events = trust libc.malloc(usize.from(batch) * mem.sizeof[EpollEvent]()) as *EpollEvent;
     }
     let shared = Arc[imm, Port](Port(#if #os == .windows {port} #else {wake}, Atomic[bool].of(false),
       Atomic[u32].of(0u32), Mutex.make(), null, null, null, null, Atomic[u32].of(0u32), Atomic[u64].of(0u64),
@@ -388,7 +388,7 @@ pub struct Loop {
     #if #os != .windows {
       // A restarted server may bind its port again while old connections linger
       var one = 1i32;
-      setsockopt(s, solSocketLx, soReuseAddr, &mut one as *u8, 4i32);
+      trust setsockopt(s, solSocketLx, soReuseAddr, &mut one as *u8, 4i32);
     }
     if trust bind(s, &mut a as *u8, a.size) != 0i32 || iocore.listen(s, backlog) != 0i32 {
       let code = wsaError();
@@ -623,8 +623,8 @@ pub struct Loop {
         case is Access.Create {flags = oRdwr | oCreat | oTrunc;}
         case is Access.Update {flags = oRdwr | oCreat;}
       }
-      let fd = sysOpen(p, flags | epollCloexec, 438u32);      // 0666, less the umask
-      libc.free(p);
+      let fd = trust sysOpen(p, flags | epollCloexec, 438u32);      // 0666, less the umask
+      trust libc.free(p);
       if fd < 0i32 {return Err[Handle, IoError](IoError(u32.from(lastErrno())));}
       let hf = self.register(usize.from(fd), hFile, 0u16);
       self.registered(hf)
@@ -1099,7 +1099,7 @@ pub struct Loop {
   fn abandonRec(self: &uni, p: *OpCore) {
     // Linux: nothing of a socket operation is the kernel's to give back, so
     // it is answered TimedOut with its buffer, never promptly without it
-    if (#if #os != .windows {socketKind((p as &OpCore).kind)} #else {false}) {
+    if trust (#if #os != .windows {socketKind((p as &OpCore).kind)} #else {false}) {
       lxCancel(self, p, diag.outcomeTimedOut);
       return;
     }
@@ -1703,7 +1703,7 @@ pub struct Loop {
   // noSuchHandle, the Loop holds no entry for it): the file was closed under it. Never true on Windows
   fn closedUnder(self: &, p: *OpCore, code: u32) bool {
     #if #os == .windows {false} #else {
-      let r = p as &mut OpCore;
+      let r = trust p as &mut OpCore;
       code == noSuchHandle() && (r.kind == diag.kindReadAt || r.kind == diag.kindWriteAt)
         && !r.handle.isNone() && self.handleIndex(r.handle) == noEntry
     }
@@ -2778,13 +2778,13 @@ pub struct Loop {
           let wr = e.writes;
           var p = e.reads;
           while p as usize != 0usize {
-            let next = (*p).hnext;
+            let next = trust (*p).hnext;
             self.endAtDeath(p);
             p = next;
           }
           p = wr;
           while p as usize != 0usize {
-            let next = (*p).hnext;
+            let next = trust (*p).hnext;
             self.endAtDeath(p);
             p = next;
           }
@@ -2935,7 +2935,7 @@ fn rawSetKeepAlive(raw: usize, ka: KeepAlive) u32 {
   // A userTimeout of 0 is set too (TCP_USER_TIMEOUT 0 is the system's default), so it clears an earlier one
   #if #os != .windows {
     var ms = i32.from(ka.userTimeout.millis());
-    if setsockopt(raw, ipprotoTcp, tcpUserTimeoutLx, &mut ms as *u8, 4i32) != 0i32 {return wsaError();}
+    if trust setsockopt(raw, ipprotoTcp, tcpUserTimeoutLx, &mut ms as *u8, 4i32) != 0i32 {return wsaError();}
   }
   0u32
 }
@@ -2963,7 +2963,7 @@ fn rawKeepAlive(raw: usize) Result[KeepAlive, IoError] {
   if trust getsockopt(raw, ipprotoTcp, countOpt, &mut count as *u8, &uni len) != 0i32 {return Err[KeepAlive, IoError](IoError(wsaError()));}
   #if #os != .windows {
     len = 4i32;
-    if getsockopt(raw, ipprotoTcp, tcpUserTimeoutLx, &mut ms as *u8, &uni len) != 0i32 {return Err[KeepAlive, IoError](IoError(wsaError()));}
+    if trust getsockopt(raw, ipprotoTcp, tcpUserTimeoutLx, &mut ms as *u8, &uni len) != 0i32 {return Err[KeepAlive, IoError](IoError(wsaError()));}
   }
   Ok[KeepAlive, IoError](KeepAlive(Duration.fromSeconds(i64.from(idle)), Duration.fromSeconds(i64.from(every)),
     u32.from(count), Duration.fromMillis(i64.from(ms))))
