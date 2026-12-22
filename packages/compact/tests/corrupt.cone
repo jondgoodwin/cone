@@ -1,0 +1,181 @@
+// Truncated and corrupted bytes are refused, never a panic or a read past the end: every prefix of an encoded value
+// (both modes), 10,000 random byte changes (both modes; a fixed seed), and the refusals one at a time (bad UTF-8, a bool or
+// option byte that is not 0 or 1, a variant index the enum lacks, a varint written long or too big, lengths longer than
+// the bytes that remain, bytes after the value, nesting past the limit). In the positional mode a read that succeeds
+// must write back to the same bytes, as there is one encoding of each value.
+
+mod corrupt;
+
+import testing use *;
+import collections use *;
+import compact use toCompact, fromCompact, toDescribed, fromDescribed;
+
+struct Pt is Serialize, Deserialize[Pt] { pub x: i32; pub y: i32; }
+
+enum Part is Serialize, Deserialize[Part] {
+  Empty;
+  Num(i64);
+  At(Pt);
+  Label(String);
+}
+
+struct Entity is Serialize, Deserialize[Entity] {
+  pub id: u64; pub name: Option[String]; pub pos: Pt; pub weight: f32; pub scale: f64; pub alive: bool;
+  pub parts: List[Part]; pub tags: List[String]; pub parent: Option[u64];
+}
+
+struct Node is Serialize, Deserialize[Node] { pub id: u8; pub kids: List[List[Node]]; }
+
+struct Flag is Serialize, Deserialize[Flag] { pub on: bool; pub maybe: Option[u8]; pub part: Part; pub text: String; }
+
+fn same(a: &List[u8], b: &List[u8]) bool {
+  if a.len() != b.len() { return false; }
+  var i = 0usize;
+  while i < a.len() {
+    if a[i] != b[i] { return false; }
+    i = i + 1usize;
+  }
+  true
+}
+
+fn entities() List[Entity] {
+  var l = List[Entity]();
+  var k = 0u64;
+  while k < 6u64 {
+    var parts = List[Part]();
+    parts.push(Part.Empty);
+    parts.push(Part.Num(0i64 - i64.from(k) * 1000003i64));
+    parts.push(Part.At(Pt(i32.from(k), -3i32)));
+    parts.push(Part.Label(String.from("p\u00E9t\U0001F600")));
+    var tags = List[String]();
+    if k % 2u64 == 0u64 { tags.push(String.from("a")); tags.push(String.from("beta")); }
+    let name: Option[String] = if k % 3u64 == 0u64 { None } else { Some[String](String.from("entity")) };
+    let parent: Option[u64] = if k == 0u64 { None } else { Some[u64](k * 300u64) };
+    l.push(Entity(k * 1000u64 + 7u64, name, Pt(10i32, -20i32), 0.25f32 * f32.from(k), 1.0e10f64 / f64.from(k + 1u64), k % 2u64 == 1u64, parts, tags, parent));
+    k = k + 1u64;
+  }
+  l
+}
+
+// A small deterministic generator
+struct Lcg { s: u64;
+  fn next(self: &mut) u64 {
+    self.s = self.s * 6364136223846793005u64 + 1442695040888963407u64;
+    self.s >> 33u64
+  }
+}
+
+fn isOk[T](r: &Result[T, DataError]) bool {
+  match r { case is Ok { true } case is Err { false } }
+}
+
+fn refused[T](r: Result[T, DataError]) bool {
+  match r { case is Ok { false } case is Err { true } }
+}
+
+fn why[T](r: Result[T, DataError]) String {
+  match r {
+    case is Ok { String.from("ok") }
+    case let Err(e) { var p = e; p.offset = 0usize; String() <- p }
+  }
+}
+
+fn bytes(l: &Array[u8]) List[u8] {
+  var b = List[u8]();
+  b.appendSlice(l);
+  b
+}
+
+fn main() i32 {
+  let es = entities();
+  var prefixesOk = true;
+  var flipsOk = true;
+  var rewrites = true;
+  var survived = 0usize;
+  var refusedFlips = 0usize;
+  var which = 0usize;
+  while which < 2usize {
+    let described = which == 1usize;
+    let e = &es[3usize];
+    let whole = if described { toDescribed(e) } else { toCompact(e) };
+    // The whole decodes; every prefix of it does not
+    let ok = if described { isOk(&fromDescribed[Entity](whole.view())) } else { isOk(&fromCompact[Entity](whole.view())) };
+    expect(ok, if described { "the whole value reads, described" } else { "the whole value reads" });
+    var n = 0usize;
+    while n < whole.len() {
+      let cut = whole.view().slice(0usize, n);
+      let bad = if described { refused(fromDescribed[Entity](cut)) } else { refused(fromCompact[Entity](cut)) };
+      if !bad { prefixesOk = false; }
+      n = n + 1usize;
+    }
+    // A whole list of entities too, every prefix
+    var all = if described { toDescribed(&es) } else { toCompact(&es) };
+    n = 0usize;
+    while n < all.len() {
+      let cut = all.view().slice(0usize, n);
+      let bad = if described { refused(fromDescribed[List[Entity]](cut)) } else { refused(fromCompact[List[Entity]](cut)) };
+      if !bad { prefixesOk = false; }
+      n = n + 1usize;
+    }
+    // 10,000 changed bytes: a random byte set to a random value, never a panic
+    var g = Lcg(if described { 99u64 } else { 12345u64 });
+    var t = 0usize;
+    while t < 10000usize {
+      var b = bytes(whole.view());
+      let at = usize.from(g.next() % u64.from(b.len()));
+      let was = b[at];
+      var v = u8.from(g.next() % 256u64);
+      if v == was { v = v ^ 1u8; }
+      b[at] = v;
+      if described {
+        match fromDescribed[Entity](b.view()) {
+          case is Ok { survived = survived + 1usize; }
+          case is Err { refusedFlips = refusedFlips + 1usize; }
+        }
+      } else {
+        match fromCompact[Entity](b.view()) {
+          case let Ok(back) { survived = survived + 1usize; if !same(&toCompact(&back), &b) { rewrites = false; } }
+          case is Err { refusedFlips = refusedFlips + 1usize; }
+        }
+      }
+      t = t + 1usize;
+    }
+    which = which + 1usize;
+  }
+  expect(prefixesOk, "every prefix of an encoded value is refused, in both modes");
+  expectInt(i64.from(survived + refusedFlips), 20000i64, "20,000 changed bytes, each answered");
+  expect(refusedFlips > 5000usize, "most changed bytes are refused");
+  expect(rewrites, "a changed positional byte string that reads writes back to the same bytes");
+
+  // One refusal at a time
+  expectStr(why(fromCompact[String](&[2u8, 255u8, 254u8])).view(), "text that is not UTF-8", "bad UTF-8");
+  expectStr(why(fromCompact[bool](&[2u8])).view(), "a bool that is neither 0 nor 1", "a bool byte of 2");
+  expectStr(why(fromCompact[Option[u8]](&[2u8, 1u8])).view(), "an option that is neither 0 nor 1", "an option byte of 2");
+  expectStr(why(fromCompact[Part](&[4u8])).view(), "unknown variant (Part)", "a variant index the enum lacks");
+  expectStr(why(fromCompact[Part](&[200u8, 1u8])).view(), "unknown variant (Part)", "a large variant index");
+  expectStr(why(fromCompact[u32](&[128u8, 0u8])).view(), "a varint written longer than it needs", "a varint with a spare 0 byte");
+  expectStr(why(fromCompact[u64](&[255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 2u8])).view(), "a varint that does not fit 64 bits", "a varint over 64 bits");
+  expectStr(why(fromCompact[u64](&[128u8, 128u8, 128u8, 128u8, 128u8, 128u8, 128u8, 128u8, 128u8, 128u8, 1u8])).view(), "a varint that does not fit 64 bits", "an 11-byte varint");
+  expectStr(why(fromCompact[u8](&[172u8, 2u8])).view(), "the number does not fit the type", "300 is not a u8");
+  expectStr(why(fromCompact[u8](&[1u8, 1u8])).view(), "bytes after the value", "a byte after the value");
+  expectStr(why(fromCompact[u8](List[u8]().view())).view(), "the bytes end before the value does", "no bytes");
+  expectStr(why(fromCompact[String](&[255u8, 255u8, 255u8, 255u8, 15u8, 97u8])).view(), "a length longer than the bytes that remain", "a length of 4 billion");
+  expectStr(why(fromCompact[List[u8]](&[5u8, 1u8, 2u8])).view(), "a length longer than the bytes that remain", "a list longer than the bytes that remain");
+  expectStr(why(fromCompact[List[u32]](&[1u8, 128u8])).view(), "the bytes end before the value does", "a list that is cut short");
+  expectStr(why(fromCompact[Pt](&[2u8])).view(), "y: the bytes end before the value does", "a record that is cut short");
+  expectStr(why(fromCompact[Flag](&[1u8, 0u8, 3u8, 9u8])).view(), "part: a length longer than the bytes that remain", "text length past the end");
+  expectStr(why(fromCompact[Flag](&[1u8, 1u8, 7u8, 0u8, 0u8])).view(), "ok", "a valid Flag reads");
+
+  // Nesting: a chain of 40 nodes reads; one of 1,000 is refused at the limit, not by overflowing the stack
+  var chain = List[u8]();
+  var d = 0usize;
+  while d < 1000usize { chain.push(0u8); chain.push(1u8); chain.push(1u8); d = d + 1usize; }
+  chain.push(0u8); chain.push(0u8);
+  expectStr(why(fromCompact[Node](chain.view())).view(), "kids: nested too deep", "1,000 levels of nodes are refused");
+  var shallow = List[u8]();
+  d = 0usize;
+  while d < 40usize { shallow.push(0u8); shallow.push(1u8); shallow.push(1u8); d = d + 1usize; }
+  shallow.push(0u8); shallow.push(0u8);
+  expect(isOk(&fromCompact[Node](shallow.view())), "40 levels of nodes read");
+  done()
+}

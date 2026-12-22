@@ -34,7 +34,7 @@ pub const R_TETHER = 8u32;
 pub const R_LIMIT = 9u32;
 
 /// The raw pointers and numbers of one substep, which the workers share.
-pub struct StepView is Sendable {
+pub struct StepView is trust Sendable {
   /// The particles' positions.
   pub pos: *Vec3;
   /// Their positions at the start of the substep.
@@ -129,14 +129,14 @@ pub fn sampleWindGrid(grid: *Vec3, origin: Vec3, inv: f32, nx: u32, ny: u32, nz:
   let tz = fz - f32.from(iz0);
   let row = usize.from(nx);
   let layer = row * usize.from(ny);
-  let c000 = *(grid + iz0 * layer + iy0 * row + ix0);
-  let c100 = *(grid + iz0 * layer + iy0 * row + ix1);
-  let c010 = *(grid + iz0 * layer + iy1 * row + ix0);
-  let c110 = *(grid + iz0 * layer + iy1 * row + ix1);
-  let c001 = *(grid + iz1 * layer + iy0 * row + ix0);
-  let c101 = *(grid + iz1 * layer + iy0 * row + ix1);
-  let c011 = *(grid + iz1 * layer + iy1 * row + ix0);
-  let c111 = *(grid + iz1 * layer + iy1 * row + ix1);
+  let c000 = trust *(grid + iz0 * layer + iy0 * row + ix0);
+  let c100 = trust *(grid + iz0 * layer + iy0 * row + ix1);
+  let c010 = trust *(grid + iz0 * layer + iy1 * row + ix0);
+  let c110 = trust *(grid + iz0 * layer + iy1 * row + ix1);
+  let c001 = trust *(grid + iz1 * layer + iy0 * row + ix0);
+  let c101 = trust *(grid + iz1 * layer + iy0 * row + ix1);
+  let c011 = trust *(grid + iz1 * layer + iy1 * row + ix0);
+  let c111 = trust *(grid + iz1 * layer + iy1 * row + ix1);
   let x00 = c000 + (c100 - c000) * tx;
   let x10 = c010 + (c110 - c010) * tx;
   let x01 = c001 + (c101 - c001) * tx;
@@ -166,7 +166,7 @@ fn atan2Fast(y: f32, x: f32) f32 inline {
   r
 }
 
-fn windTriRange(v: &StepView, lo: usize, hi: usize) {
+fn windTriRange(v: &StepView, lo: usize, hi: usize) trust {
   let wind = v.wind;
   let rho = v.rho;
   var t = lo;
@@ -202,7 +202,7 @@ fn windTriRange(v: &StepView, lo: usize, hi: usize) {
   }
 }
 
-fn windGatherRange(v: &StepView, lo: usize, hi: usize) {
+fn windGatherRange(v: &StepView, lo: usize, hi: usize) trust {
   var i = lo;
   while i < hi {
     var f = Vec3(0., 0., 0.);
@@ -219,7 +219,7 @@ fn windGatherRange(v: &StepView, lo: usize, hi: usize) {
   }
 }
 
-fn predictRange(v: &StepView, lo: usize, hi: usize) {
+fn predictRange(v: &StepView, lo: usize, hi: usize) trust {
   let h = v.h;
   var i = lo;
   while i < hi {
@@ -235,7 +235,7 @@ fn predictRange(v: &StepView, lo: usize, hi: usize) {
   }
 }
 
-fn velocityRange(v: &StepView, lo: usize, hi: usize) {
+fn velocityRange(v: &StepView, lo: usize, hi: usize) trust {
   let k = (1. / v.h) * v.damp;
   var i = lo;
   while i < hi {
@@ -250,7 +250,7 @@ fn velocityRange(v: &StepView, lo: usize, hi: usize) {
 // At the first iteration the multiplier is zero and the correction is
 // -C / (wa + wb + alpha / h^2); it is stored as the constraint's multiplier,
 // whose size over h^2 is the force (breaking reads it).
-fn distRange(v: &StepView, lo: usize, hi: usize) {
+fn distRange(v: &StepView, lo: usize, hi: usize) trust {
   let inv2 = 1. / (v.h * v.h);
   let first = v.first;
   var k = lo;
@@ -287,7 +287,7 @@ fn distRange(v: &StepView, lo: usize, hi: usize) {
 // value (Muller et al. 2007 "Position Based Dynamics", with the gradients of
 // Bridson, Marino and Fedkiw 2003 and the angle from atan2 of unnormalised
 // quantities, as the unfused form has always had). The divisions are shared.
-fn bendRange(v: &StepView, lo: usize, hi: usize) {
+fn bendRange(v: &StepView, lo: usize, hi: usize) trust {
   let hb = v.hBend;
   let inv2 = 1. / (hb * hb);
   let first = v.first;
@@ -352,7 +352,7 @@ fn bendRange(v: &StepView, lo: usize, hi: usize) {
 //
 // Provot 1995: a stretch edge longer than rest * (1 + limit) is brought back to that length, shared by
 // inverse mass. Taken a batch at a time like the stretch constraints.
-fn limitRange(v: &StepView, lo: usize, hi: usize) {
+fn limitRange(v: &StepView, lo: usize, hi: usize) trust {
   let cap = v.strainCap;
   var k = lo;
   while k < hi {
@@ -383,7 +383,7 @@ fn limitRange(v: &StepView, lo: usize, hi: usize) {
 // A particle farther from its anchor than its tether is brought back by the excess (an inequality:
 // slack costs nothing). The anchor is a pin and never moves, so no two tethers touch the same
 // particle's position and they may be taken in any order, or at once.
-fn tetherRange(v: &StepView, lo: usize, hi: usize) {
+fn tetherRange(v: &StepView, lo: usize, hi: usize) trust {
   var k = lo;
   while k < hi {
     let t = *(v.tethers + k);
@@ -409,7 +409,7 @@ fn tetherRange(v: &StepView, lo: usize, hi: usize) {
 // C = |H| with gradients K_i H / |H|; the compliance is the hinge's times (e h_c h_d)^2, so a fold of theta
 // costs theta^2 / (2 compliance) as in the dihedral constraint. No angle, no cross product, no
 // per-constraint divisions but two: it costs about what a stretch constraint does.
-fn bendCurvRange(v: &StepView, lo: usize, hi: usize) {
+fn bendCurvRange(v: &StepView, lo: usize, hi: usize) trust {
   let hb = v.hBend;
   let inv2 = 1. / (hb * hb);
   let first = v.first;
@@ -450,7 +450,7 @@ fn bendCurvRange(v: &StepView, lo: usize, hi: usize) {
 }
 
 // ---- rope curvature ----
-fn curveRange(v: &StepView, lo: usize, hi: usize) {
+fn curveRange(v: &StepView, lo: usize, hi: usize) trust {
   let inv2 = 1. / (v.h * v.h);
   let first = v.first;
   var k = lo;

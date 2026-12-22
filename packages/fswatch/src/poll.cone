@@ -1,0 +1,132 @@
+// The polling backend: snapshots of the tree (kind, size, modification time) compared on a timer. No actors: the
+// time is the caller's argument.
+
+struct Snap {
+  kind: u8;       // 1 a file, 2 a folder, 3 anything else (a link, a device)
+  size: i64;
+  mtime: i64;     // the file's last write, in nanoseconds since the epoch of the system's clock (whole seconds)
+}
+
+alias Snaps = Dict[String, Snap];
+
+/// The polling backend by itself, driven by hand: `poll(now)` scans the tree when a scan is due, and returns the changes
+/// that have been quiet for `debounce`. It sees no renames (a rename is a `Removed` and a `Created`), and misses a file
+/// rewritten to the same size within the same second as its last write. It is a plain value, not an actor, so a program
+/// without actors, or a test with explicit `Instant`s, uses it directly; `Watcher` runs one for the `Poll` backend.
+pub struct PollWatcher is Move {
+  roots: List[Path];
+  opts: WatchOptions;
+  snap: Snaps;
+  pending: Pending;
+  next: Instant;
+  unreadable: usize;
+  scanned: bool;
+
+  /// Start watching paths; the tree is scanned now for the baseline, so only later changes are reported. A path that
+  /// is not there is an error (`NotFound`); a folder below one that cannot be read is skipped and counted in `skipped`.
+  pub fn over(paths: &List[Path], opts: &WatchOptions) Result[PollWatcher, WatchError] {
+    var roots = List[Path]();
+    each p in &*paths {
+      if !fs.exists(p) { return Err[PollWatcher, WatchError](failure(WatchErrorKind.NotFound, p, 0i32)); }
+      roots.push(p.clone());
+    }
+    var w = PollWatcher(roots, copyOptions(opts), Snaps(), Pending.make(), Instant.fromNanos(0i64), 0usize, false);
+    match w.scan() {
+      case var Ok(s) { w.snap <-> s; }
+      case var Err(e) { return Err[PollWatcher, WatchError](e); }
+    }
+    Ok[PollWatcher, WatchError](w)
+  }
+
+  /// How many folders were skipped because they could not be read (permission denied and the like), in all scans.
+  pub fn skipped(self: &) usize { unreadable }
+
+  /// How many entries the last scan saw.
+  pub fn entries(self: &) usize { snap.len() }
+
+  /// The time `poll` next has something to do: the next scan, or when the earliest pending change has been quiet long
+  /// enough. A caller sleeps until then.
+  pub fn wake(self: &) Instant {
+    match pending.nextDue(opts.debounce) {
+      case let Some(t) { if t < next { return t; } }
+      case is None {}
+    }
+    next
+  }
+
+  /// The changes that are due at `now`: when `now` is at or past the next scan (the first poll scans at once) the tree
+  /// is scanned and compared with the last scan, and every change quiet for `debounce` is returned, in path order.
+  /// An error means the tree grew past `maxEntries`.
+  pub fn poll(self: &uni, now: Instant) Result[List[Change], WatchError] {
+    if !scanned || now >= next {
+      scanned = true;
+      next = now + opts.interval;
+      match self.scan() {
+        case var Ok(fresh) {
+          self.diff(&fresh, now);
+          snap <-> fresh;
+        }
+        case var Err(e) { return Err[List[Change], WatchError](e); }
+      }
+    }
+    Ok[List[Change], WatchError](pending.due(now, opts.debounce))
+  }
+
+  // One snapshot of every root; a root that is gone gives none of its entries
+  fn scan(self: &uni) Result[Snaps, WatchError] {
+    var out = Snaps();
+    var dirs = List[Path]();
+    each r in &roots { dirs.push(r.clone()); }
+    while dirs.len() > 0usize {
+      let dir = dirs.remove(dirs.len() - 1usize);
+      match fs.readDir(&dir) {
+        case var Ok(list) {
+          each e in &list {
+            if !nameExcluded(e.name.view(), &opts) {
+              var s = Snap(3u8, 0i64, 0i64);
+              if e.isDir { s.kind = 2u8; }
+              else if e.isFile {
+                s.kind = 1u8;
+                match fs.lstat(&e.path) {
+                  case let Ok(info) { s.size = info.size; s.mtime = info.modified.unixNanos(); }
+                  case is Err { continue; }       // gone since it was listed
+                }
+              }
+              out.insert(String.from(e.path.view()), s);
+              if out.len() > opts.maxEntries { return Err[Snaps, WatchError](failure(WatchErrorKind.TooManyEntries, &dir, 0i32)); }
+              if e.isDir && opts.recursive { dirs.push(e.path.clone()); }
+            }
+          }
+        }
+        case is Err { unreadable = unreadable + 1usize; }
+      }
+    }
+    Ok[Snaps, WatchError](out)
+  }
+
+  // What changed from the last snapshot to fresh, into the pending
+  fn diff(self: &uni, fresh: &Snaps, now: Instant) {
+    each e in fresh.entries() {
+      let name = Path.from(e.key.view());
+      if !nameAllowed(name.name(), &opts) { continue; }
+      match snap.get(e.key.view()) {
+        case let Some(old) {
+          if old.kind != e.value.kind || (e.value.kind == 1u8 && (old.size != e.value.size || old.mtime != e.value.mtime)) {
+            pending.add(kModified, e.key.view(), now);
+          }
+        }
+        case is None { pending.add(kCreated, e.key.view(), now); }
+      }
+    }
+    each e in snap.entries() {
+      if !fresh.contains(e.key.view()) && nameAllowed(Path.from(e.key.view()).name(), &opts) {
+        pending.add(kRemoved, e.key.view(), now);
+      }
+    }
+  }
+}
+
+fn nameExcluded(name: &str, opts: &WatchOptions) bool {
+  each x in &opts.exclude { if fs.matchName(x.view(), name) { return true; } }
+  false
+}
