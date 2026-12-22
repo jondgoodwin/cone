@@ -3,6 +3,7 @@
 mod keyed;
 
 import testing use *;
+import collections use String;
 import time use Duration, Instant, Clock;
 import ratelimit use Grant, Keyed, TokenBucket, PauseUntil, defaultMaxKeys;
 
@@ -74,5 +75,12 @@ fn main() i32 {
   p.pauseFor(&7u64, Duration.fromSeconds(3i64));
   expectInt(ns(p.check(&7u64, 1u32)), 3i64 * sec, "pause: key 7 held for 3 s");
   expectInt(ns(p.check(&8u64, 1u32)), 0i64, "pause: key 8 goes");
+  // a key that is not Copy (a String): eviction moves keys out and back
+  let s = Keyed[String, TokenBucket].withClock(TokenBucket.perSecond(10u32, 2u32), Clock.synth());
+  expectInt(ns(s.check(&String.from("alice"), 1u32)), 0i64, "string keys: alice goes");
+  s.advance(Duration.fromSeconds(10i64));
+  expectInt(ns(s.check(&String.from("bob"), 1u32)), 0i64, "string keys: bob goes");
+  expectInt(i64.from(s.evictIdle(Duration.fromSeconds(5i64))), 1i64, "string keys: alice, idle for 10 s, is evicted");
+  expectInt(i64.from(s.len()), 1i64, "string keys: bob is kept");
   done()
 }
