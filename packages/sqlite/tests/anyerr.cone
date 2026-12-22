@@ -1,0 +1,70 @@
+// sqlite: a SqliteError is an Error, so '?' over a Database.call result works in a function returning Result[T, AnyError],
+// and report() shows SQLite's message and its codes.
+
+mod anyerr;
+
+import testing use *;
+import collections use *;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import actors;
+import sqlite use *;
+
+// '?' turns the SqliteError into an AnyError
+fn lift(r: Result[i64, SqliteError]) Result[i64, AnyError] {
+  let v = r?;
+  Ok[i64, AnyError](v + 1i64)
+}
+
+fn reportOf(e: &AnyError) String {
+  var s = String();
+  {
+    var w = s.textOut();
+    e.report(&uni w);
+  }
+  s
+}
+
+actor Suite {
+  pub async fn run(self, done: OneshotSender[u64]) {
+    var db = match await Database.openMemory() {
+      case let Ok(d) { d }
+      case let Err(e) { expect(false, "openMemory"); var dn = done; dn.send(0u64); return; }
+    };
+    let good = lift(await db.call[i64](Work[i64](fn(c: &Conn) Result[i64, SqliteError] { Ok[i64, SqliteError](41i64) })));
+    match good {
+      case let Ok(n) { expectInt(n, 42i64, "an Ok passes through ?"); }
+      case let Err(e) { expect(false, "an Ok passes through ?"); }
+    }
+    let bad = lift(await db.call[i64](Work[i64](fn(c: &Conn) Result[i64, SqliteError] {
+      c.execute("select * from no_such_table", &Values())?;
+      Ok[i64, SqliteError](0i64)
+    })));
+    match bad {
+      case let Ok(n) { expect(false, "a missing table fails"); }
+      case let Err(e) {
+        let rep = reportOf(&e);
+        expect(rep.view().contains("no such table"), "report() shows SQLite's message");
+        expect(rep.view().contains("1"), "report() shows the code");
+      }
+    }
+    var dn = done;
+    dn.send(1u64);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  {
+    let s = Suite();
+    s.run(tx);
+  }
+  match rx.recv() {
+    case let Some(v) { expectUInt(v, 1u64, "the suite ran to its end"); }
+    case is None[u64] { expect(false, "the suite said it was done"); }
+  }
+  finalAll();
+  done()
+}
