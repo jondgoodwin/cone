@@ -1848,7 +1848,7 @@ void genlGloFnName(GenState *gen, FnDclNode *glofn) {
             LLVMMetadataRef difile = genlDiFile(gen, (INode*)glofn);
             LLVMMetadataRef fntype = genlDiSubroutine(gen, difile, glofn);
             LLVMMetadataRef sp = LLVMDIBuilderCreateFunction(gen->dibuilder, difile,
-                fnname, strlen(fnname), symbol, strlen(symbol),
+                fnname, strlen(fnname), NULL, 0,
                 difile, glofn->linenbr, fntype, 0, 1, glofn->linenbr, LLVMDIFlagPublic, 0);
             LLVMSetSubprogram(glofn->llvmvar, sp);
         }

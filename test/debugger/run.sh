@@ -122,6 +122,8 @@ judgeVar() { # prog dbg expr display type shown(display<TAB>type)
   local sd=${6%%$'\t'*} st=${6#*$'\t'} want=$5
   if [ -z "$6" ]; then report "$1" "$2" "var $3" FAIL "absent"; return; fi
   st=$(normType "$2" "$st")
+  # lldb spells usize by its encoding and size, as it does u64
+  [ "$2" = lldb ] && [ "$want" = usize ] && [ "$st" = u64 ] && st=usize
   local bad=""
   case $sd in *"$4"*) ;; *) bad="display '$sd'";; esac
   [ "$st" = "$want" ] || bad="$bad${bad:+, }type '$st'"
