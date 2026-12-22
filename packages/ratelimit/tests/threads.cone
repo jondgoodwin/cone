@@ -1,0 +1,112 @@
+// One bucket shared by 8 threads, each making 100,000 attempts, on the synthetic clock.
+//
+// First with the clock still: exactly the burst is granted, no more however the threads race. Then with the clock moved on
+// by the main thread, 1 ms at a time for 500 ms (once the burst is gone, so no refill is clamped away), while the threads attempt: at the end what was granted plus what is left
+// is exactly the burst plus the rate times the time that passed (no permit made or lost), and no more than that was
+// granted. The race is run 3 times.
+
+mod threads;
+
+import testing use *;
+import thread;
+import time use Duration, Clock;
+import sync;
+import collections use List;
+import ratelimit use Grant, Shared, TokenBucket;
+
+const nThreads = 8u32;
+const attempts = 100000u64;
+const burst = 1000u32;
+
+let ready: Atomic[u32];
+let go: Atomic[u32];
+let finished: Atomic[u32];
+
+fn @initpure init() {
+  ready = Atomic[u32].of(0u32);
+  go = Atomic[u32].of(0u32);
+  finished = Atomic[u32].of(0u32);
+}
+
+struct Job {
+  pub lim: Shared[TokenBucket];
+}
+
+fn hammer(j: Job) u64 {
+  ready.add(1u32);
+  while go.load() == 0u32 {
+    sync.futexWait(&go, 0u32);
+  }
+  var got = 0u64;
+  var i = 0u64;
+  while i < attempts {
+    match j.lim.check(1u32) {
+      case is Granted {got = got + 1u64;}
+      else {}
+    }
+    i = i + 1u64;
+  }
+  finished.add(1u32);
+  got
+}
+
+// Start the threads, wait for them all to be at the gate, let them go; main runs `between` while they run, then joins
+fn race(lim: Shared[TokenBucket], advance: bool) u64 {
+  ready.store(0u32);
+  go.store(0u32);
+  finished.store(0u32);
+  var ts = List[thread.Thread[u64]]();
+  var k = 0u32;
+  while k < nThreads {
+    ts.push(thread.start(Job(lim.share()), &hammer));
+    k = k + 1u32;
+  }
+  while ready.load() < nThreads {
+    thread.yieldNow();
+  }
+  go.store(1u32);
+  sync.futexWakeAll(&go);
+  if advance {
+    // let the threads drain the burst first: a refill while the bucket is full is clamped away, by design, and would make the sum inexact
+    while lim.available() > 0u32 {
+      thread.yieldNow();
+    }
+    var step = 0u32;
+    while step < 500u32 {
+      lim.advance(Duration.fromMillis(1i64));
+      step = step + 1u32;
+      if step % 8u32 == 0u32 {thread.yieldNow();}
+    }
+  }
+  var total = 0u64;
+  each t in ts.drain() {
+    total = total + t.join();
+  }
+  total
+}
+
+fn main() i32 {
+  initAll();
+  var round = 0;
+  while round < 3 {
+    // still clock: exactly the burst
+    let a = Shared.withClock(TokenBucket.perSecond(1000u32, burst), Clock.synth());
+    let got = race(a.share(), false);
+    expectUInt(got, u64.from(burst), "a still clock: exactly the burst of 1000 granted of 800,000 attempts");
+    expectUInt(u64.from(a.available()), 0u64, "a still clock: nothing left");
+    // then the clock moved 500 ms with no thread running, and the threads hammer again: exactly the rate times 500 ms more
+    a.advance(Duration.fromMillis(500i64));
+    let more = race(a.share(), false);
+    expectUInt(more, 500u64, "after 500 ms at 1000 a second: exactly 500 more granted of 800,000 attempts");
+    expectUInt(got + more, u64.from(burst) + 500u64, "exactly the burst plus the rate times elapsed");
+
+    // clock moving: 1000 permits a second for 500 ms is 500 more
+    let b = Shared.withClock(TokenBucket.perSecond(1000u32, burst), Clock.synth());
+    let moved = race(b.share(), true);
+    expectUInt(moved + u64.from(b.available()), u64.from(burst) + 500u64, "a moving clock: granted plus left is the burst plus the rate times 500 ms");
+    expect(moved <= u64.from(burst) + 500u64, "a moving clock: never more than was made");
+    expect(moved >= u64.from(burst), "a moving clock: at least the burst");
+    round = round + 1;
+  }
+  done()
+}
