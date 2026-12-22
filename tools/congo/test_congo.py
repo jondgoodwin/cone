@@ -4215,7 +4215,8 @@ class NativeLibraries(unittest.TestCase):
                 self.mock.patch.object(congo, "linker_search", return_value=None):
             got = congo.resolve_native(tri, "linux")
         self.assertEqual((got.paths[0] / "libtri.so.3").read_bytes(), b"tri-bytes")
-        self.assertEqual(sorted(p.name for p in got.paths[0].parent.iterdir()), ["include", "lib"])
+        self.assertEqual(sorted(p.name for p in got.paths[0].parent.iterdir() if p.name != ".complete"),
+                         ["include", "lib"])
 
     def test_a_conda_package_with_no_files_inside_is_refused(self):
         import zipfile
