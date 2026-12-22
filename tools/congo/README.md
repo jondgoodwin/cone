@@ -65,9 +65,11 @@ the ELF. `--strip`, given to `build`, `run` or `test`, passes `--strip` to every
 the one an earlier link left).
 
 **cnmalloc** (row 1459): on Windows every program links cnmalloc's `cn.lib` in place of the C runtime's heap
-(the Windows heap loses badly to it on concurrent allocation). Congo builds `cn.lib` once per conec build, with
+(the Windows heap loses badly to it on concurrent allocation). Congo builds `cn.lib`, with
 `packages/cnmalloc/shim/build-cn.ps1`, into a `cnmalloc` folder beside conestd, and puts it last on the link line,
-where `_LINK_` would. To opt out: `--no-cnmalloc` on `build`, `run`, `test`, `check` or `bench`; a `[build]` table in
+where `_LINK_` would. It rebuilds only when its inputs change: `cnmalloc/cn.stamp` records the path, size and time of conec,
+conestd and each cnmalloc source, and cn.lib is fresh while they match (file times are never compared with cn.lib's own,
+since an install's times come from the zip). To opt out: `--no-cnmalloc` on `build`, `run`, `test`, `check` or `bench`; a `[build]` table in
 `congo.toml` with `cnmalloc = false` (no program of the package takes it) or `nocnmalloc = ["alloc"]` (those tests or
 examples, by name, do not: for a test that defines its own `malloc` family). A `_LINK_` that already names `cn.lib` is
 respected: Congo adds none and says so once. Linux is opt-in for now (`CONGO_LINK_EXTRA`, packages/cnmalloc/README.md).

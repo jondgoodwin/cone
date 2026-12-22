@@ -66,6 +66,7 @@ SITE = "https://cone.jondgoodwin.com"
 
 # Seconds-since-epoch of 1 Jan 1980, the earliest time a zip entry can carry
 ZIP_EPOCH_FLOOR = 315532800
+ZIP_ZONE_MARGIN = 14 * 3600     # see make_zip
 
 
 class ReleaseError(Exception):
@@ -227,7 +228,10 @@ def llvm_license(path: str | None) -> Path:
 # ---------------------------------------------------------------------------
 
 def make_zip(root: Path, dest: Path, epoch: int) -> None:
-    stamp = time.gmtime(max(epoch, ZIP_EPOCH_FLOOR))[:6]
+    # Zip times carry no zone and are read as local time. The commit's UTC time would be hours in the
+    # future in every zone west of UTC, and installed files would look newer than the clock. UTC+14 is
+    # the furthest east, so 14 hours earlier is in the past everywhere. Same commit, same bytes.
+    stamp = time.gmtime(max(epoch - ZIP_ZONE_MARGIN, ZIP_EPOCH_FLOOR))[:6]
     files = sorted(p for p in root.rglob("*") if p.is_file())
     part = dest.with_name(dest.name + ".part")     # never a half-written archive under its name
     with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
