@@ -356,7 +356,7 @@ pub struct Connection is Move {
       boxFree(b);
       return Err[Connection, QuicError](tlsError("the crypto helper could not take the SSL object"));
     }
-    (*(b as *Box)).ssl = ssl;
+    trust { (*(b as *Box)).ssl = ssl; }
     SSL_set_ex_data(ssl, appDataSlot, b);
     SSL_set_connect_state(ssl);
     var name = String.from(host);
@@ -372,17 +372,17 @@ pub struct Connection is Move {
     var settings = settingsFor(now, cfg);
     var tp = paramsFor(cfg);
     var conn = null as *u8;
-    let rv = ngtcp2_conn_client_new_versioned(&uni conn, &dcid, &scid, &(*(ps as *PathStorage)).path,
+    let rv = ngtcp2_conn_client_new_versioned(&uni conn, &dcid, &scid, trust &(*(ps as *PathStorage)).path,
       protoVerV1, callbacksV3, &cb, settingsV3, &settings, transportParamsV1, &tp, null, b);
     if rv != 0i32 {
       SSL_set_ex_data(ssl, appDataSlot, null);
       SSL_free(ssl);
       ngtcp2_crypto_ossl_ctx_del(ossl);
-      libc.free(ps);
+      trust libc.free(ps);
       boxFree(b);
       return Err[Connection, QuicError](QuicError.make(rv, "the client connection could not be made"));
     }
-    (*(b as *Box)).conn = conn;
+    trust { (*(b as *Box)).conn = conn; }
     ngtcp2_conn_set_tls_native_handle(conn, ossl);
     Ok[Connection, QuicError](made(conn, ossl, ssl, b, ps, false, host, cfg, now))
   }
@@ -413,10 +413,10 @@ pub struct Connection is Move {
     if arv != 0i32 {return Err[Connection, QuicError](QuicError.make(arv, "the packet is not a client's first"));}
     let b = boxMake();
     let wire = ctx.alpnBytes().view();
-    let a = libc.malloc(wire.len);
-    libc.memcpy(a, &wire[0usize] as *u8, wire.len);
-    (*(b as *Box)).alpn = a;
-    (*(b as *Box)).alpnLen = u32.from(wire.len);
+    let a = trust libc.malloc(wire.len);
+    trust libc.memcpy(a, &wire[0usize] as *u8, wire.len);
+    trust { (*(b as *Box)).alpn = a; }
+    trust { (*(b as *Box)).alpnLen = u32.from(wire.len); }
     let ssl = SSL_new(ctx.sslCtx());
     if ssl as usize == 0usize {
       boxFree(b);
@@ -429,7 +429,7 @@ pub struct Connection is Move {
       boxFree(b);
       return Err[Connection, QuicError](tlsError("the crypto helper could not take the SSL object"));
     }
-    (*(b as *Box)).ssl = ssl;
+    trust { (*(b as *Box)).ssl = ssl; }
     SSL_set_ex_data(ssl, appDataSlot, b);
     SSL_set_accept_state(ssl);
     let ps = pathMake(localAddr, remoteAddr);
@@ -452,17 +452,17 @@ pub struct Connection is Move {
       else {}
     }
     var conn = null as *u8;
-    let rv = ngtcp2_conn_server_new_versioned(&uni conn, &hd.scid, &scid, &(*(ps as *PathStorage)).path,
+    let rv = ngtcp2_conn_server_new_versioned(&uni conn, &hd.scid, &scid, trust &(*(ps as *PathStorage)).path,
       hd.version, callbacksV3, &cb, settingsV3, &settings, transportParamsV1, &tp, null, b);
     if rv != 0i32 {
       SSL_set_ex_data(ssl, appDataSlot, null);
       SSL_free(ssl);
       ngtcp2_crypto_ossl_ctx_del(ossl);
-      libc.free(ps);
+      trust libc.free(ps);
       boxFree(b);
       return Err[Connection, QuicError](QuicError.make(rv, "the server connection could not be made"));
     }
-    (*(b as *Box)).conn = conn;
+    trust { (*(b as *Box)).conn = conn; }
     ngtcp2_conn_set_tls_native_handle(conn, ossl);
     var c = made(conn, ossl, ssl, b, ps, true, "", cfg, now);
     c.handleInput(packet, now);
@@ -474,7 +474,7 @@ pub struct Connection is Move {
   // ---------------------------------------------------------------------------
 
   /// One UDP payload that came from the peer.
-  pub fn handleInput(self: &uni, packet: &Array[u8], now: Instant) {
+  pub fn handleInput(self: &uni, packet: &Array[u8], now: Instant) trust {
     // OpenSSL's error queue is the thread's: another connection's leftovers on this worker are not this one's
     ERR_clear_error();
     self.expire(now);
@@ -787,7 +787,7 @@ pub struct Connection is Move {
   ///
   /// A packet from the peer carries one of them as its
   /// Destination Connection ID.
-  pub fn localIds(self: &, out: &uni List[u8]) usize {
+  pub fn localIds(self: &, out: &uni List[u8]) usize trust {
     let n = ngtcp2_conn_get_scid(conn, null);
     if n == 0usize {return 0usize;}
     let ids = libc.malloc(n * mem.sizeof[Cid]()) as *Cid;
@@ -809,7 +809,7 @@ pub struct Connection is Move {
 
   /// A count that moves on each time this end issues or retires a connection
   /// ID: when it moves, localIds has changed.
-  pub fn localIdsEpoch(self: &) u64 {(*(box as *Box)).idEpoch}
+  pub fn localIdsEpoch(self: &) u64 {trust (*(box as *Box)).idEpoch}
 
   // ---------------------------------------------------------------------------
   // Closing
@@ -856,7 +856,7 @@ pub struct Connection is Move {
   }
 
   /// The protocol ALPN chose, or empty.
-  pub fn alpn(self: &) String {
+  pub fn alpn(self: &) String trust {
     var p = null as *u8;
     var n = 0u32;
     SSL_get0_alpn_selected(ssl, &uni p, &uni n);
@@ -948,7 +948,7 @@ pub struct Connection is Move {
 
   // The verdict: 0 trusted, else the verifier's own number (tls's). It goes in the callback
   // block for verifyChain, and the handshake goes on from where it stopped
-  fn verified(self: &uni, code: u32) {
+  fn verified(self: &uni, code: u32) trust {
     if verifyStage != stageRunning {return;}
     verifyStage = stageDone;
     let b = box as *Box;
@@ -1353,7 +1353,7 @@ pub struct Connection is Move {
     if !joined {events.push(Event.Data(stream, buf, fin));}
   }
 
-  fn harvest(self: &uni) {
+  fn harvest(self: &uni) trust {
     let bx = box as *Box;
     var at = 0usize;
     let len = (*bx).inLen;
@@ -1520,7 +1520,7 @@ pub struct Connection is Move {
     SSL_set_ex_data(ssl, appDataSlot, null);
     SSL_free(ssl);
     ngtcp2_crypto_ossl_ctx_del(ossl);
-    libc.free(ps);
+    trust libc.free(ps);
     boxFree(box);
   }
 }
@@ -1561,14 +1561,14 @@ fn liberrOf(n: isize) i32 {i32.from(n)}
 // The callback block, the path, and what a connection is made with
 // ---------------------------------------------------------------------------
 
-fn boxMake() *u8 {
+fn boxMake() *u8 trust {
   let b = libc.malloc(mem.sizeof[Box]());
   *(b as *Box) = Box(ConnRef(&getConn, b), null, null, null, 0usize, 0usize, null, 0u32, 0u32, verdictNone, 0u32,
     0u64);
   b
 }
 
-fn boxFree(b: *u8) {
+fn boxFree(b: *u8) trust {
   let bx = b as *Box;
   if (*bx).inbox as usize != 0usize {libc.free((*bx).inbox);}
   if (*bx).alpn as usize != 0usize {libc.free((*bx).alpn);}
@@ -1576,7 +1576,7 @@ fn boxFree(b: *u8) {
 }
 
 // The path, both ends' sockaddrs with it, in C memory: it points into itself
-fn pathMake(localAddr: &Addr, remoteAddr: &Addr) *u8 {
+fn pathMake(localAddr: &Addr, remoteAddr: &Addr) *u8 trust {
   let p = libc.malloc(mem.sizeof[PathStorage]());
   ngtcp2_path_storage_init(&mut *(p as *PathStorage), &localAddr.raw as *u8, localAddr.size,
     &remoteAddr.raw as *u8, remoteAddr.size, null);
@@ -1717,7 +1717,7 @@ fn isAddressText(host: &str) bool {
 
 // Append a record: 0, or NGTCP2_ERR_CALLBACK_FAILURE when the memory for it
 // cannot be had (the block marks it, and the connection fails)
-fn post(user: *u8, kind: u32, flags: u32, stream: i64, a: u64, b: u64, data: *u8, len: usize) i32 {
+fn post(user: *u8, kind: u32, flags: u32, stream: i64, a: u64, b: u64, data: *u8, len: usize) i32 trust {
   let bx = user as *Box;
   let need = mem.sizeof[Rec]() + padded(len);
   if (*bx).inLen + need > (*bx).inCap {
@@ -1739,7 +1739,7 @@ fn post(user: *u8, kind: u32, flags: u32, stream: i64, a: u64, b: u64, data: *u8
 }
 
 // The crypto helper asks for the connection, from the SSL object's app data
-fn @c("coneQuicGetConn") getConn(ref: *u8) *u8 {(*(ref as *Box)).conn}
+fn @c("coneQuicGetConn") getConn(ref: *u8) *u8 trust {(*(ref as *Box)).conn}
 
 fn @c("coneQuicRecvStreamData") onRecvStreamData(conn: *u8, flags: u32, stream: i64, offset: u64,
     data: *u8, datalen: usize, user: *u8, streamUser: *u8) i32 {
@@ -1786,7 +1786,7 @@ fn @c("coneQuicRand") onRand(dest: *u8, destlen: usize, randCtx: *u8) {
 // A new connection ID of this end's, and its stateless reset token: random
 // (stateless reset is not here yet)
 fn @c("coneQuicGetNewConnectionId") onGetNewConnectionId(conn: *u8, cid: &uni Cid, token: *u8,
-    cidlen: usize, user: *u8) i32 {
+    cidlen: usize, user: *u8) i32 trust {
   if RAND_bytes(&uni cid.data as *u8, i32.from(cidlen)) != 1i32 {return callbackFailure;}
   cid.datalen = cidlen;
   if RAND_bytes(token, i32.from(statelessResetTokenLen)) != 1i32 {return callbackFailure;}
@@ -1796,7 +1796,7 @@ fn @c("coneQuicGetNewConnectionId") onGetNewConnectionId(conn: *u8, cid: &uni Ci
 
 // A connection ID of this end's retired: only the epoch moves (localIds reads
 // the ones left from ngtcp2)
-fn @c("coneQuicRemoveConnectionId") onRemoveConnectionId(conn: *u8, cid: &Cid, user: *u8) i32 {
+fn @c("coneQuicRemoveConnectionId") onRemoveConnectionId(conn: *u8, cid: &Cid, user: *u8) i32 trust {
   (*(user as *Box)).idEpoch = (*(user as *Box)).idEpoch + 1u64;
   0i32
 }
