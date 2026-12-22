@@ -1,0 +1,112 @@
+// Scaling a captured frame to the size the program chose, on the CPU.
+//
+// The frame is 4 bytes a pixel (B, G, R, A). Shrinking in both directions
+// averages the source pixels each result pixel covers (a box filter, so small
+// text stays legible and a far panel stays calm); any enlarging in either
+// direction samples the four nearest pixels with weights (bilinear).
+
+// One result pixel of a shrink: the average of the source rectangle it covers
+fn boxPixel(src: *u8, stride: usize, x0: u32, x1: u32, y0: u32, y1: u32, dst: *u8) {
+  var sum0 = 0u32;
+  var sum1 = 0u32;
+  var sum2 = 0u32;
+  var sum3 = 0u32;
+  var y = y0;
+  while y < y1 {
+    var p = src + usize.from(y) * stride + usize.from(x0) * 4usize;
+    var x = x0;
+    while x < x1 {
+      sum0 = sum0 + u32.from(*p);
+      sum1 = sum1 + u32.from(*(p + 1usize));
+      sum2 = sum2 + u32.from(*(p + 2usize));
+      sum3 = sum3 + u32.from(*(p + 3usize));
+      p = p + 4usize;
+      x = x + 1u32;
+    }
+    y = y + 1u32;
+  }
+  let n = (x1 - x0) * (y1 - y0);
+  let half = n / 2u32;
+  *dst = u8.from((sum0 + half) / n);
+  *(dst + 1usize) = u8.from((sum1 + half) / n);
+  *(dst + 2usize) = u8.from((sum2 + half) / n);
+  *(dst + 3usize) = u8.from((sum3 + half) / n);
+}
+
+// One channel of a bilinear sample: the four source values and the weights, in 256ths
+fn lerp4(a: u8, b: u8, c: u8, d: u8, wx: u32, wy: u32) u8 {
+  let top = u32.from(a) * (256u32 - wx) + u32.from(b) * wx;
+  let bottom = u32.from(c) * (256u32 - wx) + u32.from(d) * wx;
+  u8.from((top * (256u32 - wy) + bottom * wy + 32768u32) >> 16u32)
+}
+
+// The source position (in pixels, the first pixel's centre at 0) of result pixel i
+// of n over a source of s pixels, clamped to the source, and its fraction
+fn sourceAt(i: u32, n: u32, s: u32) f32 {
+  var f = (f32.from(i) + 0.5) * f32.from(s) / f32.from(n) - 0.5;
+  if f < 0. { f = 0.; }
+  let last = f32.from(s - 1u32);
+  if f > last { f = last; }
+  f
+}
+
+/// Scales the picture of `srcW` by `srcH` pixels (rows `srcStride` bytes apart, 4 bytes a pixel)
+/// to `dstW` by `dstH` pixels, rows packed, writing `dstW * dstH * 4` bytes at `dst`. Nothing is
+/// written when any size is 0.
+pub fn scalePixels(src: *u8, srcStride: usize, srcW: u32, srcH: u32, dst: *u8, dstW: u32, dstH: u32) {
+  if srcW == 0u32 || srcH == 0u32 || dstW == 0u32 || dstH == 0u32 { return; }
+  var dy = 0u32;
+  if dstW <= srcW && dstH <= srcH {
+    while dy < dstH {
+      let y0 = u32.from(u64.from(dy) * u64.from(srcH) / u64.from(dstH));
+      var y1 = u32.from(u64.from(dy + 1u32) * u64.from(srcH) / u64.from(dstH));
+      if y1 <= y0 { y1 = y0 + 1u32; }
+      var dx = 0u32;
+      while dx < dstW {
+        let x0 = u32.from(u64.from(dx) * u64.from(srcW) / u64.from(dstW));
+        var x1 = u32.from(u64.from(dx + 1u32) * u64.from(srcW) / u64.from(dstW));
+        if x1 <= x0 { x1 = x0 + 1u32; }
+        boxPixel(src, srcStride, x0, x1, y0, y1, dst + (usize.from(dy) * usize.from(dstW) + usize.from(dx)) * 4usize);
+        dx = dx + 1u32;
+      }
+      dy = dy + 1u32;
+    }
+    return;
+  }
+  // Per result column, once: the byte offsets of its two source pixels and the weight of the second, in 256ths
+  var left = List[u32].withCapacity(usize.from(dstW));
+  var right = List[u32].withCapacity(usize.from(dstW));
+  var weight = List[u32].withCapacity(usize.from(dstW));
+  var cx = 0u32;
+  while cx < dstW {
+    let sx = sourceAt(cx, dstW, srcW);
+    let ix = u32.from(sx);
+    left.push(ix * 4u32);
+    right.push((if ix + 1u32 < srcW { ix + 1u32 } else { ix }) * 4u32);
+    weight.push(u32.from((sx - f32.from(ix)) * 256.));
+    cx = cx + 1u32;
+  }
+  while dy < dstH {
+    let sy = sourceAt(dy, dstH, srcH);
+    let iy = u32.from(sy);
+    let wy = u32.from((sy - f32.from(iy)) * 256.);
+    let iy1 = if iy + 1u32 < srcH { iy + 1u32 } else { iy };
+    let row0 = src + usize.from(iy) * srcStride;
+    let row1 = src + usize.from(iy1) * srcStride;
+    var o = dst + usize.from(dy) * usize.from(dstW) * 4usize;
+    var dx = 0usize;
+    while dx < usize.from(dstW) {
+      let l = usize.from(left[dx]);
+      let r = usize.from(right[dx]);
+      let wx = weight[dx];
+      var c = 0usize;
+      while c < 4usize {
+        *(o + c) = lerp4(*(row0 + l + c), *(row0 + r + c), *(row1 + l + c), *(row1 + r + c), wx, wy);
+        c = c + 1usize;
+      }
+      o = o + 4usize;
+      dx = dx + 1usize;
+    }
+    dy = dy + 1u32;
+  }
+}
