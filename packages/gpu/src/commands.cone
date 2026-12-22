@@ -273,6 +273,52 @@ pub struct CommandEncoder {
       vulkan.PIPELINE_STAGE_2_ALL_COMMANDS_BIT, vulkan.ACCESS_2_NONE);
   }
 
+  /// Makes every level of `texture` below its first from the first, each half the one above,
+  /// filtering linearly (an sRGB texture's colour is averaged in linear light): the chain of a
+  /// texture whose first level changed. `texture` must be 2-D, single-layer, made with both
+  /// `TEXTURE_USAGE_COPY_SRC` and `TEXTURE_USAGE_COPY_DST`, in a format the device blits. It is left in
+  /// the layout it rests in, and what drew its first level is finished first.
+  pub fn generateMipmaps(self: &uni, texture: &Texture) {
+    if isNull(backend.cmd) || texture.mipLevelCount < 2u32 { return; }
+    let want = TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST;
+    if (texture.usage & want) != want || texture.depthOrArrayLayers != 1u32 {
+      fail("generateMipmaps: the texture must be single-layer and made with COPY_SRC and COPY_DST");
+      return;
+    }
+    let image = texture.backend.image;
+    let rest = restLayout(texture.backend.kind);
+    let levels = texture.mipLevelCount;
+    let color = vulkan.IMAGE_ASPECT_COLOR_BIT;
+    // the first level, after what drew it, to be read
+    transitionRange(&backend.fns, backend.cmd, image, vulkan.ImageSubresourceRange(aspectMask: color, baseMipLevel: 0u32, levelCount: 1u32),
+      rest, vulkan.IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vulkan.PIPELINE_STAGE_2_ALL_COMMANDS_BIT, vulkan.ACCESS_2_MEMORY_WRITE_BIT,
+      vulkan.PIPELINE_STAGE_2_ALL_TRANSFER_BIT, vulkan.ACCESS_2_TRANSFER_READ_BIT);
+    var l = 1u32;
+    while l < levels {
+      // level l is written whole, so what it held is discarded
+      transitionRange(&backend.fns, backend.cmd, image, vulkan.ImageSubresourceRange(aspectMask: color, baseMipLevel: l, levelCount: 1u32),
+        vulkan.IMAGE_LAYOUT_UNDEFINED, vulkan.IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, vulkan.PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+        vulkan.ACCESS_2_NONE, vulkan.PIPELINE_STAGE_2_ALL_TRANSFER_BIT, vulkan.ACCESS_2_TRANSFER_WRITE_BIT);
+      let region = vulkan.ImageBlit(srcSubresource: vulkan.ImageSubresourceLayers(mipLevel: l - 1u32),
+        srcOffsets: [vulkan.Offset3D(0i32, 0i32, 0i32),
+          vulkan.Offset3D(i32.from(mipSize(texture.width, l - 1u32)), i32.from(mipSize(texture.height, l - 1u32)), 1i32)],
+        dstSubresource: vulkan.ImageSubresourceLayers(mipLevel: l),
+        dstOffsets: [vulkan.Offset3D(0i32, 0i32, 0i32),
+          vulkan.Offset3D(i32.from(mipSize(texture.width, l)), i32.from(mipSize(texture.height, l)), 1i32)]);
+      backend.fns.cmdBlitImage(backend.cmd, image, vulkan.IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image,
+        vulkan.IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u32, &region as *vulkan.ImageBlit, vulkan.FILTER_LINEAR);
+      // level l is the source of the next
+      transitionRange(&backend.fns, backend.cmd, image, vulkan.ImageSubresourceRange(aspectMask: color, baseMipLevel: l, levelCount: 1u32),
+        vulkan.IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, vulkan.IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vulkan.PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+        vulkan.ACCESS_2_TRANSFER_WRITE_BIT, vulkan.PIPELINE_STAGE_2_ALL_TRANSFER_BIT, vulkan.ACCESS_2_TRANSFER_READ_BIT);
+      l = l + 1u32;
+    }
+    // every level back to where the texture rests
+    transitionRange(&backend.fns, backend.cmd, image, vulkan.ImageSubresourceRange(aspectMask: color, baseMipLevel: 0u32, levelCount: levels),
+      vulkan.IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, rest, vulkan.PIPELINE_STAGE_2_ALL_TRANSFER_BIT, vulkan.ACCESS_2_TRANSFER_READ_BIT,
+      vulkan.PIPELINE_STAGE_2_ALL_COMMANDS_BIT, vulkan.ACCESS_2_MEMORY_READ_BIT | vulkan.ACCESS_2_MEMORY_WRITE_BIT);
+  }
+
   /// Copies `size` bytes of `source`, from `sourceOffset`, into `destination` at
   /// `destinationOffset`. What the CPU wrote to a mapped source before the submission is what is
   /// copied; a mapped destination holds the bytes once the frame is done.
