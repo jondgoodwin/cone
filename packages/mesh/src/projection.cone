@@ -11,9 +11,9 @@
 // the same bits.
 //
 // A `metres` that is not above 0 (and, for the wrapped projections, an axis of
-// no length) projects nothing: the copy comes back with its uv channel all
-// (0, 0). `uvPlanar` says so; the others, whose signature has no list for it,
-// are called with a scale the caller has already checked.
+// no length) projects nothing: an unchanged copy comes back, its uv channel,
+// if any, as it was. `uvPlanar` says so in a list; the others, whose signature
+// has no list for it, are called with a scale the caller has already checked.
 //
 // Conventions (v is up the image, u across it, right-handed space, y up; the
 // island's hand-made maps in pegasus3d's bakedworld disagree in places, which
@@ -108,6 +108,7 @@ fn unwrapTurns(ts: &uni List[f32], def: &List[bool]) {
 /// `metres` 1 has uvs spanning 2 on each face.
 pub fn uvBox(m: &PolyMesh, origin: Vec3, metres: f32) PolyMesh {
   var out = m.clone();
+  if !(metres > 0.) { return out; }
   let ch = out.addVec2Channel(CornerDomain, "uv", Vec2(0., 0.));
   if metres > 0. {
     let inv = 1. / metres;
@@ -147,27 +148,27 @@ pub fn uvBox(m: &PolyMesh, origin: Vec3, metres: f32) PolyMesh {
 /// corner's distance from `origin` along `uAxis`, v along `vAxis` (each made
 /// unit; they need not be at right angles), in repeats of `metres`. When an
 /// axis has no length, the two are parallel, or `metres` is not above 0, the
-/// mesh comes back with its uvs all (0, 0), and a line saying why is added to
+/// mesh comes back unchanged, and a line saying why is added to
 /// `problems`.
 pub fn uvPlanar(m: &PolyMesh, origin: Vec3, uAxis: Vec3, vAxis: Vec3, metres: f32, problems: &uni List[String]) PolyMesh {
-  var out = m.clone();
-  let ch = out.addVec2Channel(CornerDomain, "uv", Vec2(0., 0.));
   let ul = uAxis.length();
   let vl = vAxis.length();
   if !(metres > 0.) {
     problems.push(String.from("uvPlanar: metres must be above 0"));
-    return out;
+    return m.clone();
   }
   if !(ul > 0.) || !(vl > 0.) {
     problems.push(String.from("uvPlanar: an axis has no length"));
-    return out;
+    return m.clone();
   }
   let ua = uAxis * (1. / ul);
   let va = vAxis * (1. / vl);
   if ua.cross(va).length() < 0.000001 {
     problems.push(String.from("uvPlanar: the axes are parallel"));
-    return out;
+    return m.clone();
   }
+  var out = m.clone();
+  let ch = out.addVec2Channel(CornerDomain, "uv", Vec2(0., 0.));
   let inv = 1. / metres;
   var h = 0usize;
   while h < m.halfedgeCount() {
@@ -184,10 +185,10 @@ pub fn uvPlanar(m: &PolyMesh, origin: Vec3, uAxis: Vec3, vAxis: Vec3, metres: f3
 // The turn about an axis and the height along it (the cylinder) or the arc from
 // the south pole (the sphere) of every corner, in repeats; see the header
 fn wrapProject(m: &PolyMesh, centre: Vec3, axisIn: Vec3, metres: f32, sphere: bool) PolyMesh {
+  let alen = axisIn.length();
+  if !(metres > 0.) || !(alen > 0.) { return m.clone(); }
   var out = m.clone();
   let ch = out.addVec2Channel(CornerDomain, "uv", Vec2(0., 0.));
-  let alen = axisIn.length();
-  if !(metres > 0.) || !(alen > 0.) { return out; }
   let a = axisIn * (1. / alen);
   let e1 = perpendicular(a);
   let e2 = a.cross(e1);

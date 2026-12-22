@@ -126,9 +126,16 @@ fn box() {
   expectInt(i64.from(boxed.vec2s.len()), 1, "the uv channel is replaced, not added to");
   expectFloat(f64.from(own.vec2(uv0, 0u32).x), 7., near, "the mesh given is not changed");
   expect(span(&boxed, 0u32, 0u32) > 1., "the old uv values are gone");
-  // a metres of 0 projects nothing
+  // a metres of 0 projects nothing: the mesh comes back unchanged, an existing uv kept
   let none = uvBox(&cube, origin, 0.);
-  expectFloat(f64.from(span(&none, 0u32, 0u32)), 0., near, "metres 0 leaves the uvs 0");
+  expectInt(i64.from(uvChannel(&none) == NoIndex), 1, "metres 0 makes no uv channel");
+  let kept = uvBox(&own, origin, 0.);
+  expectFloat(f64.from(kept.vec2(kept.findVec2Channel(CornerDomain, "uv"), 0u32).x), 7., near, "metres 0 keeps an existing uv");
+  let cyNone = uvCylindrical(&cube, origin, Vec3(0., 1., 0.), 0.);
+  let cyAxis = uvCylindrical(&cube, origin, Vec3(0., 0., 0.), 1.);
+  let spNone = uvSpherical(&cube, origin, Vec3(0., 1., 0.), 0.);
+  let spAxis = uvSpherical(&cube, origin, Vec3(0., 0., 0.), 1.);
+  expectInt(i64.from(uvChannel(&cyNone) == NoIndex && uvChannel(&cyAxis) == NoIndex && uvChannel(&spNone) == NoIndex && uvChannel(&spAxis) == NoIndex), 1, "wrapped projections refused leave no uv channel");
   // determinism
   expectUInt(u64.from(hashChannel(&uvBox(&cube, origin, 1.))), u64.from(hashChannel(&one)), "uvBox twice gives the same bits");
 }
@@ -157,7 +164,7 @@ fn planar() {
   }
   let par = uvPlanar(&q, o, Vec3(1., 0., 0.), Vec3(-3., 0., 0.), 1., &uni problems);
   expectInt(i64.from(problems.len()), 1, "parallel axes are refused with a line");
-  expectFloat(f64.from(span(&par, 0u32, 0u32)), 0., near, "refused: uvs all 0");
+  expectInt(i64.from(uvChannel(&par) == NoIndex), 1, "refused: the mesh comes back unchanged, no uv channel");
   uvPlanar(&q, o, Vec3(0., 0., 0.), Vec3(0., 1., 0.), 1., &uni problems);
   expectInt(i64.from(problems.len()), 2, "a zero axis is refused");
   uvPlanar(&q, o, Vec3(1., 0., 0.), Vec3(0., 1., 0.), 0., &uni problems);
@@ -248,6 +255,18 @@ fn cylinder() {
   expectFloat(f64.from(cornerUv(&c, 5u32, 0usize).y), 0., near, "v of the ring at 0");
   let c2 = uvCylindrical(&d, Vec3(0., 0., 0.), Vec3(0., 1., 0.), 1.);
   expectUInt(u64.from(hashChannel(&c)), u64.from(hashChannel(&c2)), "uvCylindrical twice gives the same bits");
+  // a corner on the axis takes the mean u of the face's others: triangle (1,0,0) (0,0,-1) (0,1,0) about
+  // y at a metres of 2 pi: one repeat, turns 0 and 1/4, the apex on the axis (1/0 + 1/4) / 2 = 1/8
+  let tp: Array[Vec3, 3] = [Vec3(1., 0., 0.), Vec3(0., 0., -1.), Vec3(0., 1., 0.)];
+  let tc: Array[u32, 1] = [3u32];
+  let ti: Array[u32, 3] = [0u32, 1u32, 2u32];
+  var tproblems = List[String]();
+  let tri = PolyMesh.fromPolygons(&tp, &tc, &ti, &uni tproblems);
+  let ct = uvCylindrical(&tri, Vec3(0., 0., 0.), Vec3(0., 1., 0.), 6.2831855);
+  expectFloat(f64.from(cornerUv(&ct, 0u32, 0usize).x), 0., near, "triangle: first corner u");
+  expectFloat(f64.from(cornerUv(&ct, 0u32, 1usize).x), 0.25, near, "triangle: second corner u");
+  expectFloat(f64.from(cornerUv(&ct, 0u32, 2usize).x), 0.125, near, "an on-axis corner takes the mean u");
+  expectFloat(f64.from(cornerUv(&ct, 0u32, 2usize).y), 0.1591549, near, "its v is its height / metres");
   // a scale too coarse for a turn still gives one repeat
   let wide = uvCylindrical(&d, Vec3(0., 0., 0.), Vec3(0., 1., 0.), 10.);
   expectFloat(f64.from(cornerUv(&wide, 11u32, 1usize).x), 1., near, "at least 1 repeat round");
