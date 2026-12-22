@@ -612,7 +612,10 @@ not happen today):
   per lifetime. Row 1410 (R3) makes a generic struct's or enum's type parameters
   implicit slots of its loans (literals, field stores, reads, `case let Err(e)`);
   a type mixing a declared lifetime with a type parameter (`Cursor['a, T]`) is still
-  not tagged by slot, and a call's result is not yet tagged by slot (R4).
+  not tagged by slot. Row 1411 (R4) tags a call's result by slot through the
+  signature (each slot takes the arguments whose lifetimes flow to its type
+  argument's), and keeps a `&mut` argument's tags where the signature names the
+  slots apart.
 
 ## The kinds of reference, and what each is for
 
