@@ -88,7 +88,7 @@ fn ticksToNs(t: u64, freq: u64) f64 {
 
 /// The whole file read into memory: its bytes and size, or a null pointer
 pub fn loadFile(path: cstr, size: &uni usize) *u8 {
-  let f = libc.fopen(path, "rb");
+  let f = trust libc.fopen(path, "rb");
   if f as usize == 0usize {
     return null;
   }
@@ -98,15 +98,15 @@ pub fn loadFile(path: cstr, size: &uni usize) *u8 {
   while true {
     if n == cap {
       cap = cap * 2usize;
-      buf = libc.realloc(buf, cap);
+      trust { buf = libc.realloc(buf, cap); }
     }
-    let got = libc.fread(buf + n, 1usize, cap - n, f);
+    let got = trust libc.fread(buf + n, 1usize, cap - n, f);
     if got == 0usize {
       break;
     }
     n = n + got;
   }
-  libc.fclose(f);
+  trust { libc.fclose(f); }
   *size = n;
   buf
 }
@@ -121,7 +121,7 @@ pub fn summarize(p: *u8, n: usize, show: bool, check: bool) Summary {
   let want = "CONETRC1";
   var i = 0usize;
   while i < 8usize {
-    if *(p + i) != want[i] {
+    if trust (*(p + i) != want[i]) {
       magic = false;
     }
     i = i + 1usize;
@@ -143,7 +143,7 @@ pub fn summarize(p: *u8, n: usize, show: bool, check: bool) Summary {
   while r < total {
     let q = base + r * recordBytes;
     let t = get64(q);
-    let kind = u32.from(*(q + 8usize)) | (u32.from(*(q + 9usize)) << 8u32);
+    let kind = trust { u32.from(*(q + 8usize)) | (u32.from(*(q + 9usize)) << 8u32) };
     if t < first {
       first = t;
     }
@@ -169,7 +169,7 @@ pub fn summarize(p: *u8, n: usize, show: bool, check: bool) Summary {
   while r < total {
     let q = base + r * recordBytes;
     let t = get64(q);
-    let kind = u32.from(*(q + 8usize)) | (u32.from(*(q + 9usize)) << 8u32);
+    let kind = trust { u32.from(*(q + 8usize)) | (u32.from(*(q + 9usize)) << 8u32) };
     let actorId = u64.from(get32(q + 12usize));
     let id = get64(q + 16usize);
     let arg = get64(q + 24usize);
@@ -242,29 +242,39 @@ pub fn summarize(p: *u8, n: usize, show: bool, check: bool) Summary {
   s.runMax = pct(&runTimes, 1000usize);
   s.ok = true;
   if show {
-    printStr("records "); printUInt(s.records); printStr("\n");
-    printStr("clock frequency "); printUInt(s.freq); printStr(" Hz\n");
+    trust {
+      printStr("records "); printUInt(s.records); printStr("\n");
+      printStr("clock frequency "); printUInt(s.freq); printStr(" Hz\n");
+    }
     printNs("span ", s.spanTicks, s.freq);
-    printStr("sends "); printUInt(s.sends); printStr(", replies "); printUInt(s.replies);
-    printStr(", runs "); printUInt(s.runs); printStr(", ends "); printUInt(s.ends);
-    printStr(", runs with no send in the file "); printUInt(s.unmatched); printStr("\n");
-    printStr("actors "); printUInt(s.actors); printStr(", behaviours "); printUInt(s.behaviours); printStr("\n");
-    printStr("per kind:\n");
+    trust {
+      printStr("sends "); printUInt(s.sends); printStr(", replies "); printUInt(s.replies);
+      printStr(", runs "); printUInt(s.runs); printStr(", ends "); printUInt(s.ends);
+      printStr(", runs with no send in the file "); printUInt(s.unmatched); printStr("\n");
+      printStr("actors "); printUInt(s.actors); printStr(", behaviours "); printUInt(s.behaviours); printStr("\n");
+      printStr("per kind:\n");
+    }
     var k = 0usize;
     while k < 64usize {
       if s.kindCount[k] != 0u64 {
-        printStr("  kind "); printUInt(u64.from(k)); printStr(": "); printUInt(s.kindCount[k]); printStr("\n");
+        trust {
+          printStr("  kind "); printUInt(u64.from(k)); printStr(": "); printUInt(s.kindCount[k]); printStr("\n");
+        }
       }
       k = k + 1usize;
     }
-    printStr("per behaviour (actor type key and message tag, runs, ticks running):\n");
-    each e in perBehaviour.entries() {
-      printStr("  type "); printUInt(e.key >> 32u64); printStr(" tag "); printUInt(e.key & 255u64);
-      printStr(": runs "); printUInt(e.value.runs);
-      printStr(", mean "); printFloat(ticksToNs(e.value.busy / (if e.value.runs == 0u64 {1u64} else {e.value.runs}), s.freq));
-      printStr(" ns\n");
+    trust {
+      printStr("per behaviour (actor type key and message tag, runs, ticks running):\n");
     }
-    printStr("busiest actors (number, runs, ticks running):\n");
+    each e in perBehaviour.entries() {
+      trust {
+        printStr("  type "); printUInt(e.key >> 32u64); printStr(" tag "); printUInt(e.key & 255u64);
+        printStr(": runs "); printUInt(e.value.runs);
+        printStr(", mean "); printFloat(ticksToNs(e.value.busy / (if e.value.runs == 0u64 {1u64} else {e.value.runs}), s.freq));
+        printStr(" ns\n");
+      }
+    }
+    trust { printStr("busiest actors (number, runs, ticks running):\n"); }
     var shown = 0u32;
     var floor = 0xFFFFFFFFFFFFFFFFu64;
     var lastKey = 0u64;
@@ -284,8 +294,10 @@ pub fn summarize(p: *u8, n: usize, show: bool, check: bool) Summary {
       if bestRuns == 0u64 {
         break;
       }
-      printStr("  actor "); printUInt(best); printStr(": runs "); printUInt(bestRuns);
-      printStr(", ticks "); printUInt(bestBusy); printStr("\n");
+      trust {
+        printStr("  actor "); printUInt(best); printStr(": runs "); printUInt(bestRuns);
+        printStr(", ticks "); printUInt(bestBusy); printStr("\n");
+      }
       floor = bestRuns;
       lastKey = best;
       shown = shown + 1u32;
@@ -294,7 +306,7 @@ pub fn summarize(p: *u8, n: usize, show: bool, check: bool) Summary {
   s
 }
 
-fn printNs(label: &str, t: u64, freq: u64) {
+fn printNs(label: &str, t: u64, freq: u64) trust {
   printStr(label);
   printUInt(u64.from(ticksToNs(t, freq)));
   printStr(" ns\n");
@@ -313,18 +325,18 @@ pub fn report(path: cstr) bool {
   if !s.ok {
     return false;
   }
-  printStr("mailbox wait:\n");
+  trust { printStr("mailbox wait:\n"); }
   printNs("  p50  ", s.waitP50, s.freq);
   printNs("  p90  ", s.waitP90, s.freq);
   printNs("  p99  ", s.waitP99, s.freq);
   printNs("  p99.9 ", s.waitP999, s.freq);
   printNs("  max  ", s.waitMax, s.freq);
-  printStr("run time:\n");
+  trust { printStr("run time:\n"); }
   printNs("  p50  ", s.runP50, s.freq);
   printNs("  p90  ", s.runP90, s.freq);
   printNs("  p99  ", s.runP99, s.freq);
   printNs("  p99.9 ", s.runP999, s.freq);
   printNs("  max  ", s.runMax, s.freq);
-  libc.free(p);
+  trust { libc.free(p); }
   true
 }

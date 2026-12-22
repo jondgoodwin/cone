@@ -45,59 +45,65 @@ extern {
 }
 
 /// Sleeps for `ms` milliseconds, on the host system, for the heap's tests.
-pub fn cnm_hostSleepMs(ms: u32) { Sleep(ms); }
+pub fn cnm_hostSleepMs(ms: u32) trust { Sleep(ms); }
 /// Yields the processor, on the host system, for the heap's tests.
-pub fn cnm_hostYield() { SwitchToThread(); }
+pub fn cnm_hostYield() trust { SwitchToThread(); }
 /// The host system's tick count in milliseconds, for the heap's tests.
-pub fn cnm_hostTickMs() u64 { GetTickCount64() }
+pub fn cnm_hostTickMs() u64 trust { GetTickCount64() }
 /// The host system's monotonic clock in milliseconds, for the heap's tests.
 pub fn cnm_hostMonoMs() u64 {
   var f = 0i64;
   var t = 0i64;
-  QueryPerformanceFrequency(&uni f);
-  QueryPerformanceCounter(&uni t);
+  trust {
+    QueryPerformanceFrequency(&uni f);
+    QueryPerformanceCounter(&uni t);
+  }
   u64.from(t) * 1000u64 / u64.from(f)
 }
 /// Writes `n` bytes at `buf` to the host's standard error, for the heap's tests.
 pub fn cnm_hostErr(buf: usize, n: usize) {
   var w = 0u32;
-  WriteFile(GetStdHandle(0xFFFFFFF4u32), buf as *u8, u32.from(n), &uni w, 0usize);
+  trust {
+    WriteFile(GetStdHandle(0xFFFFFFF4u32), buf as *u8, u32.from(n), &uni w, 0usize);
+  }
 }
 /// Appends `n` bytes at `buf` to the file `path`, for the heap's tests.
 pub fn cnm_hostAppend(path: *u8, buf: usize, n: usize) {
   var w = 0u32;
-  let fh = CreateFileA(path, 4u32, 3u32, 0usize, 4u32, 128u32, 0usize);   // FILE_APPEND_DATA, share read and write, OPEN_ALWAYS
+  let fh = trust CreateFileA(path, 4u32, 3u32, 0usize, 4u32, 128u32, 0usize); // FILE_APPEND_DATA, share read and write, OPEN_ALWAYS
   if fh != 0xFFFFFFFFFFFFFFFFusize {
-    WriteFile(fh, buf as *u8, u32.from(n), &uni w, 0usize);
-    CloseHandle(fh);
+    trust {
+      WriteFile(fh, buf as *u8, u32.from(n), &uni w, 0usize);
+      CloseHandle(fh);
+    }
   }
 }
 /// Ends the process with `code`, on the host system.
-pub fn cnm_hostExit(code: u32) { ExitProcess(code); }
+pub fn cnm_hostExit(code: u32) trust { ExitProcess(code); }
 /// The address of the named symbol in the host process, or 0.
-pub fn cnm_hostSym(name: cstr) usize { GetProcAddress(GetModuleHandleW(null), name) }
+pub fn cnm_hostSym(name: cstr) usize trust { GetProcAddress(GetModuleHandleW(null), name) }
 /// The host allocator's usable size of the block `p`.
-pub fn cnm_hostMsize(p: usize) usize { hostMsize(p as *u8) }
+pub fn cnm_hostMsize(p: usize) usize trust { hostMsize(p as *u8) }
 /// Sets an environment variable in the host process.
-pub fn cnm_hostSetenv(name: cstr, value: cstr) { hostPutenv(name, value); }
+pub fn cnm_hostSetenv(name: cstr, value: cstr) trust { hostPutenv(name, value); }
 /// The host process's private bytes, as a measure of its memory use.
 pub fn cnm_hostPrivateBytes() usize {
-  let buf = hostCalloc(1usize, 128usize);
-  K32GetProcessMemoryInfo(GetCurrentProcess(), buf, 80u32);
-  let v = *((buf as usize + 72usize) as *usize);     // PrivateUsage, at offset 72
-  hostFree(buf);
+  let buf = trust hostCalloc(1usize, 128usize);
+  trust { K32GetProcessMemoryInfo(GetCurrentProcess(), buf, 80u32); }
+  let v = trust *((buf as usize + 72usize) as *usize); // PrivateUsage, at offset 72
+  trust { hostFree(buf); }
   v
 }
 /// Allocates `n` bytes from the host's own allocator, to test freeing a foreign block.
 pub fn cnm_hostForeignMalloc(n: usize) usize {
-  let m = GetModuleHandleA("ucrtbase.dll");
-  let f = GetProcAddress(m, "malloc") as &fn @c (n: usize) *u8;
+  let m = trust GetModuleHandleA("ucrtbase.dll");
+  let f = trust GetProcAddress(m, "malloc") as &fn @c (n: usize) *u8;
   f(n) as usize
 }
 /// Allocates `n` bytes aligned to `a` from the host's own allocator, to test freeing a foreign block.
 pub fn cnm_hostForeignAligned(n: usize, a: usize) usize {
-  let m = GetModuleHandleA("ucrtbase.dll");
-  let f = GetProcAddress(m, "_aligned_malloc") as &fn @c (n: usize, a: usize) *u8;
+  let m = trust GetModuleHandleA("ucrtbase.dll");
+  let f = trust GetProcAddress(m, "_aligned_malloc") as &fn @c (n: usize, a: usize) *u8;
   f(n, a) as usize
 }
 

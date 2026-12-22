@@ -257,20 +257,22 @@ fn putName(e: *KindEntry, name: &str) {
   if n > nameBytes {
     n = nameBytes;
   }
-  (*e).nameLen = u32.from(n);
-  let dst = &(*e).name as *u8;
+  trust { (*e).nameLen = u32.from(n); }
+  let dst = trust &(*e).name as *u8;
   var i = 0usize;
   while i < n {
-    *(dst + i) = b[i];
+    trust { *(dst + i) = b[i]; }
     i = i + 1usize;
   }
 }
 
 fn addKind(st: *State, id: u32, name: &str, layer: u32, level: u32) {
-  let e = &(*st).kinds as *KindEntry + usize.from(id);
-  (*e).used = 1u32;
-  (*e).layer = layer;
-  (*e).level = level;
+  let e = trust { &(*st).kinds as *KindEntry + usize.from(id) };
+  trust {
+    (*e).used = 1u32;
+    (*e).layer = layer;
+    (*e).level = level;
+  }
   putName(e, name);
 }
 
@@ -284,16 +286,16 @@ fn ensure() *State {
   if st as usize == 0usize {
     panic("actortrace: out of memory");
   }
-  (*st).nextKind = firstUserKind;
+  trust { (*st).nextKind = firstUserKind; }
   addKind(st, 1u32, "send", layerActors, levelHigh);
   addKind(st, 2u32, "reply", layerActors, levelHigh);
   addKind(st, 3u32, "run", layerActors, levelHigh);
   addKind(st, 4u32, "end", layerActors, levelHigh);
-  let l0 = &(*st).layers as *KindEntry;
-  (*l0).used = 1u32;
+  let l0 = trust &(*st).layers as *KindEntry;
+  trust { (*l0).used = 1u32; }
   putName(l0, "actors");
-  let l1 = (&(*st).layers as *KindEntry) + 1usize;
-  (*l1).used = 1u32;
+  let l1 = trust { (&(*st).layers as *KindEntry) + 1usize };
+  trust { (*l1).used = 1u32; }
   putName(l1, "user");
   theState.store(st as usize);
   st
@@ -308,14 +310,14 @@ fn ensure() *State {
 /// records it). Registered before start(), because the file's header lists them.
 pub fn register(name: &str, layer: u32, level: u32) Kind {
   let st = ensure();
-  if (*st).started != 0u32 {
+  if trust ((*st).started != 0u32) {
     panic("actortrace: a kind registered after start()");
   }
-  if usize.from((*st).nextKind) >= maxKinds || usize.from(layer) >= maxLayers {
+  if trust (usize.from((*st).nextKind) >= maxKinds || usize.from(layer) >= maxLayers) {
     panic("actortrace: too many kinds, or a layer past 31");
   }
-  let id = (*st).nextKind;
-  (*st).nextKind = id + 1u32;
+  let id = trust (*st).nextKind;
+  trust { (*st).nextKind = id + 1u32; }
   addKind(st, id, name, layer, level);
   Kind(id, layer, level)
 }
@@ -323,32 +325,32 @@ pub fn register(name: &str, layer: u32, level: u32) Kind {
 /// Name a layer, for the file's header
 pub fn nameLayer(layer: u32, name: &str) {
   let st = ensure();
-  let e = (&(*st).layers as *KindEntry) + usize.from(layer);
-  (*e).used = 1u32;
+  let e = trust { (&(*st).layers as *KindEntry) + usize.from(layer) };
+  trust { (*e).used = 1u32; }
   putName(e, name);
 }
 
 /// The layer's level now
 pub fn level(layer: u32) u32 {
   let st = ensure();
-  *((&(*st).layerLevel as *u32) + usize.from(layer))
+  trust *((&(*st).layerLevel as *u32) + usize.from(layer))
 }
 
 /// Set a layer's level: each kind's mode is worked out, then the mask bit set or
 /// cleared. Needs no rebuild and may be called while the program runs
 pub fn setLevel(layer: u32, lv: u32) {
   let st = ensure();
-  *((&(*st).layerLevel as *u32) + usize.from(layer)) = lv;
+  trust { *((&(*st).layerLevel as *u32) + usize.from(layer)) = lv; }
   var i = 0usize;
   while i < maxKinds {
-    let e = (&(*st).kinds as *KindEntry) + i;
-    if (*e).used != 0u32 && (*e).layer == layer {
+    let e = trust { (&(*st).kinds as *KindEntry) + i };
+    if trust ((*e).used != 0u32 && (*e).layer == layer) {
       if lv == levelOff {
-        (*e).mode = 0u32;
-      } else if lv >= (*e).level {
-        (*e).mode = 2u32;
+        trust { (*e).mode = 0u32; }
+      } else if trust (lv >= (*e).level) {
+        trust { (*e).mode = 2u32; }
       } else {
-        (*e).mode = 1u32;
+        trust { (*e).mode = 1u32; }
       }
     }
     i = i + 1usize;
@@ -394,13 +396,13 @@ pub fn ticks() u64 {
 
 fn ticksWindows() u64 {
   var count = 0i64;
-  QueryPerformanceCounter(&uni count as *i64);
+  trust { QueryPerformanceCounter(&uni count as *i64); }
   u64.from(count)
 }
 
 fn ticksPosix() u64 {
   var ts = PosixTimespec(0i64, 0i64);
-  clock_gettime(clockMonotonic, &uni ts as *PosixTimespec);
+  trust { clock_gettime(clockMonotonic, &uni ts as *PosixTimespec); }
   u64.from(ts.sec) * 1000000000u64 + u64.from(ts.nsec)
 }
 
@@ -408,7 +410,7 @@ fn ticksPosix() u64 {
 pub fn clockFrequency() u64 {
   #if #os == .windows {
     var f = 0i64;
-    QueryPerformanceFrequency(&uni f as *i64);
+    trust { QueryPerformanceFrequency(&uni f as *i64); }
     u64.from(f)
   } #else {
     1000000000u64
@@ -423,7 +425,7 @@ fn put32(p: *u8, v: u32) {
   var i = 0usize;
   var x = v;
   while i < 4usize {
-    *(p + i) = u8.from(x);
+    trust { *(p + i) = u8.from(x); }
     x = x >> 8u32;
     i = i + 1usize;
   }
@@ -433,7 +435,7 @@ fn put64(p: *u8, v: u64) {
   var i = 0usize;
   var x = v;
   while i < 8usize {
-    *(p + i) = u8.from(x);
+    trust { *(p + i) = u8.from(x); }
     x = x >> 8u64;
     i = i + 1usize;
   }
@@ -445,7 +447,7 @@ pub fn get32(p: *u8) u32 {
   var i = 4usize;
   while i > 0usize {
     i = i - 1usize;
-    v = (v << 8u32) | u32.from(*(p + i));
+    trust { v = (v << 8u32) | u32.from(*(p + i)); }
   }
   v
 }
@@ -456,7 +458,7 @@ pub fn get64(p: *u8) u64 {
   var i = 8usize;
   while i > 0usize {
     i = i - 1usize;
-    v = (v << 8u64) | u64.from(*(p + i));
+    trust { v = (v << 8u64) | u64.from(*(p + i)); }
   }
   v
 }
@@ -469,7 +471,7 @@ fn kindsInUse(st: *State) usize {
   var n = 0usize;
   var i = 0usize;
   while i < maxKinds {
-    if (*((&(*st).kinds as *KindEntry) + i)).used != 0u32 {
+    if trust ((*((&(*st).kinds as *KindEntry) + i)).used != 0u32) {
       n = n + 1usize;
     }
     i = i + 1usize;
@@ -481,7 +483,7 @@ fn layersInUse(st: *State) usize {
   var n = 0usize;
   var i = 0usize;
   while i < maxLayers {
-    if (*((&(*st).layers as *KindEntry) + i)).used != 0u32 {
+    if trust ((*((&(*st).layers as *KindEntry) + i)).used != 0u32) {
       n = n + 1usize;
     }
     i = i + 1usize;
@@ -501,28 +503,32 @@ fn buildHeader(st: *State) *u8 {
   let magic = "CONETRC1";
   var i = 0usize;
   while i < 8usize {
-    *(h + i) = magic[i];
+    trust { *(h + i) = magic[i]; }
     i = i + 1usize;
   }
   put32(h + 8usize, 1u32);
   put32(h + 12usize, u32.from(size));
-  put64(h + 16usize, (*st).freq);
-  put64(h + 24usize, (*st).startTicks);
+  trust {
+    put64(h + 16usize, (*st).freq);
+    put64(h + 24usize, (*st).startTicks);
+  }
   put32(h + 32usize, u32.from(kindsInUse(st)));
   put32(h + 36usize, u32.from(layersInUse(st)));
   put32(h + 40usize, 32u32);
   var at = 48usize;
   i = 0usize;
   while i < maxKinds {
-    let e = (&(*st).kinds as *KindEntry) + i;
-    if (*e).used != 0u32 {
+    let e = trust { (&(*st).kinds as *KindEntry) + i };
+    if trust ((*e).used != 0u32) {
       put32(h + at, u32.from(i));
-      put32(h + at + 4usize, (*e).layer);
-      put32(h + at + 8usize, (*e).level);
-      put32(h + at + 12usize, (*e).nameLen);
+      trust {
+        put32(h + at + 4usize, (*e).layer);
+        put32(h + at + 8usize, (*e).level);
+        put32(h + at + 12usize, (*e).nameLen);
+      }
       var j = 0usize;
       while j < nameBytes {
-        *(h + at + 16usize + j) = *((&(*e).name as *u8) + j);
+        trust { *(h + at + 16usize + j) = *((&(*e).name as *u8) + j); }
         j = j + 1usize;
       }
       at = at + 40usize;
@@ -531,13 +537,13 @@ fn buildHeader(st: *State) *u8 {
   }
   i = 0usize;
   while i < maxLayers {
-    let e = (&(*st).layers as *KindEntry) + i;
-    if (*e).used != 0u32 {
+    let e = trust { (&(*st).layers as *KindEntry) + i };
+    if trust ((*e).used != 0u32) {
       put32(h + at, u32.from(i));
-      put32(h + at + 4usize, (*e).nameLen);
+      trust { put32(h + at + 4usize, (*e).nameLen); }
       var j = 0usize;
       while j < nameBytes {
-        *(h + at + 8usize + j) = *((&(*e).name as *u8) + j);
+        trust { *(h + at + 8usize + j) = *((&(*e).name as *u8) + j); }
         j = j + 1usize;
       }
       at = at + 32usize;
@@ -561,49 +567,51 @@ struct Slot {
   saved: usize;                   // B, forceFull: what 'used' was
 }
 
-fn slotAt(st: *State, i: usize) *Slot {
+fn slotAt(st: *State, i: usize) *Slot trust {
   ((*st).slots as usize + i * slotStride) as *Slot
 }
 
 fn slotIndex(st: *State, worker: u32) usize {
-  let last = usize.from((*st).nslots) - 1usize;
+  let last = trust { usize.from((*st).nslots) - 1usize };
   let w = usize.from(worker);
   if w < last {w} else {last}
 }
 
 // Count the event, and whether it is to be recorded
 fn gate(st: *State, kind: u32, worker: u32) bool {
-  let e = (&(*st).kinds as *KindEntry) + usize.from(kind);
-  let row = (*st).counts + slotIndex(st, worker) * maxKinds;
+  let e = trust { (&(*st).kinds as *KindEntry) + usize.from(kind) };
+  let row = trust { (*st).counts + slotIndex(st, worker) * maxKinds };
   let c = row + usize.from(kind);
-  *c = *c + 1u64;
-  (*e).mode == 2u32
+  trust { *c = *c + 1u64; }
+  trust { (*e).mode == 2u32 }
 }
 
 fn lockWord(p: *u32) {
   while true {
     var seen = 0u32;
     var taken = false;
-    seen, taken = mem.atomicCompareSwap[u32](p, 0u32, 1u32, MemOrder.Acquire, MemOrder.Relaxed);
+    trust {
+      seen, taken = mem.atomicCompareSwap[u32](p, 0u32, 1u32, MemOrder.Acquire, MemOrder.Relaxed);
+    }
     if taken {
       return;
     }
   }
 }
 
-fn unlockWord(p: *u32) {
+fn unlockWord(p: *u32) trust {
   mem.atomicStore[u32](p, 0u32, MemOrder.Release);
 }
 
-fn addAtomic(p: *u64, n: u64) {
+fn addAtomic(p: *u64, n: u64) trust {
   mem.atomicAdd[u64](p, n, MemOrder.Relaxed);
 }
 
-fn loadAtomic(p: *u64) u64 {
+fn loadAtomic(p: *u64) u64 trust {
   mem.atomicLoad[u64](p, MemOrder.Relaxed)
 }
 
-fn putRecord(p: *u8, t: u64, kind: u32, worker: u32, tid: u32, id: u64, arg: u64) {
+fn putRecord(p: *u8, t: u64, kind: u32, worker: u32, tid: u32, id: u64, arg: u64) trust {
   mem.writeRaw[Record](p as *Record, Record(t, u16.from(kind), u16.from(worker), tid, id, arg));
 }
 
@@ -612,17 +620,19 @@ fn putRecord(p: *u8, t: u64, kind: u32, worker: u32, tid: u32, id: u64, arg: u64
 // ---------------------------------------------------------------------------
 
 fn popSpare(st: *State) *u8 {
-  lockWord(&(*st).spareLock as *u32);
-  let top = (*st).spare;
+  trust { lockWord(&(*st).spareLock as *u32); }
+  let top = trust (*st).spare;
   if top as usize != 0usize {
-    (*st).spare = (mem.readRaw[usize](top as *usize)) as *u8;
-    (*st).spareCount = (*st).spareCount - 1u32;
+    trust {
+      (*st).spare = (mem.readRaw[usize](top as *usize)) as *u8;
+      (*st).spareCount = (*st).spareCount - 1u32;
+    }
   }
-  unlockWord(&(*st).spareLock as *u32);
+  trust { unlockWord(&(*st).spareLock as *u32); }
   top
 }
 
-fn pushSpare(st: *State, b: *u8) {
+fn pushSpare(st: *State, b: *u8) trust {
   lockWord(&(*st).spareLock as *u32);
   mem.writeRaw[usize](b as *usize, (*st).spare as usize);
   (*st).spare = b;
@@ -660,44 +670,52 @@ struct LogState {
 fn logWrite(p: *u8, n: usize) {
   let st = state();
   if n != 0usize {
-    libc.fwrite(p, 1usize, n, (*st).file);
-    (*st).bytes = (*st).bytes + u64.from(n);
+    trust {
+      libc.fwrite(p, 1usize, n, (*st).file);
+      (*st).bytes = (*st).bytes + u64.from(n);
+    }
   }
 }
 
 fn logDispatch(s: &uni LogState, m: *LogMsg) {
   let st = state();
   var t0 = 0u64;
-  if (*st).timeLogger {
+  if trust ((*st).timeLogger) {
     t0 = ticks();
   }
-  let op = (*m).op;
+  let op = trust (*m).op;
   if op == 1u64 {
-    let b = usize.from((*m).a) as *u8;
-    logWrite(b, usize.from((*m).b) * recordBytes);
-    addAtomic(&(*st).written as *u64, (*m).b);
+    let b = trust usize.from((*m).a) as *u8;
+    trust {
+      logWrite(b, usize.from((*m).b) * recordBytes);
+      addAtomic(&(*st).written as *u64, (*m).b);
+    }
     pushSpare(st, b);
   } else {
-    libc.fflush((*st).file);
+    trust { libc.fflush((*st).file); }
   }
   s.messages = s.messages + 1u64;
-  if (*st).timeLogger {
+  if trust ((*st).timeLogger) {
     s.busy = s.busy + (ticks() - t0);
   }
 }
 
 // Send m to the logger
-fn sendLog(st: *State, m: LogMsg) {
+fn sendLog(st: *State, m: LogMsg) trust {
   actors.send[LogMsg]((*st).logger, m);
 }
 
 fn startLogger(st: *State) {
   let ls = actors.makeActor[LogState, LogMsg](&logDispatch);
-  mem.writeRaw[LogState](ls, LogState(0u64, 0u64));
-  (*st).loggerState = ls;
+  trust {
+    mem.writeRaw[LogState](ls, LogState(0u64, 0u64));
+    (*st).loggerState = ls;
+  }
   let mb = actors.startActor[LogState, LogMsg](ls);
   actors.untrace[LogMsg](mb);
-  mem.writeRaw[Arc[opaq, actors.Mailbox[LogMsg]]](&(*st).logger as *(Arc[opaq, actors.Mailbox[LogMsg]]), mb);
+  trust {
+    mem.writeRaw[Arc[opaq, actors.Mailbox[LogMsg]]](&(*st).logger as *(Arc[opaq, actors.Mailbox[LogMsg]]), mb);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -714,7 +732,7 @@ fn sinkNull(kind: u32, worker: u32, tid: u32, id: u64, arg: u64) {
   let st = state();
   if gate(st, kind, worker) {
     var r = Record(ticks(), u16.from(kind), u16.from(worker), tid, id, arg);
-    mem.writeRaw[Record](&uni r as *Record, r);
+    trust { mem.writeRaw[Record](&uni r as *Record, r); }
   }
 }
 
@@ -723,15 +741,17 @@ fn sinkNull(kind: u32, worker: u32, tid: u32, id: u64, arg: u64) {
 fn rotate(st: *State, sl: *Slot) bool {
   var sp = popSpare(st);
   if sp as usize == 0usize {
-    if !(*st).grow {
+    if trust (!(*st).grow) {
       return false;
     }
     // precise mode: nothing is dropped, the pool grows (the pool grows)
     sp = libc.malloc(blockBytes);
   }
-  sendLog(st, LogMsg(1u64, u64.from((*sl).buf as usize), u64.from((*sl).used / recordBytes), 0u64, 0u64));
-  (*sl).buf = sp;
-  (*sl).used = 0usize;
+  trust {
+    sendLog(st, LogMsg(1u64, u64.from((*sl).buf as usize), u64.from((*sl).used / recordBytes), 0u64, 0u64));
+    (*sl).buf = sp;
+    (*sl).used = 0usize;
+  }
   true
 }
 
@@ -742,23 +762,25 @@ fn sinkBuffers(kind: u32, worker: u32, tid: u32, id: u64, arg: u64) {
     return;
   }
   let sl = slotAt(st, slotIndex(st, worker));
-  let shared = usize.from(worker) >= usize.from((*st).nslots) - 1usize;
+  let shared = trust { usize.from(worker) >= usize.from((*st).nslots) - 1usize };
   if shared {
-    lockWord(&(*sl).lock as *u32);
+    trust { lockWord(&(*sl).lock as *u32); }
   }
-  if (*sl).used + recordBytes > blockBytes {
+  if trust ((*sl).used + recordBytes > blockBytes) {
     if !rotate(st, sl) {
-      (*sl).count = (*sl).count + 1u64;
+      trust { (*sl).count = (*sl).count + 1u64; }
       if shared {
-        unlockWord(&(*sl).lock as *u32);
+        trust { unlockWord(&(*sl).lock as *u32); }
       }
       return;
     }
   }
-  putRecord((*sl).buf + (*sl).used, ticks(), kind, worker, tid, id, arg);
-  (*sl).used = (*sl).used + recordBytes;
+  trust {
+    putRecord((*sl).buf + (*sl).used, ticks(), kind, worker, tid, id, arg);
+    (*sl).used = (*sl).used + recordBytes;
+  }
   if shared {
-    unlockWord(&(*sl).lock as *u32);
+    trust { unlockWord(&(*sl).lock as *u32); }
   }
 }
 
@@ -769,7 +791,7 @@ fn sinkBuffers(kind: u32, worker: u32, tid: u32, id: u64, arg: u64) {
 // The decimal digits of v at p: how many bytes
 fn putDecimal(p: *u8, v: u64) usize {
   if v == 0u64 {
-    *p = 48u8;
+    trust { *p = 48u8; }
     return 1usize;
   }
   var tmp = v;
@@ -782,7 +804,7 @@ fn putDecimal(p: *u8, v: u64) usize {
   var i = n;
   while i > 0usize {
     i = i - 1usize;
-    *(p + i) = 48u8 + u8.from(tmp % 10u64);
+    trust { *(p + i) = 48u8 + u8.from(tmp % 10u64); }
     tmp = tmp / 10u64;
   }
   n
@@ -792,18 +814,18 @@ fn putText(p: *u8, s: &str) usize {
   let b: &Array[u8] = s;
   var i = 0usize;
   while i < b.len {
-    *(p + i) = b[i];
+    trust { *(p + i) = b[i]; }
     i = i + 1usize;
   }
   b.len
 }
 
 fn putKindName(st: *State, p: *u8, kind: u32) usize {
-  let e = (&(*st).kinds as *KindEntry) + usize.from(kind);
+  let e = trust { (&(*st).kinds as *KindEntry) + usize.from(kind) };
   var i = 0usize;
-  let n = usize.from((*e).nameLen);
+  let n = trust usize.from((*e).nameLen);
   while i < n {
-    *(p + i) = *((&(*e).name as *u8) + i);
+    trust { *(p + i) = *((&(*e).name as *u8) + i); }
     i = i + 1usize;
   }
   n
@@ -812,7 +834,7 @@ fn putKindName(st: *State, p: *u8, kind: u32) usize {
 // "time kind wN aN idN argN\n"
 fn formatLine(st: *State, p: *u8, t: u64, kind: u32, worker: u32, tid: u32, id: u64, arg: u64) usize {
   var n = putDecimal(p, t);
-  *(p + n) = 32u8;
+  trust { *(p + n) = 32u8; }
   n = n + 1usize;
   n = n + putKindName(st, p + n, kind);
   n = n + putText(p + n, " w");
@@ -823,21 +845,23 @@ fn formatLine(st: *State, p: *u8, t: u64, kind: u32, worker: u32, tid: u32, id: 
   n = n + putDecimal(p + n, id);
   n = n + putText(p + n, " arg=");
   n = n + putDecimal(p + n, arg);
-  *(p + n) = 10u8;
+  trust { *(p + n) = 10u8; }
   n + 1usize
 }
 
 // The slot's text goes to the file, under the file's lock
 fn flushText(st: *State, sl: *Slot) {
-  if (*sl).used == 0usize {
+  if trust ((*sl).used == 0usize) {
     return;
   }
-  lockWord(&(*st).fileLock as *u32);
-  libc.fwrite((*sl).buf, 1usize, (*sl).used, (*st).file);
-  (*st).bytes = (*st).bytes + u64.from((*sl).used);
-  unlockWord(&(*st).fileLock as *u32);
-  addAtomic(&(*st).written as *u64, 0u64);
-  (*sl).used = 0usize;
+  trust {
+    lockWord(&(*st).fileLock as *u32);
+    libc.fwrite((*sl).buf, 1usize, (*sl).used, (*st).file);
+    (*st).bytes = (*st).bytes + u64.from((*sl).used);
+    unlockWord(&(*st).fileLock as *u32);
+    addAtomic(&(*st).written as *u64, 0u64);
+    (*sl).used = 0usize;
+  }
 }
 
 fn sinkText(kind: u32, worker: u32, tid: u32, id: u64, arg: u64) {
@@ -847,17 +871,19 @@ fn sinkText(kind: u32, worker: u32, tid: u32, id: u64, arg: u64) {
   }
   let t = ticks();
   let sl = slotAt(st, slotIndex(st, worker));
-  let shared = usize.from(worker) >= usize.from((*st).nslots) - 1usize;
+  let shared = trust { usize.from(worker) >= usize.from((*st).nslots) - 1usize };
   if shared {
-    lockWord(&(*sl).lock as *u32);
+    trust { lockWord(&(*sl).lock as *u32); }
   }
-  if (*sl).used + textMargin > blockBytes {
+  if trust ((*sl).used + textMargin > blockBytes) {
     flushText(st, sl);
   }
-  (*sl).used = (*sl).used + formatLine(st, (*sl).buf + (*sl).used, t, kind, worker, tid, id, arg);
-  (*sl).count = (*sl).count + 1u64;
+  trust {
+    (*sl).used = (*sl).used + formatLine(st, (*sl).buf + (*sl).used, t, kind, worker, tid, id, arg);
+    (*sl).count = (*sl).count + 1u64;
+  }
   if shared {
-    unlockWord(&(*sl).lock as *u32);
+    trust { unlockWord(&(*sl).lock as *u32); }
   }
 }
 
@@ -878,37 +904,43 @@ pub fn start(method: u32, path: cstr, opts: Options) bool {
     return false;
   }
   let st = ensure();
-  (*st).started = 1u32;
-  (*st).method = method;
-  (*st).freq = clockFrequency();
-  (*st).startTicks = ticks();
-  (*st).timeLogger = opts.timeLogger;
-  (*st).etwCheck = opts.etwCheck;
-  (*st).grow = opts.grow;
+  trust {
+    (*st).started = 1u32;
+    (*st).method = method;
+    (*st).freq = clockFrequency();
+    (*st).startTicks = ticks();
+    (*st).timeLogger = opts.timeLogger;
+    (*st).etwCheck = opts.etwCheck;
+    (*st).grow = opts.grow;
+  }
   if method == methodBuffers || method == methodText {
-    (*st).file = libc.fopen(path, "wb");
-    if (*st).file as usize == 0usize {
+    trust { (*st).file = libc.fopen(path, "wb"); }
+    if trust ((*st).file as usize == 0usize) {
       return false;
     }
     if method != methodText {
       let h = buildHeader(st);
       let hs = headerSize(st);
-      libc.fwrite(h, 1usize, hs, (*st).file);
-      (*st).bytes = u64.from(hs);
-      libc.free(h);
+      trust {
+        libc.fwrite(h, 1usize, hs, (*st).file);
+        (*st).bytes = u64.from(hs);
+        libc.free(h);
+      }
     }
   }
   // The logger is started whatever the method (idle but for B): it is an
   // actor, so it starts the workers, whose number the slots need
   startLogger(st);
   let workers = actors.stats().workers;
-  (*st).nslots = workers + 1u32;
-  (*st).slots = libc.calloc(usize.from((*st).nslots), slotStride);
-  (*st).counts = libc.calloc(usize.from((*st).nslots) * maxKinds, 8usize) as *u64;
+  trust {
+    (*st).nslots = workers + 1u32;
+    (*st).slots = libc.calloc(usize.from((*st).nslots), slotStride);
+    (*st).counts = libc.calloc(usize.from((*st).nslots) * maxKinds, 8usize) as *u64;
+  }
   if method == methodBuffers || method == methodText {
     var i = 0usize;
-    while i < usize.from((*st).nslots) {
-      (*slotAt(st, i)).buf = libc.malloc(blockBytes);
+    while trust (i < usize.from((*st).nslots)) {
+      trust { (*slotAt(st, i)).buf = libc.malloc(blockBytes); }
       i = i + 1usize;
     }
   }
@@ -941,8 +973,8 @@ pub fn counts(kind: u32) u64 {
   let st = state();
   var sum = 0u64;
   var i = 0usize;
-  while i < usize.from((*st).nslots) {
-    sum = sum + *((*st).counts + i * maxKinds + usize.from(kind));
+  while trust (i < usize.from((*st).nslots)) {
+    trust { sum = sum + *((*st).counts + i * maxKinds + usize.from(kind)); }
     i = i + 1usize;
   }
   sum
@@ -966,45 +998,49 @@ pub fn finish() Totals {
   let st = state();
   var i = 0usize;
   actors.waitUntilIdle();
-  let method = (*st).method;
+  let method = trust (*st).method;
   // B: each worker's partly full buffer goes to the logger
   if method == methodBuffers {
     i = 0usize;
-    while i < usize.from((*st).nslots) {
+    while trust (i < usize.from((*st).nslots)) {
       let sl = slotAt(st, i);
-      if (*st).forced != 0u32 {
-        (*sl).used = (*sl).saved;
+      if trust ((*st).forced != 0u32) {
+        trust { (*sl).used = (*sl).saved; }
       }
-      if (*sl).used != 0usize {
-        sendLog(st, LogMsg(1u64, u64.from((*sl).buf as usize), u64.from((*sl).used / recordBytes), 0u64, 0u64));
-        (*sl).buf = libc.malloc(blockBytes);
-        (*sl).used = 0usize;
+      if trust ((*sl).used != 0usize) {
+        trust {
+          sendLog(st, LogMsg(1u64, u64.from((*sl).buf as usize), u64.from((*sl).used / recordBytes), 0u64, 0u64));
+          (*sl).buf = libc.malloc(blockBytes);
+          (*sl).used = 0usize;
+        }
       }
       i = i + 1usize;
     }
   }
   var slotSum = 0u64;
   i = 0usize;
-  while i < usize.from((*st).nslots) {
+  while trust (i < usize.from((*st).nslots)) {
     let sl = slotAt(st, i);
     if method == methodText {
       flushText(st, sl);
     }
-    slotSum = slotSum + (*sl).count;
+    trust { slotSum = slotSum + (*sl).count; }
     i = i + 1usize;
   }
   if method == methodBuffers {
     sendLog(st, LogMsg(2u64, 0u64, 0u64, 0u64, 0u64));
     actors.waitUntilIdle();
   }
-  if (*st).file as usize != 0usize {
-    libc.fclose((*st).file);
-    (*st).file = null;
+  if trust ((*st).file as usize != 0usize) {
+    trust {
+      libc.fclose((*st).file);
+      (*st).file = null;
+    }
   }
   var records = 0u64;
-  var dropped = loadAtomic(&(*st).dropped as *u64);
+  var dropped = trust loadAtomic(&(*st).dropped as *u64);
   if method == methodBuffers {
-    records = loadAtomic(&(*st).written as *u64);
+    trust { records = loadAtomic(&(*st).written as *u64); }
     dropped = dropped + slotSum;
   } else if method == methodEtw || method == methodText {
     records = slotSum;
@@ -1012,24 +1048,28 @@ pub fn finish() Totals {
   var lm = 0u64;
   var lb = 0u64;
   if method == methodBuffers {
-    lm = (*(*st).loggerState).messages;
-    lb = (*(*st).loggerState).busy;
+    trust {
+      lm = (*(*st).loggerState).messages;
+      lb = (*(*st).loggerState).busy;
+    }
   }
-  Totals(eventsCounted(), records, dropped, lm, lb, (*st).bytes)
+  trust Totals(eventsCounted(), records, dropped, lm, lb, (*st).bytes)
 }
 
 /// A MEASUREMENT AID, for timing a record that is dropped: make the drop path
 /// the only path: every buffer is full and there is no spare. What is recorded afterwards is lost
 pub fn forceFull() {
   let st = state();
-  if (*st).method == methodBuffers {
+  if trust ((*st).method == methodBuffers) {
     while popSpare(st) as usize != 0usize { }
     var i = 0usize;
-    while i < usize.from((*st).nslots) {
+    while trust (i < usize.from((*st).nslots)) {
       let sl = slotAt(st, i);
-      (*sl).saved = (*sl).used;
-      (*sl).used = blockBytes;
-      (*st).forced = 1u32;
+      trust {
+        (*sl).saved = (*sl).used;
+        (*sl).used = blockBytes;
+        (*st).forced = 1u32;
+      }
       i = i + 1usize;
     }
   }
