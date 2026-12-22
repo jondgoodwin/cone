@@ -1,0 +1,349 @@
+// ======== The bake cache: a texture set kept on disk under a hash of its inputs ========
+//
+// WHAT IS KEPT. The three maps a world's materials use from a baked TextureSet: base colour, normal and
+// occlusion-roughness-metallic (width, height, channels, bytes). A loaded set holds the other maps (height, masks) empty.
+//
+// THE KEY. Data, never the program: a recipe's key (recipe.cone), the bake size, PATTERN_VERSION (bumped by whoever changes a
+// pattern's output; the version test in tests/recipes.cone fails until they do) and the cache's format number. `loadOrMake`
+// keeps a set under any key the caller makes, which stands for all of the caller's own inputs.
+//
+// SAFE. A file is written under a temporary name and renamed into place, so a reader never meets half of one. The reader
+// checks the magic, the format, the key, the exact length and a checksum of the payload; a file that fails any of them is
+// ignored, baked again and replaced.
+//
+// SIZE. Over MAX_CACHE_BYTES the oldest files (by write time) are deleted when something is stored.
+//
+// Nothing here is a global: the log of what was loaded and baked is the caller's value.
+
+const CACHE_MAGIC = 0x43525053u32;      // "SPRC"
+const CACHE_FORMAT = 1u32;
+const CACHE_MAX_MAP_BYTES = 268435456usize;
+const CACHE_HEADER = 36usize;
+
+/// The most bytes the cache folder's files hold: over it the oldest files are deleted when a set is stored.
+pub const MAX_CACHE_BYTES = 268435456i64;
+
+/// What a caller's bakes did: sets loaded from the cache and sets made (and stored), with their time in milliseconds, and the
+/// last message (an unwritable folder), empty if none.
+pub struct PatternCacheLog {
+  /// Sets read back from the cache.
+  pub loaded: u32 = 0u32;
+  /// Sets made.
+  pub baked: u32 = 0u32;
+  /// Milliseconds spent loading.
+  pub loadMs: f64 = 0.0;
+  /// Milliseconds spent making and storing.
+  pub bakeMs: f64 = 0.0;
+  /// What went wrong without failing the bake: the folder could not be written. Empty if nothing did.
+  pub note: String = String();
+}
+
+fn cacheHex(x: u64) String {
+  var out = String();
+  var k = 16i32;
+  while k > 0i32 {
+    k = k - 1i32;
+    let d = u8.from((x >> (u64.from(k) * 4u64)) & 0xFu64);
+    out.appendByte(if d < 10u8 { '0' + d } else { 'a' + (d - 10u8) });
+  }
+  out
+}
+
+// The checksum of 'n' bytes at 'p': a word at a time
+fn cacheSum(p: *u8, n: usize) u64 {
+  var h = RC_FNV_OFFSET;
+  let words = n / 8usize;
+  let w = p as *u64;
+  var i = 0usize;
+  while i < words {
+    h = ((h ^ *(w + i)) * RC_FNV_PRIME) ^ (h >> 29u64);
+    i = i + 1usize;
+  }
+  var j = words * 8usize;
+  while j < n {
+    h = rcMixByte(h, *(p + j));
+    j = j + 1usize;
+  }
+  h
+}
+
+/// The key a recipe's baked set is kept under: the recipe's key, the bake size and the pattern version.
+pub fn cacheKey(recipeKey: u64, size: i32, version: u32) u64 {
+  rcMixU64(rcMixU64(rcMixU64(RC_FNV_OFFSET, recipeKey), u64.from(u32.from(size))), u64.from(version))
+}
+
+// The key the file carries and is named for: the caller's key and the format number
+fn cacheFileKey(key: u64) u64 { rcMixU64(rcMixU64(RC_FNV_OFFSET, key), u64.from(CACHE_FORMAT)) }
+
+/// The name of the file a set kept under `key` is stored in.
+pub fn cacheFileName(key: u64) String {
+  var name = cacheHex(cacheFileKey(key));
+  name.append(".pat");
+  name
+}
+
+/// The folder recipes are cached in unless the caller chooses another: `PEGASUS_BAKE_CACHE` names the folder to put it in
+/// (`off` or empty: no cache, the empty string), else `%LOCALAPPDATA%` on Windows, `$XDG_CACHE_HOME` or `~/.cache` elsewhere,
+/// then `pegasus3d/bakecache`, and in it `recipes`. (The island's own cache is the folder above, and deletes there what is not
+/// its own after a day.)
+pub fn defaultCacheFolder() String {
+  let own = libc.getenv("PEGASUS_BAKE_CACHE");
+  var root = BPath.from("");
+  if (own as usize) != 0usize {
+    if libc.strcmp(cstr.fromPtr(own), "off") == 0i32 || libc.strcmp(cstr.fromPtr(own), "") == 0i32 { return String(); }
+    root = BPath.from(String.fromCStr(cstr.fromPtr(own)).view());
+  } else {
+    let appData = libc.getenv("LOCALAPPDATA");
+    let xdg = libc.getenv("XDG_CACHE_HOME");
+    let home = libc.getenv("HOME");
+    if (appData as usize) != 0usize {
+      root = BPath.from(String.fromCStr(cstr.fromPtr(appData)).view()).join("pegasus3d").join("bakecache");
+    } else if (xdg as usize) != 0usize {
+      root = BPath.from(String.fromCStr(cstr.fromPtr(xdg)).view()).join("pegasus3d").join("bakecache");
+    } else if (home as usize) != 0usize {
+      root = BPath.from(String.fromCStr(cstr.fromPtr(home)).view()).join(".cache").join("pegasus3d").join("bakecache");
+    } else {
+      return String();
+    }
+  }
+  String.from(root.join("recipes").view())
+}
+
+// ---- The file ----
+
+fn cachePutU32(out: &uni List[u8], x: u32) {
+  var k = 0u32;
+  while k < 4u32 { out.push(u8.from((x >> (k * 8u32)) & 0xFFu32)); k = k + 1u32; }
+}
+
+fn cachePutU64(out: &uni List[u8], x: u64) {
+  var k = 0u32;
+  while k < 8u32 { out.push(u8.from((x >> (u64.from(k) * 8u64)) & 0xFFu64)); k = k + 1u32; }
+}
+
+fn cachePutMap(out: &uni List[u8], m: &TexelMap) {
+  cachePutU32(out, u32.from(m.width));
+  cachePutU32(out, u32.from(m.height));
+  cachePutU32(out, u32.from(m.channels));
+  cachePutU64(out, u64.from(m.pixels.len()));
+  let at = out.len();
+  let n = m.pixels.len();
+  out.resize(at + n, 0u8);
+  if n > 0usize { libc.memcpy((out.viewMut() as *u8) + at, m.pixels.view() as *u8, n); }
+}
+
+fn cacheGetU32(b: &Array[u8], at: usize) u32 {
+  u32.from(b[at]) | (u32.from(b[at + 1usize]) << 8u32) | (u32.from(b[at + 2usize]) << 16u32) | (u32.from(b[at + 3usize]) << 24u32)
+}
+
+fn cacheGetU64(b: &Array[u8], at: usize) u64 {
+  u64.from(cacheGetU32(b, at)) | (u64.from(cacheGetU32(b, at + 4usize)) << 32u64)
+}
+
+fn cacheEmptyMap() TexelMap { TexelMap.withCapacity(0, 0, 0) }
+
+fn cacheEmptySet() TextureSet {
+  TextureSet(0, cacheEmptyMap(), cacheEmptyMap(), cacheEmptyMap(), cacheEmptyMap(), cacheEmptyMap(), cacheEmptyMap(), ScalarMap.zeros(0))
+}
+
+// Read the map at 'at' of 'b' into 'm', and move 'at' past it; false if it does not fit the file
+fn cacheGetMap(b: &Array[u8], at: &uni usize, m: &uni TexelMap) bool {
+  if *at + 20usize > b.len { return false; }
+  let w = i32.from(cacheGetU32(b, *at));
+  let h = i32.from(cacheGetU32(b, *at + 4usize));
+  let c = i32.from(cacheGetU32(b, *at + 8usize));
+  let n = cacheGetU64(b, *at + 12usize);
+  *at = *at + 20usize;
+  if w < 0i32 || h < 0i32 || c < 0i32 || n > u64.from(CACHE_MAX_MAP_BYTES) { return false; }
+  if n != u64.from(w) * u64.from(h) * u64.from(c) { return false; }
+  if *at + usize.from(n) > b.len { return false; }
+  var px = List[u8].withCapacity(usize.from(n));
+  px.resize(usize.from(n), 0u8);
+  if n > 0u64 { libc.memcpy(px.viewMut() as *u8, (b as *u8) + *at, usize.from(n)); }
+  *at = *at + usize.from(n);
+  m.width = w;
+  m.height = h;
+  m.channels = c;
+  m.pixels <-> px;
+  true
+}
+
+// The set kept in 'file' under the file key 'fileKey' read into 'set'; false (and 'set' as it was) if there is none, or the
+// file is not exactly what this key wrote
+fn cacheLoad(file: &BPath, fileKey: u64, set: &uni TextureSet) bool {
+  match fs.readFile(file) {
+    case let Ok(text) {
+      let b: &Array[u8] = text.view();
+      if b.len < CACHE_HEADER + 60usize { return false; }
+      if cacheGetU32(b, 0usize) != CACHE_MAGIC || cacheGetU32(b, 4usize) != CACHE_FORMAT || cacheGetU64(b, 8usize) != fileKey { return false; }
+      let size = i32.from(cacheGetU32(b, 16usize));
+      let payload = cacheGetU64(b, 20usize);
+      let sum = cacheGetU64(b, 28usize);
+      if payload != u64.from(b.len - CACHE_HEADER) { return false; }
+      if cacheSum((b as *u8) + CACHE_HEADER, b.len - CACHE_HEADER) != sum { return false; }
+      var at = CACHE_HEADER;
+      var base = cacheEmptyMap();
+      var normal = cacheEmptyMap();
+      var orm = cacheEmptyMap();
+      if !cacheGetMap(b, &uni at, &uni base) || !cacheGetMap(b, &uni at, &uni normal) || !cacheGetMap(b, &uni at, &uni orm) { return false; }
+      if at != b.len { return false; }
+      set.size = size;
+      set.baseColor <-> base;
+      set.normal <-> normal;
+      set.orm <-> orm;
+      return true;
+    }
+    else {}
+  }
+  false
+}
+
+// Keep 'set' in 'dir'/'name'. False: the folder or the file could not be written (the bake is simply not cached).
+fn cacheStore(dir: &BPath, name: &str, fileKey: u64, set: &TextureSet) bool {
+  match fs.makeDirAll(dir) {
+    case is Err { return false; }
+    else {}
+  }
+  var out = List[u8]();
+  cachePutU32(&uni out, CACHE_MAGIC);
+  cachePutU32(&uni out, CACHE_FORMAT);
+  cachePutU64(&uni out, fileKey);
+  cachePutU32(&uni out, u32.from(set.size));
+  cachePutU64(&uni out, 0u64);       // the payload's length, below
+  cachePutU64(&uni out, 0u64);       // and its checksum
+  cachePutMap(&uni out, &set.baseColor);
+  cachePutMap(&uni out, &set.normal);
+  cachePutMap(&uni out, &set.orm);
+  let payload = out.len() - CACHE_HEADER;
+  let sum = cacheSum((out.view() as *u8) + CACHE_HEADER, payload);
+  var k = 0u32;
+  while k < 8u32 {
+    out.set(20usize + usize.from(k), u8.from((u64.from(payload) >> (u64.from(k) * 8u64)) & 0xFFu64));
+    out.set(28usize + usize.from(k), u8.from((sum >> (u64.from(k) * 8u64)) & 0xFFu64));
+    k = k + 1u32;
+  }
+  let file = dir.join(name);
+  var tmpName = String.from(name);
+  tmpName.append(".tmp");
+  tmpName.append(cacheHex(u64.from(time.Instant.now().nanos()) ^ fileKey).view());
+  let tmp = dir.join(tmpName.view());
+  match fs.writeFile(&tmp, out.view()) {
+    case is Err { return false; }
+    else {}
+  }
+  var renamed = false;
+  match fs.rename(&tmp, &file) {
+    case is Ok { renamed = true; }
+    else {}
+  }
+  if !renamed {
+    // (a file already there, which Windows will not rename over: a damaged one that was just refused, or a racing process's;
+    // it goes, and ours takes its place)
+    match fs.removeFile(&file) { else {} }
+    match fs.rename(&tmp, &file) {
+      case is Ok { renamed = true; }
+      else {}
+    }
+  }
+  if !renamed { match fs.removeFile(&tmp) { else {} } }
+  renamed
+}
+
+// One cache file, for the cap
+struct CacheFile {
+  path: BPath;
+  size: i64;
+  modified: i64;
+  keep: bool;
+}
+
+alias CacheFiles = List[CacheFile];
+
+/// Deletes the oldest files (by write time, whole seconds) of the cache `folder` while its `.pat` files together are over
+/// `maxBytes`, never the one named `keep` (the file just written). Returns how many it deleted.
+pub fn trimCache(folder: &str, maxBytes: i64, keep: &str) i32 {
+  var files = CacheFiles();
+  var total = 0i64;
+  match fs.readDir(&BPath.from(folder)) {
+    case let Ok(entries) {
+      var i = 0usize;
+      while i < entries.len() {
+        let e = &entries[i];
+        i = i + 1usize;
+        if !e.isFile || !e.name.view().endsWith(".pat") { continue; }
+        match fs.stat(&e.path) {
+          case let Ok(info) {
+            files.push(CacheFile(e.path.clone(), info.size, info.modified.unixSeconds(), e.name.view() == keep));
+            total = total + info.size;
+          }
+          else {}
+        }
+      }
+    }
+    else {}
+  }
+  var removed = 0;
+  while total > maxBytes {
+    var oldest = -1;
+    var j = 0usize;
+    while j < files.len() {
+      let f = &files[j];
+      if !f.keep && f.size >= 0i64 && (oldest < 0 || f.modified < files[usize.from(oldest)].modified) { oldest = i32.from(j); }
+      j = j + 1usize;
+    }
+    if oldest < 0 { break; }
+    let f = &files[usize.from(oldest)];
+    match fs.removeFile(&f.path) { else {} }
+    total = total - f.size;
+    files.set(usize.from(oldest), CacheFile(f.path.clone(), -1i64, 0i64, false));
+    removed = removed + 1;
+  }
+  removed
+}
+
+fn msSince(t0: time.Instant) f64 { f64.from(t0.elapsed().nanos()) / 1000000.0 }
+
+// ---- The calls ----
+
+/// The texture set kept under `key` in `folder`: read back if the file is there and whole, else made by `make`, stored, and
+/// returned. The key stands for all of the caller's inputs, including any version it needs. A loaded set holds the colour,
+/// normal and ORM maps; its other maps are empty. `folder` empty: no cache. A folder that cannot be written does not fail the
+/// bake: the set is made and `log.note` says so. Over `MAX_CACHE_BYTES` the oldest files of the folder are deleted.
+pub fn loadOrMake[F: fn() TextureSet](key: u64, folder: &str, log: &uni PatternCacheLog, make: &F) TextureSet {
+  let t0 = time.Instant.now();
+  let fileKey = cacheFileKey(key);
+  let name = cacheFileName(key);
+  let dir = BPath.from(folder);
+  if folder.len() > 0usize {
+    var set = cacheEmptySet();
+    if cacheLoad(&dir.join(name.view()), fileKey, &uni set) {
+      log.loaded = log.loaded + 1u32;
+      log.loadMs = log.loadMs + msSince(t0);
+      return set;
+    }
+  }
+  let made = make();
+  if folder.len() > 0usize {
+    if cacheStore(&dir, name.view(), fileKey, &made) {
+      trimCache(folder, MAX_CACHE_BYTES, name.view());
+    } else {
+      log.note = String.from("the bake cache folder could not be written, so this set is not cached: ");
+      log.note.append(folder);
+    }
+  }
+  log.baked = log.baked + 1u32;
+  log.bakeMs = log.bakeMs + msSince(t0);
+  made
+}
+
+/// The recipe's maps at `texelsPerMetre`, from the cache in `folder` or baked by `bakeRecipe` and kept. The cache key is the
+/// recipe's key, the bake size, `PATTERN_VERSION` and the format number, so another seed or size is another entry and a
+/// changed pattern (a bumped version) is never read back stale. Like `loadOrMake` otherwise.
+pub fn loadOrBake(r: &Recipe, texelsPerMetre: f32, folder: &str, log: &uni PatternCacheLog) TextureSet {
+  let asked, used = recipeSize(r.tileMetres(), texelsPerMetre);
+  let key = cacheKey(r.key(), used, PATTERN_VERSION);
+  loadOrMake(key, folder, log, () => {
+    let set, ignored = bakeRecipe(r, texelsPerMetre);
+    set
+  })
+}
