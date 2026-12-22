@@ -8969,6 +8969,9 @@ static PathSet *pwValue(INode **nodep, int move) {
         uint32_t localorder[8];
         uint32_t *order = pwOrder(elems, localorder);
         uint32_t nelems = elems ? elems->used : 0;
+        // A variant's instance holds its tag field ahead of the fields the literal gives
+        uint32_t tpoff = tpslotted && litstruct && litstruct != tpslotted && litstruct->fields.used > nelems
+            ? litstruct->fields.used - nelems : 0;
         // The parts, to be asked where borrows meet in one value (pwJoinStores)
         INode *localparts[8];
         PathSet *localsets[8];
@@ -8998,8 +9001,8 @@ static PathSet *pwValue(INode **nodep, int move) {
             }
             flight[fieldi] = loanFlightPushOf(carried, 0, *valp);
             uint32_t tag = 0;
-            if (tpslotted && litstruct && fieldi < litstruct->fields.used)
-                tag = lifeTpFieldTag(litstruct, (FieldDclNode *)nodelistGet(&litstruct->fields, fieldi));
+            if (tpslotted && litstruct && fieldi + tpoff < litstruct->fields.used)
+                tag = lifeTpFieldTag(litstruct, (FieldDclNode *)nodelistGet(&litstruct->fields, fieldi + tpoff));
             else if (slotted && fieldi < slotted->fields.used)
                 tag = lifeFieldTag(slotted, (FieldDclNode *)nodelistGet(&slotted->fields, fieldi));
             carried = tag ? pathSetRemake(carried, RemakeTagged, tag, 0) : pathSetUntagged(carried);
@@ -9013,8 +9016,8 @@ static PathSet *pwValue(INode **nodep, int move) {
             if (join)
                 joinsets[fieldi] = pathSetUnion(joinsets[fieldi], gain);
             uint32_t tag = 0;
-            if (tpslotted && litstruct && fieldi < litstruct->fields.used)
-                tag = lifeTpFieldTag(litstruct, (FieldDclNode *)nodelistGet(&litstruct->fields, fieldi));
+            if (tpslotted && litstruct && fieldi + tpoff < litstruct->fields.used)
+                tag = lifeTpFieldTag(litstruct, (FieldDclNode *)nodelistGet(&litstruct->fields, fieldi + tpoff));
             else if (slotted && fieldi < slotted->fields.used)
                 tag = lifeFieldTag(slotted, (FieldDclNode *)nodelistGet(&slotted->fields, fieldi));
             holds = pathSetUnion(holds, tag ? pathSetRemake(gain, RemakeTagged, tag, 0) : pathSetUntagged(gain));

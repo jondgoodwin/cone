@@ -890,11 +890,16 @@ static FieldDclNode *lifeTpTemplateField(StructNode *root, StructNode *owner, Fi
             return NULL;
         tplowner = (StructNode *)nodesGet(tpl->derived, j);
     }
-    if (tplowner == NULL || tplowner->tag != StructTag || field->index >= tplowner->fields.used
-            || owner->fields.used != tplowner->fields.used)
+    if (tplowner == NULL || tplowner->tag != StructTag)
         return NULL;
-    FieldDclNode *tplfield = (FieldDclNode *)nodelistGet(&tplowner->fields, field->index);
-    return tplfield && tplfield->namesym == field->namesym ? tplfield : NULL;
+    // By name: a variant's instance has its tag field ahead of the fields its generic wrote
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodelistFor(&tplowner->fields, cnt, nodesp)) {
+        if (((FieldDclNode *)*nodesp)->namesym == field->namesym)
+            return (FieldDclNode *)*nodesp;
+    }
+    return NULL;
 }
 
 uint32_t lifeTpFieldSlots(StructNode *holder, FieldDclNode *field) {
