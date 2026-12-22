@@ -114,13 +114,13 @@ fn feeder(init: Feed) i32 {
     return 1i32;
   }
   let spec = sdl.AudioSpec(sdl.AUDIO_F32, 2i32, i32.from(f.rate));
-  let stream = sdl.OpenAudioDeviceStream(f.devid, &spec, null, null);
+  let stream = trust sdl.OpenAudioDeviceStream(f.devid, &spec, null, null);
   if stream as usize == 0usize {
-    sdl.QuitSubSystem(sdl.INIT_AUDIO);
+    trust sdl.QuitSubSystem(sdl.INIT_AUDIO);
     f.status.send(2i32);
     return 2i32;
   }
-  sdl.ResumeAudioStreamDevice(stream);
+  trust sdl.ResumeAudioStreamDevice(stream);
   f.status.send(0i32);
   var buf = List[f32].withCapacity(BLOCK_FRAMES * 2usize);
   var i = 0usize;
@@ -129,13 +129,13 @@ fn feeder(init: Feed) i32 {
   let wantBytes = i32.from(f.rate / 1000u32 * f.aheadMs) * 8i32;
   let sleepNs = 2000000i64;
   while !f.engine.quit {
-    let queued = sdl.GetAudioStreamQueued(stream);
+    let queued = trust sdl.GetAudioStreamQueued(stream);
     if queued < wantBytes {
       // empty when it wakes, once the first block is in: SDL's thread ran dry
       if queued <= 0i32 && f.counts.blocksPut.load() > 0u64 { f.counts.underruns.add(1u64); }
       f.engine.render(buf.viewUni(), BLOCK_FRAMES);
       let v = buf.view();
-      sdl.PutAudioStreamData(stream, (&v[0usize] as *u8), blockBytes);
+      trust sdl.PutAudioStreamData(stream, (&v[0usize] as *u8), blockBytes);
       f.counts.blocksPut.add(1u64);
     } else {
       let t0 = Instant.now().nanos();
@@ -144,8 +144,8 @@ fn feeder(init: Feed) i32 {
       if late > 0i64 { f.counts.worstWakeLateUs.max(u64.from(late / 1000i64)); }
     }
   }
-  sdl.DestroyAudioStream(stream);
-  sdl.QuitSubSystem(sdl.INIT_AUDIO);
+  trust sdl.DestroyAudioStream(stream);
+  trust sdl.QuitSubSystem(sdl.INIT_AUDIO);
   0i32
 }
 
@@ -208,16 +208,16 @@ fn playbackDevices(ids: &uni List[u32], names: &uni List[String]) {
   if arr as usize != 0usize {
     var k = 0i32;
     while k < count {
-      let id = *(arr + usize.from(k));
+      let id = trust *(arr + usize.from(k));
       let raw = sdl.GetAudioDeviceName(id);
       ids.push(id);
       if raw as usize == 0usize { names.push(String()); }
-      else { names.push(String.fromCStr(cstr.fromPtr(raw))); }
+      else { names.push(trust String.fromCStr(cstr.fromPtr(raw))); }
       k = k + 1i32;
     }
-    sdl.free(arr as *u8);
+    trust sdl.free(arr as *u8);
   }
-  sdl.QuitSubSystem(sdl.INIT_AUDIO);
+  trust sdl.QuitSubSystem(sdl.INIT_AUDIO);
 }
 
 /// The names of the system's playback devices (what SDL3 hears of; silent)
@@ -277,7 +277,7 @@ pub struct Device {
     if needDefault {
       answer = Device.open(sdl.AUDIO_DEVICE_DEFAULT_PLAYBACK, None[String], rate, voices, aheadMs);
     }
-    if held { sdl.QuitSubSystem(sdl.INIT_AUDIO); }
+    if held { trust sdl.QuitSubSystem(sdl.INIT_AUDIO); }
     answer
   }
 

@@ -28,19 +28,19 @@ const rtldNow = 2i32;
 // The OpenXR loader library of this OS, opened: 0 if there is none
 fn openLoader() usize {
   #if #os == .windows {
-    LoadLibraryA(&"openxr_loader.dll" as *u8)
+    trust LoadLibraryA(&"openxr_loader.dll" as *u8)
   } #elif #os == .macos {
-    var h = dlopen(&"libopenxr_loader.1.dylib" as *u8, rtldNow);
-    if h == 0usize { h = dlopen(&"libopenxr_loader.dylib" as *u8, rtldNow); }
+    var h = trust dlopen(&"libopenxr_loader.1.dylib" as *u8, rtldNow);
+    if h == 0usize { h = trust dlopen(&"libopenxr_loader.dylib" as *u8, rtldNow); }
     h
   } #else {
-    dlopen(&"libopenxr_loader.so.1" as *u8, rtldNow)
+    trust dlopen(&"libopenxr_loader.so.1" as *u8, rtldNow)
   }
 }
 
 // A function of the opened loader library
 fn loaderSymbol(library: usize, name: *u8) usize {
-  #if #os == .windows { GetProcAddress(library, name) } #else { dlsym(library, name) }
+  #if #os == .windows { trust GetProcAddress(library, name) } #else { trust dlsym(library, name) }
 }
 
 // What 'load' found, kept where every thread may read it: the state (0 not
@@ -78,7 +78,7 @@ fn ensureLoaded() {
   if library != 0usize { gipa = loaderSymbol(library, &"xrGetInstanceProcAddr" as *u8); }
   // No loader leaves the table empty: a null address is never made a function reference
   var found = GlobalFns();
-  if gipa != 0usize { found = GlobalFns.find(gipa as *u8 as PFN_GetInstanceProcAddr); }
+  if gipa != 0usize { found = GlobalFns.find(trust gipa as *u8 as PFN_GetInstanceProcAddr); }
   foundGipa.store(found.pfnGetInstanceProcAddr);
   foundEnumLayers.store(found.pfnEnumerateApiLayerProperties);
   foundEnumExtensions.store(found.pfnEnumerateInstanceExtensionProperties);
@@ -147,9 +147,9 @@ pub struct GlobalFns {
   /// one gives a table with nothing found and nothing counted missing
   pub fn find(getInstanceProcAddr: PFN_GetInstanceProcAddr) GlobalFns {
     var t = GlobalFns();
-    if getInstanceProcAddr as usize == 0usize { return t; }
+    if (trust getInstanceProcAddr as usize) == 0usize { return t; }
     var missing = 0u32;
-    t.pfnGetInstanceProcAddr = getInstanceProcAddr as usize;
+    t.pfnGetInstanceProcAddr = trust getInstanceProcAddr as usize;
     let none = 0usize as Instance;
     t.pfnEnumerateApiLayerProperties = lookup(getInstanceProcAddr, none, &"xrEnumerateApiLayerProperties" as *u8);
     if t.pfnEnumerateApiLayerProperties == 0usize { missing = missing + 1u32; }
@@ -163,23 +163,23 @@ pub struct GlobalFns {
 
   /// Calls `xrGetInstanceProcAddr`: the address of a function by name, for an instance or, with a null one, a global-level function.
   pub fn getInstanceProcAddr(self: &, instance: Instance, name: *u8, function: &uni usize) i32 {
-    (pfnGetInstanceProcAddr as *u8 as PFN_GetInstanceProcAddr)(instance, name, function)
+    (trust pfnGetInstanceProcAddr as *u8 as PFN_GetInstanceProcAddr)(instance, name, function)
   }
   /// Calls `xrEnumerateApiLayerProperties`: the API layers the loader found. Asks twice: once with capacity 0 for the count.
   pub fn enumerateApiLayerProperties(self: &, propertyCapacityInput: u32, propertyCountOutput: &uni u32,
     properties: *ApiLayerProperties) i32 {
-    (pfnEnumerateApiLayerProperties as *u8 as PFN_EnumerateApiLayerProperties)(propertyCapacityInput,
+    (trust pfnEnumerateApiLayerProperties as *u8 as PFN_EnumerateApiLayerProperties)(propertyCapacityInput,
       propertyCountOutput, properties)
   }
   /// Calls `xrEnumerateInstanceExtensionProperties`: the instance extensions the runtime (or the named layer) offers. Asks twice: once with capacity 0 for the count.
   pub fn enumerateInstanceExtensionProperties(self: &, layerName: *u8, propertyCapacityInput: u32,
     propertyCountOutput: &uni u32, properties: *ExtensionProperties) i32 {
-    (pfnEnumerateInstanceExtensionProperties as *u8 as PFN_EnumerateInstanceExtensionProperties)(layerName,
+    (trust pfnEnumerateInstanceExtensionProperties as *u8 as PFN_EnumerateInstanceExtensionProperties)(layerName,
       propertyCapacityInput, propertyCountOutput, properties)
   }
   /// Calls `xrCreateInstance`: makes the instance. With no runtime installed it answers [`ERROR_RUNTIME_UNAVAILABLE`].
   pub fn createInstance(self: &, createInfo: &InstanceCreateInfo, instance: &uni Instance) i32 {
-    (pfnCreateInstance as *u8 as PFN_CreateInstance)(createInfo, instance)
+    (trust pfnCreateInstance as *u8 as PFN_CreateInstance)(createInfo, instance)
   }
 }
 
