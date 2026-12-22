@@ -72,8 +72,16 @@ judgeVar() { # prog dbg var display type shownDisplay shownType
   if [ -z "$sd$st" ]; then report "$1" "$2" "var $name" FAIL "absent"; return; fi
   local bad=""
   case $sd in *"$disp"*) ;; *) bad="display '$sd'";; esac
+  # lldb names a base type by its encoding and size, not by the name debug info gives it
+  # (i64 shows as 'long'): taken as the same type, and said so
+  local lt=""
+  if [ "$2" = lldb ]; then
+    case "$type:$st" in
+      i8:'signed char'|i16:short|i32:int|i64:long|u8:'unsigned char'|u16:'unsigned short'|u32:'unsigned int'|u64:'unsigned long'|f32:float|f64:double|char:char32_t) lt=" [lldb spells $type '$st']"; st=$type ;;
+    esac
+  fi
   [ "$st" = "$type" ] || bad="$bad${bad:+, }type '$st'"
-  if [ -z "$bad" ]; then report "$1" "$2" "var $name" PASS "($st) $sd"
+  if [ -z "$bad" ]; then report "$1" "$2" "var $name" PASS "($st) $sd$lt"
   else report "$1" "$2" "var $name" FAIL "wrong: $bad (want '$disp' : $type)"; fi
 }
 
@@ -149,7 +157,8 @@ for prog in $progs; do
         cc "$OUT/$prog.o" "$LIB" -o "$OUT/$prog" -lm -lpthread -ldl >> "$OUT/$prog.build" 2>&1); then
     report "$prog" - build FAIL "see $OUT/$prog.build"; continue
   fi
-  for d in $dbgs; do drive "$prog" "$d"; done
+  # from the source's folder: the object file's compilation directory is "."
+  for d in $dbgs; do (cd "$here" && drive "$prog" "$d"); done
 done
 pass=$(grep -c ' PASS ' "$OUT/tally"); fail=$(grep -c ' FAIL ' "$OUT/tally")
 echo "$pass PASS, $fail FAIL  (macOS: untested)"
