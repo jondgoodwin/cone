@@ -35,13 +35,15 @@
 //!
 //! # How a frame reaches the program
 //!
-//! The system hands over each frame as a Direct3D 11 texture. This package copies it into a
-//! staging texture, reads that back to the CPU, and scales it there (a box average when shrinking,
-//! bilinear when enlarging: `scale.cone`); [`Capture.uploadTo`] then writes the picture into the
-//! program's own texture. Sharing the Direct3D texture with Vulkan with no copy through the CPU
-//! would need the `gpu` package's device made with Vulkan's external-memory extensions: not done
-//! here (this package imports `gpu` only to write a texture). The cost of the CPU path, per frame,
-//! is in the example's output (`examples/capture.cone`).
+//! The system hands over each frame as a Direct3D 11 texture. [`Capture.startShared`] shares two
+//! Direct3D textures with the program's Vulkan device (`VK_KHR_external_memory_win32`; the Direct3D
+//! device is made on the Vulkan device's adapter), copies each frame into one of them, and
+//! [`Capture.blitTo`] records its scaling into the program's texture on the GPU: nothing crosses the
+//! CPU. When the device or the drivers cannot do that, `startShared` gives the CPU path, which
+//! [`Capture.start`] always does: the frame is copied into a staging texture, read back to the CPU and
+//! scaled there (a box average when shrinking, bilinear when enlarging: `scale.cone`), and
+//! [`Capture.uploadTo`] writes the picture into the program's own texture. [`Capture.isShared`] says
+//! which. The cost of each path, per frame, is in the example's output (`examples/capture.cone`).
 //!
 //! # Things to know
 //!
@@ -557,6 +559,10 @@ pub struct Capture is Default {
   // Whether this machine shares a texture at all: one of 16 by 16 made, shared, imported and let go
   fn probeShare(self: &uni, device: &uni Device) bool {
     let ok = self.sharedFor(device, 16u32, 16u32);
+    // The import's layout change waits in the device's upload commands for the next submission: an empty
+    // one sends it, and the device is idle before the images go
+    var empty = device.createCommandEncoder();
+    device.queue.submit(empty.finish());
     device.waitIdle();
     self.dropShared();
     ok
