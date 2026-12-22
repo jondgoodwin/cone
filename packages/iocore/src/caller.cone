@@ -18,9 +18,9 @@ pub fn callerListen(sh: &Shared, port: usize, addr: SocketAddr, backlog: i32) Re
   #if #os != .windows {
     // A restarted server may bind its port again while old connections linger
     var one = 1i32;
-    setsockopt(s, solSocketLx, soReuseAddr, &mut one as *u8, 4i32);
+    trust setsockopt(s, solSocketLx, soReuseAddr, &mut one as *u8, 4i32);
   }
-  if bind(s, &mut a as *u8, a.size) != 0i32 || iocore.listen(s, backlog) != 0i32 {
+  if trust bind(s, &mut a as *u8, a.size) != 0i32 || iocore.listen(s, backlog) != 0i32 {
     let code = wsaError();
     closeRaw(hSocket, s);
     return Err[Handle, IoError](IoError(code));
@@ -34,7 +34,7 @@ pub fn callerBindUdp(sh: &Shared, port: usize, addr: SocketAddr) Result[Handle, 
   let s = udpSocket(addr.family());
   if s == invalidHandle {return Err[Handle, IoError](IoError(wsaError()));}
   var a = addr;
-  if bind(s, &mut a as *u8, a.size) != 0i32 {
+  if trust bind(s, &mut a as *u8, a.size) != 0i32 {
     let code = wsaError();
     closeRaw(hDatagram, s);
     return Err[Handle, IoError](IoError(code));
@@ -43,7 +43,7 @@ pub fn callerBindUdp(sh: &Shared, port: usize, addr: SocketAddr) Result[Handle, 
     // An ICMP "port unreachable" for a datagram sent earlier must not make a later receive fail
     var off = 0i32;
     var got = 0u32;
-    WSAIoctl(s, sioUdpConnReset, &mut off as *u8, 4u32, null, 0u32, &uni got, null, null);
+    trust WSAIoctl(s, sioUdpConnReset, &mut off as *u8, 4u32, null, 0u32, &uni got, null, null);
   }
   callerJoin(sh, port, s, hDatagram, addr.family())
 }
@@ -52,7 +52,7 @@ pub fn callerBindUdp(sh: &Shared, port: usize, addr: SocketAddr) Result[Handle, 
 // 'sh.closeMade' at a program's end if nobody did). The owner is set before the handle is told to anyone
 fn registerMade(sh: &Shared, raw: usize, kind: u32, family: u16) Handle {
   let h = sh.register(raw, kind, family, false, true);
-  if !h.isNone() {(*sh.entry(h.slot())).owner = ownMade;}
+  if !h.isNone() {trust (*sh.entry(h.slot())).owner = ownMade;}
   h
 }
 
@@ -83,8 +83,8 @@ pub fn callerOpenFile(sh: &Shared, port: usize, text: &Array[u8], access: u32) R
     var how = openExisting;
     if access == 1u32 {want = genericRead | genericWrite; how = createAlways;}
     if access == 2u32 {want = genericRead | genericWrite; how = openAlways;}
-    let h = CreateFileW(w, want, shareAll, null, how, flagOverlapped, 0usize);
-    libc.free(w as *u8);
+    let h = trust CreateFileW(w, want, shareAll, null, how, flagOverlapped, 0usize);
+    trust libc.free(w as *u8);
     if h == invalidHandle {return Err[Handle, IoError](IoError(GetLastError()));}
     let wh = registerMade(sh, h, hFile, 0u16);
     if wh.isNone() {
@@ -104,8 +104,8 @@ pub fn callerOpenFile(sh: &Shared, port: usize, text: &Array[u8], access: u32) R
     var flags = oRdonly;
     if access == 1u32 {flags = oRdwr | oCreat | oTrunc;}
     if access == 2u32 {flags = oRdwr | oCreat;}
-    let fd = sysOpen(p, flags | epollCloexec, 438u32);      // 0666, less the umask
-    libc.free(p);
+    let fd = trust sysOpen(p, flags | epollCloexec, 438u32);      // 0666, less the umask
+    trust libc.free(p);
     if fd < 0i32 {return Err[Handle, IoError](IoError(u32.from(lastErrno())));}
     let wh = registerMade(sh, usize.from(fd), hFile, 0u16);
     if wh.isNone() {

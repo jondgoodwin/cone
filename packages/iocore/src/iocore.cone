@@ -928,7 +928,7 @@ fn @initpure init() {
   connectExAddr = ws.connectEx;
   startError = ws.error;
   laneLock = Mutex.make();
-  laneTable = Atomic[*usize].of(libc.calloc(usize.from(maxLanes), 8usize) as *usize);
+  laneTable = trust Atomic[*usize].of(libc.calloc(usize.from(maxLanes), 8usize) as *usize);
   laneCount = Atomic[u32].of(0u32);
   directHookAt = Atomic[usize].of(0usize);
   makeDefaultLanes();
@@ -1663,7 +1663,7 @@ let dropWake: Atomic[u32];
 /// Loop.healWake lowers it.
 pub fn dbgDropNextWake() {dropWake.store(1u32);}
 
-struct Port is Sendable {
+struct Port is trust Sendable {
   handle: usize;           // Windows: the completion port. Linux: the eventfd that wakes the loop
   closed: Atomic[bool];    // its loop has gone: nobody will take what is posted
   // Linux: the packets other threads have posted (the OS holds them on
@@ -1699,7 +1699,7 @@ struct Port is Sendable {
   // Its queue, changed under its lock through a shared reference
   fn lists(self: &) &mut Port {
     let p = self as *Port;
-    p as &mut Port
+    trust p as &mut Port
   }
 
   // Post a packet for the loop to take: its key, and a pointer that means
@@ -1724,11 +1724,11 @@ struct Port is Sendable {
   fn raiseAside(self: &) {
     #if #os == .windows {
       if asideEvent == 0usize {
-        let made = CreateEventW(null, 0i32, 0i32, null);
+        let made = trust CreateEventW(null, 0i32, 0i32, null);
         if made == 0usize {return;}
-        var tm = CreateWaitableTimerExW(null, null, timerHighResolution, timerAllAccess);
+        var tm = trust CreateWaitableTimerExW(null, null, timerHighResolution, timerAllAccess);
         if tm == 0usize {
-          tm = CreateWaitableTimerExW(null, null, 0u32, timerAllAccess);
+          tm = trust CreateWaitableTimerExW(null, null, 0u32, timerAllAccess);
         }
         self.lists().asideEvent = made;
         self.lists().asideTimer = tm;
@@ -1747,9 +1747,9 @@ struct Port is Sendable {
       var n = 1u32;
       if asideTimer != 0usize {
         var due = 0i64 - (d.nanos() + 99i64) / 100i64;
-        if SetWaitableTimer(asideTimer, &due, 0i32, null, null, 0i32) != 0i32 {n = 2u32;}
+        if trust SetWaitableTimer(asideTimer, &due, 0i32, null, null, 0i32) != 0i32 {n = 2u32;}
       }
-      WaitForMultipleObjects(n, &mut hs as *AsideHandles as *u8, 0i32,
+      trust WaitForMultipleObjects(n, &mut hs as *AsideHandles as *u8, 0i32,
         u32.from((d.nanos() + 999999i64) / 1000000i64 + 1i64));
     } #else {
       sync.futexWaitTimeout(&aside, 1u32, d);
@@ -1778,12 +1778,12 @@ struct Port is Sendable {
         if wakes.swap(1u32) != 0u32 {return true;}
         posts.addOrdered(1u64, MemOrder.Relaxed);
         if dropWake.swap(0u32) != 0u32 {return true;}      // the debug hook: the post is not made
-        if PostQueuedCompletionStatus(handle, 0u32, key, ov) != 0i32 {return true;}
+        if trust PostQueuedCompletionStatus(handle, 0u32, key, ov) != 0i32 {return true;}
         wakes.store(0u32);
         return false;
       }
       posts.addOrdered(1u64, MemOrder.Relaxed);
-      PostQueuedCompletionStatus(handle, 0u32, key, ov) != 0i32
+      trust PostQueuedCompletionStatus(handle, 0u32, key, ov) != 0i32
     } #else {
       if key == keyWake {
         // Before the write below, which the loop's drain reads before it
@@ -1793,25 +1793,25 @@ struct Port is Sendable {
           posts.addOrdered(1u64, MemOrder.Relaxed);
           if dropWake.swap(0u32) != 0u32 {return true;}    // the debug hook: the write is not made
           var one = 1u64;
-          sysWrite(fdOf(handle), &mut one as *u8, 8usize);
+          trust sysWrite(fdOf(handle), &mut one as *u8, 8usize);
         }
         return true;
       }
-      let node = libc.malloc(mem.sizeof[Packet]()) as *Packet;
+      let node = trust libc.malloc(mem.sizeof[Packet]()) as *Packet;
       if node as usize == 0usize {return false;}
-      (*node).key = key;
-      (*node).ov = ov;
-      (*node).next = null;
+      trust (*node).key = key;
+      trust (*node).ov = ov;
+      trust (*node).next = null;
       let st = self.lists();
       st.lock.lock();
-      if st.tail as usize == 0usize {st.head = node;} else {(*st.tail).next = node;}
+      if st.tail as usize == 0usize {st.head = node;} else {trust (*st.tail).next = node;}
       st.tail = node;
       st.lock.unlock();
       // One write wakes the loop for all the packets queued before it takes them
       if pending.swap(1u32) == 0u32 {
         posts.addOrdered(1u64, MemOrder.Relaxed);
         var one = 1u64;
-        sysWrite(fdOf(handle), &mut one as *u8, 8usize);
+        trust sysWrite(fdOf(handle), &mut one as *u8, 8usize);
       }
       true
     }
@@ -1835,13 +1835,13 @@ struct Port is Sendable {
     #if #os == .windows {
       ok = self.send(keyJob, p as *u8);
     } #else {
-      (*p).jnext = null;
-      if st.jobsTail as usize == 0usize {st.jobsHead = p;} else {(*st.jobsTail).jnext = p;}
+      trust (*p).jnext = null;
+      if st.jobsTail as usize == 0usize {st.jobsHead = p;} else {trust (*st.jobsTail).jnext = p;}
       st.jobsTail = p;
       if pending.swap(1u32) == 0u32 {
         posts.addOrdered(1u64, MemOrder.Relaxed);
         var one = 1u64;
-        sysWrite(fdOf(handle), &mut one as *u8, 8usize);
+        trust sysWrite(fdOf(handle), &mut one as *u8, 8usize);
       }
     }
     st.lock.unlock();
@@ -1864,25 +1864,25 @@ struct Port is Sendable {
   // go home), and a job's record come home is dissolved (record.cone, homeDead)
   fn drainDead(self: &) {
     #if #os == .windows {
-      let entries = libc.malloc(64usize * mem.sizeof[OverlappedEntry]()) as *OverlappedEntry;
+      let entries = trust libc.malloc(64usize * mem.sizeof[OverlappedEntry]()) as *OverlappedEntry;
       while true {
         var got = 0u32;
-        if GetQueuedCompletionStatusEx(handle, entries, 64u32, &uni got, 0u32, 0i32) == 0i32 || got == 0u32 {
+        if trust GetQueuedCompletionStatusEx(handle, entries, 64u32, &uni got, 0u32, 0i32) == 0i32 || got == 0u32 {
           break;
         }
         var k = 0usize;
         while k < usize.from(got) {
           let e = entries + k;
-          if (*e).key == keyPost {
-            mem.finalize[Completion]((*e).ov as *Completion);
-            libc.free((*e).ov);
-          } else if (*e).key == keyJob {
-            homeDead((*e).ov as *OpCore);
+          if trust (*e).key == keyPost {
+            trust mem.finalize[Completion]((*e).ov as *Completion);
+            trust libc.free((*e).ov);
+          } else if trust (*e).key == keyJob {
+            trust homeDead((*e).ov as *OpCore);
           }
           k = k + 1usize;
         }
       }
-      libc.free(entries as *u8);
+      trust libc.free(entries as *u8);
     } #else {
       let st = self.lists();
       st.lock.lock();
@@ -1894,16 +1894,16 @@ struct Port is Sendable {
       st.jobsTail = null;
       st.lock.unlock();
       while node as usize != 0usize {
-        let next = (*node).next;
-        if (*node).key == keyPost {
-          mem.finalize[Completion]((*node).ov as *Completion);
-          libc.free((*node).ov);
+        let next = trust (*node).next;
+        if trust (*node).key == keyPost {
+          trust mem.finalize[Completion]((*node).ov as *Completion);
+          trust libc.free((*node).ov);
         }
-        libc.free(node as *u8);
+        trust libc.free(node as *u8);
         node = next;
       }
       while job as usize != 0usize {
-        let next = (*job).jnext;
+        let next = trust (*job).jnext;
         homeDead(job);
         job = next;
       }
@@ -1985,11 +1985,11 @@ pub struct Waker {
   // home), if the loop has gone
   fn post(self: &, c: Completion) bool {
     if port.closed.load() {return false;}
-    let block = libc.malloc(mem.sizeof[Completion]()) as *Completion;
-    mem.writeRaw[Completion](block, c);
+    let block = trust libc.malloc(mem.sizeof[Completion]()) as *Completion;
+    trust mem.writeRaw[Completion](block, c);
     if !port.send(keyPost, block as *u8) {
-      mem.finalize[Completion](block);
-      libc.free(block as *u8);
+      trust mem.finalize[Completion](block);
+      trust libc.free(block as *u8);
       return false;
     }
     true
