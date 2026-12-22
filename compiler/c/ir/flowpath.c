@@ -2663,7 +2663,7 @@ static PathSet *pwStoreEscapes(INode *lval, Place *pl, PathSet *holds, INode *rv
         if (ctype && (ctype->tag == RefTag || ctype->tag == VirtRefTag))
             ctype = itypeGetTypeDcl(((RefNode *)ctype)->vtexp);
         pwStoreApart(lval, pathVars[pl->var].holds, pl->far,
-            pl->slotted && pl->slotted->lifeparms && !pl->far ? pl->slots : 0, holds, LoanEscapeStore, pwByParm(pathVars[pl->var].var),
+            pl->slotted && !pl->far ? pl->slots : 0, holds, LoanEscapeStore, pwByParm(pathVars[pl->var].var),
             ctype && !itypeDropReadsBorrow(ctype));
         if (lval->tag == DerefTag)
             pwBoundHolds(rval, ((IExpNode *)lval)->vtype, holds);
