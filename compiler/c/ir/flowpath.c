@@ -1090,7 +1090,6 @@ static void pwSlotStep(Place *pl, NameUseNode *fielduse) {
             return;
         pl->slotted = (StructNode *)dcl;
         pl->slots = lifeTpFieldSlots(pl->slotted, field);
-        fprintf(stderr, "DBG slotstep slots=%x\n", pl->slots);
         return;
     }
     if (field == NULL || field->tag != FieldDclTag || field->hop)
@@ -9006,7 +9005,6 @@ static PathSet *pwValue(INode **nodep, int move) {
                 tag = lifeTpFieldTag(litstruct, (FieldDclNode *)nodelistGet(&litstruct->fields, fieldi + tpoff));
             else if (slotted && fieldi < slotted->fields.used)
                 tag = lifeFieldTag(slotted, (FieldDclNode *)nodelistGet(&slotted->fields, fieldi));
-            if (tpslotted) fprintf(stderr, "DBG lit tag=%u off=%u\n", tag, tpoff);
             carried = tag ? pathSetRemake(carried, RemakeTagged, tag, 0) : pathSetUntagged(carried);
             holds = pathSetUnion(holds, carried);
         }
@@ -9133,7 +9131,6 @@ static PathSet *pwValue(INode **nodep, int move) {
         // (row 1410): its loans keep their tags; any other conversion is of no struct's slot
         if (pathLoans) {
             StructNode *tproot = lifeTpSlotted(((IExpNode *)node)->vtype);
-            fprintf(stderr, "DBG cast to=%p from=%p\n", (void*)tproot, (void*)lifeTpSlotted(((IExpNode *)((CastNode *)node)->exp)->vtype));
             if (tproot && tproot == lifeTpSlotted(((IExpNode *)((CastNode *)node)->exp)->vtype))
                 return holds;
         }
