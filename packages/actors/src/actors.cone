@@ -1017,12 +1017,12 @@
 // - ageOk decides, from reads of the owner's head and tail and the thief's own two fields in the
 //   owner's Worker (obsHead, obsAt, obsOk; thieves write them, the owner never touches them), so the
 //   owner's push and turn cost nothing new. It says yes for a queue
+//   - whose head has not moved since the watch began, for stealWatchMicros (the stuck rule: an owner
+//     in one long turn, whatever the length of its queue); or
 //   - whose thief-side rate says a steal pays: the thief would take k = n - n/2 actors, and at the
 //     owner's mean turn (dt, the time since the watch began, over the heads that moved) that is
-//     worth more than a steal costs: k * dt > stealCostNanos * heads moved. With no head moved the
-//     right side is 0, so an owner in one long turn is taken from once a quarter of
-//     stealWatchMicros has passed, whatever the length of its queue; or
-//   - that a thief so judged less than stealOpenMicros ago, for any thief, watch or not.
+//     worth more than a steal costs: k * dt > stealCostNanos * heads moved; or
+//   - that a thief so judged by the rate less than stealOpenMicros ago, for any thief, watch or not.
 // - workState is the look: 1 work to take, 2 only work not yet worth taking, 0 none.
 // - spin: the look is workState. At state 2 one worker stays, the lone searcher, and looks again after
 //   a quarter of stealWatchMicros (a wait on the clock, not a sleep); the others leave `spinning` by a
@@ -1031,8 +1031,8 @@
 // What changes in THE SEARCH INVARIANT: before, a worker that saw a queued actor took it; now a
 // worker may see one it does not take yet. The rule keeps the invariant by never refusing a queue
 // that nobody will run. In each case below, "ageOk says no" means: the queue's owner is running it and
-// its head is moving fast enough that the owner finishes the thief's share first, or the watch is
-// younger than a quarter of stealWatchMicros.
+// its head is moving fast enough that the owner finishes the thief's share first, or its head has stood
+// still for less than stealWatchMicros.
 // Cases (each argued from the code, not model-checked; wakestress, wakestress24, wakestressone,
 // lostwake, monitorstarve and hookwakes pass 200 runs each, on Windows and Linux):
 // 1. A PUSH WHILE ONE WORKER SEARCHES (`spinning` is 1). notify sees `spinning != 0` and wakes
@@ -1042,11 +1042,11 @@
 //    goes through foundAway, which calls notify while any work remains, so a new spinner starts.
 // 2. THE SEARCHER THAT TAKES WORK. `found` leaves with `np.sub` (sequentially consistent), then
 //    foundAway wakes one more if anything is queued, fresh or not: one wake per taking.
-// 3. AN OWNER IN ONE LONG TURN. Its head does not move, so after a quarter of stealWatchMicros the
-//    rate has nothing on its right side and ageOk says yes to whoever looks, with nothing done
-//    by the owner (test `longturn`: 100 actors queued behind a 20 ms turn all run within 5 ms; a
-//    stuck rule that took such a queue after the full bound was removed, as the test passes without
-//    it). Who looks: the lone searcher, or, with
+// 3. AN OWNER IN ONE LONG TURN. Its head does not move, so after stealWatchMicros (the stuck rule)
+//    ageOk says yes to whoever looks, with nothing done by the owner (test `longturn`: 100 actors
+//    queued behind a 20 ms turn all run within 5 ms; it passes without the rule too, as the monitor
+//    finds the queue in 1 to 2 ms, so it guards the case and does not decide the rule: skew on
+//    Windows does, see stealWatchMicros). Who looks: the lone searcher, or, with
 //    nobody counted, the worker that the owner's push woke (`spinning` was 0 then, so notify woke
 //    one): it spins, sees state 2, stays as the lone searcher. The monitor (monitorMain) is no
 //    longer the only way to find it.
@@ -1067,15 +1067,18 @@
 // And what the rate and the window add, in ageOk's terms (obsAt = at, obsHead = h0, dt = now - at):
 // a. FIRST SIGHT (at 0), the head went back (hd < h0) or the clock did (now < at): the watch starts
 //    and the answer is no. State 2: the lone searcher looks again within a quarter of the bound.
-// b. HEAD UNMOVED (hd == h0), dt under a quarter of the bound: no. The owner may be between two
-//    turns; the look after a quarter of the bound sees whether the head moved (case 3).
-// c. THE RATE: yes iff k * dt > stealCostNanos * (hd - h0), a pure function of the reads and the
-//    constants. With the head unmoved after (b)'s wait it is yes (case 3). No means the owner
+// b. HEAD UNMOVED (hd == h0): yes iff dt >= the bound (the stuck rule, case 3), whatever the rate
+//    says, and no before: the owner may be between two turns; the looks within the bound see
+//    whether the head moved. The rate (c) is not read for an unmoved head, and the window (d) is
+//    not opened by this yes.
+// c. THE RATE (the head moved): yes iff k * dt > stealCostNanos * (hd - h0), a pure function of
+//    the reads and the constants. No means the owner
 //    finishes the thief's share before a steal's cost is spent. The work is not stranded: the owner
 //    runs it. If the owner stops, the head stops and the rate says yes at the next look. If the rate
 //    falls, the next look says yes. When neither has decided for 4 bounds the watch is reset (a
 //    stale base cannot make a wrong rate). A queue is refused only while its head moves fast enough
-//    that the owner finishes the thief's share first.
+//    that the owner finishes the thief's share first, or while it stands still for less than the
+//    bound.
 // d. THE WINDOW: `obsOk != 0 && now >= obsOk && now - obsOk < stealOpenMicros` answers yes before
 //    anything is read. Only more yes. Thieves write obsOk, after a yes by (c); a thief that reads it
 //    stale, or after the queue was emptied and refilled, takes from the new fill at most what
@@ -5483,13 +5486,15 @@ fn queuePop(w: *Worker) *Header {
 // ticks are made of them when the workers start. All fitted on `many` (10,000 actors, one driver, 100 hot
 // cells), checked on skew, fan-in, burst, parbench and pingpong (rows 1623 and 1645, 16-core VM)
 //
-// The watch's unit of time, in microseconds: the lone searcher looks again after a quarter of it, and a
+// The watch's unit of time, in microseconds: how long a queue's head may stand still before the queue is
+// taken whatever its rate says (the stuck rule), and the lone searcher looks again after a quarter of it, and a
 // watch that decided nothing for 4 of it starts afresh. 50 us: `many` with no work at 16 cores 0.43 s, 1.0
-// times the best time anywhere (Tokio on 1 core). It was first the time a queue's head could stand still
-// before the queue was taken whatever its rate said (a stuck rule, removed in row 1646: the rate takes
-// such a queue, and `longturn` passes without it); of those bounds 8 us gave 1.70 s and 20 us 1.47 s
+// times the best time anywhere (Tokio on 1 core); of the stuck bounds 8 us gave 1.70 s and 20 us 1.47 s
 // there; with the rate rule on top, 10 us gave 3.7 s and 20 us 3.0 s. Bounds of 12, 24 and 35 us changed
-// none of `many` (0, 1, 10, 100 us) at 4 to 16 cores
+// none of `many` (0, 1, 10, 100 us) at 4 to 16 cores. Taking an unmoved queue after a quarter of it instead
+// (row 1646, tried): skew on Windows at 8 and 16 workers took 0.36 and 0.41 s against 0.21 and 0.23 s with
+// the whole bound (master 0.67 and 0.64 s). The test `longturn` passes without a stuck rule (the monitor
+// finds the queue in 1 to 2 ms), so it does not decide this
 const stealWatchMicros = 50u64;
 // What a steal costs the program, in nanoseconds: the thief's take and the wake that follows it measure
 // 4.3 us, and the woken worker then spins, looks and often parks, so the rule uses about 5 times that.
@@ -5504,13 +5509,14 @@ const stealOpenMicros = 200u64;
 // THE STEAL RULE. Whether v's queue, seen holding hd..t at the clock's `now`, is worth a thief's trouble.
 // A thief's first sight of a queue only starts a watch (obsHead, obsAt: thieves write them, the owner never
 // touches them); then
-// - its head unmoved and less than a quarter of the bound (stealWatchMicros) passed: not yet;
+// - its head unmoved: take it when the bound (stealWatchMicros) has passed, whatever the rate says (the
+//   stuck rule: an owner in one long turn), and not before;
 // - otherwise take it when what the thief would take (half the queue, k) at the owner's mean turn (dt, the
 //   time since the watch began, over the heads that moved) is worth more than a steal costs: k * dt >
-//   stealCostNanos * heads moved. With no head moved the right side is 0: an owner in one long turn;
-// - a queue so judged stays open for stealOpenMicros whether or not a watch runs (obsOk, written by thieves).
+//   stealCostNanos * heads moved;
+// - a queue so judged by the rate stays open for stealOpenMicros whether or not a watch runs (obsOk, written by thieves).
 // Only reads and thieves' own fields: no cost to the owner. A queue is refused only while its head moves
-// fast enough that the owner finishes the thief's share first, or for a quarter of the bound after the watch began
+// fast enough that the owner finishes the thief's share first, or for the bound after the watch began while it stands still
 fn ageOk(v: *Worker, hd: u64, t: u64, now: u64, bound: u64) bool {
   let sc = (*v).sched;
   let ok = (*v).obsOk.loadOrdered(MemOrder.Relaxed);
@@ -5525,8 +5531,8 @@ fn ageOk(v: *Worker, hd: u64, t: u64, now: u64, bound: u64) bool {
     return false;
   }
   let dt = now - at;
-  if hd == h0 && dt < bound / 4u64 {
-    return false;
+  if hd == h0 {
+    return dt >= bound;
   }
   let n = t - hd;
   let k = n - n / 2u64;
