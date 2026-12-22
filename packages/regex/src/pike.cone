@@ -57,6 +57,9 @@ struct Pike {
   pub dfas: List[Dfa];
   /// The shortest text (the part from `from` on) the lazy DFA is tried on.
   pub minText: usize;
+  /// Set by a `Searcher`: a search that finds a DFA cache given up starts it again, so the
+  /// `Searcher` need not make the scratch ready before each search.
+  pub rearms: bool;
 
   /// Scratch for searching `prog` with `nslots` capture slots.
   pub fn start(prog: &Program, nslots: usize) Pike {
@@ -65,7 +68,7 @@ struct Pike {
     var result = List[usize]();
     var k = 0usize;
     while k < nslots { cur.push(noPos); result.push(noPos); k = k + 1; }
-    Pike(n, nslots, List[u32](), List[u32](), 0, 0, List[usize](), List[Frame](), cur, result, nslots, false, List[u64](), List[Dfa](), dfaMinText)
+    Pike(n, nslots, List[u32](), List[u32](), 0, 0, List[usize](), List[Frame](), cur, result, nslots, false, List[u64](), List[Dfa](), dfaMinText, false)
   }
 
   /// Makes the scratch ready for another text: a lazy DFA that gave up on the last one starts
@@ -79,6 +82,14 @@ struct Pike {
   /// Whether this scratch has used a lazy DFA and none of its caches has given up (for tests).
   pub fn dfaLive(self: &) bool {
     dfas.len() == 2 && (&dfas[0usize]).ready && !(&dfas[0usize]).failed && !(&dfas[1usize]).failed
+  }
+
+  // Whether the DFAs can search this text: not when one gave up, unless this scratch rearms
+  fn dfasOk(self: &mut) bool {
+    if !(&dfas[0usize]).failed && !(&dfas[1usize]).failed { return true; }
+    if !rearms { return false; }
+    rearm();
+    true
   }
 
   fn lenOf(self: &Pike, w: usize) usize { if w == 0 { len0 } else { len1 } }
@@ -103,7 +114,7 @@ struct Pike {
     // for that is searched by the Pike VM for the match's bounds only, and the
     // backtracker then finds the groups within the match.
     if nslots <= 2 {
-      if from <= text.len && n <= dfaMaxStates && text.len - from >= minText && (dfas.len() == 0 || (!(&dfas[0usize]).failed && !(&dfas[1usize]).failed)) {
+      if from <= text.len && n <= dfaMaxStates && text.len - from >= minText && (dfas.len() == 0 || dfasOk()) {
         let r = dfaSearch(prog, text, from, earliest);
         if r == 0 { return false; }
         if r == 1 { return true; }
