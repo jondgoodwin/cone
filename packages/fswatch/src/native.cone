@@ -1,0 +1,155 @@
+// What the native backends ask of the system: the folder handle (Windows) and the inotify descriptor (Linux), and the
+// parsing of the records each gives. The calls exist on their own system; on the others a stub answers a failure, so
+// the actor code that uses them is one text.
+
+// ---- the records
+
+// One FILE_NOTIFY_INFORMATION: the action (1 added, 2 removed, 3 modified, 4 the old name of a rename, 5 its new name)
+// and the name below the watched folder
+struct WinEvent {
+  action: u32;
+  name: String;
+}
+
+fn le32(b: &Array[u8], at: usize) u32 {
+  u32.from(b[at]) | (u32.from(b[at + 1usize]) << 8u32) | (u32.from(b[at + 2usize]) << 16u32) | (u32.from(b[at + 3usize]) << 24u32)
+}
+
+// UTF-16 (little endian, n bytes from at) as UTF-8
+fn utf8Of(b: &Array[u8], at: usize, n: usize) String {
+  var out = List[u8]();
+  var i = 0usize;
+  while i + 1usize < n {
+    var c = u32.from(b[at + i]) | (u32.from(b[at + i + 1usize]) << 8u32);
+    i = i + 2usize;
+    if c >= 0xD800u32 && c < 0xDC00u32 && i + 1usize < n {
+      let lo = u32.from(b[at + i]) | (u32.from(b[at + i + 1usize]) << 8u32);
+      if lo >= 0xDC00u32 && lo < 0xE000u32 {
+        c = 0x10000u32 + ((c - 0xD800u32) << 10u32) + (lo - 0xDC00u32);
+        i = i + 2usize;
+      }
+    }
+    if c < 0x80u32 { out.push(u8.from(c)); }
+    else if c < 0x800u32 {
+      out.push(u8.from(0xC0u32 | (c >> 6u32)));
+      out.push(u8.from(0x80u32 | (c & 0x3Fu32)));
+    } else if c < 0x10000u32 {
+      out.push(u8.from(0xE0u32 | (c >> 12u32)));
+      out.push(u8.from(0x80u32 | ((c >> 6u32) & 0x3Fu32)));
+      out.push(u8.from(0x80u32 | (c & 0x3Fu32)));
+    } else {
+      out.push(u8.from(0xF0u32 | (c >> 18u32)));
+      out.push(u8.from(0x80u32 | ((c >> 12u32) & 0x3Fu32)));
+      out.push(u8.from(0x80u32 | ((c >> 6u32) & 0x3Fu32)));
+      out.push(u8.from(0x80u32 | (c & 0x3Fu32)));
+    }
+  }
+  String.fromBytes(out.view())
+}
+
+// The records of one answer of ReadDirectoryChangesW
+fn parseWin(b: &Array[u8]) List[WinEvent] {
+  var out = List[WinEvent]();
+  var off = 0usize;
+  while off + 12usize <= b.len {
+    let next = usize.from(le32(b, off));
+    let action = le32(b, off + 4usize);
+    let n = usize.from(le32(b, off + 8usize));
+    if off + 12usize + n > b.len { break; }
+    out.push(WinEvent(action, utf8Of(b, off + 12usize, n)));
+    if next == 0usize { break; }
+    off = off + next;
+  }
+  out
+}
+
+// One struct inotify_event
+struct LxEvent {
+  wd: u64;
+  mask: u32;
+  cookie: u32;
+  name: String;
+}
+
+const inQOverflow = 0x4000u32;
+const inIgnored = 0x8000u32;
+const inIsDir = 0x40000000u32;
+const inCreate = 0x100u32;
+const inDelete = 0x200u32;
+const inModify = 0x2u32;
+const inMovedFrom = 0x40u32;
+const inMovedTo = 0x80u32;
+const inDeleteSelf = 0x400u32;
+const inMoveSelf = 0x800u32;
+
+// The events of one read of an inotify descriptor
+fn parseLx(b: &Array[u8]) List[LxEvent] {
+  var out = List[LxEvent]();
+  var off = 0usize;
+  while off + 16usize <= b.len {
+    let wd = le32(b, off);
+    let mask = le32(b, off + 4usize);
+    let cookie = le32(b, off + 8usize);
+    let n = usize.from(le32(b, off + 12usize));
+    if off + 16usize + n > b.len { break; }
+    var end = off + 16usize;
+    while end < off + 16usize + n && b[end] != 0u8 { end = end + 1usize; }
+    out.push(LxEvent(u64.from(wd), mask, cookie, String.fromBytes(b.slice(off + 16usize, end))));
+    off = off + 16usize + n;
+  }
+  out
+}
+
+// ---- the system's calls
+
+#if #os == .windows {
+  extern {
+    fn @c(system) CreateFileW(name: *u16, access: u32, share: u32, sa: *u8, disposition: u32, flags: u32, template: usize) usize;
+    fn @c(system) MultiByteToWideChar(page: u32, flags: u32, from: *u8, fromLen: i32, to: *u16, toLen: i32) i32;
+    fn @c(system) GetLastError() u32;
+  }
+
+  const noHandle = 0xFFFFFFFFFFFFFFFFusize;
+
+  // The folder opened to be watched (the handle is overlapped, given to aio's table); noHandle if it can't be
+  fn winOpenDir(dir: &Path) usize {
+    var c = String.from(dir.view());
+    let n = trust MultiByteToWideChar(65001u32, 0u32, c.cstr().ptr(), -1i32, null, 0i32);
+    let wide = libc.malloc(usize.from(n) * 2usize) as *u16;
+    trust MultiByteToWideChar(65001u32, 0u32, c.cstr().ptr(), -1i32, wide, n);
+    // FILE_LIST_DIRECTORY, share read | write | delete, OPEN_EXISTING, BACKUP_SEMANTICS | OVERLAPPED
+    let h = trust CreateFileW(wide, 1u32, 7u32, null, 3u32, 0x42000000u32, 0usize);
+    libc.free(wide as *u8);
+    h
+  }
+
+  fn lastErr() i32 { i32.from(trust GetLastError()) }
+  fn lxInit() i32 { -1i32 }
+  fn lxAdd(fd: i32, dir: &Path) i32 { -1i32 }
+} #elif #os == .macos {
+  const noHandle = 0xFFFFFFFFFFFFFFFFusize;
+  fn winOpenDir(dir: &Path) usize { noHandle }
+  fn lastErr() i32 { 0i32 }
+  fn lxInit() i32 { -1i32 }
+  fn lxAdd(fd: i32, dir: &Path) i32 { -1i32 }
+} #else {
+  extern {
+    fn @c inotify_init1(flags: i32) i32;
+    fn @c inotify_add_watch(fd: i32, path: *u8, mask: u32) i32;
+  }
+
+  const noHandle = 0xFFFFFFFFFFFFFFFFusize;
+  fn winOpenDir(dir: &Path) usize { noHandle }
+  fn lastErr() i32 { *libc.errno() }
+
+  // IN_NONBLOCK | IN_CLOEXEC
+  fn lxInit() i32 { trust inotify_init1(0x80800i32) }
+
+  // One watch on dir: not followed if a link, only a folder, the changes a watcher reports. The watch's number, or -1
+  // (lastErr says why).
+  fn lxAdd(fd: i32, dir: &Path) i32 {
+    var c = String.from(dir.view());
+    // IN_MODIFY | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR | IN_DONT_FOLLOW
+    trust inotify_add_watch(fd, c.cstr().ptr(), 0x03000FC2u32)
+  }
+}
