@@ -80,21 +80,21 @@ struct Futures is RegionRef, ThreadSafe {
       msAsk(0u32, 0usize);
       p
     } #else {
-      libc.malloc(size)
+      trust libc.malloc(size)
     }
   }
   fn init(self: &new) inline {*self = Futures(cnt: 1usize);}
   fn aliasRef(self: &uni Futures) inline {
-    mem.atomicAdd[usize](self as *usize, 1usize, MemOrder.Relaxed);
+    trust mem.atomicAdd[usize](self as *usize, 1usize, MemOrder.Relaxed);
   }
   fn dealiasRef(self: &uni Futures) bool inline {
-    let last = mem.atomicSub[usize](self as *usize, 1usize, MemOrder.Release) == 1usize;
-    if last {mem.atomicLoad[usize](self as *usize, MemOrder.Acquire);}
+    let last = trust mem.atomicSub[usize](self as *usize, 1usize, MemOrder.Release) == 1usize;
+    if last {trust mem.atomicLoad[usize](self as *usize, MemOrder.Acquire);}
     last
   }
   fn free(self: &uni Futures) {
     futuresLive.subOrdered(1usize, MemOrder.Relaxed);
-    libc.free(self as *u8);
+    trust libc.free(self as *u8);
   }
 }
 
@@ -141,7 +141,7 @@ struct FutureCell[T] is Sendable {
   /// futureRelease[T]: lets go of one count, without naming T
   pub release: &fn(c: *u8);
 
-  fn final(self: &uni) {
+  fn final(self: &uni) trust {
     if state == futArrived {
       mem.finalize[T](value as *T);
     }
@@ -192,7 +192,7 @@ pub fn futureFor[T, M: Sendable](mb: &opaq Mailbox[M]) Future[T] {
 
 // The same, for the actor whose Header is h: futureFor's body, and 'start''s,
 // which has the running actor's Header (curActor) and no Mailbox of its type
-fn futureOwedBy[T](h: *Header) Future[T] {
+fn futureOwedBy[T](h: *Header) Future[T] trust {
   let off = cellOffset[T]();
   let voff = roundUp(mem.sizeof[FutureCell[T]](), mem.alignof[T]());
   #if #defined("MEMSTATS") { msAsk(17u32, off + voff + mem.sizeof[T]()); }
@@ -215,7 +215,7 @@ fn futureOwedBy[T](h: *Header) Future[T] {
 
 /// The producer's reference to future f, counted: the envelope its request
 /// carries, into which the behaviour answering writes its value
-pub fn futureReply[T](f: &Future[T]) Reply {
+pub fn futureReply[T](f: &Future[T]) Reply trust {
   let c = *(f as *Future[T] as **u8);
   mem.atomicAdd[usize]((c - cellOffset[T]()) as *usize, 1usize, MemOrder.Relaxed);
   Reply(cell: c, at: (*(c as *FutureCell[T])).value)
@@ -225,7 +225,7 @@ pub fn futureReply[T](f: &Future[T]) Reply {
 // from the address, uncounted, and dropped
 fn futureRelease[T](c: *u8) {
   var slot = c;
-  let f = mem.readRaw[Futures[opaq, FutureCell[T]]](&uni slot as *(Futures[opaq, FutureCell[T]]));
+  let f = trust mem.readRaw[Futures[opaq, FutureCell[T]]](&uni slot as *(Futures[opaq, FutureCell[T]]));
 }
 
 // The future whose payload is at c has its ending, s: Arrived, its value
@@ -235,7 +235,7 @@ fn futureRelease[T](c: *u8) {
 // envelope dropped unanswered is (Reply's final): the future's reference it
 // held and its actor's count let go, its record left parked for its actor's
 // death to drop
-fn futureEnd(c: *u8, s: u32) {
+fn futureEnd(c: *u8, s: u32) trust {
   let cell = c as *FutureCell[u8];
   let release = (*cell).release;
   mem.atomicStore[u32](&(*cell).state as *u32, s, MemOrder.Release);
@@ -265,7 +265,7 @@ fn futureEnd(c: *u8, s: u32) {
 // out of. The count the waiter held becomes the scheduler's owner when the
 // publication takes the idle mark, else is let go
 fn pushFuture(w: *Waiter) bool {
-  let h = (*w).to;
+  let h = trust (*w).to;
   // THE STOP'S GATE: from a plain thread, refused once the stop has begun (counted with the refused sends); the
   // caller then abandons the waiter as futureEnd does one whose future will not arrive. True: pushed
   let plain = me == 0usize && stopperHere == 0usize;
@@ -281,18 +281,18 @@ fn pushFuture(w: *Waiter) bool {
   if traceLayerOn(traceLayerActors) {
     cause = traceSend(h, traceKindReply);
   }
-  mem.atomicStore[u64](ccause(c.slot), cause, MemOrder.Relaxed);
+  trust mem.atomicStore[u64](ccause(c.slot), cause, MemOrder.Relaxed);
   let p = payloadOf(c.slot);
-  *(p as **u8) = (*w).run;
-  *((p + 8usize) as *u64) = (*w).id;
-  *((p + replyHead) as **u8) = (*w).fut;
+  trust *(p as **u8) = trust (*w).run;
+  trust *((p + 8usize) as *u64) = trust (*w).id;
+  trust *((p + replyHead) as **u8) = trust (*w).fut;
   var kind = kindReply;
-  if (*w).hasId {kind = kind + 1u64;}
+  if trust (*w).hasId {kind = kind + 1u64;}
   let waited = publish(c, kind);
   if wakeAfter(h, c, waited) {
     schedule(h);
   } else {
-    let release = (*h).release;
+    let release = trust (*h).release;
     release(h);
   }
   if plain {
@@ -303,13 +303,13 @@ fn pushFuture(w: *Waiter) bool {
 
 // The payload of the future lying at fut
 fn cellAt(fut: *u8) *FutureCell[u8] {
-  *(fut as **FutureCell[u8])
+  trust *(fut as **FutureCell[u8])
 }
 
 /// Whether the future lying at fut has its ending, so that an `await` on it
 /// need not park: its value arrived, or it never will
 pub fn futureReady(fut: *u8) bool {
-  mem.atomicLoad[u32](&(*cellAt(fut)).state as *u32, MemOrder.Acquire) != futPending
+  trust mem.atomicLoad[u32](&(*cellAt(fut)).state as *u32, MemOrder.Acquire) != futPending
 }
 
 /// Park a continuation on the future lying at fut: rp is the envelope its
@@ -320,7 +320,7 @@ pub fn futureReady(fut: *u8) bool {
 /// lay. If it parked, a Waiter was allocated, the future's reference has moved
 /// into it, and the resume is published to the awaiting actor's ring when the
 /// future has its ending
-pub fn futureRegister(fut: *u8, rp: Reply) bool {
+pub fn futureRegister(fut: *u8, rp: Reply) bool trust {
   let c = cellAt(fut);
   let wp = &(*c).waiters as **Waiter;
   var head = mem.atomicLoad[*Waiter](wp, MemOrder.Acquire);
@@ -361,29 +361,29 @@ pub fn futureRegister(fut: *u8, rp: Reply) bool {
 /// arrived
 pub fn futureOpen(fut: *u8, file: &str, line: u32) *u8 {
   let c = cellAt(fut);
-  let s = mem.atomicLoad[u32](&(*c).state as *u32, MemOrder.Acquire);
+  let s = trust mem.atomicLoad[u32](&(*c).state as *u32, MemOrder.Acquire);
   if s == futArrived {
-    return (*c).value;
+    return trust (*c).value;
   }
   if s == futAbandoned {
-    dieOwed("actors: an awaited future will never arrive: the behaviour owing it (request ", (*c).owesId,
+    dieOwed("actors: an awaited future will never arrive: the behaviour owing it (request ", trust (*c).owesId,
       ") ended without answering", file, line);
   }
   if s == futTaken {
-    dieOwed("actors: an awaited future's value was taken already (request ", (*c).owesId, ")", file, line);
+    dieOwed("actors: an awaited future's value was taken already (request ", trust (*c).owesId, ")", file, line);
   }
-  dieOwed("actors: an awaited future has not arrived (request ", (*c).owesId, ")", file, line)
+  dieOwed("actors: an awaited future has not arrived (request ", trust (*c).owesId, ")", file, line)
 }
 
 /// A move value read out of the future lying at fut: it is Taken, so that it
 /// is not finalized again when the future goes
 pub fn futureTaken(fut: *u8) {
-  mem.atomicStore[u32](&(*cellAt(fut)).state as *u32, futTaken, MemOrder.Relaxed);
+  trust mem.atomicStore[u32](&(*cellAt(fut)).state as *u32, futTaken, MemOrder.Relaxed);
 }
 
 // A panic at file and line, its message 'before', the request's number, 'after'
-fn dieOwed(before: &str, id: u64, after: &str, file: &str, line: u32) Never {
-  let buf = libc.malloc(before.len + after.len + 24usize);
+fn dieOwed(before: &str, id: u64, after: &str, file: &str, line: u32) Never trust {
+  let buf = trust libc.malloc(before.len + after.len + 24usize);
   var n = putText(buf, 0usize, before);
   var digits: Array[u8, 20] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
     0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8];
@@ -397,7 +397,7 @@ fn dieOwed(before: &str, id: u64, after: &str, file: &str, line: u32) Never {
   }
   while k > 0usize {
     k = k - 1usize;
-    *(buf + n) = digits[k];
+    trust *(buf + n) = digits[k];
     n = n + 1usize;
   }
   n = putText(buf, n, after);
@@ -407,7 +407,7 @@ fn dieOwed(before: &str, id: u64, after: &str, file: &str, line: u32) Never {
 fn putText(buf: *u8, at: usize, s: &str) usize {
   var i = 0usize;
   while i < s.len {
-    *(buf + at + i) = s[i];
+    trust *(buf + at + i) = s[i];
     i = i + 1usize;
   }
   at + s.len

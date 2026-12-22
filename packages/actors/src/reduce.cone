@@ -97,7 +97,7 @@ struct Halves {
 // leaf's; more are halved at the middle, the halves reduced at the same time (the
 // caller works on one while a worker may take the other) and joined, left first
 fn reduceNode[A, L: fn(lo: usize, hi: usize) A + Shareable, M: fn(a: A, b: A) A + Shareable](
-    ctx: *TreeCtx, b0: usize, b1: usize) A {
+    ctx: *TreeCtx, b0: usize, b1: usize) A trust {
   if b1 - b0 == 1usize {
     let lo = b0 * (*ctx).blk;
     let end = lo + (*ctx).blk;
@@ -125,9 +125,9 @@ fn halvesPiece[A, L: fn(lo: usize, hi: usize) A + Shareable, M: fn(a: A, b: A) A
   var i = lo;
   while i < hi {
     if i == 0usize {
-      mem.writeRaw[A]((*h).slots as *A, reduceNode[A, L, M]((*h).ctx, (*h).b0, (*h).mid));
+      trust mem.writeRaw[A]((*h).slots as *A, reduceNode[A, L, M]((*h).ctx, (*h).b0, (*h).mid));
     } else {
-      mem.writeRaw[A](((*h).slots as *A) + 1usize, reduceNode[A, L, M]((*h).ctx, (*h).mid, (*h).b1));
+      trust mem.writeRaw[A](((*h).slots as *A) + 1usize, reduceNode[A, L, M]((*h).ctx, (*h).mid, (*h).b1));
     }
     i = i + 1usize;
   }
@@ -147,7 +147,7 @@ fn reduceBlocks[A, L: fn(lo: usize, hi: usize) A + Shareable, M: fn(a: A, b: A) 
 // right for a type with no finalizer (an owner copied would be freed twice;
 // parFold has refused one)
 fn identityOf[A](init: &A) A {
-  mem.readRaw[A](init as *A)
+  trust mem.readRaw[A](init as *A)
 }
 
 /// The total of the numbers a view reads (0 for none)
@@ -203,7 +203,7 @@ struct FirstCtx {
 
 // Run the blocks of a findFirst, one a piece, and wait
 fn runFirst[Q: fn(b: usize, best: *usize) + Shareable](blocks: usize, scan: &Q, ctx: *FirstCtx) {
-  (*ctx).scan = scan as *Q as *u8;
+  trust (*ctx).scan = scan as *Q as *u8;
   if blocks == 1usize {
     firstPiece[Q](ctx as *u8, 0usize, 1usize);
   } else {
@@ -214,10 +214,10 @@ fn runFirst[Q: fn(b: usize, best: *usize) + Shareable](blocks: usize, scan: &Q, 
 // Blocks lo to hi of a findFirst, each scanned
 fn firstPiece[Q: fn(b: usize, best: *usize) + Shareable](data: *u8, lo: usize, hi: usize) {
   let c = data as *FirstCtx;
-  let scan = (*c).scan as &Q;
+  let scan = trust (*c).scan as &Q;
   var b = lo;
   while b < hi {
-    scan(b, &(*c).best as *usize);
+    scan(b, trust &(*c).best as *usize);
     b = b + 1usize;
   }
 }
@@ -241,12 +241,12 @@ pub fn parFindFirst[Item, V: RandomAccess[Item], P: fn(x: &Item) bool + Shareabl
     var k = b * blk;
     let end = if k + blk < n { k + blk } else { n };
     while k < end {
-      if (k & 31usize) == 0usize && mem.atomicLoad[usize](best, MemOrder.Acquire) < k {
+      if (k & 31usize) == 0usize && trust mem.atomicLoad[usize](best, MemOrder.Acquire) < k {
         return;
       }
       let item = v.at(k);
       if pred(&item) {
-        mem.atomicMin[usize](best, k, MemOrder.AcqRel);
+        trust mem.atomicMin[usize](best, k, MemOrder.AcqRel);
         return;
       }
       k = k + 1usize;
@@ -254,7 +254,7 @@ pub fn parFindFirst[Item, V: RandomAccess[Item], P: fn(x: &Item) bool + Shareabl
   };
   var ctx = FirstCtx(n, null);
   runFirst(blocks, &scan, &uni ctx as *FirstCtx);
-  let at = mem.atomicLoad[usize](&ctx.best as *usize, MemOrder.Acquire);
+  let at = trust mem.atomicLoad[usize](&ctx.best as *usize, MemOrder.Acquire);
   if at >= n {
     return None;
   }

@@ -319,7 +319,7 @@
 //! handed a ReplyOf[R], an envelope that answers an R and nothing else, once) or
 //! from a context word and two plain functions (Awaitable.of: nothing is
 //! allocated; these raw forms, with answerNow and the rest that name a Reply,
-//! belong to `trust`: the compiler does not tie their answer to the R); and an
+//! are `@needstrust`, so a call is written under `trust`: the compiler does not tie their answer to the R); and an
 //! answer too large for a slot need not be boxed if the operation keeps a place
 //! of its own for it: answerLent (LENT ANSWERS, below), which is how the aio
 //! package answers a socket's read with no allocation at all. An operation
@@ -1200,7 +1200,7 @@ extern fn @c cone_setActorWorker(on: u32);
   extern fn @c("memstats_asking") msAsk(kind: u32, elem: usize);
 }
 
-fn yieldProcessor() {
+fn yieldProcessor() trust {
   #if #os == .windows {SwitchToThread();} #else {sched_yield();}
 }
 
@@ -1223,13 +1223,13 @@ fn clockTicks() u64 {
   #if #os == .windows {clockTicksWindows()} #else {clockTicksPosix()}
 }
 
-fn clockTicksWindows() u64 {
+fn clockTicksWindows() u64 trust {
   var count = 0i64;
   QueryPerformanceCounter(&uni count as *i64);
   u64.from(count)
 }
 
-fn clockTicksPosix() u64 {
+fn clockTicksPosix() u64 trust {
   var ts = PosixClock(0i64, 0i64);
   clock_gettime(clockMonotonic, &uni ts as *PosixClock);
   u64.from(ts.sec) * 1000000000u64 + u64.from(ts.nsec)
@@ -1239,7 +1239,7 @@ fn clockFrequency() u64 {
   #if #os == .windows {clockFrequencyWindows()} #else {1000000000u64}
 }
 
-fn clockFrequencyWindows() u64 {
+fn clockFrequencyWindows() u64 trust {
   var freq = 0i64;
   QueryPerformanceFrequency(&uni freq as *i64);
   u64.from(freq)
@@ -1325,7 +1325,7 @@ const spareCount = 16usize;
 fn retNext(x: *Seg) **Seg {((x as *u8) + segHead + slotHead) as **Seg}
 fn retMark(x: *Seg) *u64 {((x as *u8) + segHead + slotHead + 8usize) as *u64}
 
-fn strideOf(h: *Header) usize {usize.from((*h).stride)}
+fn strideOf(h: *Header) usize trust {usize.from((*h).stride)}
 
 // The mailbox's 'tail' word: bits 0 to 62 count the positions claimed, one
 // per send, and bit 63 is the idle mark. A slot's 'seq' is its position times
@@ -1512,8 +1512,8 @@ fn keepFloor(h: *Header) usize {
 
 // How many messages the mailbox holds now, claimed and not yet taken
 fn depthOf(h: *Header) u64 {
-  let t = (*h).tail.loadOrdered(MemOrder.Relaxed) & posMask;
-  let hd = mem.atomicLoad[u64](&(*h).head as *u64, MemOrder.Relaxed);
+  let t = trust (*h).tail.loadOrdered(MemOrder.Relaxed) & posMask;
+  let hd = trust mem.atomicLoad[u64](&(*h).head as *u64, MemOrder.Relaxed);
   if t > hd {t - hd} else {0u64}
 }
 
@@ -1546,51 +1546,51 @@ fn segAlloc(h: *Header, count: u32) *Seg {
   // position equals, but fresh memory may hold anything
   let bytes = segBytesOf(h, count);
   #if #defined("MEMSTATS") { msAsk(20u32, bytes); }
-  let s = libc.calloc(1usize, bytes) as *Seg;
+  let s = trust libc.calloc(1usize, bytes) as *Seg;
   #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
   if s as usize == 0usize {
     die("actors: out of memory for a mailbox segment");
   }
-  (*s).count = count;
+  trust (*s).count = count;
   segAllocs.addOrdered(1u64, MemOrder.Relaxed);
   segsLive.addOrdered(1usize, MemOrder.Relaxed);
   segBytesLive.addOrdered(bytes, MemOrder.Relaxed);
-  (*h).bytes.addOrdered(u32.from(bytes), MemOrder.Relaxed);
+  trust (*h).bytes.addOrdered(u32.from(bytes), MemOrder.Relaxed);
   s
 }
 
 fn segFree(h: *Header, s: *Seg) {
-  let bytes = segBytesOf(h, (*s).count);
-  libc.free(s as *u8);
+  let bytes = segBytesOf(h, trust (*s).count);
+  trust libc.free(s as *u8);
   segsLive.subOrdered(1usize, MemOrder.Relaxed);
   segBytesLive.subOrdered(bytes, MemOrder.Relaxed);
-  (*h).bytes.subOrdered(u32.from(bytes), MemOrder.Relaxed);
+  trust (*h).bytes.subOrdered(u32.from(bytes), MemOrder.Relaxed);
 }
 
 // Where position pos lies in segment s
 fn slotAt(h: *Header, s: *Seg, pos: u64) *u8 {
-  (s as *u8) + segHead + usize.from(pos - (*s).base) * strideOf(h)
+  (s as *u8) + segHead + usize.from(pos - trust (*s).base) * strideOf(h)
 }
 
 fn seqOf(slot: *u8) *u64 {slot as *u64}
 fn payloadOf(slot: *u8) *u8 {slot + slotHead}
 
-fn ldSeg(p: **Seg) *Seg {mem.atomicLoad[*Seg](p, MemOrder.SeqCst)}
+fn ldSeg(p: **Seg) *Seg trust {mem.atomicLoad[*Seg](p, MemOrder.SeqCst)}
 
 // The consumer's record, which senders reach too: null until the first
 // segment is drained
 fn ldExtra(h: *Header) *Extra {
-  mem.atomicLoad[*Extra](&(*h).extra as **Extra, MemOrder.Acquire)
+  trust mem.atomicLoad[*Extra](&(*h).extra as **Extra, MemOrder.Acquire)
 }
 
-fn spareAt(e: *Extra, i: usize) **Seg {(&(*e).spares as **Seg) + i}
+fn spareAt(e: *Extra, i: usize) **Seg trust {(&(*e).spares as **Seg) + i}
 
 // A segment beyond s, linked after it: a spare if there is one, else a new
 // one, taking position base + count on. If another sender linked one first,
 // that one is the answer and ours is kept as a spare (or freed, if there is
 // no place). Used by a sender whose position lies past the last segment,
 // and by one linking ahead.
-fn linkAfter(h: *Header, s: *Seg) *Seg {
+fn linkAfter(h: *Header, s: *Seg) *Seg trust {
   var fresh = nullSeg();
   let e = ldExtra(h);
   if e as usize != 0usize {
@@ -1628,14 +1628,14 @@ fn keepSpare(h: *Header, x: *Seg) {
   if e as usize != 0usize {
     // counted before it is put, so that a sender taking it at once takes the
     // count away from a count that has it
-    let bytes = u32.from(segBytesOf(h, (*x).count));
-    (*e).spareBytes.addOrdered(bytes, MemOrder.Relaxed);
+    let bytes = u32.from(segBytesOf(h, trust (*x).count));
+    trust (*e).spareBytes.addOrdered(bytes, MemOrder.Relaxed);
     var i = 0usize;
     while i < spareCount {
-      if mem.atomicLoad[*Seg](spareAt(e, i), MemOrder.Relaxed) as usize == 0usize {
+      if trust mem.atomicLoad[*Seg](spareAt(e, i), MemOrder.Relaxed) as usize == 0usize {
         var seen = nullSeg();
         var put = false;
-        seen, put = mem.atomicCompareSwap[*Seg](spareAt(e, i), nullSeg(), x,
+        seen, put = trust mem.atomicCompareSwap[*Seg](spareAt(e, i), nullSeg(), x,
           MemOrder.AcqRel, MemOrder.Relaxed);
         if put {
           return;
@@ -1643,7 +1643,7 @@ fn keepSpare(h: *Header, x: *Seg) {
       }
       i = i + 1usize;
     }
-    (*e).spareBytes.subOrdered(bytes, MemOrder.Relaxed);
+    trust (*e).spareBytes.subOrdered(bytes, MemOrder.Relaxed);
   }
   segFree(h, x);
 }
@@ -1655,14 +1655,14 @@ fn keepSpare(h: *Header, x: *Seg) {
 // free theirs and use it. Nobody waits. The consumer, finding itself with a
 // claimed position and no segment (mailMarkIdle), makes it the same way.
 fn firstSeg(h: *Header) *Seg {
-  let c = ldSeg(&(*h).cur as **Seg);
+  let c = ldSeg(trust &(*h).cur as **Seg);
   if c as usize != 0usize {
     return c;
   }
   let fresh = segAlloc(h, u32.from(firstSlots));
   var seen = nullSeg();
   var won = false;
-  seen, won = mem.atomicCompareSwap[*Seg](&(*h).cur as **Seg, nullSeg(), fresh,
+  seen, won = trust mem.atomicCompareSwap[*Seg](&(*h).cur as **Seg, nullSeg(), fresh,
     MemOrder.SeqCst, MemOrder.SeqCst);
   if won {
     return fresh;
@@ -1678,7 +1678,7 @@ fn firstSeg(h: *Header) *Seg {
 // the segment it writes in links the next one ahead, so a later sender
 // finds it there. Nothing of a segment is touched after the slot is
 // published (SEGMENTS ARE REUSED, above).
-fn slotFor(h: *Header, pos: u64) *u8 {
+fn slotFor(h: *Header, pos: u64) *u8 trust {
   let hv = ldSeg(&(*h).hint as **Seg);
   var s = hv;
   if hv as usize == 0usize {
@@ -1734,7 +1734,7 @@ fn claim(h: *Header) Claim {
   // sequentially consistent: the claim comes before the sender reads the hint
   // and the consumer's segment, and a segment's retiring (retire) moves them
   // before it notes the claims
-  let prev = (*h).tail.add(1u64);
+  let prev = trust (*h).tail.add(1u64);
   let pos = prev & posMask;
   Claim(slotFor(h, pos), pos, (prev & idleBit) != 0u64)
 }
@@ -1753,7 +1753,7 @@ fn isPublished(q: u64, pos: u64) bool {
 // consumer was waiting for this slot (kindWaiting), it had stopped and this
 // sender is to schedule it. Answers whether that is so.
 fn publish(c: Claim, kind: u64) bool {
-  let old = mem.atomicSwap[u64](seqOf(c.slot), c.pos * 8u64 + kind, MemOrder.AcqRel);
+  let old = trust mem.atomicSwap[u64](seqOf(c.slot), c.pos * 8u64 + kind, MemOrder.AcqRel);
   old == c.pos * 8u64 + kindWaiting
 }
 
@@ -1768,7 +1768,7 @@ fn wakeAfter(h: *Header, c: Claim, waited: bool) bool {
   if !c.idle {
     return false;
   }
-  ((*h).tail.bitAndOrdered(posMask, MemOrder.AcqRel) & idleBit) != 0u64
+  (trust (*h).tail.bitAndOrdered(posMask, MemOrder.AcqRel) & idleBit) != 0u64
 }
 
 // ---- the consumer's side: only the worker running the actor ----
@@ -1779,13 +1779,13 @@ fn wakeAfter(h: *Header, c: Claim, waited: bool) bool {
 // on from a drained segment retires it. Only the worker running the actor
 // calls this.
 fn ringPeek(h: *Header) *u8 {
-  var s = ldSeg(&(*h).cur as **Seg);
+  var s = ldSeg(trust &(*h).cur as **Seg);
   if s as usize == 0usize {
     return null;
   }
-  let pos = (*h).head;
-  if pos >= (*s).base + u64.from((*s).count) {
-    let nx = ldSeg(&(*s).next as **Seg);
+  let pos = trust (*h).head;
+  if pos >= trust (*s).base + u64.from(trust (*s).count) {
+    let nx = ldSeg(trust &(*s).next as **Seg);
     if nx as usize == 0usize {
       return null;
     }
@@ -1793,7 +1793,7 @@ fn ringPeek(h: *Header) *u8 {
     s = nx;
   }
   let slot = slotAt(h, s, pos);
-  let q = mem.atomicLoad[u64](seqOf(slot), MemOrder.Acquire);
+  let q = trust mem.atomicLoad[u64](seqOf(slot), MemOrder.Acquire);
   if isPublished(q, pos) {
     return slot;
   }
@@ -1802,7 +1802,7 @@ fn ringPeek(h: *Header) *u8 {
 
 // The message at the consumer's position is done
 fn ringDone(h: *Header) {
-  mem.atomicStore[u64](&(*h).head as *u64, (*h).head + 1u64, MemOrder.Relaxed);
+  trust mem.atomicStore[u64](&(*h).head as *u64, (*h).head + 1u64, MemOrder.Relaxed);
 }
 
 // Segment x is drained and the consumer moves to nx. Before anything else
@@ -1812,7 +1812,7 @@ fn ringDone(h: *Header) {
 // after that note began from the hint or the consumer's segment, which are
 // past x; one that claimed before it holds a position below the mark, and
 // x is not reused until every position below the mark is taken (reclaim).
-fn retire(h: *Header, x: *Seg, nx: *Seg) {
+fn retire(h: *Header, x: *Seg, nx: *Seg) trust {
   mem.atomicStore[*Seg](&(*h).cur as **Seg, nx, MemOrder.SeqCst);
   while ldSeg(&(*h).hint as **Seg) as usize == x as usize {
     var seen = nullSeg();
@@ -1847,7 +1847,7 @@ fn retire(h: *Header, x: *Seg, nx: *Seg) {
 // and as atRest lets it fall) in slots' bytes, and not less than the floor nor
 // more than keepMostBytes
 fn keepBudget(h: *Header) usize {
-  var n = 2usize * usize.from((*h).high) * strideOf(h);
+  var n = 2usize * usize.from(trust (*h).high) * strideOf(h);
   let floor = keepFloor(h);
   if n < floor {n = floor;}
   if n > keepMostBytes {n = keepMostBytes;}
@@ -1858,20 +1858,20 @@ fn keepBudget(h: *Header) usize {
 // there was one
 fn evictSmaller(h: *Header, e: *Extra, count: u32) bool {
   var prev = nullSeg();
-  var x = (*e).pool;
-  while x as usize != 0usize && (*x).count >= count {
+  var x = trust (*e).pool;
+  while x as usize != 0usize && trust (*x).count >= count {
     prev = x;
-    x = *retNext(x);
+    x = trust *retNext(x);
   }
   if x as usize == 0usize {
     return false;
   }
   if prev as usize == 0usize {
-    (*e).pool = *retNext(x);
+    trust (*e).pool = trust *retNext(x);
   } else {
-    *retNext(prev) = *retNext(x);
+    trust *retNext(prev) = trust *retNext(x);
   }
-  (*e).poolBytes = (*e).poolBytes - u32.from(segBytesOf(h, (*x).count));
+  trust (*e).poolBytes = trust (*e).poolBytes - u32.from(segBytesOf(h, trust (*x).count));
   segFree(h, x);
   true
 }
@@ -1882,7 +1882,7 @@ fn evictSmaller(h: *Header, e: *Extra, count: u32) bool {
 // ring's segments grow with its queue, so one smaller than the next wants is
 // of no use to a queue that holds as much as it did (and a queue that holds
 // less is given small ones when it rests: atRest).
-fn takeKept(h: *Header, e: *Extra, want: u32) *Seg {
+fn takeKept(h: *Header, e: *Extra, want: u32) *Seg trust {
   var prev = nullSeg();
   var x = (*e).pool;
   var best = nullSeg();
@@ -1922,7 +1922,7 @@ fn takeKept(h: *Header, e: *Extra, want: u32) *Seg {
 // that each slot is looked at once. A sender touches no segment after it has
 // published, so a position claimed when a segment was drained is no longer
 // a reason to keep it once it is published (it need not be taken).
-fn publishedUpTo(h: *Header, e: *Extra) u64 {
+fn publishedUpTo(h: *Header, e: *Extra) u64 trust {
   var pos = (*e).scanPos;
   var s = (*e).scanSeg;
   // (from the consumer's own segment unless the record's is surely ahead of
@@ -1955,7 +1955,7 @@ fn publishedUpTo(h: *Header, e: *Extra) u64 {
 // sender can still reach it. Each is kept in the pool (up to keepBudget bytes),
 // the spare places filled from it, else freed. Only the
 // worker running the actor calls this, at the start and the end of its turn.
-fn reclaim(h: *Header) {
+fn reclaim(h: *Header) trust {
   let e = ldExtra(h);
   if e as usize == 0usize {
     return;
@@ -2034,20 +2034,20 @@ fn reclaim(h: *Header) {
 // idle (mailMarkIdle), and a trim only frees segments no sender can reach. A
 // mailbox that is never quiet never gets here.
 fn atRest(h: *Header) {
-  let pre = (*h).high;
+  let pre = trust (*h).high;
   if pre != 0u32 {
-    (*h).high = pre / 2u32;
+    trust (*h).high = pre / 2u32;
   }
   let e = ldExtra(h);
   if e as usize == 0usize {
     return;
   }
-  let x = ldSeg(&(*h).cur as **Seg);
-  let low = (*x).count <= (*e).small;
+  let x = ldSeg(trust &(*h).cur as **Seg);
+  let low = trust (*x).count <= trust (*e).small;
   let kept = keptBytes(e);
   var floor = restFloor(h, e, x);
-  let calm = pre <= (*e).prevHigh;
-  (*e).prevHigh = (*h).high;
+  let calm = pre <= trust (*e).prevHigh;
+  trust (*e).prevHigh = trust (*h).high;
   if low && kept <= floor {
     return;
   }
@@ -2065,7 +2065,7 @@ fn atRest(h: *Header) {
   if !low {
     shrinkChain(h);
     reclaim(h);
-    floor = restFloor(h, e, ldSeg(&(*h).cur as **Seg));
+    floor = restFloor(h, e, ldSeg(trust &(*h).cur as **Seg));
     if keptBytes(e) > floor {
       trimKept(h, e, floor, true);
     }
@@ -2078,26 +2078,26 @@ fn atRest(h: *Header) {
 // holds the same however it came to rest. The linked ones are the ring's and
 // are never touched here; only the kept ones (trimKept) are given back
 fn restFloor(h: *Header, e: *Extra, cur: *Seg) usize {
-  let floor = usize.from((*e).floor);
+  let floor = usize.from(trust (*e).floor);
   var ahead = 0usize;
-  var s = ldSeg(&(*cur).next as **Seg);
+  var s = ldSeg(trust &(*cur).next as **Seg);
   while s as usize != 0usize && ahead < floor {
-    ahead = ahead + segBytesOf(h, (*s).count);
-    s = ldSeg(&(*s).next as **Seg);
+    ahead = ahead + segBytesOf(h, trust (*s).count);
+    s = ldSeg(trust &(*s).next as **Seg);
   }
   if ahead >= floor {0usize} else {floor - ahead}
 }
 
 // What a mailbox keeps: the pool's and the spare places' bytes
 fn keptBytes(e: *Extra) usize {
-  usize.from((*e).poolBytes) + usize.from((*e).spareBytes.loadOrdered(MemOrder.Relaxed))
+  usize.from(trust (*e).poolBytes) + usize.from(trust (*e).spareBytes.loadOrdered(MemOrder.Relaxed))
 }
 
 // Free what is kept (the spare places and the pool) beyond 'limit' bytes; with
 // 'smallOnly' keep only small segments, those with more slots than a small one
 // going at once. A spare is taken out of its place with an exchange, as a
 // sender takes one, so a sender and this never take the same.
-fn trimKept(h: *Header, e: *Extra, limit: usize, smallOnly: bool) {
+fn trimKept(h: *Header, e: *Extra, limit: usize, smallOnly: bool) trust {
   let small = (*e).small;
   var kept = 0usize;
   var i = 0usize;
@@ -2156,20 +2156,20 @@ fn shrinkChain(h: *Header) {
   var round = 0usize;
   while round < 2usize {
     round = round + 1usize;
-    let x = ldSeg(&(*h).cur as **Seg);
-    if x as usize == 0usize || usize.from((*x).count) <= small {
+    let x = ldSeg(trust &(*h).cur as **Seg);
+    if x as usize == 0usize || usize.from(trust (*x).count) <= small {
       return;
     }
-    let head = (*h).head;
-    let end = (*x).base + u64.from((*x).count);
+    let head = trust (*h).head;
+    let end = trust (*x).base + u64.from(trust (*x).count);
     var seen = 0u64;
     var claimed = false;
-    seen, claimed = (*h).tail.compareSwapOrdered(head, end, MemOrder.SeqCst, MemOrder.Relaxed);
+    seen, claimed = trust (*h).tail.compareSwapOrdered(head, end, MemOrder.SeqCst, MemOrder.Relaxed);
     if !claimed {
       return;
     }
-    mem.atomicStore[u64](&(*h).head as *u64, end, MemOrder.Relaxed);
-    var nx = ldSeg(&(*x).next as **Seg);
+    trust mem.atomicStore[u64](&(*h).head as *u64, end, MemOrder.Relaxed);
+    var nx = ldSeg(trust &(*x).next as **Seg);
     if nx as usize == 0usize {
       nx = linkSmall(h, x);
     }
@@ -2182,12 +2182,12 @@ fn shrinkChain(h: *Header) {
 // one first, that one is the answer and ours is kept as a spare or freed.
 fn linkSmall(h: *Header, s: *Seg) *Seg {
   let fresh = segAlloc(h, u32.from(smallSlots(h)));
-  (*fresh).base = (*s).base + u64.from((*s).count);
-  (*fresh).pad = 0u32;
-  mem.atomicStore[*Seg](&(*fresh).next as **Seg, nullSeg(), MemOrder.Relaxed);
+  trust (*fresh).base = trust (*s).base + u64.from(trust (*s).count);
+  trust (*fresh).pad = 0u32;
+  trust mem.atomicStore[*Seg](&(*fresh).next as **Seg, nullSeg(), MemOrder.Relaxed);
   var seen = nullSeg();
   var linked = false;
-  seen, linked = mem.atomicCompareSwap[*Seg](&(*s).next as **Seg, nullSeg(), fresh,
+  seen, linked = trust mem.atomicCompareSwap[*Seg](&(*s).next as **Seg, nullSeg(), fresh,
     MemOrder.SeqCst, MemOrder.SeqCst);
   if linked {
     return fresh;
@@ -2215,7 +2215,7 @@ fn linkSmall(h: *Header, s: *Seg) *Seg {
 //
 // The worker never waits for the sender. A slot in a segment not yet linked
 // has no word to mark, so the segment is linked here, as a sender would.
-fn mailMarkIdle(h: *Header) bool {
+fn mailMarkIdle(h: *Header) bool trust {
   if (*h).tail.loadOrdered(MemOrder.Relaxed) == (*h).head {
     atRest(h);
   }
@@ -2344,7 +2344,7 @@ struct Block[S, M: Sendable] {
 
 // The state of actor h, whose state is an S
 fn stateOf[S, M: Sendable](h: *Header) *S {
-  &(*(h as *Block[S, M])).state as *S
+  trust &(*(h as *Block[S, M])).state as *S
 }
 
 // Debug builds only: how many of the runtime's workers are inside actorDied, which abandonParked asserts is none (its
@@ -2359,7 +2359,7 @@ let dying: Atomic[u32];
 // the stop's quiesce does not wait for an actor that dies there, and abandonParked waits for these itself (Bug 108)
 let hookDying: Atomic[u32];
 
-fn actorDied(h: *Header) {
+fn actorDied(h: *Header) trust {
   #if #debug { if me != 0usize {dying.add(1u32);} }
   let inh = inHook;
   if inh {
@@ -2416,7 +2416,7 @@ fn actorDied(h: *Header) {
 // 'final' runs, then its fields'
 fn finalizeState[S, M: Sendable](h: *Header) {
   groupSweep(h);
-  let st = mem.readRaw[S](stateOf[S, M](h));
+  let st = trust mem.readRaw[S](stateOf[S, M](h));
 }
 
 // ---------------------------------------------------------------------------
@@ -2446,10 +2446,10 @@ fn finalizeState[S, M: Sendable](h: *Header) {
 /// dispatch function is handed each message where it lies in its slot, and
 /// takes it: it moves every field out, and the slot is then done with, nothing
 /// in it finalized.
-pub fn makeActor[S, M: Sendable](dispatch: &fn(s: &uni S, m: *M)) *S {
+pub fn makeActor[S, M: Sendable](dispatch: &fn(s: &uni S, m: *M)) *S trust {
   ensureRunning();
   #if #defined("MEMSTATS") { msAsk(19u32, mem.sizeof[S]() + 1usize); }
-  let room = libc.malloc(mem.sizeof[S]() + 1usize);
+  let room = trust libc.malloc(mem.sizeof[S]() + 1usize);
   #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
   if room as usize == 0usize {
     die("actors: out of memory for an actor");
@@ -2499,7 +2499,7 @@ pub fn makeActor[S, M: Sendable](dispatch: &fn(s: &uni S, m: *M)) *S {
 /// code. The gate is entered here, after the init, so the stop waits only for the queueing itself; a message the init
 /// sent while the gate was open and whose actor is refused here is the one thing left unrun.
 pub fn startActor[S, M: Sendable](st: *S) Arc[opaq, Mailbox[M]] {
-  let h = headerOf[S, M](&*st);
+  let h = headerOf[S, M](trust &*st);
   if (me == 0usize || inHook) && stopperHere == 0usize {
     if gateEnter() {
       startQueued[M](h);
@@ -2511,7 +2511,7 @@ pub fn startActor[S, M: Sendable](st: *S) Arc[opaq, Mailbox[M]] {
     startQueued[M](h);
   }
   var slot = h;
-  mem.readRaw[Arc[opaq, Mailbox[M]]](&uni slot as *(Arc[opaq, Mailbox[M]]))
+  trust mem.readRaw[Arc[opaq, Mailbox[M]]](&uni slot as *(Arc[opaq, Mailbox[M]]))
 }
 
 // The new actor's mailbox marked idle, or, finding messages, the actor queued
@@ -2582,8 +2582,8 @@ fn sendLive[M: Sendable](h: *Header, msg: M) {
   if traceLayerOn(traceLayerActors) {
     cause = traceSend(h, traceKindSend);
   }
-  mem.atomicStore[u64](ccause(c.slot), cause, MemOrder.Relaxed);
-  mem.writeRaw[M](payloadOf(c.slot) as *M, msg);
+  trust mem.atomicStore[u64](ccause(c.slot), cause, MemOrder.Relaxed);
+  trust mem.writeRaw[M](payloadOf(c.slot) as *M, msg);
   if stallState.loadOrdered(MemOrder.Relaxed) != 0u32 {
     stallHere(1u32);
   }
@@ -2602,8 +2602,8 @@ fn sendLive[M: Sendable](h: *Header, msg: M) {
 // published finds the message published too, and a consumer waiting on the
 // carrier's position (the waiting mark) is woken by the one publication that can
 // wake it. The pair may straddle two segments (see THE GROUP TRAVELS).
-fn sendGrouped[M: Sendable](h: *Header, msg: M, gp: usize) {
-  let prev = (*h).tail.add(2u64);
+fn sendGrouped[M: Sendable](h: *Header, msg: M, gp: usize) trust {
+  let prev = trust (*h).tail.add(2u64);
   let pos = prev & posMask;
   let c1 = Claim(slotFor(h, pos), pos, (prev & idleBit) != 0u64);
   let c2 = Claim(slotFor(h, pos + 1u64), pos + 1u64, false);
@@ -2611,9 +2611,9 @@ fn sendGrouped[M: Sendable](h: *Header, msg: M, gp: usize) {
   if traceLayerOn(traceLayerActors) {
     cause = traceSend(h, traceKindSend);
   }
-  mem.atomicStore[u64](ccause(c2.slot), cause, MemOrder.Relaxed);
-  mem.atomicStore[u64](ccause(c1.slot), 0u64, MemOrder.Relaxed);
-  mem.writeRaw[M](payloadOf(c2.slot) as *M, msg);
+  trust mem.atomicStore[u64](ccause(c2.slot), cause, MemOrder.Relaxed);
+  trust mem.atomicStore[u64](ccause(c1.slot), 0u64, MemOrder.Relaxed);
+  trust mem.writeRaw[M](payloadOf(c2.slot) as *M, msg);
   let g = *(gp as &CancelGroup);
   mem.writeRaw[CancelGroup](payloadOf(c1.slot) as *CancelGroup, g);
   if stallState.loadOrdered(MemOrder.Relaxed) != 0u32 {
@@ -2684,14 +2684,14 @@ var @threadlocal curGroup: usize = 0usize;
 // which nothing cancels. An address, 0 before it is made
 let rootAt: Atomic[usize];
 
-fn rootGroup() &CancelGroup {
+fn rootGroup() &CancelGroup trust {
   var p = rootAt.load();
   if p == 0usize {
-    let cell = libc.malloc(mem.sizeof[CancelGroup]()) as *CancelGroup;
+    let cell = trust libc.malloc(mem.sizeof[CancelGroup]()) as *CancelGroup;
     if cell as usize == 0usize {
       die("actors: out of memory for the root cancel group");
     }
-    mem.writeRaw[CancelGroup](cell, CancelGroup.make());
+    trust mem.writeRaw[CancelGroup](cell, CancelGroup.make());
     let was, ok = rootAt.compareSwap(0usize, cell as usize);
     if ok {
       p = cell as usize;
@@ -2707,7 +2707,7 @@ fn rootGroup() &CancelGroup {
 /// The group the caller is working in: in a behaviour, the group its message
 /// was sent in; inside `withGroup`, the group named; anywhere else, the
 /// process's own group, which nothing cancels. A copy of the handle
-pub fn currentGroup() CancelGroup {
+pub fn currentGroup() CancelGroup trust {
   let p = curGroup;
   if p != 0usize {
     return *(p as &CancelGroup);
@@ -2718,7 +2718,7 @@ pub fn currentGroup() CancelGroup {
 /// Whether the current group is cancelled, without copying its handle: what a
 /// loop in a behaviour asks between pieces of work. False where there is no
 /// current group
-pub fn isCancelled() bool {
+pub fn isCancelled() bool trust {
   let p = curGroup;
   if p == 0usize {
     return false;
@@ -2737,7 +2737,7 @@ pub fn isCancelled() bool {
 ///
 ///   let r = await store.fetch(key);      // resumes even if the group was cancelled meanwhile
 ///   actors.checkCancelled()?;            // ... then the clean-up code below does not run twice
-pub fn checkCancelled() Result[void, Cancelled] {
+pub fn checkCancelled() Result[void, Cancelled] trust {
   let p = curGroup;
   if p != 0usize && (p as &CancelGroup).isCancelled() {
     var why = Cause.Cancelled;
@@ -2774,7 +2774,7 @@ pub fn sendable[T: Sendable](v: T) T {v}
 // slot is not a message of the enum, and goes to its resume function. The
 // slot is then done with (ringDone), its message never finalized. Only the
 // worker that took the actor from a queue calls this.
-fn runBatch[S, M: Sendable](h: *Header, limit: u32) u32 {
+fn runBatch[S, M: Sendable](h: *Header, limit: u32) u32 trust {
   var slot = (*h).dispatch;
   let f = mem.readRaw[&fn(s: &mut S, m: *M)](&uni slot as *(&fn(s: &mut S, m: *M)));
   let st = stateOf[S, M](h);
@@ -2869,16 +2869,16 @@ fn runBatch[S, M: Sendable](h: *Header, limit: u32) u32 {
 // position head + 1 through the segment that holds it (slotAt), so no code adds
 // a stride to a slot's address, which would be wrong across a segment's end
 fn pairSlot(h: *Header) *u8 {
-  var s = ldSeg(&(*h).cur as **Seg);
-  let pos = (*h).head + 1u64;
-  if pos >= (*s).base + u64.from((*s).count) {
-    s = ldSeg(&(*s).next as **Seg);
+  var s = ldSeg(trust &(*h).cur as **Seg);
+  let pos = trust (*h).head + 1u64;
+  if pos >= trust (*s).base + u64.from(trust (*s).count) {
+    s = ldSeg(trust &(*s).next as **Seg);
     if s as usize == 0usize {
       die("actors: a grouped message's second slot is in no segment");
     }
   }
   let slot = slotAt(h, s, pos);
-  if !isPublished(mem.atomicLoad[u64](seqOf(slot), MemOrder.Acquire), pos) {
+  if !isPublished(trust mem.atomicLoad[u64](seqOf(slot), MemOrder.Acquire), pos) {
     die("actors: a grouped message's carrier was published before its message");
   }
   slot
@@ -2888,8 +2888,8 @@ fn pairSlot(h: *Header) *u8 {
 // into this frame, made the thread's current group while the behaviour runs, and
 // dropped (the owner this message held let go) when it has returned. The message
 // is in mslot
-fn runInGroup[S, M: Sendable](f: &fn(s: &mut S, m: *M), h: *Header, slot: *u8, mslot: *u8) {
-  let g = mem.readRaw[CancelGroup](payloadOf(slot) as *CancelGroup);
+fn runInGroup[S, M: Sendable](f: &fn(s: &mut S, m: *M), h: *Header, slot: *u8, mslot: *u8) trust {
+  let g = trust mem.readRaw[CancelGroup](payloadOf(slot) as *CancelGroup);
   curGroup = &g as *CancelGroup as usize;
   f(stateOf[S, M](h) as &mut S, payloadOf(mslot) as *M);
   curGroup = 0usize;
@@ -2898,12 +2898,12 @@ fn runInGroup[S, M: Sendable](f: &fn(s: &mut S, m: *M), h: *Header, slot: *u8, m
 // The mailbox's depth, as the worker starting a turn sees it: the high-water
 // mark (MAILBOX LIMIT, above)
 fn noteDepth(h: *Header) {
-  let depth = ((*h).tail.loadOrdered(MemOrder.Relaxed) & posMask) - (*h).head;
-  if depth > u64.from((*h).high) {
+  let depth = (trust (*h).tail.loadOrdered(MemOrder.Relaxed) & posMask) - trust (*h).head;
+  if depth > u64.from(trust (*h).high) {
     if depth > u64.from(noLimit) {
-      (*h).high = noLimit;
+      trust (*h).high = noLimit;
     } else {
-      (*h).high = u32.from(depth);
+      trust (*h).high = u32.from(depth);
     }
   }
 }
@@ -2913,16 +2913,16 @@ fn noteDepth(h: *Header) {
 // behaviour began is still to run its passes, which hold the references they
 // read where no collection finds them.
 fn afterMessage(h: *Header, st: *u8, rec: *TypeRecord) {
-  if (*h).gc as usize == 0usize || (*h).par as usize != 0usize {
+  if trust (*h).gc as usize == 0usize || trust (*h).par as usize != 0usize {
     return;
   }
-  collectIfDue((*h).gc as &mut ActorRegion, st, rec);
+  collectIfDue(trust (*h).gc as &mut ActorRegion, st, rec);
 }
 
 // The rest of a behaviour cut at its 'parallel each', run as a reply's dispatch
 // runs a second half (resume, resumeId): the seam's resume function, with the
 // record's id where the record is not empty, and no value
-fn runReady[S](st: *S, p: *ParPending) {
+fn runReady[S](st: *S, p: *ParPending) trust {
   let run = (*p).resume;
   let id = (*p).id;
   let hasId = (*p).hasId;
@@ -2954,12 +2954,12 @@ fn runReady[S](st: *S, p: *ParPending) {
 // so the count is Arc's (a Relaxed add), whatever Arc's layout.
 fn holdArc[M: Sendable](h: *Header) {
   var slot = h;
-  let o = mem.readRaw[Arc[opaq, Mailbox[M]]](&uni slot as *(Arc[opaq, Mailbox[M]]));
+  let o = trust mem.readRaw[Arc[opaq, Mailbox[M]]](&uni slot as *(Arc[opaq, Mailbox[M]]));
   let held = o;
   var gone1 = h;
   var gone2 = h;
-  mem.writeRaw[Arc[opaq, Mailbox[M]]](&uni gone1 as *(Arc[opaq, Mailbox[M]]), o);
-  mem.writeRaw[Arc[opaq, Mailbox[M]]](&uni gone2 as *(Arc[opaq, Mailbox[M]]), held);
+  trust mem.writeRaw[Arc[opaq, Mailbox[M]]](&uni gone1 as *(Arc[opaq, Mailbox[M]]), o);
+  trust mem.writeRaw[Arc[opaq, Mailbox[M]]](&uni gone2 as *(Arc[opaq, Mailbox[M]]), held);
 }
 
 // One count of the actor at h, for a place that has no mailbox type M (a
@@ -2979,7 +2979,7 @@ fn holdHeader(h: *Header) {
 // death, Mailbox's finalizer and the free, if it was the last).
 fn releaseHold[M: Sendable](h: *Header) {
   var slot = h;
-  let o = mem.readRaw[Arc[opaq, Mailbox[M]]](&uni slot as *(Arc[opaq, Mailbox[M]]));
+  let o = trust mem.readRaw[Arc[opaq, Mailbox[M]]](&uni slot as *(Arc[opaq, Mailbox[M]]));
 }
 
 // ---------------------------------------------------------------------------
@@ -3034,17 +3034,17 @@ let traceActors: Atomic[u32];     // actors made so far (their tid)
 
 /// Whether layer L's records are wanted: one relaxed load and a bit test
 pub fn traceLayerOn(layer: u32) bool {
-  (mem.atomicLoad[u32](&traceMask as *u32, MemOrder.Relaxed) & (1u32 << layer)) != 0u32
+  (trust mem.atomicLoad[u32](&traceMask as *u32, MemOrder.Relaxed) & (1u32 << layer)) != 0u32
 }
 
 /// Which layers are recorded: bit L for layer L, up to 32. The sink first
 pub fn traceSetMask(mask: u32) {
-  mem.atomicStore[u32](&traceMask as *u32, mask, MemOrder.SeqCst);
+  trust mem.atomicStore[u32](&traceMask as *u32, mask, MemOrder.SeqCst);
 }
 
 /// The event kinds the tracing hooks are recording now, as a bit mask.
 pub fn traceMaskNow() u32 {
-  mem.atomicLoad[u32](&traceMask as *u32, MemOrder.SeqCst)
+  trust mem.atomicLoad[u32](&traceMask as *u32, MemOrder.SeqCst)
 }
 
 /// The function every record goes to, called on the thread that made the event
@@ -3052,7 +3052,7 @@ pub fn traceMaskNow() u32 {
 /// argument
 pub fn traceSetSink(sink: &fn(kind: u32, worker: u32, tid: u32, id: u64, arg: u64)) {
   var f = sink;
-  traceSink.store(mem.readRaw[usize](&uni f as *usize));
+  traceSink.store(trust mem.readRaw[usize](&uni f as *usize));
 }
 
 /// A record to the sink, if there is one: also the way a program's own record
@@ -3062,7 +3062,7 @@ pub fn traceEmit(kind: u32, tid: u32, id: u64, arg: u64) {
   if p == 0usize {
     return;
   }
-  let f = mem.readRaw[&fn(kind: u32, worker: u32, tid: u32, id: u64, arg: u64)](
+  let f = trust mem.readRaw[&fn(kind: u32, worker: u32, tid: u32, id: u64, arg: u64)](
     &uni p as *(&fn(kind: u32, worker: u32, tid: u32, id: u64, arg: u64)));
   f(kind, workerIndex(), tid, id, arg);
 }
@@ -3072,10 +3072,10 @@ pub fn traceEmit(kind: u32, tid: u32, id: u64, arg: u64) {
 fn traceNewId() u64 {
   let w = me as *Worker;
   if w as usize != 0usize {
-    (*w).seq = (*w).seq + 1u64;
-    return (u64.from((*w).index + 1u32) << 48u64) | (*w).seq;
+    trust (*w).seq = trust (*w).seq + 1u64;
+    return (u64.from(trust (*w).index + 1u32) << 48u64) | trust (*w).seq;
   }
-  (0xFFFFu64 << 48u64) | (mem.atomicAdd[u64](&traceIds as *u64, 1u64, MemOrder.Relaxed) + 1u64)
+  (0xFFFFu64 << 48u64) | (trust mem.atomicAdd[u64](&traceIds as *u64, 1u64, MemOrder.Relaxed) + 1u64)
 }
 
 /// The id of the message the calling worker is running, or 0
@@ -3084,7 +3084,7 @@ pub fn traceCause() u64 {
   if w as usize == 0usize {
     return 0u64;
   }
-  (*w).cause
+  trust (*w).cause
 }
 
 /// The number of the actor whose message the caller is running, or 0
@@ -3093,35 +3093,35 @@ pub fn traceActorNow() u32 {
   if h as usize == 0usize {
     return 0u32;
   }
-  (*h).tid
+  trust (*h).tid
 }
 
 /// The number the next actor made will have, less one: the actors made so far
 pub fn actorsMade() u32 {
-  mem.atomicLoad[u32](&traceActors as *u32, MemOrder.Relaxed)
+  trust mem.atomicLoad[u32](&traceActors as *u32, MemOrder.Relaxed)
 }
 
 /// Mark the actor whose Mailbox mb is untraced: no hook records a send to it,
 /// a reply to it or a message of its running. Called by the maker, before
 /// the actor is sent anything
 pub fn untrace[M: Sendable](mb: &opaq Mailbox[M]) {
-  (*(mb as *Header)).untraced = 1u32;
+  trust (*(mb as *Header)).untraced = 1u32;
 }
 
 // A send (or a reply) to actor h: its id made and the record passed on; the
 // id, which the caller puts in the slot's cause word. 0 for an untraced actor
 fn traceSend(h: *Header, kind: u32) u64 {
-  if (*h).untraced != 0u32 {
+  if trust (*h).untraced != 0u32 {
     return 0u64;
   }
   let id = traceNewId();
-  traceEmit(kind, (*h).tid, id, traceCause());
+  traceEmit(kind, trust (*h).tid, id, traceCause());
   id
 }
 
 // The behaviour a slot's message is: the tag of its enum (the payload's first
 // byte; 240 plus the kind for a reply's slot), with the actor's state type
-fn behaviourOf(rec: *TypeRecord, kind: u64, payload: *u8) u64 {
+fn behaviourOf(rec: *TypeRecord, kind: u64, payload: *u8) u64 trust {
   var tag = 240u64 + kind;
   if kind == kindMsg || kind == kindMsgGroup {
     tag = u64.from(*payload);
@@ -3132,16 +3132,16 @@ fn behaviourOf(rec: *TypeRecord, kind: u64, payload: *u8) u64 {
 fn traceRunStart(h: *Header, id: u64, behaviour: u64) {
   let w = me as *Worker;
   if w as usize != 0usize {
-    (*w).cause = id;
+    trust (*w).cause = id;
   }
-  traceEmit(traceKindRun, (*h).tid, id, behaviour);
+  traceEmit(traceKindRun, trust (*h).tid, id, behaviour);
 }
 
 fn traceRunEnd(h: *Header, id: u64, behaviour: u64) {
-  traceEmit(traceKindEnd, (*h).tid, id, behaviour);
+  traceEmit(traceKindEnd, trust (*h).tid, id, behaviour);
   let w = me as *Worker;
   if w as usize != 0usize {
-    (*w).cause = 0u64;
+    trust (*w).cause = 0u64;
   }
 }
 
@@ -3206,7 +3206,7 @@ fn letGoReply(to: *Header, id: u64, cell: *u8) {
     if (id & groupBit) != 0u64 {
       groupForget(usize.from(id ^ groupBit) as *GNode);
     }
-    let release = (*to).release;
+    let release = trust (*to).release;
     release(to);
   }
   else if cell as usize != 0usize {
@@ -3251,10 +3251,10 @@ fn headerOf[S, M: Sendable](st: &S) *Header {
 /// owner of its Mailbox, counted, as copying a handle is
 pub fn selfOf[S, M: Sendable](st: &S) Arc[opaq, Mailbox[M]] {
   var slot = headerOf[S, M](st);
-  let o = mem.readRaw[Arc[opaq, Mailbox[M]]](&uni slot as *(Arc[opaq, Mailbox[M]]));
+  let o = trust mem.readRaw[Arc[opaq, Mailbox[M]]](&uni slot as *(Arc[opaq, Mailbox[M]]));
   let held = o;
   var gone = slot;
-  mem.writeRaw[Arc[opaq, Mailbox[M]]](&uni gone as *(Arc[opaq, Mailbox[M]]), o);
+  trust mem.writeRaw[Arc[opaq, Mailbox[M]]](&uni gone as *(Arc[opaq, Mailbox[M]]), o);
   held
 }
 
@@ -3353,15 +3353,15 @@ pub fn groupAwaitsLive() usize {
 // awaiting one (a Header that only frees itself), with the table code the real
 // paths run: Reply.final and finalizeState's groupSweep.
 fn fakeRelease(h: *Header) {
-  libc.free(h as *u8);
+  trust libc.free(h as *u8);
 }
 
 fn fakeActor() *Header {
-  let h = libc.calloc(1usize, mem.sizeof[Header]()) as *Header;
+  let h = trust libc.calloc(1usize, mem.sizeof[Header]()) as *Header;
   if h as usize == 0usize {
     die("actors: out of memory for a test actor");
   }
-  (*h).release = &fakeRelease;
+  trust (*h).release = &fakeRelease;
   h
 }
 
@@ -3403,7 +3403,7 @@ pub fn testTakeTwice() {
 /// That actor's death: what finalizeState does for its entries
 pub fn testKillActor(a: usize) {
   groupSweep(a as *Header);
-  libc.free(a as *u8);
+  trust libc.free(a as *u8);
 }
 
 fn gBucket(h: *Header, w: u64) usize {
@@ -3439,7 +3439,7 @@ fn gU() {
 
 // Note a copy of the group at gp for the awaiting actor h, with the record's id
 // w. Returns the id word the Reply carries: the node's address with groupBit set
-fn groupNote(h: *Header, w: u64, gp: usize) u64 {
+fn groupNote(h: *Header, w: u64, gp: usize) u64 trust {
   let n = libc.malloc(mem.sizeof[GNode]()) as *GNode;
   if n as usize == 0usize {
     die("actors: out of memory for an await's group");
@@ -3479,12 +3479,12 @@ fn groupNote(h: *Header, w: u64, gp: usize) u64 {
 
 // Unlink n from its chain: a few stores through the links it holds, with gLock held
 fn groupUnlink(n: *GNode) {
-  let nx = (*n).next;
-  *(*n).prev = nx as usize;
+  let nx = trust (*n).next;
+  trust *(*n).prev = nx as usize;
   if nx as usize != 0usize {
-    (*nx).prev = (*n).prev;
+    trust (*nx).prev = trust (*n).prev;
   }
-  (*n).magic = 0u64;
+  trust (*n).magic = 0u64;
   gCount.storeOrdered(gCount.loadOrdered(MemOrder.Relaxed) - 1usize, MemOrder.Relaxed);
 }
 
@@ -3493,7 +3493,7 @@ fn groupUnlink(n: *GNode) {
 // bug and dies here, before anything is unlinked
 fn groupTake(n: *GNode) {
   gL();
-  if (*n).magic != gMagic {
+  if trust (*n).magic != gMagic {
     gU();
     die("actors: a reply made in a cancel group has no group noted");
   }
@@ -3504,12 +3504,12 @@ fn groupTake(n: *GNode) {
 // Remove the entry n and let go of its group
 fn groupForget(n: *GNode) {
   groupTake(n);
-  mem.finalize[CancelGroup](&(*n).g as *CancelGroup);
-  libc.free(n as *u8);
+  trust mem.finalize[CancelGroup](trust &(*n).g as *CancelGroup);
+  trust libc.free(n as *u8);
 }
 
 // Remove every entry of actor h (its death), letting go of their groups
-fn groupSweep(h: *Header) {
+fn groupSweep(h: *Header) trust {
   if gCount.load() == 0usize {
     return;
   }
@@ -3566,29 +3566,29 @@ fn replyPrepLent(r: &Reply, lent: *u8, release: *u8) Put {
   if traceLayerOn(traceLayerActors) {
     cause = traceSend(h, traceKindReply);
   }
-  mem.atomicStore[u64](ccause(c.slot), cause, MemOrder.Relaxed);
+  trust mem.atomicStore[u64](ccause(c.slot), cause, MemOrder.Relaxed);
   let p = payloadOf(c.slot);
-  *(p as **u8) = r.at;
-  *((p + 8usize) as *u64) = r.id;
+  trust *(p as **u8) = r.at;
+  trust *((p + 8usize) as *u64) = r.id;
   var kind = kindReply;
   if (r.meta & replyHasId) != 0u64 {kind = kind + 1u64;}
   var at = p + replyHead;
   if (r.meta & replyBoxed) != 0u64 {
     if lent as usize != 0usize {
-      *(at as **u8) = ((lent as usize) + 1usize) as *u8;
-      *((at + 8usize) as **u8) = release;
+      trust *(at as **u8) = ((lent as usize) + 1usize) as *u8;
+      trust *((at + 8usize) as **u8) = release;
       at = lent;
     } else {
       var size = usize.from(r.meta / 16u64);
       if size == 0usize {size = 1usize;}
       #if #defined("MEMSTATS") { msAsk(20u32, size); }
-      let box = libc.malloc(size);
+      let box = trust libc.malloc(size);
       #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
       if box as usize == 0usize {
         die("actors: out of memory for a reply");
       }
       boxAllocs.addOrdered(1u64, MemOrder.Relaxed);
-      *(at as **u8) = box;
+      trust *(at as **u8) = box;
       at = box;
     }
     kind = kind + 2u64;
@@ -3611,7 +3611,7 @@ fn replyFinish(h: *Header, p: Put) {
   if wakeAfter(h, p.c, waited) {
     schedule(h);
   } else {
-    let release = (*h).release;
+    let release = trust (*h).release;
     release(h);
   }
 }
@@ -3631,11 +3631,12 @@ fn post(r: &uni Reply) {
 ///
 /// The R is the caller's word: no
 /// type is tied to the Reply, so this and the raw forms that follow (answerNowIn,
-/// answerLent, answerLentIn) belong to `trust`. An Awaitable's closure answers
+/// answerLent, answerLentIn) are `@needstrust`: the caller promises that R is the type
+/// the awaiting side expects, and that the Reply is answered once. An Awaitable's closure answers
 /// through its ReplyOf[R] instead
 pub fn @needstrust answerNow[R](rp: Reply, v: R) {
   var r = rp;
-  answerNowIn[R](&uni r, v);
+  trust answerNowIn[R](&uni r, v);
 }
 
 /// ANSWERED IN PLACE.
@@ -3657,7 +3658,7 @@ pub fn @needstrust answerNowIn[R](rp: &uni Reply, v: R) {
     return;
   }
   if rp.cell as usize != 0usize {
-    mem.writeRaw[R](rp.at as *R, v);
+    trust mem.writeRaw[R](rp.at as *R, v);
     post(rp);
     spend(rp);
     return;
@@ -3671,7 +3672,7 @@ pub fn @needstrust answerNowIn[R](rp: &uni Reply, v: R) {
     return;
   }
   let p = replyPrep(rp);
-  mem.writeRaw[R](p.at as *R, v);
+  trust mem.writeRaw[R](p.at as *R, v);
   spend(rp);
   replyFinish(h, p);
   if plain {
@@ -3727,7 +3728,7 @@ fn spend(r: &uni Reply) {
 /// value dropped or moved into the future by take.
 pub fn @needstrust answerLent[R](rp: Reply, p: *R, take: &fn(p: *u8, to: *u8)) {
   var r = rp;
-  answerLentIn[R](&uni r, p, take);
+  trust answerLentIn[R](&uni r, p, take);
 }
 
 /// answerLent for a Reply that stays where it is, left spent (ANSWERED IN
@@ -3769,7 +3770,7 @@ pub fn @needstrust answerLentIn[R](rp: &uni Reply, p: *R, take: &fn(p: *u8, to: 
   }
   if (rp.meta & replyBoxed) != 0u64 && mem.sizeof[R]() <= lentMax && mem.alignof[R]() <= 8usize {
     var tk = take;
-    let takep = mem.readRaw[*u8](&uni tk as *(*u8));
+    let takep = trust mem.readRaw[*u8](&uni tk as *(*u8));
     let put = replyPrepLent(rp, p as *u8, takep);
     spend(rp);
     replyFinish(h, put);
@@ -3791,8 +3792,8 @@ pub fn @needstrust answerLentIn[R](rp: &uni Reply, p: *R, take: &fn(p: *u8, to: 
 
 // The lent value at p, taken by the answerer's 'take' into a scratch place and dropped there, the reply spent
 // first: an answer nobody wants (answerLentIn)
-fn dropLent[R](rp: &uni Reply, p: *R, take: &fn(p: *u8, to: *u8), op: bool) {
-  let tmp = libc.malloc(mem.sizeof[R]() + 16usize);
+fn dropLent[R](rp: &uni Reply, p: *R, take: &fn(p: *u8, to: *u8), op: bool) trust {
+  let tmp = trust libc.malloc(mem.sizeof[R]() + 16usize);
   if tmp as usize == 0usize {
     die("actors: out of memory for a reply");
   }
@@ -3897,7 +3898,7 @@ pub fn answerAt[R](slot: &uni Answer, v: R) {
     answered(slot);
     return;
   }
-  mem.writeRaw[R](d as *R, v);
+  trust mem.writeRaw[R](d as *R, v);
   answered(slot);
 }
 
@@ -3907,13 +3908,13 @@ pub fn answerAt[R](slot: &uni Answer, v: R) {
 /// is, in the reply's slot or its box
 pub fn resume[S](st: &mut S, run: *u8, data: *u8) {
   var f = run;
-  let fp = mem.readRaw[&fn(s: &mut S, data: *u8)](&uni f as *(&fn(s: &mut S, data: *u8)));
+  let fp = trust mem.readRaw[&fn(s: &mut S, data: *u8)](&uni f as *(&fn(s: &mut S, data: *u8)));
   fp(st, data);
 }
 /// Calls a parked behaviour's resume function with the id and data it was parked with.
 pub fn resumeId[S](st: &mut S, run: *u8, id: u64, data: *u8) {
   var f = run;
-  let fp = mem.readRaw[&fn(s: &mut S, id: u64, data: *u8)](&uni f as *(&fn(s: &mut S, id: u64, data: *u8)));
+  let fp = trust mem.readRaw[&fn(s: &mut S, id: u64, data: *u8)](&uni f as *(&fn(s: &mut S, id: u64, data: *u8)));
   fp(st, id, data);
 }
 
@@ -3922,7 +3923,7 @@ pub fn resumeId[S](st: &mut S, run: *u8, id: u64, data: *u8) {
 // holds it). The resume function takes the value out; a box is freed after
 // it has (REPLIES, above)
 fn resumeSlot[S](st: *S, p: *u8, kind: u64) {
-  let id0 = *((p + 8usize) as *u64);
+  let id0 = trust *((p + 8usize) as *u64);
   if (id0 & groupBit) == 0u64 {
     resumeSlotIn[S](st, p, kind, id0);
     return;
@@ -3932,9 +3933,9 @@ fn resumeSlot[S](st: *S, p: *u8, kind: u64) {
   // the second half, and let go after
   let node = usize.from(id0 ^ groupBit) as *GNode;
   groupTake(node);
-  let w = (*node).w;
-  let g = mem.readRaw[CancelGroup](&(*node).g as *CancelGroup);
-  libc.free(node as *u8);
+  let w = trust (*node).w;
+  let g = trust mem.readRaw[CancelGroup](&(*node).g as *CancelGroup);
+  trust libc.free(node as *u8);
   curGroup = &g as *CancelGroup as usize;
   resumeSlotIn[S](st, p, kind, w);
   curGroup = 0usize;
@@ -3951,11 +3952,11 @@ fn resumeSlotIn[S](st: *S, p: *u8, kind: u64, id: u64) {
   }
   // the index alone from here: the resume function and the table know no generation
   let rid = plainId(id);
-  let run = *(p as **u8);
+  let run = trust *(p as **u8);
   var data = p + replyHead;
   let boxed = kind >= kindReply + 2u64;
   if boxed {
-    let w = *(data as *usize);
+    let w = trust *(data as *usize);
     if (w & 1usize) != 0usize {
       resumeLent[S](st, p, kind, run, rid);
       return;
@@ -3963,12 +3964,12 @@ fn resumeSlotIn[S](st: *S, p: *u8, kind: u64, id: u64) {
     data = w as *u8;
   }
   if hasId {
-    resumeId[S](&mut *st, run, rid, data);
+    resumeId[S](trust &mut *st, run, rid, data);
   } else {
-    resume[S](&mut *st, run, data);
+    resume[S](trust &mut *st, run, data);
   }
   if boxed {
-    libc.free(data);
+    trust libc.free(data);
   }
 }
 
@@ -3981,15 +3982,15 @@ fn dropLate(p: *u8, kind: u64) {
   if kind < kindReply + 2u64 {
     return;
   }
-  let w = *((p + replyHead) as *usize);
+  let w = trust *((p + replyHead) as *usize);
   if (w & 1usize) != 0usize {
     var mine = Array[u64, 16]() <- fill 0u64;
-    var f = *((p + replyHead + 8usize) as **u8);
-    let fp = mem.readRaw[&fn(p: *u8, to: *u8)](&uni f as *(&fn(p: *u8, to: *u8)));
+    var f = trust *((p + replyHead + 8usize) as **u8);
+    let fp = trust mem.readRaw[&fn(p: *u8, to: *u8)](&uni f as *(&fn(p: *u8, to: *u8)));
     fp((w - 1usize) as *u8, &mine[0usize] as *u8);
     return;
   }
-  libc.free(w as *u8);
+  trust libc.free(w as *u8);
 }
 
 // How many answers the guard has dropped
@@ -4006,14 +4007,14 @@ pub fn testLateDrops() u64 {
 // goes on
 fn resumeLent[S](st: *S, p: *u8, kind: u64, run: *u8, id: u64) {
   var mine = Array[u64, 16]() <- fill 0u64;
-  let w = *((p + replyHead) as *usize);
-  var f = *((p + replyHead + 8usize) as **u8);
-  let fp = mem.readRaw[&fn(p: *u8, to: *u8)](&uni f as *(&fn(p: *u8, to: *u8)));
+  let w = trust *((p + replyHead) as *usize);
+  var f = trust *((p + replyHead + 8usize) as **u8);
+  let fp = trust mem.readRaw[&fn(p: *u8, to: *u8)](&uni f as *(&fn(p: *u8, to: *u8)));
   fp((w - 1usize) as *u8, &mine[0usize] as *u8);
   if kind == kindReply + 1u64 || kind == kindReply + 3u64 {
-    resumeId[S](&mut *st, run, id, &mine[0usize] as *u8);
+    resumeId[S](trust &mut *st, run, id, &mine[0usize] as *u8);
   } else {
-    resume[S](&mut *st, run, &mine[0usize] as *u8);
+    resume[S](trust &mut *st, run, &mine[0usize] as *u8);
   }
 }
 
@@ -4075,18 +4076,18 @@ fn dropRecords(slots: *usize, cap: usize, n: usize) {
   var left = n;
   var i = 0usize;
   while left != 0usize && i < cap {
-    let v = *(slots + i);
+    let v = trust *(slots + i);
     if v & 1usize == 0usize {
       let block = v as *u8;
-      let drop = (*recordType(block)).finalize;
+      let drop = trust (*recordType(block)).finalize;
       drop(block + recordHead);
-      libc.free(block);
+      trust libc.free(block);
       blocksGiven.addOrdered(1u64, MemOrder.Relaxed);
       left = left - 1usize;
     }
     i = i + 1usize;
   }
-  libc.free(slots as *u8);
+  trust libc.free(slots as *u8);
 }
 
 // ABANDONING AT THE END. Every pending table that has ever parked a record is
@@ -4195,19 +4196,19 @@ fn lateAnswer(hasId: bool, id: u64) bool {
 // Enter table p, which is about to park its first record
 fn pendingRegister(p: &uni Pending) {
   #if #defined("MEMSTATS") { msAsk(17u32, mem.sizeof[PNode]()); }
-  let n = libc.malloc(mem.sizeof[PNode]()) as *PNode;
+  let n = trust libc.malloc(mem.sizeof[PNode]()) as *PNode;
   #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
   if n as usize == 0usize {
     die("actors: out of memory for the pending registry");
   }
-  (*n).prev = null;
-  (*n).taken = 0usize;
-  (*n).owner = p as *Pending;
+  trust (*n).prev = null;
+  trust (*n).taken = 0usize;
+  trust (*n).owner = p as *Pending;
   regLock.lock();
   let head = regHead.loadOrdered(MemOrder.Relaxed) as *PNode;
-  (*n).next = head;
+  trust (*n).next = head;
   if head as usize != 0usize {
-    (*head).prev = n;
+    trust (*head).prev = n;
   }
   regHead.storeOrdered(n as usize, MemOrder.Relaxed);
   regLock.unlock();
@@ -4218,19 +4219,19 @@ fn pendingRegister(p: &uni Pending) {
 // AT THE END): the caller then frees nothing
 fn pendingUnregister(n: *PNode) bool {
   regLock.lock();
-  let taken = (*n).taken != 0usize;
-  let prev = (*n).prev;
-  let next = (*n).next;
+  let taken = trust (*n).taken != 0usize;
+  let prev = trust (*n).prev;
+  let next = trust (*n).next;
   if prev as usize != 0usize {
-    (*prev).next = next;
+    trust (*prev).next = next;
   } else {
     regHead.storeOrdered(next as usize, MemOrder.Relaxed);
   }
   if next as usize != 0usize {
-    (*next).prev = prev;
+    trust (*next).prev = prev;
   }
   regLock.unlock();
-  libc.free(n as *u8);
+  trust libc.free(n as *u8);
   taken
 }
 
@@ -4271,7 +4272,7 @@ fn pendingUnregister(n: *PNode) bool {
 // BEFORE any table is dropped, so that what the dropped frames' finalizers
 // print goes through a console that is still there. That drain belongs at the
 // marked line in stopWorkers, ahead of this call, not in here.
-fn abandonParked(s: *Sched) {
+fn abandonParked(s: *Sched) trust {
   // An actor dying in a worker's hook (its last handle let go there) is under no count the quiesce reads: wait for
   // the deaths under way, which are finished with what they hold before the take begins. The assert below then
   // stands for the deaths no hook explains. A hook death that begins between this wait's last look and the assert
@@ -4385,15 +4386,15 @@ fn freeRecords(slots: *usize, cap: usize, n: usize) {
   var left = n;
   var i = 0usize;
   while left != 0usize && i < cap {
-    let v = *(slots + i);
+    let v = trust *(slots + i);
     if v & 1usize == 0usize {
-      libc.free(v as *u8);
+      trust libc.free(v as *u8);
       blocksGiven.addOrdered(1u64, MemOrder.Relaxed);
       left = left - 1usize;
     }
     i = i + 1usize;
   }
-  libc.free(slots as *u8);
+  trust libc.free(slots as *u8);
 }
 
 /// A cursor over the parked records, each as an Erased value: the first thing
@@ -4404,9 +4405,9 @@ pub struct PendingWalk is Iterator[&mut Erased] {
   at: usize;
 
   /// The next walk still pending.
-  pub fn next(self: &mut) Option[&mut Erased] {
+  pub fn next(self: &mut) Option[&mut Erased] trust {
     while at < cap {
-      let v = *(slots + at);
+      let v = trust *(slots + at);
       at = at + 1usize;
       if v & 1usize == 0usize {
         return Some[&mut Erased](v as &mut Erased);
@@ -4444,7 +4445,7 @@ fn noTrace(record: *u8, mode: u32) {}
 /// generation tells (resumeSlotIn drops it). A timeout or a cancel that frees
 /// a slot while its reply is in flight would need the same: nothing has a
 /// timeout path yet.
-pub fn parkReserve(p: &uni Pending, size: usize, drop: *u8, trace: *u8) u64 {
+pub fn parkReserve(p: &uni Pending, size: usize, drop: *u8, trace: *u8) u64 trust {
   if p.node as usize == 0usize {
     pendingRegister(p);
   } else if p.cap == 0usize {
@@ -4505,14 +4506,14 @@ pub fn parkReserve(p: &uni Pending, size: usize, drop: *u8, trace: *u8) u64 {
 
 /// Where the record parked at id goes in its block, to write it there
 pub fn parked(p: &uni Pending, id: u64) *u8 {
-  (*(p.slots + usize.from(id)) as *u8) + recordHead
+  trust (*(p.slots + usize.from(id)) as *u8) + recordHead
 }
 
 /// The reply for id arrived: where its record is, the slot freed
 pub fn unpark(p: &uni Pending, id: u64) *u8 {
   let slot = p.slots + usize.from(id);
-  let block = *slot as *u8;
-  *slot = p.free * 2usize + 1usize;
+  let block = trust *slot as *u8;
+  trust *slot = p.free * 2usize + 1usize;
   p.free = usize.from(id) + 1usize;
   p.count = p.count - 1usize;
   block + recordHead
@@ -4560,7 +4561,7 @@ var @threadlocal blockKept: usize = 0usize;
 fn keepOf() *BlockKeep {
   var k = blockKept as *BlockKeep;
   if k as usize == 0usize {
-    k = libc.calloc(1usize, mem.sizeof[BlockKeep]()) as *BlockKeep;
+    k = trust libc.calloc(1usize, mem.sizeof[BlockKeep]()) as *BlockKeep;
     if k as usize == 0usize {
       die("actors: out of memory for a continuation");
     }
@@ -4578,18 +4579,18 @@ fn keepRelease() {
     return;
   }
   var i = 0usize;
-  while i < (*k).n {
-    libc.free((*k).blocks[i]);
+  while i < trust (*k).n {
+    trust libc.free((*k).blocks[i]);
     blocksGiven.addOrdered(1u64, MemOrder.Relaxed);
     i = i + 1usize;
   }
-  libc.free(k as *u8);
+  trust libc.free(k as *u8);
   blockKept = 0usize;
   keepsFreed.addOrdered(1u64, MemOrder.Relaxed);
 }
 
 // A block of 'total' bytes: a kept one of that size, else the allocator's
-fn takeBlock(total: usize) *u8 {
+fn takeBlock(total: usize) *u8 trust {
   if total <= blockKeepBytes {
     let k = keepOf();
     var i = (*k).n;
@@ -4618,18 +4619,18 @@ fn takeBlock(total: usize) *u8 {
 
 // A record's block given back (its values moved out): kept if there is room
 fn giveBlock(block: *u8) {
-  let total = recordHead + (*recordType(block)).size;
+  let total = recordHead + trust (*recordType(block)).size;
   if total <= blockKeepBytes {
     let k = keepOf();
-    if (*k).n < blockKeep {
-      (*k).blocks[(*k).n] = block;
-      (*k).sizes[(*k).n] = total;
-      (*k).n = (*k).n + 1usize;
+    if trust (*k).n < blockKeep {
+      trust (*k).blocks[(*k).n] = block;
+      trust (*k).sizes[(*k).n] = total;
+      trust (*k).n = trust (*k).n + 1usize;
       return;
     }
   }
   blocksGiven.addOrdered(1u64, MemOrder.Relaxed);
-  libc.free(block);
+  trust libc.free(block);
 }
 
 /// What the record blocks have cost the allocator: blocks it was asked for, and
@@ -4718,11 +4719,12 @@ pub struct ReplyOf[R] is Sendable {
   /// that the Reply, which may not be moved out of the struct, can be answered
   /// in place (answerNowIn) and let go with the envelope
   pub fn answer(var self: ReplyOf[R], v: R) {
-    answerNowIn[R](&uni self.reply, v);
+    trust answerNowIn[R](&uni self.reply, v);
   }
 
   /// The envelope of an R from a raw Reply: nothing but the maker ties the
-  /// Reply to the R. This form belongs to `trust`, as Awaitable.of does
+  /// Reply to the R. This form is `@needstrust`, as Awaitable.of is: the caller
+  /// promises that the Reply is one an R is awaited on
   pub fn @needstrust of(rp: Reply) ReplyOf[R] {
     ReplyOf[R](rp)
   }
@@ -4774,7 +4776,8 @@ pub struct Awaitable[R] is Move {
   /// `make` would be called; `drop(ctx)` is called instead if the Awaitable dies
   /// unawaited, so that whatever the context names is let go. A null `ctx` is
   /// not accepted (it would say the operation had been started). This form
-  /// belongs to `trust`: `run` is given the untyped Reply, and nothing but the
+  /// is `@needstrust` (the caller promises that `run` answers an R, and that
+  /// `drop` suits `ctx`): `run` is given the untyped Reply, and nothing but the
   /// author ties its answer to R (the aio package and FutureSet are its users)
   pub fn @needstrust of(ctx: *u8, run: &fn(ctx: *u8, rp: Reply), drop: &fn(ctx: *u8)) Awaitable[R] {
     if ctx as usize == 0usize {
@@ -4803,7 +4806,7 @@ fn noDrop(ctx: *u8) {}
 /// Every
 /// Awaitable[R] is laid out alike, whatever its R
 pub fn startAwait(a: *u8, rp: Reply) {
-  var aw = mem.readRaw[Awaitable[u8]](a as *Awaitable[u8]);
+  var aw = trust mem.readRaw[Awaitable[u8]](a as *Awaitable[u8]);
   var r = rp;
   // an uncounted one (shutdownRequested's) is parked as any, its reply no operation's
   if !aw.uncounted {
@@ -5156,11 +5159,11 @@ pub fn workerHooks(after: &fn(), idle: &fn() bool) {
   if workerHooksAt.load() != 0usize {
     return;
   }
-  let p = libc.malloc(mem.sizeof[WorkerHooks]()) as *WorkerHooks;
+  let p = trust libc.malloc(mem.sizeof[WorkerHooks]()) as *WorkerHooks;
   if p as usize == 0usize {
     die("actors: out of memory for the worker hooks");
   }
-  mem.writeRaw[WorkerHooks](p, WorkerHooks(after, idle));
+  trust mem.writeRaw[WorkerHooks](p, WorkerHooks(after, idle));
   workerHooksAt.store(p as usize);
 }
 
@@ -5221,7 +5224,7 @@ fn watchDue() i64 {
 fn runAfterHook() {
   let at = workerHooksAt.load();
   if at != 0usize {
-    let f = (*(at as *WorkerHooks)).after;
+    let f = trust (*(at as *WorkerHooks)).after;
     kickWait.store(0u32);
     inHook = true;
     f();
@@ -5234,7 +5237,7 @@ fn runIdleHook() bool {
   if at == 0usize {
     return false;
   }
-  let f = (*(at as *WorkerHooks)).idle;
+  let f = trust (*(at as *WorkerHooks)).idle;
   kickWait.store(0u32);
   inHook = true;
   let more = f();
@@ -5243,14 +5246,14 @@ fn runIdleHook() bool {
 }
 
 fn workerAt(s: *Sched, i: u32) *Worker {
-  (*s).workers + usize.from(i)
+  trust (*s).workers + usize.from(i)
 }
 
 fn ringAt(w: *Worker, pos: u64) **Header {
-  (&(*w).ring as **Header) + usize.from(pos & queueMask)
+  (trust &(*w).ring as **Header) + usize.from(pos & queueMask)
 }
 
-fn ld64(p: *u64) u64 {mem.atomicLoad[u64](p, MemOrder.SeqCst)}
+fn ld64(p: *u64) u64 trust {mem.atomicLoad[u64](p, MemOrder.SeqCst)}
 
 // Add one to a count only its worker writes, which stats() reads meanwhile
 fn tally(c: &Atomic[u64], n: u64) {
@@ -5276,14 +5279,14 @@ fn schedule(h: *Header) {
   // and the rest go where any idle worker is sure to be told of them. Left
   // behind the first on this queue, one could wait out a long turn while
   // workers sleep, as a thief takes only some of it (tests/hookwakes.cone)
-  if w as usize != 0usize && (*w).sched as usize == s as usize
-      && (!inHook || (*w).tail.load() == (*w).head.load()) {
-    let startedp = &(*w).started;
+  if w as usize != 0usize && trust (*w).sched as usize == s as usize
+      && (!inHook || trust (*w).tail.load() == trust (*w).head.load()) {
+    let startedp = trust &(*w).started;
     startedp.store(startedp.loadOrdered(MemOrder.Relaxed) + 1u64);
     localPush(w, h);
   } else {
-    (*s).extStarted.add(1u64);
-    (*h).link = nullHeader();
+    trust (*s).extStarted.add(1u64);
+    trust (*h).link = nullHeader();
     injectPush(s, h, h, 1u64);
   }
 }
@@ -5292,24 +5295,24 @@ fn schedule(h: *Header) {
 // full. Wake a sleeping worker (notify) when the queue held another already,
 // or, by the wake rule (Options.wakeOnPush), even when it was empty.
 fn localPush(w: *Worker, h: *Header) {
-  let headp = &(*w).head;
-  let tailp = &(*w).tail;
+  let headp = trust &(*w).head;
+  let tailp = trust &(*w).tail;
   while true {
     let t = tailp.loadOrdered(MemOrder.Relaxed);
     let hd = headp.loadOrdered(MemOrder.Acquire);
     if t - hd < queueCap {
-      mem.atomicStore[*Header](ringAt(w, t), h, MemOrder.Relaxed);
+      trust mem.atomicStore[*Header](ringAt(w, t), h, MemOrder.Relaxed);
       if t != hd {
         tailp.storeOrdered(t + 1u64, MemOrder.Release);
-        notify((*w).sched);
-      } else if (*(*w).sched).wakeOnPush != 0u32 {
+        notify(trust (*w).sched);
+      } else if trust (*(*w).sched).wakeOnPush != 0u32 {
         // Into an empty queue (THE SEARCH INVARIANT, duty 3). Sequentially
         // consistent, so that notify's read of the sleepers, spinners and
         // searchers comes after this push is visible to every worker (as a
         // parking worker's publication precedes its look in idle): else
         // a push and a worker's park could each miss the other
         tailp.store(t + 1u64);
-        notify((*w).sched);
+        notify(trust (*w).sched);
       } else {
         tailp.storeOrdered(t + 1u64, MemOrder.Release);
       }
@@ -5329,36 +5332,36 @@ fn overflow(w: *Worker, h: *Header, hd: u64, t: u64) bool {
   // and only this thread, their queue's owner, writes their slots
   var seen = 0u64;
   var taken = false;
-  seen, taken = (*w).head.compareSwapOrdered(hd, hd + n, MemOrder.AcqRel, MemOrder.Relaxed);
+  seen, taken = trust (*w).head.compareSwapOrdered(hd, hd + n, MemOrder.AcqRel, MemOrder.Relaxed);
   if !taken {
     return false;
   }
-  let first = mem.atomicLoad[*Header](ringAt(w, hd), MemOrder.Relaxed);
+  let first = trust mem.atomicLoad[*Header](ringAt(w, hd), MemOrder.Relaxed);
   var last = first;
   var i = 1u64;
   while i < n {
-    let next = mem.atomicLoad[*Header](ringAt(w, hd + i), MemOrder.Relaxed);
-    (*last).link = next;
+    let next = trust mem.atomicLoad[*Header](ringAt(w, hd + i), MemOrder.Relaxed);
+    trust (*last).link = next;
     last = next;
     i = i + 1u64;
   }
-  (*last).link = h;
-  (*h).link = nullHeader();
-  injectPush((*w).sched, first, h, n + 1u64);
+  trust (*last).link = h;
+  trust (*h).link = nullHeader();
+  injectPush(trust (*w).sched, first, h, n + 1u64);
   true
 }
 
 // Take the actor at the front of w's queue, by its owner or a stealer, or 0
 fn queuePop(w: *Worker) *Header {
-  let headp = &(*w).head;
-  let tailp = &(*w).tail;
+  let headp = trust &(*w).head;
+  let tailp = trust &(*w).tail;
   while true {
     let hd = headp.loadOrdered(MemOrder.Acquire);
     let t = tailp.loadOrdered(MemOrder.Acquire);
     if hd >= t {
       return nullHeader();
     }
-    let h = mem.atomicLoad[*Header](ringAt(w, hd), MemOrder.Relaxed);
+    let h = trust mem.atomicLoad[*Header](ringAt(w, hd), MemOrder.Relaxed);
     var seen = 0u64;
     var taken = false;
     seen, taken = headp.compareSwapOrdered(hd, hd + 1u64, MemOrder.AcqRel, MemOrder.Relaxed);
@@ -5371,7 +5374,7 @@ fn queuePop(w: *Worker) *Header {
 
 // Steal half of v's queue into w's own, which is empty: one of them to run,
 // or 0
-fn stealFrom(w: *Worker, v: *Worker) *Header {
+fn stealFrom(w: *Worker, v: *Worker) *Header trust {
   let headp = &(*v).head;
   let tailp = &(*v).tail;
   let ot = (*w).tail.loadOrdered(MemOrder.Relaxed);
@@ -5406,7 +5409,7 @@ fn stealFrom(w: *Worker, v: *Worker) *Header {
 
 // Put the list first..last, count actors linked through their headers, on
 // the inject queue, and wake a sleeping worker
-fn injectPush(s: *Sched, first: *Header, last: *Header, count: u64) {
+fn injectPush(s: *Sched, first: *Header, last: *Header, count: u64) trust {
   (*s).lock.lock();
   if (*s).injectTail as usize == 0usize {
     (*s).injectHead = first;
@@ -5421,7 +5424,7 @@ fn injectPush(s: *Sched, first: *Header, last: *Header, count: u64) {
 
 // Take an actor from the inject queue, and move a few more onto w's own
 // queue: the one to run, or 0
-fn injectPop(s: *Sched, w: *Worker) *Header {
+fn injectPop(s: *Sched, w: *Worker) *Header trust {
   let lenp = &(*s).injectLen;
   if lenp.load() == 0u64 {
     return nullHeader();
@@ -5467,13 +5470,13 @@ fn injectPop(s: *Sched, w: *Worker) *Header {
 // a worker spinning (THE SPIN), or one woken earlier and not yet done looking
 // True when it woke a worker (the monitor counts those)
 fn notify(s: *Sched) bool {
-  if (*s).sleepers.load() == 0u32 {
+  if trust (*s).sleepers.load() == 0u32 {
     return false;
   }
-  if (*s).spinning.load() != 0u32 {
+  if trust (*s).spinning.load() != 0u32 {
     return false;
   }
-  if (*s).searching.swap(1u32) != 0u32 {
+  if trust (*s).searching.swap(1u32) != 0u32 {
     return false;
   }
   wakeOne(s, 0u32)
@@ -5489,19 +5492,19 @@ fn notify(s: *Sched) bool {
 // go through notify and keep the one-searcher rule; each worker so woken is one
 // more searcher, and clears 'searching' as any woken worker does.
 fn notifyTree(s: *Sched, hint: u32) {
-  let sp = (*s).spinning.load();
+  let sp = trust (*s).spinning.load();
   if sp >= 2u32 {
     return;
   }
   var k = 2u32 - sp;
-  let asleep = (*s).sleepers.load();
+  let asleep = trust (*s).sleepers.load();
   if k > asleep {
     k = asleep;
   }
   if k == 0u32 {
     return;
   }
-  (*s).searching.store(1u32);
+  trust (*s).searching.store(1u32);
   while k > 0u32 {
     if !wakeOne(s, hint) {
       break;
@@ -5519,11 +5522,11 @@ fn notifyTree(s: *Sched, hint: u32) {
 // takes the work and the port keeps its waiter
 fn wakeOne(s: *Sched, hint: u32) bool {
   let port = portHere();
-  let pa = if port as usize == 0usize {0u32} else {(*port).pollerAt.load()};
+  let pa = if port as usize == 0usize {0u32} else {trust (*port).pollerAt.load()};
   var k = 0u32;
-  while k < (*s).parkedWords {
+  while k < trust (*s).parkedWords {
     let wp = parkedWord(s, k);
-    var v = mem.atomicLoad[u64](wp, MemOrder.SeqCst);
+    var v = trust mem.atomicLoad[u64](wp, MemOrder.SeqCst);
     if pa != 0u32 && (pa - 1u32) / 64u32 == k {
       v = v & ~(1u64 << u64.from((pa - 1u32) % 64u32));
     }
@@ -5547,18 +5550,18 @@ fn wakeOne(s: *Sched, hint: u32) bool {
 // Claim worker i's bit in word wp (one another notify cleared first is passed
 // over), mark it NOTIFIED and wake it. True if it woke it
 fn wakeClaim(s: *Sched, wp: *u64, bit: u64, i: u32, hint: u32) bool {
-  if (mem.atomicAnd[u64](wp, ~bit, MemOrder.SeqCst) & bit) == 0u64 {
+  if (trust mem.atomicAnd[u64](wp, ~bit, MemOrder.SeqCst) & bit) == 0u64 {
     return false;
   }
   let w = workerAt(s, i);
   var seen = 0u32;
   var marked = false;
-  seen, marked = (*w).park.compareSwap(parkParked, parkNotified);
+  seen, marked = trust (*w).park.compareSwap(parkParked, parkNotified);
   if !marked {
     return false;
   }
   if hint != 0u32 {
-    mem.atomicStore[u32](&(*w).hint as *u32, hint, MemOrder.Relaxed);
+    trust mem.atomicStore[u32](&(*w).hint as *u32, hint, MemOrder.Relaxed);
   }
   wakeMarked(w);
   true
@@ -5566,12 +5569,12 @@ fn wakeClaim(s: *Sched, wp: *u64, bit: u64, i: u32, hint: u32) bool {
 
 // Word k of the sleepers' bitmap
 fn parkedWord(s: *Sched, k: u32) *u64 {
-  ((*s).parked + usize.from(k) * 64usize) as *u64
+  (trust (*s).parked + usize.from(k) * 64usize) as *u64
 }
 
 // Worker w's bit in its word of the bitmap
 fn parkedBit(w: *Worker) u64 {
-  1u64 << u64.from((*w).index % 64u32)
+  1u64 << u64.from(trust (*w).index % 64u32)
 }
 
 // A worker found work away from its own queue: it is no longer the one
@@ -5582,10 +5585,10 @@ fn parkedBit(w: *Worker) u64 {
 // wakes could end with an actor left in the queue of a third worker, busy in a
 // turn that does not end
 fn foundAway(w: *Worker) {
-  let s = (*w).sched;
-  (*w).woken = 0u32;
-  (*s).searching.store(0u32);
-  if (*s).injectLen.load() != 0u64 || (*w).tail.load() != (*w).head.load()
+  let s = trust (*w).sched;
+  trust (*w).woken = 0u32;
+  trust (*s).searching.store(0u32);
+  if trust (*s).injectLen.load() != 0u64 || trust (*w).tail.load() != trust (*w).head.load()
       || taskWork(s) || anyWork(s) {
     notify(s);
   }
@@ -5593,9 +5596,9 @@ fn foundAway(w: *Worker) {
 
 // The next actor for w to run from its own queue or the inject queue, or 0
 fn findWork(w: *Worker) *Header {
-  let s = (*w).sched;
-  (*w).tick = (*w).tick + 1u32;
-  if (*w).tick % (*s).injectEvery == 0u32 {
+  let s = trust (*w).sched;
+  trust (*w).tick = trust (*w).tick + 1u32;
+  if trust (*w).tick % trust (*s).injectEvery == 0u32 {
     // THE PORT'S OTHER ENTRIES (poller.cone): a look at the worker port while
     // something waits there and nobody holds the role
     busyPoll(w);
@@ -5612,7 +5615,7 @@ fn findWork(w: *Worker) *Header {
     // A worker woken to look that takes its own queue's actor (a hook's answer
     // pushed there) has stopped looking too, or 'searching' stays set through
     // the turn and every notify meanwhile wakes nobody (duty 1)
-    if (*w).woken != 0u32 {
+    if trust (*w).woken != 0u32 {
       foundAway(w);
     }
     return mine;
@@ -5629,13 +5632,13 @@ fn findWork(w: *Worker) *Header {
 // loop piece (stealTask) have come up empty: half of another worker's queue,
 // starting at one chosen at random. The actor to run, or 0.
 fn stealActor(w: *Worker) *Header {
-  let s = (*w).sched;
-  let n = (*s).nworkers;
-  var r = (*w).rng;
+  let s = trust (*w).sched;
+  let n = trust (*s).nworkers;
+  var r = trust (*w).rng;
   r = r ^ (r << 13u32);
   r = r ^ (r >> 17u32);
   r = r ^ (r << 5u32);
-  (*w).rng = r;
+  trust (*w).rng = r;
   var i = 0u32;
   while i < n {
     let v = workerAt(s, (r % n + i) % n);
@@ -5664,13 +5667,13 @@ pub fn seemWorkForever() {
 
 // Whether any queue holds an actor or a loop piece, looked at without taking one
 fn anyWork(s: *Sched) bool {
-  if (*s).injectLen.load() != 0u64 || taskWork(s) || seemWork.loadOrdered(MemOrder.Relaxed) != 0u32 {
+  if trust (*s).injectLen.load() != 0u64 || taskWork(s) || seemWork.loadOrdered(MemOrder.Relaxed) != 0u32 {
     return true;
   }
   var i = 0u32;
-  while i < (*s).nworkers {
+  while i < trust (*s).nworkers {
     let v = workerAt(s, i);
-    if (*v).tail.load() != (*v).head.load() {
+    if trust (*v).tail.load() != trust (*v).head.load() {
       return true;
     }
     i = i + 1u32;
@@ -5682,19 +5685,19 @@ fn anyWork(s: *Sched) bool {
 // CONE_ACTOR_TURN knob, and only when nothing waits for the worker (no actor or
 // loop piece on any queue, no hook, timer or pause asked for between turns)
 fn nothingWaits() bool {
-  if me == 0usize || (*(*(me as *Worker)).sched).turnKnob == 0u32 || turnAsked || hookWatch.load() != 0u32
+  if me == 0usize || trust (*(*(me as *Worker)).sched).turnKnob == 0u32 || turnAsked || hookWatch.load() != 0u32
       || kickWait.load() != 0u32 {
     return false;
   }
   if myTimers != 0usize && timersPending(myTimers as *TimerStore) {
     return false;
   }
-  !anyWork((*(me as *Worker)).sched)
+  !anyWork(trust (*(me as *Worker)).sched)
 }
 
 // Run actor h's batch, then queue it again, or mark it idle and let go of
 // the hold taken when it became runnable
-fn runActor(w: *Worker, h: *Header) {
+fn runActor(w: *Worker, h: *Header) trust {
   let s = (*w).sched;
   let run = (*h).run;
   let n = run(h, (*s).batch);
@@ -5726,7 +5729,7 @@ fn runActor(w: *Worker, h: *Header) {
 // (busyPoll, on each step; the answers go to this worker's own queue, so the
 // next read of the queues sees them); whatever it misses, the park that
 // follows sees (idle).
-fn spin(w: *Worker) bool {
+fn spin(w: *Worker) bool trust {
   let s = (*w).sched;
   if (*s).spinTicks == 0u64 {
     return false;
@@ -5805,20 +5808,20 @@ pub fn holdNextPark(at: u32 = 1u32) {
   if s as usize == 0usize {
     die("actors: holdNextPark called with no runtime running");
   }
-  (*s).parkHoldAt.store(at);
-  (*s).parkHold.store(1u32);
+  trust (*s).parkHoldAt.store(at);
+  trust (*s).parkHold.store(1u32);
 }
 
 /// Whether a worker is held on its way to park
 pub fn parkHeld() bool {
   let s = running.load() as *Sched;
-  s as usize != 0usize && (*s).parkHold.load() == 2u32
+  s as usize != 0usize && trust (*s).parkHold.load() == 2u32
 }
 
 /// The index of the worker held
 pub fn parkHeldWorker() u32 {
   let s = running.load() as *Sched;
-  if s as usize == 0usize {noWorker} else {(*s).parkHeldIdx.load()}
+  if s as usize == 0usize {noWorker} else {trust (*s).parkHeldIdx.load()}
 }
 
 /// Let the held worker go on, the hook armed again for `at`: the same worker
@@ -5828,8 +5831,8 @@ pub fn releaseParkTo(at: u32) {
   if s as usize == 0usize {
     return;
   }
-  (*s).parkHoldAt.store(at);
-  (*s).parkHold.store(1u32);
+  trust (*s).parkHoldAt.store(at);
+  trust (*s).parkHold.store(1u32);
 }
 
 /// Let the held worker go on to park, and wait until it has gone on (the hook
@@ -5839,7 +5842,7 @@ pub fn releasePark() {
   if s as usize == 0usize {
     return;
   }
-  let hp = &(*s).parkHold;
+  let hp = trust &(*s).parkHold;
   hp.store(3u32);
   while hp.load() != 0u32 {
     yieldProcessor();
@@ -5863,17 +5866,17 @@ pub fn wakeIdle() {
   if s as usize == 0usize {
     return;
   }
-  if (*s).sleepers.load() == 0u32 {
+  if trust (*s).sleepers.load() == 0u32 {
     return;
   }
-  (*s).searching.store(1u32);
+  trust (*s).searching.store(1u32);
   let port = portHere();
-  let pa = if port as usize == 0usize {0u32} else {(*port).pollerAt.load()};
+  let pa = if port as usize == 0usize {0u32} else {trust (*port).pollerAt.load()};
   var pollerAsleep = false;
   var k = 0u32;
-  while k < (*s).parkedWords {
+  while k < trust (*s).parkedWords {
     let wp = parkedWord(s, k);
-    var v = mem.atomicLoad[u64](wp, MemOrder.SeqCst);
+    var v = trust mem.atomicLoad[u64](wp, MemOrder.SeqCst);
     if pa != 0u32 && (pa - 1u32) / 64u32 == k {
       let pbit = 1u64 << u64.from((pa - 1u32) % 64u32);
       pollerAsleep = (v & pbit) != 0u64;
@@ -5903,8 +5906,8 @@ pub fn pokeParked() {
     return;
   }
   var i = 0u32;
-  while i < (*s).nworkers {
-    sync.futexWake(&(*workerAt(s, i)).park);
+  while i < trust (*s).nworkers {
+    sync.futexWake(trust &(*workerAt(s, i)).park);
     i = i + 1u32;
   }
   // The poller's wait too, by a break with no mark (poller.cone)
@@ -5915,11 +5918,11 @@ pub fn pokeParked() {
 }
 
 fn parkHoldHere(s: *Sched, w: *Worker, at: u32) {
-  if (*s).parkHoldAt.load() != at {
+  if trust (*s).parkHoldAt.load() != at {
     return;
   }
-  let hp = &(*s).parkHold;
-  (*s).parkHeldIdx.store((*w).index);
+  let hp = trust &(*s).parkHold;
+  trust (*s).parkHeldIdx.store((*w).index);
   var seen = 0u32;
   var armed = false;
   seen, armed = hp.compareSwapOrdered(1u32, 2u32, MemOrder.SeqCst, MemOrder.Relaxed);
@@ -5943,7 +5946,7 @@ fn parkHoldHere(s: *Sched, w: *Worker, at: u32) {
 // cannot take once the stop has begun (a queue that looks non-empty to
 // anyWork) ends rather than looking again for ever (the wirecapture hang,
 // tests/stopanywork.cone)
-fn idle(w: *Worker) bool {
+fn idle(w: *Worker) bool trust {
   let s = (*w).sched;
   if spin(w) {
     return (*s).stopping.load() == 0u32;
@@ -6072,7 +6075,7 @@ fn idle(w: *Worker) bool {
 // chosen, or 'bound' comes (its own cell, with no port to keep its time;
 // noDue none). 'timed' with cnmalloc's give-back at 'cnUntil'. True to look for
 // work again, false once the stop has begun
-fn futexPark(s: *Sched, w: *Worker, bound: i64, parkMs: u32, timedAt: bool, cnUntil: i64) bool {
+fn futexPark(s: *Sched, w: *Worker, bound: i64, parkMs: u32, timedAt: bool, cnUntil: i64) bool trust {
   let pk = &(*w).park;
   let ts = myTimers as *TimerStore;
   var timed = timedAt;
@@ -6135,13 +6138,13 @@ fn futexPark(s: *Sched, w: *Worker, bound: i64, parkMs: u32, timedAt: bool, cnUn
 // it NOTIFIED (THE PARK WORD, the claimed-but-leaving case) woke nobody new:
 // the mark is this worker's to spend, and it is awake already
 fn leavePark(s: *Sched, w: *Worker) {
-  let pk = &(*w).park;
-  mem.atomicAnd[u64](parkedWord(s, (*w).index / 64u32), ~parkedBit(w), MemOrder.SeqCst);
+  let pk = trust &(*w).park;
+  trust mem.atomicAnd[u64](parkedWord(s, (*w).index / 64u32), ~parkedBit(w), MemOrder.SeqCst);
   var seen = 0u32;
   var out = false;
   seen, out = pk.compareSwap(parkParked, parkRunning);
   if !out {
-    tally(&(*(*w).stat).marksSpent, 1u64);
+    tally(trust &(*(*w).stat).marksSpent, 1u64);
     pk.store(parkRunning);
   }
   uncount(s);
@@ -6150,18 +6153,18 @@ fn leavePark(s: *Sched, w: *Worker) {
 // The one decrement of the sleepers' count in a park, made by the worker
 // itself as it leaves (never by a notify): the count never goes below 0
 fn uncount(s: *Sched) {
-  let before = (*s).sleepers.sub(1u32);
+  let before = trust (*s).sleepers.sub(1u32);
   assertDebugMsg(before != 0u32, "actors: the sleepers' count went below 0");
   // The first worker out of a park that has the monitor asleep wakes it
   // (THE MONITOR). The decrement is first, the read after, both sequentially
   // consistent: the monitor publishes its park and then looks at the count,
   // so one of the two sees the other
-  if (*s).monitor.load() != 0u32 {
+  if trust (*s).monitor.load() != 0u32 {
     var seen = 0u32;
     var got = false;
-    seen, got = (*s).monitor.compareSwap(1u32, 0u32);
+    seen, got = trust (*s).monitor.compareSwap(1u32, 0u32);
     if got {
-      sync.futexWake(&(*s).monitor);
+      sync.futexWake(trust &(*s).monitor);
     }
   }
 }
@@ -6184,11 +6187,11 @@ fn moveQueue(s: *Sched, w: *Worker) bool {
     if h as usize == 0usize {
       break;
     }
-    (*last).link = h;
+    trust (*last).link = h;
     last = h;
     count = count + 1u64;
   }
-  (*last).link = nullHeader();
+  trust (*last).link = nullHeader();
   injectPush(s, first, last, count);
   monitorFindsTotal.addOrdered(1u64, MemOrder.Relaxed);
   monitorMovedTotal.addOrdered(count, MemOrder.Relaxed);
@@ -6199,14 +6202,14 @@ fn moveQueue(s: *Sched, w: *Worker) bool {
 /// is parked now (THE MONITOR)
 pub fn monitorParked() bool {
   let s = running.load() as *Sched;
-  s as usize != 0usize && (*s).monitor.load() != 0u32
+  s as usize != 0usize && trust (*s).monitor.load() != 0u32
 }
 
 /// A TEST HOOK, not part of the API (tests/monitor.cone): the tick the monitor
 /// sleeps now, in microseconds, 0 with no monitor
 pub fn monitorTick() u32 {
   let s = running.load() as *Sched;
-  if s as usize == 0usize || (*s).monitorMicros == 0u32 {
+  if s as usize == 0usize || trust (*s).monitorMicros == 0u32 {
     return 0u32;
   }
   monitorTickNow.loadOrdered(MemOrder.Relaxed)
@@ -6243,7 +6246,7 @@ pub fn monitorTick() u32 {
 // poller's (poller.cone, KEEPING TIME), not the monitor's (row 493 took that
 // part away from row 483's monitor); the monitor covers only THE GAP, when
 // nobody holds the role while workers are parked (portGap), each tick.
-fn monitorMain(arg: WorkerArg) u32 {
+fn monitorMain(arg: WorkerArg) u32 trust {
   let s = (*arg.w).sched;
   let n = (*s).nworkers;
   let last = libc.calloc(usize.from(n), 8usize) as *u64;
@@ -6388,20 +6391,20 @@ fn monitorMain(arg: WorkerArg) u32 {
   }
 }
 
-fn monitorTimerMake() usize {
+fn monitorTimerMake() usize trust {
   #if #os == .windows {
     // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS
     CreateWaitableTimerExW(null, null, 0x2u32, 0x1F0003u32)
   } #else {0usize}
 }
 
-fn monitorTimerFree(timer: usize) {
+fn monitorTimerFree(timer: usize) trust {
   #if #os == .windows {
     if timer != 0usize {CloseHandle(timer);}
   }
 }
 
-fn monitorPause(timer: usize, d: time.Duration) {
+fn monitorPause(timer: usize, d: time.Duration) trust {
   #if #os == .windows {
     if timer != 0usize {
       // Relative (negative), in 100 ns units. The timer fires at the first
@@ -6453,7 +6456,7 @@ var @threadlocal cnEnd: usize = 0usize;
   }
 }
 
-fn cnWorkerBegin() {
+fn cnWorkerBegin() trust {
   #if #os == .windows {
     let m = GetModuleHandleA(null);
     cnPark = GetProcAddress(m, &"cnmalloc_workerPark" as *u8);
@@ -6485,14 +6488,14 @@ fn cnWorkerBegin() {
   }
 }
 
-fn cnWorkerPark() {
+fn cnWorkerPark() trust {
   if cnPark != 0usize {
     let f = cnPark as *u8 as CnCall;
     f();
   }
 }
 
-fn cnWorkerEnd() {
+fn cnWorkerEnd() trust {
   if cnEnd != 0usize {
     let f = cnEnd as *u8 as CnCall;
     f();
@@ -6508,7 +6511,7 @@ struct WorkerArg is Sendable {
   pub w: *Worker;
 }
 
-fn workerMain(arg: WorkerArg) u32 {
+fn workerMain(arg: WorkerArg) u32 trust {
   let w = arg.w;
   me = w as usize;
   cone_setActorWorker(1u32);
@@ -6571,17 +6574,17 @@ fn workerMain(arg: WorkerArg) u32 {
 fn quiescent(s: *Sched) bool {
   var ended = 0u64;
   var i = 0u32;
-  while i < (*s).nworkers {
-    ended = ended + (*workerAt(s, i)).ended.load();
+  while i < trust (*s).nworkers {
+    ended = ended + trust (*workerAt(s, i)).ended.load();
     i = i + 1u32;
   }
-  var started = (*s).extStarted.load();
+  var started = trust (*s).extStarted.load();
   i = 0u32;
-  while i < (*s).nworkers {
-    started = started + (*workerAt(s, i)).started.load();
+  while i < trust (*s).nworkers {
+    started = started + trust (*workerAt(s, i)).started.load();
     i = i + 1u32;
   }
-  started == ended && (*s).liveScheduled.load() == 0u64
+  started == ended && trust (*s).liveScheduled.load() == 0u64
 }
 
 // ---------------------------------------------------------------------------
@@ -6849,7 +6852,7 @@ fn ensureRunning() {
 }
 
 // Start the workers as configure said, once
-fn startWorkers() {
+fn startWorkers() trust {
   trace.setContextProvider(&traceContext);
   // A group's carrier slot holds a CancelGroup in its payload (THE GROUP TRAVELS)
   if mem.sizeof[CancelGroup]() > 16usize || mem.alignof[CancelGroup]() > 8usize {
@@ -6945,15 +6948,15 @@ fn startWorkers() {
 // Wait until s is quiescent. 'done' says the stop has begun, so that the
 // last worker to go to sleep wakes this thread to look again
 fn quiesce(s: *Sched) {
-  (*s).done.add(1u32);
+  trust (*s).done.add(1u32);
   while true {
-    let q = (*s).quiet.load();
+    let q = trust (*s).quiet.load();
     if quiescent(s) {
       break;
     }
-    sync.futexWait(&(*s).quiet, q);
+    sync.futexWait(trust &(*s).quiet, q);
   }
-  (*s).done.sub(1u32);
+  trust (*s).done.sub(1u32);
 }
 
 // The gate's waits: enter the gate and load the scheduler, 0 if the stop has begun or no runtime runs (the
@@ -6992,15 +6995,15 @@ pub fn waitQuiet() {
   if me != 0usize {
     die("actors: waitQuiet called on one of the runtime's own workers, which would wait for itself");
   }
-  (*s).done.add(1u32);
+  trust (*s).done.add(1u32);
   while true {
-    let q = (*s).quiet.load();
+    let q = trust (*s).quiet.load();
     if waitOver(s, false) {
       break;
     }
-    sync.futexWait(&(*s).quiet, q);
+    sync.futexWait(trust &(*s).quiet, q);
   }
-  (*s).done.sub(1u32);
+  trust (*s).done.sub(1u32);
   // the first quiet after main's return: the program is ending from here (AWAITS ABANDONED AT THE END)
   if endMarked.loadOrdered(MemOrder.SeqCst) != 0u32 && !gateShut() {
     endLatched.storeOrdered(1u32, MemOrder.SeqCst);
@@ -7076,8 +7079,8 @@ fn opSpent() {
     // wake it. A look that raced the end sees the changed 'quiet' and does not sleep. The
     // other half of idleness, quiescence, is signalled by the park path
     if opsStarted.loadOrdered(MemOrder.SeqCst) == opsEnded.loadOrdered(MemOrder.SeqCst) {
-      (*s).quiet.add(1u32);
-      sync.futexWakeAll(&(*s).quiet);   // all: see the last sleeper's wake in park
+      trust (*s).quiet.add(1u32);
+      sync.futexWakeAll(trust &(*s).quiet);   // all: see the last sleeper's wake in park
     }
   }
   if plain {
@@ -7114,15 +7117,15 @@ pub fn waitUntilIdle() {
   if me != 0usize {
     die("actors: waitUntilIdle called on one of the runtime's own workers, which would wait for itself");
   }
-  (*s).done.add(1u32);
+  trust (*s).done.add(1u32);
   while true {
-    let q = (*s).quiet.load();
+    let q = trust (*s).quiet.load();
     if waitOver(s, true) {
       break;
     }
-    sync.futexWait(&(*s).quiet, q);
+    sync.futexWait(trust &(*s).quiet, q);
   }
-  (*s).done.sub(1u32);
+  trust (*s).done.sub(1u32);
   gateLeave();
 }
 
@@ -7143,10 +7146,10 @@ pub fn waitUntilIdleFor(limit: time.Duration) bool {
     die("actors: waitUntilIdleFor called on one of the runtime's own workers, which would wait for itself");
   }
   let start = time.Instant.now();
-  (*s).done.add(1u32);
+  trust (*s).done.add(1u32);
   var ok = false;
   while true {
-    let q = (*s).quiet.load();
+    let q = trust (*s).quiet.load();
     if waitOver(s, true) {
       ok = true;
       break;
@@ -7155,9 +7158,9 @@ pub fn waitUntilIdleFor(limit: time.Duration) bool {
     if left.isNegative() || left.isZero() {
       break;
     }
-    sync.futexWaitTimeout(&(*s).quiet, q, left);
+    sync.futexWaitTimeout(trust &(*s).quiet, q, left);
   }
-  (*s).done.sub(1u32);
+  trust (*s).done.sub(1u32);
   gateLeave();
   ok
 }
@@ -7249,9 +7252,9 @@ pub fn requestShutdown() {
   if first {
     answersHold();
     while list as usize != 0usize {
-      let next = (*list).next;
-      var rp = mem.readRaw[Reply](&(*list).reply as *Reply);
-      libc.free(list as *u8);
+      let next = trust (*list).next;
+      var rp = trust mem.readRaw[Reply](&(*list).reply as *Reply);
+      trust libc.free(list as *u8);
       list = next;
       answerVoid(&uni rp);
     }
@@ -7266,7 +7269,7 @@ pub fn requestShutdown() {
 /// requestShutdown is called, or at once if it has been already
 pub fn shutdownRequested() Awaitable[void] {
   // 'ctx' only has to be non-null
-  var wait = Awaitable[void].of(&shutPhase as *Atomic[u32] as *u8, &shutStart, &noDrop);
+  var wait = trust Awaitable[void].of(&shutPhase as *Atomic[u32] as *u8, &shutStart, &noDrop);
   wait.uncounted = true;
   wait
 }
@@ -7358,23 +7361,23 @@ fn shutStart(ctx: *u8, rp: Reply) {
     return;
   }
   let owner = shutOwner as *OrCell;
-  if shutOwner != 0usize && (*owner).state.load() != orOpen {
+  if shutOwner != 0usize && trust (*owner).state.load() != orOpen {
     // the reply is dropped as this returns, the lock let go
     shutLock.unlock();
     return;
   }
-  let w = libc.malloc(mem.sizeof[ShutWait]()) as *ShutWait;
+  let w = trust libc.malloc(mem.sizeof[ShutWait]()) as *ShutWait;
   if w as usize == 0usize {
     die("actors: out of memory to wait for a shutdown");
   }
   let head = shutWaits.load() as *ShutWait;
-  mem.writeRaw[ShutWait](w, ShutWait(head, usize.from(0u32) as *ShutWait, owner, r));
+  trust mem.writeRaw[ShutWait](w, ShutWait(head, usize.from(0u32) as *ShutWait, owner, r));
   if head as usize != 0usize {
-    (*head).prev = w;
+    trust (*head).prev = w;
   }
   shutWaits.store(w as usize);
   if shutOwner != 0usize {
-    (*owner).shut.store(w as usize);
+    trust (*owner).shut.store(w as usize);
   }
   shutLock.unlock();
 }
@@ -7387,11 +7390,11 @@ fn shutTakeList() *ShutWait {
   shutWaits.store(0usize);
   var w = list;
   while w as usize != 0usize {
-    let owner = (*w).owner;
+    let owner = trust (*w).owner;
     if owner as usize != 0usize {
-      (*owner).shut.store(shutOut);
+      trust (*owner).shut.store(shutOut);
     }
-    w = (*w).next;
+    w = trust (*w).next;
   }
   list
 }
@@ -7409,23 +7412,23 @@ fn shutWithdraw(cell: &OrCell) {
   let w = at as *ShutWait;
   let parked = at > shutOut;
   if parked {
-    let next = (*w).next;
-    let prev = (*w).prev;
+    let next = trust (*w).next;
+    let prev = trust (*w).prev;
     if prev as usize != 0usize {
-      (*prev).next = next;
+      trust (*prev).next = next;
     } else {
       shutWaits.store(next as usize);
     }
     if next as usize != 0usize {
-      (*next).prev = prev;
+      trust (*next).prev = prev;
     }
     cell.shut.store(shutOut);
   }
   shutLock.unlock();
   if parked {
     // its reply is dropped here, outside the lock
-    let wait = mem.readRaw[ShutWait](w);
-    libc.free(w as *u8);
+    let wait = trust mem.readRaw[ShutWait](w);
+    trust libc.free(w as *u8);
   }
   if outside {
     gateLeave();
@@ -7457,8 +7460,8 @@ fn shutTakeWaits() *ShutWait {
 fn shutDropWaits(waits: *ShutWait, forget: bool) {
   var list = waits;
   while list as usize != 0usize {
-    let w = mem.readRaw[ShutWait](list);
-    libc.free(list as *u8);
+    let w = trust mem.readRaw[ShutWait](list);
+    trust libc.free(list as *u8);
     list = w.next;
     if forget {
       mem.forget[ShutWait](w);
@@ -7484,7 +7487,7 @@ fn answerVoid(rp: &uni Reply) {
 }
 
 // Wait until quiescent, then stop and join the workers, keeping their totals
-fn stopWorkers() {
+fn stopWorkers() trust {
   if me != 0usize {
     die("actors: the runtime stopped from one of its own workers, which would wait for itself");
   }
@@ -7574,7 +7577,7 @@ fn stopWorkers() {
 /// Only the
 /// stats slots are read, never the Sched or a Worker (STATS, above), so a call
 /// on any thread is safe while the stop frees them.
-pub fn stats() Stats {
+pub fn stats() Stats trust {
   let n = statWorkers.load();
   if n == 0u32 {
     var none = Stats(0u32, 0u64, 0u64, 0u64, 0u64);
@@ -7622,5 +7625,5 @@ pub fn workerIndex() u32 {
   if w as usize == 0usize {
     return noWorker;
   }
-  (*w).index
+  trust (*w).index
 }

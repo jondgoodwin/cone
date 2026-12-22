@@ -198,16 +198,16 @@ fn emptyTask() Task {Task(nullRec(), 0usize, 0usize, 0u32, false)}
 
 fn noDone(arg: *u8) {}
 
-fn tasksOf(w: *Worker) *TaskDeque {&(*w).tasks as *TaskDeque}
+fn tasksOf(w: *Worker) *TaskDeque trust {&(*w).tasks as *TaskDeque}
 
-fn extDeque(s: *Sched) *TaskDeque {&(*s).extTasks as *TaskDeque}
+fn extDeque(s: *Sched) *TaskDeque trust {&(*s).extTasks as *TaskDeque}
 
 fn taskAt(d: *TaskDeque, pos: u64) *Task {
-  (&(*d).items as *Task) + usize.from(pos & taskMask)
+  (trust &(*d).items as *Task) + usize.from(pos & taskMask)
 }
 
 // Put t at the newest end of d: false, with nothing put, if d is full
-fn dequePush(d: *TaskDeque, t: Task) bool {
+fn dequePush(d: *TaskDeque, t: Task) bool trust {
   (*d).lock.lock();
   let n = (*d).n;
   if n >= taskCap {
@@ -223,23 +223,23 @@ fn dequePush(d: *TaskDeque, t: Task) bool {
 
 // Take the newest task of d into *out: false if there is none
 fn dequePopNewest(d: *TaskDeque, out: *Task) bool {
-  if ld64(&(*d).n as *u64) == 0u64 {
+  if ld64(trust &(*d).n as *u64) == 0u64 {
     return false;
   }
-  (*d).lock.lock();
-  let n = (*d).n;
+  trust (*d).lock.lock();
+  let n = trust (*d).n;
   if n == 0u64 {
-    (*d).lock.unlock();
+    trust (*d).lock.unlock();
     return false;
   }
-  *out = *taskAt(d, (*d).head + n - 1u64);
-  mem.atomicStore[u64](&(*d).n as *u64, n - 1u64, MemOrder.SeqCst);
-  (*d).lock.unlock();
+  trust *out = trust *taskAt(d, (*d).head + n - 1u64);
+  trust mem.atomicStore[u64](&(*d).n as *u64, n - 1u64, MemOrder.SeqCst);
+  trust (*d).lock.unlock();
   true
 }
 
 // Take the oldest task of d, the largest, into *out: false if there is none
-fn dequeTakeOldest(d: *TaskDeque, out: *Task) bool {
+fn dequeTakeOldest(d: *TaskDeque, out: *Task) bool trust {
   if ld64(&(*d).n as *u64) == 0u64 {
     return false;
   }
@@ -258,12 +258,12 @@ fn dequeTakeOldest(d: *TaskDeque, out: *Task) bool {
 
 // Whether any deque holds a task, looked at without taking one
 fn taskWork(s: *Sched) bool {
-  if ld64(&(*s).extTasks.n as *u64) != 0u64 {
+  if ld64(trust &(*s).extTasks.n as *u64) != 0u64 {
     return true;
   }
   var i = 0u32;
-  while i < (*s).nworkers {
-    if ld64(&(*workerAt(s, i)).tasks.n as *u64) != 0u64 {
+  while i < trust (*s).nworkers {
+    if ld64(trust &(*workerAt(s, i)).tasks.n as *u64) != 0u64 {
       return true;
     }
     i = i + 1u32;
@@ -275,7 +275,7 @@ fn taskWork(s: *Sched) bool {
 // thread that is not a worker of this runtime
 fn curDeque(s: *Sched) *TaskDeque {
   let w = me as *Worker;
-  if w as usize != 0usize && (*w).sched as usize == s as usize {
+  if w as usize != 0usize && trust (*w).sched as usize == s as usize {
     return tasksOf(w);
   }
   extDeque(s)
@@ -286,28 +286,28 @@ fn curDeque(s: *Sched) *TaskDeque {
 // does not look in its own deque; its look begins at a worker that moves on
 // at every steal.
 fn stealTask(s: *Sched, w: *Worker, out: *Task) bool {
-  let n = (*s).nworkers;
+  let n = trust (*s).nworkers;
   // A worker woken by the wake tree looks first in the deque of the one that
   // woke it (once), so its steal does not land in the caller's with all the rest
-  if w as usize != 0usize && mem.atomicLoad[u32](&(*w).hint as *u32, MemOrder.Relaxed) != 0u32 {
-    let hnt = mem.atomicSwap[u32](&(*w).hint as *u32, 0u32, MemOrder.Relaxed);
+  if w as usize != 0usize && trust mem.atomicLoad[u32](&(*w).hint as *u32, MemOrder.Relaxed) != 0u32 {
+    let hnt = trust mem.atomicSwap[u32](&(*w).hint as *u32, 0u32, MemOrder.Relaxed);
     var from = extDeque(s);
     if hnt != hintExt {
       from = tasksOf(workerAt(s, hnt - 1u32));
     }
     if hnt != 0u32 && from as usize != tasksOf(w) as usize && dequeTakeOldest(from, out) {
-      (*out).stolen = true;
+      trust (*out).stolen = true;
       taskStealsTotal.addOrdered(1u64, MemOrder.Relaxed);
       return true;
     }
   }
-  let r = (*s).stealRot.addOrdered(1u32, MemOrder.Relaxed);
+  let r = trust (*s).stealRot.addOrdered(1u32, MemOrder.Relaxed);
   var i = 0u32;
   while i < n {
     let v = workerAt(s, (r + i) % n);
     if v as usize != w as usize {
       if dequeTakeOldest(tasksOf(v), out) {
-        (*out).stolen = true;
+        trust (*out).stolen = true;
         taskStealsTotal.addOrdered(1u64, MemOrder.Relaxed);
         return true;
       }
@@ -315,7 +315,7 @@ fn stealTask(s: *Sched, w: *Worker, out: *Task) bool {
     i = i + 1u32;
   }
   if dequeTakeOldest(extDeque(s), out) {
-    (*out).stolen = true;
+    trust (*out).stolen = true;
     taskStealsTotal.addOrdered(1u64, MemOrder.Relaxed);
     return true;
   }
@@ -362,18 +362,18 @@ fn treeTicks() u64 {
 
 // Does a piece of n items have work enough for the tree's two wakes?
 fn treeWorth(rec: *LoopRec, n: usize) bool {
-  let items = (*rec).costItems;
+  let items = trust (*rec).costItems;
   if items == 0u64 {
     return true;
   }
-  u64.from(n) * (*rec).costTicks >= items * treeTicks()
+  u64.from(n) * trust (*rec).costTicks >= items * treeTicks()
 }
 
 // The caller's own first piece of a blocking loop wakes as master did, one
 // sleeper a split (notify); the wake tree (actors.notifyTree) is for the pieces
 // thieves start (row 305: the tree on the caller's piece cost 15-50% on 65,536
 // items after a nap, and the tree there bought nothing the thieves' pieces did not).
-fn runTaskW(s: *Sched, t: Task) {
+fn runTaskW(s: *Sched, t: Task) trust {
   let rec = t.rec;
   let body = (*rec).body;
   let data = (*rec).data;
@@ -441,7 +441,7 @@ fn runTaskW(s: *Sched, t: Task) {
 // loop: a scheduled loop's block is freed and its onDone called. A blocking
 // loop's record may be gone as soon as the count is zero, so nothing here
 // touches it after the subtraction.
-fn finishItems(s: *Sched, rec: *LoopRec, n: usize, scheduled: bool, onDone: &fn(arg: *u8), doneArg: *u8) {
+fn finishItems(s: *Sched, rec: *LoopRec, n: usize, scheduled: bool, onDone: &fn(arg: *u8), doneArg: *u8) trust {
   let prev = mem.atomicSub[usize](&(*rec).remaining as *usize, n, MemOrder.AcqRel);
   if prev == n && scheduled {
     libc.free(rec as *u8);
@@ -456,10 +456,10 @@ fn finishItems(s: *Sched, rec: *LoopRec, n: usize, scheduled: bool, onDone: &fn(
 // task, else the oldest of anyone's; with none to take, the pieces left are
 // running on other workers, so it yields its processor and looks again
 fn helpUntilDone(s: *Sched, rec: *LoopRec) {
-  let remp = &(*rec).remaining as *usize;
+  let remp = trust &(*rec).remaining as *usize;
   let w = me as *Worker;
   let mine = curDeque(s);
-  while mem.atomicLoad[usize](remp, MemOrder.Acquire) != 0usize {
+  while trust mem.atomicLoad[usize](remp, MemOrder.Acquire) != 0usize {
     var t = emptyTask();
     if dequePopNewest(mine, &uni t as *Task) || stealTask(s, w, &uni t as *Task) {
       runTask(s, t);
@@ -625,7 +625,7 @@ pub fn parallelRange[F: fn(lo: usize, hi: usize) + Shareable](lo: usize, hi: usi
 }
 
 // A piece of a loop whose body is a callable: the record is a pointer to it
-fn callBody[F: fn(lo: usize, hi: usize) + Shareable](data: *u8, lo: usize, hi: usize) {
+fn callBody[F: fn(lo: usize, hi: usize) + Shareable](data: *u8, lo: usize, hi: usize) trust {
   let f = data as &F;
   f(lo, hi);
 }
@@ -653,7 +653,7 @@ fn rangeRun(lo: usize, hi: usize, grain: usize, adaptive: bool, body: PieceFn, d
   let s = running.load() as *Sched;
   var rec = LoopRec(hi - from, g, body, data, &noDone, null, false, adaptive, if adaptive {inlineSpent} else {0u64}, if adaptive {inlineItems} else {0u64});
   let p = &uni rec as *LoopRec;
-  runTaskW(s, Task(p, from, hi, (*s).nworkers, false));
+  runTaskW(s, Task(p, from, hi, trust (*s).nworkers, false));
   helpUntilDone(s, p);
 }
 
@@ -691,16 +691,16 @@ pub fn parallelEach(lo: usize, hi: usize, body: PieceFn, data: *u8) {
 
 // A new cell holding a child group of the one at address parent
 fn childCell(parent: usize) *CancelGroup {
-  let cell = libc.malloc(mem.sizeof[CancelGroup]()) as *CancelGroup;
+  let cell = trust libc.malloc(mem.sizeof[CancelGroup]()) as *CancelGroup;
   if cell as usize == 0usize {
     die("actors: out of memory for a parallel loop");
   }
-  mem.writeRaw[CancelGroup](cell, (*(parent as &CancelGroup)).child());
+  trust mem.writeRaw[CancelGroup](cell, (*(parent as &CancelGroup)).child());
   cell
 }
 
 // Let go of a cell's group and free it (null: nothing)
-fn dropCell(cell: *CancelGroup) {
+fn dropCell(cell: *CancelGroup) trust {
   if cell as usize != 0usize {
     mem.finalize[CancelGroup](cell);
     libc.free(cell as *u8);
@@ -801,7 +801,7 @@ fn nullPieceRec() *PieceRec {null}
 
 // The body of every piece of a parallelEach: it makes a Piece for the thread
 // to be running while the compiler's body runs, and passes on the records
-fn gatherPiece(data: *u8, lo: usize, hi: usize) {
+fn gatherPiece(data: *u8, lo: usize, hi: usize) trust {
   let job = data as *EachLoop;
   // a loop whose group is cancelled skips the pieces not yet begun (as
   // findFirst's loop skips them); a piece begun runs to its end
@@ -834,7 +834,7 @@ fn gatherPiece(data: *u8, lo: usize, hi: usize) {
 // Keep a message sent from the piece this thread is running. The mailbox is
 // held (as the scheduler holds one with a message in it) until it is sent, so
 // that an actor made inside the body cannot die first.
-fn gatherSend[M: Sendable](h: *Header, msg: M) {
+fn gatherSend[M: Sendable](h: *Header, msg: M) trust {
   let piece = curPiece as *Piece;
   if (*piece).rec as usize == 0usize {
     let rec = libc.calloc(1usize, mem.sizeof[PieceRec]()) as *PieceRec;
@@ -866,16 +866,16 @@ fn gatherSend[M: Sendable](h: *Header, msg: M) {
 // piece of an outer loop (a loop in its body) it is kept again, in that piece
 fn sendKept[M: Sendable](e: *Sent) {
   let k = e as *SentMsg[M];
-  let h = (*k).h;
-  let msg = mem.readRaw[M](&(*k).msg as *M);
-  libc.free(e as *u8);
+  let h = trust (*k).h;
+  let msg = trust mem.readRaw[M](&(*k).msg as *M);
+  trust libc.free(e as *u8);
   sendTo[M](h, msg);
   releaseHold[M](h);
 }
 
 // After the loop: the records the pieces pushed, in order of where each piece
 // began, each one's messages in the order sent
-fn sendGathered(job: *EachLoop) {
+fn sendGathered(job: *EachLoop) trust {
   var pending = (*job).records as *PieceRec;
   var sorted = nullPieceRec();
   // Insertion by where the piece began: the stack comes in no order
@@ -924,11 +924,11 @@ fn sendGathered(job: *EachLoop) {
 /// The same trust in the body's rules as parallelRange.
 pub fn parallelRangeThen[B: fn(lo: usize, hi: usize) + Sendable + Shareable, D: fn() + Sendable](
     lo: usize, hi: usize, grain: usize, body: B, onDone: D) {
-  let box = libc.malloc(mem.sizeof[ThenBox]()) as *ThenBox;
+  let box = trust libc.malloc(mem.sizeof[ThenBox]()) as *ThenBox;
   if box as usize == 0usize {
     die("actors: out of memory for a parallel loop");
   }
-  mem.writeRaw[ThenBox](box, ThenBox(
+  trust mem.writeRaw[ThenBox](box, ThenBox(
     Uni[imm, fn(lo: usize, hi: usize) + Sendable + Shareable](body),
     Uni[fn() + Sendable](onDone)));
   rangeThen(lo, hi, grain, false, &thenPiece, box as *u8, &thenDone, box as *u8);
@@ -944,13 +944,13 @@ struct ThenBox {
 
 fn thenPiece(data: *u8, lo: usize, hi: usize) {
   let b = data as *ThenBox;
-  (*b).body(lo, hi);
+  trust (*b).body(lo, hi);
 }
 
 // The loop has finished: the block is freed, onDone called, and the owners die
 fn thenDone(arg: *u8) {
-  var b = mem.readRaw[ThenBox](arg as *ThenBox);
-  libc.free(arg);
+  var b = trust mem.readRaw[ThenBox](arg as *ThenBox);
+  trust libc.free(arg);
   b.onDone();
 }
 
@@ -980,15 +980,15 @@ fn rangeThen(lo: usize, hi: usize, grain: usize, adaptive: bool, body: PieceFn, 
   }
   ensureRunning();
   let s = running.load() as *Sched;
-  let rec = libc.malloc(mem.sizeof[LoopRec]()) as *LoopRec;
+  let rec = trust libc.malloc(mem.sizeof[LoopRec]()) as *LoopRec;
   if rec as usize == 0usize {
     die("actors: out of memory for a parallel loop");
   }
-  mem.writeRaw[LoopRec](rec, LoopRec(hi - from, g, body, data, onDone, doneArg, true, adaptive, if adaptive {inlineSpent} else {0u64}, if adaptive {inlineItems} else {0u64}));
-  (*s).liveScheduled.add(1u64);
-  if !dequePush(curDeque(s), Task(rec, from, hi, (*s).nworkers, false)) {
+  trust mem.writeRaw[LoopRec](rec, LoopRec(hi - from, g, body, data, onDone, doneArg, true, adaptive, if adaptive {inlineSpent} else {0u64}, if adaptive {inlineItems} else {0u64}));
+  trust (*s).liveScheduled.add(1u64);
+  if !dequePush(curDeque(s), Task(rec, from, hi, trust (*s).nworkers, false)) {
     // The deque is full: run the loop's first task here, which splits it
-    runTask(s, Task(rec, from, hi, (*s).nworkers, false));
+    runTask(s, Task(rec, from, hi, trust (*s).nworkers, false));
     return;
   }
   notify(s);
@@ -1055,7 +1055,7 @@ fn nullPar() *ParPending {null}
 /// A block of `size` bytes for the copies a loop's pieces read, kept by the
 /// compiler's code until parSeam hands it over
 pub fn parBlock(size: usize) *u8 {
-  let b = libc.malloc(size);
+  let b = trust libc.malloc(size);
   if b as usize == 0usize {
     die("actors: out of memory for a parallel loop");
   }
@@ -1073,26 +1073,26 @@ pub fn parSeam(lo: usize, hi: usize, body: PieceFn, caps: *u8, resume: *u8, id: 
   if h as usize == 0usize {
     die("actors: a parallel each cut at its end, outside an actor's behaviour");
   }
-  let p = libc.malloc(mem.sizeof[ParPending]()) as *ParPending;
+  let p = trust libc.malloc(mem.sizeof[ParPending]()) as *ParPending;
   if p as usize == 0usize {
     die("actors: out of memory for a parallel loop");
   }
   var cell = null as *CancelGroup;
   let gp = curGroup;
   if gp != 0usize {
-    cell = libc.malloc(mem.sizeof[CancelGroup]()) as *CancelGroup;
+    cell = trust libc.malloc(mem.sizeof[CancelGroup]()) as *CancelGroup;
     if cell as usize == 0usize {
       die("actors: out of memory for a parallel loop");
     }
-    mem.writeRaw[CancelGroup](cell, *(gp as &CancelGroup));
+    trust mem.writeRaw[CancelGroup](cell, *(gp as &CancelGroup));
   }
-  mem.writeRaw[ParPending](p, ParPending(h, lo, hi, body, caps, resume, id, hasId, null, cell, null));
-  (*h).par = p;
+  trust mem.writeRaw[ParPending](p, ParPending(h, lo, hi, body, caps, resume, id, hasId, null, cell, null));
+  trust (*h).par = p;
 }
 
 // Begin the loop h's behaviour noted, on worker w, now that the behaviour has
 // returned: the first task goes on top of w's queue, and w takes it from there
-fn startHeld(w: *Worker, h: *Header) {
+fn startHeld(w: *Worker, h: *Header) trust {
   let p = (*h).par;
   (*h).par = nullPar();
   let s = (*w).sched;
@@ -1111,7 +1111,7 @@ fn startHeld(w: *Worker, h: *Header) {
 // The loop has finished, on whichever thread ran its last piece: send what its
 // pieces gathered, free what it held, and make the actor runnable with the rest
 // of its behaviour ahead of its mailbox
-fn parSeamDone(arg: *u8) {
+fn parSeamDone(arg: *u8) trust {
   let p = arg as *ParPending;
   let h = (*p).h;
   // The thread may be inside a piece of another loop; these sends are its own

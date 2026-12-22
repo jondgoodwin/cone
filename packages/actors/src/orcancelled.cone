@@ -219,7 +219,7 @@ fn orAnswerErr[R](rp: Reply) {
     }
     case is None {}
   }
-  answerNowIn[Result[R, Cancelled]](&uni r, Err[R, Cancelled](Cancelled(why)));
+  trust answerNowIn[Result[R, Cancelled]](&uni r, Err[R, Cancelled](Cancelled(why)));
 }
 
 // A copy of the group noted for the actor h under the id word w (the node's
@@ -229,13 +229,13 @@ fn groupCopy(h: *Header, w: u64) Option[CancelGroup] {
   var out: Option[CancelGroup] = None;
   gL();
   if gTable.loadOrdered(MemOrder.Relaxed) != 0usize {
-    var n = *((gTable.loadOrdered(MemOrder.Relaxed) as *usize) + gBucket(h, w)) as *GNode;
+    var n = trust *((gTable.loadOrdered(MemOrder.Relaxed) as *usize) + gBucket(h, w)) as *GNode;
     while n as usize != 0usize {
-      if (*n).h as usize == h as usize && u64.from(n as usize) == w {
-        out = Some[CancelGroup](*(&(*n).g as &CancelGroup));
+      if trust (*n).h as usize == h as usize && u64.from(n as usize) == w {
+        out = Some[CancelGroup](*(trust &(*n).g as &CancelGroup));
         break;
       }
-      n = (*n).next;
+      n = trust (*n).next;
     }
   }
   gU();
@@ -252,16 +252,16 @@ fn groupDemote(h: *Header, w: u64) {
   var old: Option[CancelGroup] = None;
   gL();
   if gTable.loadOrdered(MemOrder.Relaxed) != 0usize {
-    var n = *((gTable.loadOrdered(MemOrder.Relaxed) as *usize) + gBucket(h, key)) as *GNode;
+    var n = trust *((gTable.loadOrdered(MemOrder.Relaxed) as *usize) + gBucket(h, key)) as *GNode;
     while n as usize != 0usize {
-      if (*n).h as usize == h as usize && u64.from(n as usize) == key {
-        let g = mem.readRaw[CancelGroup](&(*n).g as *CancelGroup);
+      if trust (*n).h as usize == h as usize && u64.from(n as usize) == key {
+        let g = trust mem.readRaw[CancelGroup](&(*n).g as *CancelGroup);
         let inn = g.inner();
-        mem.writeRaw[CancelGroup](&(*n).g as *CancelGroup, inn);
+        trust mem.writeRaw[CancelGroup](&(*n).g as *CancelGroup, inn);
         old = Some[CancelGroup](g);
         break;
       }
-      n = (*n).next;
+      n = trust (*n).next;
     }
   }
   gU();
@@ -275,14 +275,14 @@ fn orWordOf(cell: &Arc[imm, OrCell]) u64 {
     die("actors: an Arc is not one word");
   }
   var a = *cell;
-  let w = mem.readRaw[u64](&uni a as *u64);
+  let w = trust mem.readRaw[u64](&uni a as *u64);
   mem.forget[Arc[imm, OrCell]](a);
   w
 }
 
 fn orArcOf(w: u64) Arc[imm, OrCell] {
   var x = w;
-  mem.readRaw[Arc[imm, OrCell]](&uni x as *(Arc[imm, OrCell]))
+  trust mem.readRaw[Arc[imm, OrCell]](&uni x as *(Arc[imm, OrCell]))
 }
 
 // The actor whose ring the waiter on the callee's future resumes in: the one
@@ -322,7 +322,7 @@ fn orPrepare[R](rp: Reply, twice: bool) Option[Arc[imm, OrCell]] {
         // A cancel since is told to the wake; one before is seen here. Which of
         // the two answers is decided by the cell
         if g.isCancelled() && cell.claimWake(false) {
-          let release = (*h).release;
+          let release = trust (*h).release;
           release(h);
           orAnswerErr[R](cell.takeReply());
           cell.state.store(orAnswered);
@@ -342,18 +342,18 @@ fn orPrepare[R](rp: Reply, twice: bool) Option[Arc[imm, OrCell]] {
 // the envelope is left to the cancel
 fn orDeliver[R](cell: &Arc[imm, OrCell], at: *u8) {
   let c = cellAt(at);
-  let s = mem.atomicLoad[u32](&(*c).state as *u32, MemOrder.Acquire);
-  let release = (*c).release;
-  let payload = *(at as **u8);
+  let s = trust mem.atomicLoad[u32](&(*c).state as *u32, MemOrder.Acquire);
+  let release = trust (*c).release;
+  let payload = trust *(at as **u8);
   if s == futArrived {
     if cell.claimArrive() {
-      let v = mem.readRaw[R]((*c).value as *R);
+      let v = trust mem.readRaw[R]((*c).value as *R);
       if mem.needsFinal[R]() {
         futureTaken(at);
       }
       release(payload);
       var rp = cell.takeReply();
-      answerNowIn[Result[R, Cancelled]](&uni rp, Ok[R, Cancelled](v));
+      trust answerNowIn[Result[R, Cancelled]](&uni rp, Ok[R, Cancelled](v));
     } else {
       lateSub();
       release(payload);
@@ -382,7 +382,7 @@ fn orJoin[R](cell: Arc[imm, OrCell], f: Future[R]) {
   let h = orAwaiter(cell.to);
   if !futureReady(at) {
     var rf = &orArrive[R];
-    let run = mem.readRaw[*u8](&uni rf as *(*u8));
+    let run = trust mem.readRaw[*u8](&uni rf as *(*u8));
     let word = orWordOf(&cell);
     if futureJoin(at, h, run, word) {
       mem.forget[Future[R]](fut);
@@ -391,14 +391,14 @@ fn orJoin[R](cell: Arc[imm, OrCell], f: Future[R]) {
     // it ended meanwhile: no Waiter was made, and the owner counted for it is taken back
     let back = orArcOf(word);
   }
-  let release = (*h).release;
+  let release = trust (*h).release;
   release(h);
   orDeliver[R](&cell, at);
   mem.forget[Future[R]](fut);
 }
 
 // A future of an R that no actor owes, for an operation's answer
-fn orFuture[R]() Future[R] {
+fn orFuture[R]() Future[R] trust {
   let off = cellOffset[R]();
   let voff = roundUp(mem.sizeof[FutureCell[R]](), mem.alignof[R]());
   let block = libc.malloc(off + voff + mem.sizeof[R]());
@@ -419,8 +419,8 @@ fn orFuture[R]() Future[R] {
 
 // The Future's form starts: ctx is a Future[R], moved into a block of its own
 fn orRunFuture[R](ctx: *u8, rp: Reply) {
-  let f = mem.readRaw[Future[R]](ctx as *Future[R]);
-  libc.free(ctx);
+  let f = trust mem.readRaw[Future[R]](ctx as *Future[R]);
+  trust libc.free(ctx);
   match orPrepare[R](rp, false) {
     case let Some(cell) {orJoin[R](cell, f);}
     case is None {}
@@ -428,7 +428,7 @@ fn orRunFuture[R](ctx: *u8, rp: Reply) {
 }
 
 // ... and dies unawaited
-fn orDropFuture[R](ctx: *u8) {
+fn orDropFuture[R](ctx: *u8) trust {
   mem.finalize[Future[R]](ctx as *Future[R]);
   libc.free(ctx);
 }
@@ -437,7 +437,7 @@ fn orDropFuture[R](ctx: *u8) {
 // its own. The operation answers into a future made here, which the cell waits on
 fn orRunAwaitable[R](ctx: *u8, rp: Reply) {
   // under an uncounted operation (shutdownRequested's) neither this envelope nor the operation's is counted
-  let twice = !(*(ctx as *Awaitable[R])).uncounted;
+  let twice = !trust (*(ctx as *Awaitable[R])).uncounted;
   match orPrepare[R](rp, twice) {
     case let Some(cell) {
       var f = orFuture[R]();
@@ -454,7 +454,7 @@ fn orRunAwaitable[R](ctx: *u8, rp: Reply) {
       }
       startAwait(ctx, inner);
       if owns {shutOwner = 0usize;}
-      libc.free(ctx);
+      trust libc.free(ctx);
       orJoin[R](cell, f);
     }
     case is None {
@@ -464,7 +464,7 @@ fn orRunAwaitable[R](ctx: *u8, rp: Reply) {
   }
 }
 
-fn orDropAwaitable[R](ctx: *u8) {
+fn orDropAwaitable[R](ctx: *u8) trust {
   mem.finalize[Awaitable[R]](ctx as *Awaitable[R]);
   libc.free(ctx);
 }
@@ -476,12 +476,12 @@ fn orDropAwaitable[R](ctx: *u8) {
 /// if the group was cancelled first, whichever comes first, exactly once. A plain
 /// `await fut` always waits for the value
 pub fn orCancelled[R](f: Future[R]) Awaitable[Result[R, Cancelled]] {
-  let b = libc.malloc(mem.sizeof[Future[R]]());
+  let b = trust libc.malloc(mem.sizeof[Future[R]]());
   if b as usize == 0usize {
     die("actors: out of memory for orCancelled");
   }
-  mem.writeRaw[Future[R]](b as *Future[R], f);
-  Awaitable[Result[R, Cancelled]].of(b, &orRunFuture[R], &orDropFuture[R])
+  trust mem.writeRaw[Future[R]](b as *Future[R], f);
+  trust Awaitable[Result[R, Cancelled]].of(b, &orRunFuture[R], &orDropFuture[R])
 }
 
 /// An operation (an Awaitable[R]), awaited so that it wakes at the cancel of the
@@ -494,13 +494,13 @@ pub fn orCancelled[R](f: Future[R]) Awaitable[Result[R, Cancelled]] {
 /// method, whose result is a new instance), and a method of Future[T] is
 /// instantiated for every T, including those that cannot be sent to a group
 pub fn orCancelledOp[R](a: Awaitable[R]) Awaitable[Result[R, Cancelled]] {
-  let b = libc.malloc(mem.sizeof[Awaitable[R]]());
+  let b = trust libc.malloc(mem.sizeof[Awaitable[R]]());
   if b as usize == 0usize {
     die("actors: out of memory for orCancelled");
   }
   let uncounted = a.uncounted;
-  mem.writeRaw[Awaitable[R]](b as *Awaitable[R], a);
-  var wrapped = Awaitable[Result[R, Cancelled]].of(b, &orRunAwaitable[R], &orDropAwaitable[R]);
+  trust mem.writeRaw[Awaitable[R]](b as *Awaitable[R], a);
+  var wrapped = trust Awaitable[Result[R, Cancelled]].of(b, &orRunAwaitable[R], &orDropAwaitable[R]);
   wrapped.uncounted = uncounted;
   wrapped
 }
