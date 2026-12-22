@@ -1,0 +1,73 @@
+// Scaling a captured frame on the CPU, with no display: a shrink averages the pixels each
+// result pixel covers, an enlarging blends neighbours, a row stride wider than the pixels is
+// skipped, and a size of 0 writes nothing. Only a failure prints besides the count.
+
+mod scaletest;
+
+import testing use *;
+import libc;
+import screencapture use *;
+
+fn px(p: *u8, i: usize, c: usize) u32 { u32.from(*(p + i * 4usize + c)) }
+
+fn main() i32 {
+  // 4 x 2, rows 20 bytes apart (4 bytes of padding after each row): blue channel 0,10,20,30 / 40,50,60,70
+  let src = libc.calloc(40usize, 1usize);
+  var r = 0usize;
+  while r < 2usize {
+    var x = 0usize;
+    while x < 4usize {
+      *(src + r * 20usize + x * 4usize) = u8.from((r * 4usize + x) * 10usize);
+      *(src + r * 20usize + x * 4usize + 3usize) = 255u8;
+      x = x + 1usize;
+    }
+    *(src + r * 20usize + 16usize) = 99u8;
+    r = r + 1usize;
+  }
+  let dst = libc.calloc(64usize, 1usize);
+
+  // Shrunk to 2 x 1: each result pixel the average of a 2 x 2 block: (0+10+40+50)/4 = 25 and (20+30+60+70)/4 = 45
+  scalePixels(src, 20usize, 4u32, 2u32, dst, 2u32, 1u32);
+  expectUInt(px(dst, 0usize, 0usize), 25u64, "shrink: the left block's blue");
+  expectUInt(px(dst, 1usize, 0usize), 45u64, "shrink: the right block's blue");
+  expectUInt(px(dst, 1usize, 3usize), 255u64, "shrink: alpha stays 255");
+
+  // The same size: a copy, the padding left out
+  scalePixels(src, 20usize, 4u32, 2u32, dst, 4u32, 2u32);
+  expectUInt(px(dst, 3usize, 0usize), 30u64, "same size: top right");
+  expectUInt(px(dst, 4usize, 0usize), 40u64, "same size: the second row starts after the first's 4 pixels, not its padding");
+  expectUInt(px(dst, 7usize, 0usize), 70u64, "same size: bottom right");
+
+  // Enlarged to 8 x 2: the ends are the source's ends, and in between it rises
+  scalePixels(src, 20usize, 4u32, 2u32, dst, 8u32, 2u32);
+  expectUInt(px(dst, 0usize, 0usize), 0u64, "enlarge: first pixel");
+  expectUInt(px(dst, 7usize, 0usize), 30u64, "enlarge: last pixel of the first row");
+  var rising = true;
+  var i = 1usize;
+  while i < 8usize {
+    if px(dst, i, 0usize) < px(dst, i - 1usize, 0usize) { rising = false; }
+    i = i + 1usize;
+  }
+  expectBool(rising, true, "enlarge: the first row never falls");
+  expectUInt(px(dst, 8usize, 0usize), 40u64, "enlarge: the second row's first pixel");
+
+  // Shrunk across but enlarged down (4 x 2 to 2 x 4) takes the blending way and stays within the source's range
+  scalePixels(src, 20usize, 4u32, 2u32, dst, 2u32, 4u32);
+  var inRange = true;
+  i = 0usize;
+  while i < 8usize {
+    if px(dst, i, 0usize) > 70u32 { inRange = false; }
+    i = i + 1usize;
+  }
+  expectBool(inRange, true, "mixed: within the source's range");
+
+  // A size of 0 writes nothing
+  *dst = 77u8;
+  scalePixels(src, 20usize, 4u32, 2u32, dst, 0u32, 1u32);
+  scalePixels(src, 20usize, 0u32, 2u32, dst, 2u32, 1u32);
+  expectUInt(px(dst, 0usize, 0usize), 77u64, "a size of 0 writes nothing");
+
+  libc.free(src);
+  libc.free(dst);
+  done()
+}

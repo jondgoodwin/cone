@@ -1,0 +1,166 @@
+// The Windows plumbing under the capture: Direct3D 11, the Windows Runtime's Graphics Capture,
+// and user32's windows and monitors. Windows Runtime and Direct3D objects are COM objects here:
+// a number (the object's address) whose first word points to a table of function addresses, the
+// table's entries in the order the SDK's headers (windows.graphics.capture.h, d3d11.h) list them.
+// A call reads the entry, casts it to the function's type (the aliases below) and passes the object
+// first. Cone has no way to make a C callback, so nothing here uses a function the system calls back
+// (EnumWindows, EnumDisplayMonitors, an event's handler); windows are walked with GetWindow, and
+// frames are asked for, not waited for.
+
+extern {
+  fn @c(system) RoInitialize(initType: u32) i32;
+  fn @c(system) RoGetActivationFactory(classId: usize, iid: *u8, factory: &uni usize) i32;
+  fn @c(system) WindowsCreateString(text: *u8, length: u32, hstring: &uni usize) i32;
+  fn @c(system) WindowsDeleteString(hstring: usize) i32;
+  fn @c(system) D3D11CreateDevice(adapter: usize, driverType: u32, software: usize, flags: u32, levels: *u8,
+    levelCount: u32, sdkVersion: u32, device: &uni usize, level: *u8, deviceContext: &uni usize) i32;
+  fn @c(system) CreateDirect3D11DeviceFromDXGIDevice(dxgiDevice: usize, device: &uni usize) i32;
+  fn @c(system) GetTopWindow(parent: usize) usize;
+  fn @c(system) GetWindow(window: usize, command: u32) usize;
+  fn @c(system) IsWindowVisible(window: usize) i32;
+  fn @c(system) IsIconic(window: usize) i32;
+  fn @c(system) GetWindowTextW(window: usize, text: *u8, max: i32) i32;
+  fn @c(system) GetWindowLongW(window: usize, index: i32) i32;
+  fn @c(system) GetWindowRect(window: usize, rect: *u8) i32;
+  fn @c(system) DwmGetWindowAttribute(window: usize, attribute: u32, value: *u8, size: u32) i32;
+  fn @c(system) EnumDisplayDevicesW(device: *u8, index: u32, info: *u8, flags: u32) i32;
+  fn @c(system) EnumDisplaySettingsW(device: *u8, mode: u32, settings: *u8) i32;
+  fn @c(system) MonitorFromPoint(point: i64, flags: u32) usize;
+  fn @c(system) GetMonitorInfoW(monitor: usize, info: *u8) i32;
+  fn @c(system) Sleep(milliseconds: u32);
+}
+
+// ---- The functions of the COM objects used, as function-reference types ----
+// (the object is always the first parameter; an address is cast to the type to call it)
+alias PFN_Release = &fn @c (self: usize) u32;
+alias PFN_Query = &fn @c (self: usize, iid: *u8, out: &uni usize) i32;
+alias PFN_Out = &fn @c (self: usize, out: &uni usize) i32;
+alias PFN_Out64 = &fn @c (self: usize, out: &uni i64) i32;
+alias PFN_Call = &fn @c (self: usize) i32;
+alias PFN_ForHandle = &fn @c (self: usize, handle: usize, iid: *u8, out: &uni usize) i32;
+alias PFN_CreateFreeThreaded = &fn @c (self: usize, device: usize, format: i32, count: i32, size: i64, out: &uni usize) i32;
+alias PFN_Recreate = &fn @c (self: usize, device: usize, format: i32, count: i32, size: i64) i32;
+alias PFN_Session = &fn @c (self: usize, item: usize, out: &uni usize) i32;
+alias PFN_CreateTexture = &fn @c (self: usize, desc: *u8, initial: usize, out: &uni usize) i32;
+alias PFN_Copy = &fn @c (self: usize, to: usize, from: usize);
+alias PFN_Map = &fn @c (self: usize, resource: usize, subresource: u32, mapType: u32, flags: u32, mapped: *u8) i32;
+alias PFN_Unmap = &fn @c (self: usize, resource: usize, subresource: u32);
+alias PFN_GetDesc = &fn @c (self: usize, desc: *u8);
+
+// The entry `index` of the table of the COM object `obj`
+fn entry(obj: usize, index: usize) *u8 {
+  let table = *(obj as *u8 as *usize);
+  (*((table as *u8 + index * 8usize) as *usize)) as *u8
+}
+
+fn release(obj: usize) {
+  if obj != 0usize {
+    let f = entry(obj, 2usize) as PFN_Release;
+    f(obj);
+  }
+}
+
+// Closes a Windows Runtime object that is IClosable (a capture session, a frame), then releases it
+fn closeAndRelease(obj: usize) {
+  if obj == 0usize { return; }
+  var c = 0usize;
+  let q = entry(obj, 0usize) as PFN_Query;
+  let iid = libc.calloc(16usize, 1usize);
+  putGuid(iid, 0x30D5A829u32, 0x7FA4u32, 0x4026u32, 0x83BBD75BAE4EA99Eu64);
+  if q(obj, iid, &uni c) >= 0i32 && c != 0usize {
+    let close = entry(c, 6usize) as PFN_Call;
+    close(c);
+    release(c);
+  }
+  libc.free(iid);
+  release(obj);
+}
+
+// A GUID's 16 bytes at p: the three fields little-endian, then the last 8 bytes in the order the GUID is written
+fn putGuid(p: *u8, d1: u32, d2: u32, d3: u32, d4: u64) {
+  var i = 0usize;
+  while i < 4usize { *(p + i) = u8.from(d1 >> u32.from(i * 8usize)); i = i + 1usize; }
+  *(p + 4usize) = u8.from(d2);
+  *(p + 5usize) = u8.from(d2 >> 8u32);
+  *(p + 6usize) = u8.from(d3);
+  *(p + 7usize) = u8.from(d3 >> 8u32);
+  i = 0usize;
+  while i < 8usize { *(p + 8usize + i) = u8.from(d4 >> u64.from((7usize - i) * 8usize)); i = i + 1usize; }
+}
+
+// A Windows Runtime string made from ASCII text; delete it with WindowsDeleteString
+fn makeHString(s: &str) usize {
+  let b: &Array[u8] = s;
+  let wide = libc.calloc(b.len + 1usize, 2usize);
+  var i = 0usize;
+  while i < b.len {
+    *(wide + i * 2usize) = b[i];
+    i = i + 1usize;
+  }
+  var h = 0usize;
+  WindowsCreateString(wide, u32.from(b.len), &uni h);
+  libc.free(wide);
+  h
+}
+
+// The activation factory of a Windows Runtime class, as the interface `iid` (0 if there is none)
+fn activationFactory(className: &str, iid: *u8) usize {
+  let name = makeHString(className);
+  var f = 0usize;
+  let hr = RoGetActivationFactory(name, iid, &uni f);
+  WindowsDeleteString(name);
+  if hr < 0i32 { return 0usize; }
+  f
+}
+
+// The object as another of its interfaces (0 if it has none)
+fn queryInterface(obj: usize, iid: *u8) usize {
+  var out = 0usize;
+  let q = entry(obj, 0usize) as PFN_Query;
+  if q(obj, iid, &uni out) < 0i32 { return 0usize; }
+  out
+}
+
+// ---- Text ----
+
+// Windows' UTF-16 text (units, no terminator) as UTF-8 appended to s
+fn appendUtf16(s: &mut String, w: *u8, units: usize) {
+  var i = 0usize;
+  while i < units {
+    var c = u32.from(*(w + i * 2usize)) | (u32.from(*(w + i * 2usize + 1usize)) << 8u32);
+    i = i + 1usize;
+    if c >= 0xD800u32 && c < 0xDC00u32 && i < units {
+      let lo = u32.from(*(w + i * 2usize)) | (u32.from(*(w + i * 2usize + 1usize)) << 8u32);
+      if lo >= 0xDC00u32 && lo < 0xE000u32 {
+        c = 0x10000u32 + ((c - 0xD800u32) << 10u32) + (lo - 0xDC00u32);
+        i = i + 1usize;
+      }
+    }
+    if c < 0x80u32 {
+      s.appendByte(u8.from(c));
+    } else if c < 0x800u32 {
+      s.appendByte(u8.from(0xC0u32 | (c >> 6u32)));
+      s.appendByte(u8.from(0x80u32 | (c & 0x3Fu32)));
+    } else if c < 0x10000u32 {
+      s.appendByte(u8.from(0xE0u32 | (c >> 12u32)));
+      s.appendByte(u8.from(0x80u32 | ((c >> 6u32) & 0x3Fu32)));
+      s.appendByte(u8.from(0x80u32 | (c & 0x3Fu32)));
+    } else {
+      s.appendByte(u8.from(0xF0u32 | (c >> 18u32)));
+      s.appendByte(u8.from(0x80u32 | ((c >> 12u32) & 0x3Fu32)));
+      s.appendByte(u8.from(0x80u32 | ((c >> 6u32) & 0x3Fu32)));
+      s.appendByte(u8.from(0x80u32 | (c & 0x3Fu32)));
+    }
+  }
+}
+
+fn get32(p: *u8) u32 {
+  u32.from(*p) | (u32.from(*(p + 1usize)) << 8u32) | (u32.from(*(p + 2usize)) << 16u32) | (u32.from(*(p + 3usize)) << 24u32)
+}
+
+fn put32(p: *u8, v: u32) {
+  *p = u8.from(v);
+  *(p + 1usize) = u8.from(v >> 8u32);
+  *(p + 2usize) = u8.from(v >> 16u32);
+  *(p + 3usize) = u8.from(v >> 24u32);
+}
