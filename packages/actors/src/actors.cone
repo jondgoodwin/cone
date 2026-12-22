@@ -1111,8 +1111,9 @@
 // and then parking costs at most about twice the better of the two (the
 // rule for spinning before blocking: spin for as long as blocking costs).
 // The clock is QueryPerformanceCounter on Windows (100 ns ticks) and
-// clock_gettime's CLOCK_MONOTONIC elsewhere, read once a look; `spinTicks`
-// is the bound in its ticks, set when the workers start.
+// clock_gettime's CLOCK_MONOTONIC elsewhere, read once every 8 looks (the
+// steal rule's lone searcher reads it to wait); `spinTicks` is the bound in
+// its ticks, set when the workers start.
 //
 // - The cap: at most `spinCap` workers spin at once, an atomic count in the
 //
@@ -1122,9 +1123,11 @@
 // spinners, more of them catch nothing a spinner already would, and an idle
 // program on 24 workers must not burn 24 cores. One with a single worker.
 //
-// - A look is anyWork, the same look the park makes after counting itself a
+// - A look is workState (THE STEAL RULE): anyWork, but a queue not yet worth
 //
-// sleeper. There is no pause instruction between looks: Cone has none
+// taking counts as state 2, not as work. The park makes its own look
+// after counting itself a sleeper (parkWork: anyWork when no worker spins,
+// else workState). There is no pause instruction between looks: Cone has none
 // (neither an intrinsic nor anything in the C library), so a look is the
 // loads and the clock's read.
 //
@@ -1218,6 +1221,12 @@
 // actor made runnable most recently, taken before the worker's own queue;
 // `schedule` is the one place it would be filled, and the ring is where
 // the slot's previous occupant would go.
+//
+// - Two things THE STEAL RULE leaves unbuilt: a timed sleep for the lone
+//
+// searcher (it waits on the clock now and burns about one core while work
+// not yet worth taking is queued), and `workers: 1` on one core (16 workers
+// time-sliced cost the watcher 3 to 5% in rows with steals).
 //
 // - Muting a sender to an overloaded actor: a mark in the Header that runActor
 //
