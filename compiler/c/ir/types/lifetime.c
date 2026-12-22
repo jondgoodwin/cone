@@ -758,6 +758,171 @@ uint32_t lifeFieldTag(StructNode *strnode, FieldDclNode *field) {
     return k + 1;
 }
 
+// *********************
+// A generic's type parameters as slots (row 1410, R3)
+// *********************
+
+// The generic an instance was made from: row 1409 remembers it on a struct instance, and an
+// enum instance's instantiation is found by the call that made it
+static StructNode *lifeTpTemplate(StructNode *inst) {
+    if (inst->instgeneric)
+        return inst->instgeneric->tag == StructTag ? (StructNode *)inst->instgeneric : NULL;
+    INode *instnode = inst->instnode;
+    if (instnode == NULL || instnode->tag != FnCallTag || !isNameUseNode(((FnCallNode *)instnode)->objfn))
+        return NULL;
+    INode *dcl = nameUseGetDcl((NameUseNode *)((FnCallNode *)instnode)->objfn);
+    return dcl && dcl != (INode *)inst && dcl->tag == StructTag && ((StructNode *)dcl)->genericinfo
+        ? (StructNode *)dcl : NULL;
+}
+
+// A struct or enum with no declared lifetimes, made from a generic: each of the generic's
+// type parameters is a slot, numbered by its place among them, and a loan a field typed by
+// one puts in is tagged with it. A variant of a generic enum answers by its enum. Returns the
+// instance that holds the fields' declaration: the struct itself, or the enum of the variant.
+StructNode *lifeTpSlotted(INode *type) {
+    if (type == NULL || (isNameUseNode(type) && !isTypeNode(type)))
+        return NULL;
+    INode *dcl = itypeGetTypeDcl(type);
+    if (dcl == NULL || dcl->tag != StructTag)
+        return NULL;
+    StructNode *strnode = (StructNode *)dcl;
+    if (strnode->lifeparms)
+        return NULL;
+    StructNode *root = strnode;
+    if (strnode->basetrait) {
+        root = structBaseTraitDcl(strnode);
+        if (root == NULL)
+            return NULL;
+    }
+    StructNode *tpl = lifeTpTemplate(root);
+    if (tpl == NULL || root->lifeparms)
+        return NULL;
+    GenericInfo *info = tpl->genericinfo;
+    if (info == NULL || info->parms == NULL || info->parms->used == 0 || info->parms->used > LifeMaxSlots)
+        return NULL;
+    return root;
+}
+
+// Which of a generic's type parameters a field's type, as the template writes it, holds:
+// bits by place; LifeAllSlots where it writes a borrow of its own or something not known
+static uint32_t lifeTpGather(INode *type, Nodes *parms) {
+    if (type == NULL)
+        return 0;
+    switch (type->tag) {
+    case BorrowTag:
+    case ArrayBorrowTag:
+    case RefTag:
+    case ArrayRefTag:
+    case VirtRefTag:
+    {
+        RefNode *ref = (RefNode *)type;
+        if (ref->tag != VirtRefTag && itypeGetTypeDcl(ref->region) != borrowRef)
+            return lifeTpGather(ref->vtexp, parms);
+        return LifeAllSlots;
+    }
+    case PtrTag:
+        return lifeTpGather(((StarNode *)type)->vtexp, parms);
+    case ArrayTag:
+        return lifeTpGather(arrayElemType(type), parms);
+    case TTupleTag:
+    {
+        uint32_t mask = 0;
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp))
+            mask |= lifeTpGather(*nodesp, parms);
+        return mask;
+    }
+    case FnCallTag:
+    {
+        FnCallNode *app = (FnCallNode *)type;
+        if (!isNameUseNode(app->objfn) || app->args == NULL)
+            return LifeAllSlots;
+        INode *callee = nameUseGetDcl((NameUseNode *)app->objfn);
+        if (callee == NULL || callee->tag != StructTag || ((StructNode *)callee)->lifeparms
+                || lifeStructWritesUnnamed((StructNode *)callee))
+            return LifeAllSlots;
+        uint32_t mask = 0;
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(app->args, cnt, nodesp))
+            mask |= lifeTpGather(*nodesp, parms);
+        return mask;
+    }
+    case NameUseTag:
+    {
+        INode *dcl = ((NameUseNode *)type)->dclnode;
+        if (dcl && dcl->tag == GenVarDclTag) {
+            uint32_t k = 0;
+            INode **nodesp;
+            uint32_t cnt;
+            for (nodesFor(parms, cnt, nodesp)) {
+                if (*nodesp == dcl)
+                    return 1u << k;
+                ++k;
+            }
+            return LifeAllSlots;
+        }
+        if (dcl && dcl->tag == StructTag)
+            return ((StructNode *)dcl)->lifeparms || lifeStructWritesUnnamed((StructNode *)dcl) ? LifeAllSlots : 0;
+        return itypeCarriesEndingBorrow(type) ? LifeAllSlots : 0;
+    }
+    default:
+        return LifeAllSlots;
+    }
+}
+
+// The template's field that a field of an instance, or of one of an enum instance's variants, is made from
+static FieldDclNode *lifeTpTemplateField(StructNode *root, StructNode *owner, FieldDclNode *field, Nodes **parms) {
+    StructNode *tpl = lifeTpTemplate(root);
+    *parms = tpl->genericinfo->parms;
+    StructNode *tplowner = tpl;
+    if (owner != root) {
+        // A variant: the same place in the template enum's list
+        if (root->derived == NULL || tpl->derived == NULL || root->derived->used != tpl->derived->used)
+            return NULL;
+        uint32_t j;
+        for (j = 0; j < root->derived->used; ++j) {
+            if (nodesGet(root->derived, j) == (INode *)owner)
+                break;
+        }
+        if (j == root->derived->used)
+            return NULL;
+        tplowner = (StructNode *)nodesGet(tpl->derived, j);
+    }
+    if (tplowner == NULL || tplowner->tag != StructTag || field->index >= tplowner->fields.used
+            || owner->fields.used != tplowner->fields.used)
+        return NULL;
+    FieldDclNode *tplfield = (FieldDclNode *)nodelistGet(&tplowner->fields, field->index);
+    return tplfield && tplfield->namesym == field->namesym ? tplfield : NULL;
+}
+
+uint32_t lifeTpFieldSlots(StructNode *holder, FieldDclNode *field) {
+    if (field->lifeknown)
+        return field->lifeslots;
+    uint32_t mask = LifeAllSlots;
+    StructNode *root = lifeTpSlotted((INode *)holder);
+    if (root) {
+        Nodes *parms;
+        FieldDclNode *tplfield = lifeTpTemplateField(root, holder, field, &parms);
+        if (tplfield && tplfield->vtype)
+            mask = lifeTpGather(tplfield->vtype, parms);
+    }
+    field->lifeslots = mask;
+    field->lifeknown = 1;
+    return mask;
+}
+
+uint32_t lifeTpFieldTag(StructNode *holder, FieldDclNode *field) {
+    uint32_t slots = lifeTpFieldSlots(holder, field);
+    if (slots == 0 || slots == LifeAllSlots || (slots & (slots - 1)))
+        return 0;
+    uint32_t k = 0;
+    while (!(slots & (1u << k)))
+        ++k;
+    return k + 1;
+}
+
 // The slot a struct declares a name as, or -1
 static int lifeSlotOf(LifeParms *parms, Name *name) {
     for (uint32_t k = 0; k < parms->count; ++k) {
