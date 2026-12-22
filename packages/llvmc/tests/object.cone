@@ -25,19 +25,19 @@ fn expect(ok: bool, label: &str) {
 
 // ---- the IR ----
 
-fn param2(ret: *llvmc.Type, a: *llvmc.Type, b: *llvmc.Type) *llvmc.Type {
+fn param2(ret: *llvmc.Type, a: *llvmc.Type, b: *llvmc.Type) *llvmc.Type trust {
   var params: Array[*llvmc.Type, 2] = [a, b];
   llvmc.FunctionType(ret, &params[0], 2u32, 0i32)
 }
 
-fn namedParams(f: *llvmc.Value, a: &str, b: &str) {
+fn namedParams(f: *llvmc.Value, a: &str, b: &str) trust {
   llvmc.SetValueName2(llvmc.GetParam(f, 0u32), llvmc.bytesOf(a), a.len());
   if b.len() > 0usize {
     llvmc.SetValueName2(llvmc.GetParam(f, 1u32), llvmc.bytesOf(b), b.len());
   }
 }
 
-fn buildAdd(ctx: *llvmc.Context, m: *llvmc.Module, bld: *llvmc.Builder, i32t: *llvmc.Type) {
+fn buildAdd(ctx: *llvmc.Context, m: *llvmc.Module, bld: *llvmc.Builder, i32t: *llvmc.Type) trust {
   let f = llvmc.AddFunction(m, "add", param2(i32t, i32t, i32t));
   namedParams(f, "a", "b");
   llvmc.PositionBuilderAtEnd(bld, llvmc.AppendBasicBlockInContext(ctx, f, "entry"));
@@ -45,7 +45,7 @@ fn buildAdd(ctx: *llvmc.Context, m: *llvmc.Module, bld: *llvmc.Builder, i32t: *l
 }
 
 // max(a, b): a compare, a branch to two blocks that join in a phi
-fn buildMax(ctx: *llvmc.Context, m: *llvmc.Module, bld: *llvmc.Builder, i32t: *llvmc.Type) {
+fn buildMax(ctx: *llvmc.Context, m: *llvmc.Module, bld: *llvmc.Builder, i32t: *llvmc.Type) trust {
   let f = llvmc.AddFunction(m, "max", param2(i32t, i32t, i32t));
   namedParams(f, "a", "b");
   let a = llvmc.GetParam(f, 0u32);
@@ -70,7 +70,7 @@ fn buildMax(ctx: *llvmc.Context, m: *llvmc.Module, bld: *llvmc.Builder, i32t: *l
 }
 
 // sumto(n): 0 + 1 + ... + (n - 1), a loop with two phis
-fn buildSumTo(ctx: *llvmc.Context, m: *llvmc.Module, bld: *llvmc.Builder, i32t: *llvmc.Type) {
+fn buildSumTo(ctx: *llvmc.Context, m: *llvmc.Module, bld: *llvmc.Builder, i32t: *llvmc.Type) trust {
   var params: Array[*llvmc.Type, 1] = [i32t];
   let f = llvmc.AddFunction(m, "sumto", llvmc.FunctionType(i32t, &params[0], 1u32, 0i32));
   namedParams(f, "n", "");
@@ -99,7 +99,7 @@ fn buildSumTo(ctx: *llvmc.Context, m: *llvmc.Module, bld: *llvmc.Builder, i32t: 
 }
 
 // classify(n): a switch, 0 -> 100, 1 -> 200, 5 -> 500, anything else 7
-fn buildClassify(ctx: *llvmc.Context, m: *llvmc.Module, bld: *llvmc.Builder, i32t: *llvmc.Type) {
+fn buildClassify(ctx: *llvmc.Context, m: *llvmc.Module, bld: *llvmc.Builder, i32t: *llvmc.Type) trust {
   var params: Array[*llvmc.Type, 1] = [i32t];
   let f = llvmc.AddFunction(m, "classify", llvmc.FunctionType(i32t, &params[0], 1u32, 0i32));
   namedParams(f, "n", "");
@@ -134,13 +134,13 @@ fn buildClassify(ctx: *llvmc.Context, m: *llvmc.Module, bld: *llvmc.Builder, i32
 
 // ---- the object's bytes ----
 
-fn le16(p: *u8, at: usize) usize { usize.from(p[at]) | (usize.from(p[at + 1usize]) << 8usize) }
+fn le16(p: *u8, at: usize) usize trust { usize.from(p[at]) | (usize.from(p[at + 1usize]) << 8usize) }
 fn le32(p: *u8, at: usize) usize { le16(p, at) | (le16(p, at + 2usize) << 16usize) }
 fn le64(p: *u8, at: usize) usize { le32(p, at) | (le32(p, at + 4usize) << 32usize) }
 
 // Whether the zero-ended text at 'at' is 'name'; 'inline' is a COFF short name, whose 8 bytes have no
 // zero after them when the name fills them
-fn nameIs(p: *u8, at: usize, name: &str, inline8: bool) bool {
+fn nameIs(p: *u8, at: usize, name: &str, inline8: bool) bool trust {
   let want: &Array[u8] = name;
   var i = 0usize;
   var same = true;
@@ -153,7 +153,7 @@ fn nameIs(p: *u8, at: usize, name: &str, inline8: bool) bool {
 
 // Where in the object file the code of the function 'name' begins, and 0 when the object has no such
 // function or its section has relocations (which this test does not apply)
-fn codeOffset(obj: *u8, name: &str) usize {
+fn codeOffset(obj: *u8, name: &str) usize trust {
   var found = 0usize;
   #if #os == .windows {
     // COFF: a 20-byte header, 40-byte section headers, 18-byte symbols, then the string table
@@ -218,7 +218,7 @@ fn codeOffset(obj: *u8, name: &str) usize {
 
 // ---- running it ----
 
-fn executableCopy(obj: *u8, size: usize) *u8 {
+fn executableCopy(obj: *u8, size: usize) *u8 trust {
   var block: *u8 = null;
   #if #os == .windows {
     block = VirtualAlloc(null, size, 0x3000u32, 0x40u32);          // commit and reserve, execute-read-write
@@ -231,7 +231,7 @@ fn executableCopy(obj: *u8, size: usize) *u8 {
   block
 }
 
-fn main() i32 {
+fn main() i32 trust {
   llvmc.InitializeAllTargetInfos();
   llvmc.InitializeAllTargets();
   llvmc.InitializeAllTargetMCs();
