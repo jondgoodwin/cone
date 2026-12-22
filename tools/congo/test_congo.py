@@ -6623,9 +6623,9 @@ class CnLibFreshness(unittest.TestCase):
                 os.utime(f, (future, future))
             builds = []
 
-            def fake_run(cmd, **kwargs):          # stands in for build-cn.ps1; a loop stops at 4 builds
+            def fake_run(cmd, **kwargs):          # stands in for build-cn.ps1; a loop stops at 6 builds
                 builds.append(cmd)
-                if len(builds) > 3:
+                if len(builds) > 5:
                     raise AssertionError("cn.lib is being rebuilt again and again")
                 out = Path(cmd[cmd.index("-Out") + 1])
                 write(out / "cn.lib", "lib")
@@ -6645,6 +6645,11 @@ class CnLibFreshness(unittest.TestCase):
                 congo._CN_STATE.clear()
                 congo.cnmalloc_lib(conec)
                 self.assertEqual(len(builds), 2)
+                for count, changed in enumerate((conec, src / "src" / "cn.cone"), 3):   # so does a changed conec or source
+                    write(changed, "changed, and longer")
+                    congo._CN_STATE.clear()
+                    congo.cnmalloc_lib(conec)
+                    self.assertEqual(len(builds), count)
 
 
 @unittest.skipIf(CONGO_EXE, "tools/trustmap.py drives congo.py, not the Cone Congo")
