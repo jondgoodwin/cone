@@ -1,0 +1,50 @@
+// What a display session gives: the monitors listed with a size, the primary one captured at a
+// chosen size, its frame not all black, a window handle that is not one refused with a reason. Skipped
+// (and passing) where no monitor is attached, as on a machine with no one signed in.
+
+mod desktoptest;
+
+import testing use *;
+import collections use String;
+import screencapture use *;
+
+fn main() i32 {
+  let monitors = listMonitors();
+  if monitors.len() == 0usize { return skip("no monitor attached"); }
+  expect(monitors[0usize].width > 0i32 && monitors[0usize].height > 0i32, "the primary monitor has a size");
+  expect(monitors[0usize].title.len() > 0usize, "the primary monitor has a name");
+  expect(monitors[0usize].kind is TargetKind.Monitor, "it is a monitor");
+
+  match Capture.start(&monitors[0usize], 160u32, 100u32) {
+    case var Ok(cap) {
+      expect(cap.waitFrame(5000u32), "a frame of the desktop arrives");
+      expectUInt(u64.from(cap.width), 160u64, "the picture's width is the chosen one");
+      expectUInt(u64.from(cap.height), 100u64, "the picture's height is the chosen one");
+      expectInt(i64.from(cap.sourceWidth), i64.from(monitors[0usize].width), "the frame is the monitor's width");
+      expectUInt(u64.from(cap.pixels().len), 160u64 * 100u64 * 4u64, "the picture holds 4 bytes a pixel");
+      var lit = 0usize;
+      var i = 0usize;
+      let p = cap.pixels();
+      while i < p.len {
+        if p[i] != 0u8 && i % 4usize != 3usize { lit = lit + 1usize; }
+        i = i + 1usize;
+      }
+      expect(lit > 0usize, "the desktop's picture is not all black");
+      expectUInt(cap.frames, 1u64, "one frame was taken");
+      cap.stop();
+      expect(!cap.poll(), "a stopped capture takes no frames");
+    }
+    case var Err(why) { expect(false, why.view()); }
+  }
+
+  var bad = Target(TargetKind.Window, 12345usize, String.from("nothing"), 0i32, 0i32, 10i32, 10i32);
+  match Capture.start(&bad, 16u32, 16u32) {
+    case is Ok { expect(false, "a window handle that is not one is refused"); }
+    case let Err(why) { expect(why.len() > 0usize, "a refusal says why"); }
+  }
+  match Capture.start(&bad, 0u32, 16u32) {
+    case is Ok { expect(false, "a size of 0 is refused"); }
+    case is Err { expect(true, "a size of 0 is refused"); }
+  }
+  done()
+}
