@@ -221,9 +221,14 @@ float4 fragmentMain(VertexOutput input) : SV_Target {
 
     // Two highlights: the primary white, the secondary tinted and shifted the other way, by a noise of the child
     float noise = input.extra.z - 0.5;
-    float p1 = strandSpec(t, v, l, outward, params.lobe.z, params.lobe.x);
+    // (the reflected highlight belongs to light on the viewer's side of the strand; against the light the glow is the
+    // transmission term below, tinted by the hair, so the white one fades out when the light is behind the hair)
+    float front = smoothstep(-0.6, 0.2, dot(v, l));
+    float p1 = front * strandSpec(t, v, l, outward, params.lobe.z, params.lobe.x);
     float p2 = strandSpec(t, v, l, outward, params.lobe.w + 0.25 * noise, params.lobe.y);
-    float3 tint = lerp(float3(1.0, 1.0, 1.0), base / max(max(base.r, max(base.g, base.b)), 1e-3), 0.9);
+    // (the hue of the hair at a strength by how light it is: a dark tail's second highlight is dark, not pale gold)
+    float maxc = max(base.r, max(base.g, base.b));
+    float3 tint = lerp(float3(1.0, 1.0, 1.0), base / max(maxc, 1e-3), 0.9) * saturate(0.15 + 3.0 * maxc);
     float sparkle = 0.7 + 0.6 * input.extra.z;
     radiance += lightColor * (params.lobe2.x * p1 + params.lobe2.y * sparkle * p2 * tint) * visible * lockDark * (1.0 / RENDER_PI);
 
