@@ -142,19 +142,19 @@ fn nodeBytes(n: *ConsoleNode) *u8 {
 
 // Queue a node, waiting while the queue is at its limit
 fn consolePush(n: *ConsoleNode) {
-  let cost = (*n).size + mem.sizeof[ConsoleNode]();
+  let cost = trust (*n).size + mem.sizeof[ConsoleNode]();
   coLock.lock();
   while coQueued.loadOrdered(MemOrder.Relaxed) >= coLimit.loadOrdered(MemOrder.Relaxed) && coQueued.loadOrdered(MemOrder.Relaxed) != 0usize {
     coRoomWaiters.storeOrdered(coRoomWaiters.loadOrdered(MemOrder.Relaxed) + 1u32, MemOrder.Relaxed);
     coRoom.condWait(&coLock);
     coRoomWaiters.storeOrdered(coRoomWaiters.loadOrdered(MemOrder.Relaxed) - 1u32, MemOrder.Relaxed);
   }
-  (*n).next = null;
+  trust (*n).next = null;
   if coTail.loadOrdered(MemOrder.Relaxed) == 0usize {
     coHead.storeOrdered(n as usize, MemOrder.Relaxed);
   }
   else {
-    (*(coTail.loadOrdered(MemOrder.Relaxed) as *ConsoleNode)).next = n;
+    trust (*(coTail.loadOrdered(MemOrder.Relaxed) as *ConsoleNode)).next = n;
   }
   coTail.storeOrdered(n as usize, MemOrder.Relaxed);
   coQueued.storeOrdered(coQueued.loadOrdered(MemOrder.Relaxed) + cost, MemOrder.Relaxed);
@@ -173,11 +173,11 @@ fn consoleNode(fd: i32, inlen: usize) *ConsoleNode {
     return null;
   }
   let n = raw as *ConsoleNode;
-  (*n).next = null;
-  (*n).chain = null;
-  (*n).size = inlen;
-  (*n).inlen = inlen;
-  (*n).fd = fd;
+  trust (*n).next = null;
+  trust (*n).chain = null;
+  trust (*n).size = inlen;
+  trust (*n).inlen = inlen;
+  trust (*n).fd = fd;
   n
 }
 
@@ -188,14 +188,14 @@ fn consoleTake(w: &uni TextOut) {
   var total = w.len;
   var chain: *TextChunk = null;
   if w.last != null {
-    (*w.last).len = w.len;
+    trust (*w.last).len = w.len;
     inl = w.inlen;
     chain = w.first;
     total = w.inlen;
     var c = w.first;
     while c != null {
-      total = total + (*c).len;
-      c = (*c).next;
+      total = total + trust (*c).len;
+      c = trust (*c).next;
     }
   }
   if total == 0usize {
@@ -206,10 +206,10 @@ fn consoleTake(w: &uni TextOut) {
     return;
   }
   if inl > 0usize {
-    mem.moveRaw[u8](nodeBytes(n), &w.store as *u8, inl);
+    trust mem.moveRaw[u8](nodeBytes(n), &w.store as *u8, inl);
   }
-  (*n).chain = chain;
-  (*n).size = total;
+  trust (*n).chain = chain;
+  trust (*n).size = total;
   // The writer lets go of the blocks: its death must not free them
   w.first = null;
   w.last = null;
@@ -225,14 +225,14 @@ fn consoleTakeBytes(fd: i32, p: *u8, len: usize) {
   if n == null {
     return;
   }
-  mem.moveRaw[u8](nodeBytes(n), p, len);
+  trust mem.moveRaw[u8](nodeBytes(n), p, len);
   consolePush(n);
 }
 
 // ---- the owner's side ----
 
 // What the buffer holds is written
-fn ownerFlushBuf() {
+fn ownerFlushBuf() trust {
   if coBufLen.loadOrdered(MemOrder.Relaxed) > 0usize {
     cone_consoleWrite(1i32, coBuf.loadOrdered(MemOrder.Relaxed) as *u8, coBufLen.loadOrdered(MemOrder.Relaxed));
     coBufLen.storeOrdered(0usize, MemOrder.Relaxed);
@@ -242,7 +242,7 @@ fn ownerFlushBuf() {
 }
 
 // A gathered write of a node's parts to stream fd: the inline bytes, then each block
-fn ownerWriteNode(fd: i32, n: *ConsoleNode) {
+fn ownerWriteNode(fd: i32, n: *ConsoleNode) trust {
   var parts = Array[usize, 64]() <- fill 0usize;
   var count = 0usize;
   if (*n).inlen > 0usize {
@@ -270,7 +270,7 @@ fn ownerWriteNode(fd: i32, n: *ConsoleNode) {
 }
 
 // Copy a node's bytes into the buffer, which has room for them
-fn ownerBuffer(n: *ConsoleNode) {
+fn ownerBuffer(n: *ConsoleNode) trust {
   let dst = (coBuf.loadOrdered(MemOrder.Relaxed) as *u8) + coBufLen.loadOrdered(MemOrder.Relaxed);
   if (*n).inlen > 0usize {
     mem.moveRaw[u8](dst, nodeBytes(n), (*n).inlen);
@@ -290,7 +290,7 @@ fn ownerBuffer(n: *ConsoleNode) {
 
 // One record, written or held for the next write, in order
 fn ownerWrite(n: *ConsoleNode) {
-  if (*n).fd == 2i32 {
+  if trust (*n).fd == 2i32 {
     ownerFlushBuf();
     ownerWriteNode(2i32, n);
     coDelivered.add(1u64);
@@ -299,8 +299,8 @@ fn ownerWrite(n: *ConsoleNode) {
     ownerWriteNode(1i32, n);
     coDelivered.add(1u64);
   }
-  else if (*n).size < consoleBufCap {
-    if (*n).size > consoleBufCap - coBufLen.loadOrdered(MemOrder.Relaxed) {
+  else if trust (*n).size < consoleBufCap {
+    if trust (*n).size > consoleBufCap - coBufLen.loadOrdered(MemOrder.Relaxed) {
       ownerFlushBuf();
     }
     ownerBuffer(n);
@@ -315,13 +315,13 @@ fn ownerWrite(n: *ConsoleNode) {
 
 // Give a node's blocks and the node back
 fn ownerFree(n: *ConsoleNode) {
-  var c = (*n).chain;
+  var c = trust (*n).chain;
   while c != null {
-    let following = (*c).next;
-    RawBlocks.release(c as *u8);
+    let following = trust (*c).next;
+    trust RawBlocks.release(c as *u8);
     c = following;
   }
-  RawBlocks.release(n as *u8);
+  trust RawBlocks.release(n as *u8);
 }
 
 // A test's pauses of the owner (see coPauseMode)
@@ -370,8 +370,8 @@ fn ownerMain(arg: OwnerArg) u32 {
     var count = 0u64;
     var cost = 0usize;
     while n != null {
-      let following = (*n).next;
-      cost = cost + (*n).size + mem.sizeof[ConsoleNode]();
+      let following = trust (*n).next;
+      cost = cost + trust (*n).size + mem.sizeof[ConsoleNode]();
       ownerWrite(n);
       ownerFree(n);
       count = count + 1u64;
@@ -446,8 +446,8 @@ fn panicDrain(start: time.Instant, ceilingMs: u32) bool {
         return false;
       }
       while n != null {
-        let following = (*n).next;
-        cost = cost + (*n).size + mem.sizeof[ConsoleNode]();
+        let following = trust (*n).next;
+        cost = cost + trust (*n).size + mem.sizeof[ConsoleNode]();
         ownerWrite(n);
         ownerFree(n);
         count = count + 1u64;
@@ -571,7 +571,7 @@ fn consoleControl(op: u32) {
 // records were queued and never reached the operating system. It reads the
 // count of those queued without the lock (the process is ending, and the owner
 // may hold the lock), so the number is the tally at this moment
-fn consoleReportDropped() {
+fn consoleReportDropped() trust {
   if coGaveUp.load() == 0u32 {
     return;
   }
@@ -659,7 +659,7 @@ fn consoleDrain() {
 // Start the owner and install it: the console writes out what it holds, under its
 // lock, and switches. One owner serves the process, so a runtime started again
 // after finalAll finds it there: two would share its write buffer
-fn consoleOwnerStart() {
+fn consoleOwnerStart() trust {
   if coStarted.load() {
     return;
   }
