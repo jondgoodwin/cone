@@ -142,17 +142,17 @@ struct AddrInfoLx {
 }
 
 extern {
-  fn @c epoll_create1(flags: i32) i32;
+  fn @c epoll_create1(flags: i32) i32 trust;
   fn @c epoll_ctl(epfd: i32, op: i32, fd: i32, ev: *EpollEvent) i32;
   fn @c epoll_wait(epfd: i32, events: *EpollEvent, max: i32, timeout: i32) i32;
-  fn @c eventfd(initial: u32, flags: i32) i32;
+  fn @c eventfd(initial: u32, flags: i32) i32 trust;
   fn @c getrusage(who: i32, usage: *u8) i32;
-  fn @c timerfd_create(clock: i32, flags: i32) i32;
+  fn @c timerfd_create(clock: i32, flags: i32) i32 trust;
   fn @c timerfd_settime(fd: i32, flags: i32, spec: *ItimerSpec, old: *ItimerSpec) i32;
   fn @c("read") sysRead(fd: i32, buf: *u8, n: usize) i64;
   fn @c("write") sysWrite(fd: i32, buf: *u8, n: usize) i64;
-  fn @c("close") sysClose(fd: i32) i32;
-  fn @c("socket") sysSocket(domain: i32, kind: i32, proto: i32) i32;
+  fn @c("close") sysClose(fd: i32) i32 trust;
+  fn @c("socket") sysSocket(domain: i32, kind: i32, proto: i32) i32 trust;
   fn @c("accept4") sysAccept4(fd: i32, addr: *u8, len: *u32, flags: i32) i32;
   fn @c("connect") sysConnect(fd: i32, addr: *u8, len: u32) i32;
   fn @c("recv") sysRecv(fd: i32, buf: *u8, n: usize, flags: i32) i64;
@@ -162,7 +162,7 @@ extern {
   fn @c("sendmsg") sysSendmsg(fd: i32, msg: *MsgHdrLx, flags: i32) i64;
   fn @c("recvmmsg") sysRecvmmsg(fd: i32, msgs: *MmsgHdrLx, vlen: u32, flags: i32, timeout: *u8) i32;
   fn @c("open") sysOpen(path: *u8, flags: i32, mode: u32) i32;
-  fn @c("fcntl") sysFcntl(fd: i32, cmd: i32, arg: i32) i32;
+  fn @c("fcntl") sysFcntl(fd: i32, cmd: i32, arg: i32) i32 trust;
   fn @c("syscall") sysSyscall(n: i64, a: i64, b: i64) i64;
   fn @c("waitid") sysWaitid(idtype: i32, id: u32, info: *u8, options: i32) i32;
   fn @c("signal") sysSignal(sig: i32, handler: usize) usize;
@@ -171,7 +171,7 @@ extern {
   fn @c("stat") sysStat(path: cstr, st: *u8) i32;
   fn @c("getaddrinfo") sysGetaddrinfo(node: *u8, service: *u8, hints: *AddrInfoLx, res: &uni *AddrInfoLx) i32;
   fn @c("freeaddrinfo") sysFreeaddrinfo(res: *AddrInfoLx);
-  fn @c("gai_strerror") sysGaiStrerror(rc: i32) cstr;
+  fn @c("gai_strerror") sysGaiStrerror(rc: i32) cstr trust;
 }
 
 // epoll
@@ -236,7 +236,7 @@ const econnaborted = 103i32;
 const enotconn = 107i32;
 
 // The errno of the call that has just failed
-fn lastErrno() i32 {*libc.errno()}
+fn lastErrno() i32 {trust *libc.errno()}
 
 
 // The C library's words for an error number (gai_strerror's for a
@@ -245,7 +245,7 @@ fn lxSystemText(code: u32) String {
   var out = String();
   if code >= gaiFloor {
     let gtext = sysGaiStrerror(gaiOf(code));
-    out.appendBytes(mem.sliceFromParts(gtext.ptr(), gtext.len()));
+    trust out.appendBytes(mem.sliceFromParts(gtext.ptr(), gtext.len()));
     return out;
   }
   if code == 0u32 || code > 0x7FFFu32 {
@@ -253,8 +253,8 @@ fn lxSystemText(code: u32) String {
     out.appendUInt(u64.from(code));
     return out;
   }
-  let text = libc.strerror(i32.from(code));
-  out.appendBytes(mem.sliceFromParts(text.ptr(), text.len()));
+  let text = trust libc.strerror(i32.from(code));
+  trust out.appendBytes(mem.sliceFromParts(text.ptr(), text.len()));
   out
 }
 
@@ -273,23 +273,23 @@ fn lookupFailure(rc: i32) u32 {
 // malloc. The caller lets it go with 'uncopy'
 fn cstrIn(s: &Array[u8], room: *u8, cap: usize) *u8 {
   if s.len + 1usize > cap {return cstrCopy(s);}
-  libc.memcpy(room, s as *u8, s.len);
-  *(room + s.len) = 0u8;
+  trust libc.memcpy(room, s as *u8, s.len);
+  trust *(room + s.len) = 0u8;
   room
 }
 
 // What cstrIn made let go: freed unless it is the room
 fn uncopy(p: *u8, room: *u8) {
-  if p as usize != room as usize {libc.free(p);}
+  if p as usize != room as usize {trust libc.free(p);}
 }
 
 // A NUL-terminated copy of a path's bytes, in a block from libc's malloc the
 // caller frees; null when there is no room
 fn cstrCopy(s: &Array[u8]) *u8 {
-  let p = libc.malloc(s.len + 1usize);
+  let p = trust libc.malloc(s.len + 1usize);
   if p as usize == 0usize {return null;}
-  libc.memcpy(p, s as *u8, s.len);
-  *(p + s.len) = 0u8;
+  trust libc.memcpy(p, s as *u8, s.len);
+  trust *(p + s.len) = 0u8;
   p
 }
 
