@@ -1,0 +1,625 @@
+// The watcher an actor awaits: `Watcher` (what a program holds), `WatchCore` (the actor that keeps the batches until they
+// are asked for) and `Pump` (the actor that reads the backend and coalesces what it sees; its backends are in
+// native.cone, polling in poll.cone).
+
+alias NextReply = actors.ReplyOf[Result[List[Change], WatchError]];
+alias OpenReply = actors.ReplyOf[Result[Watcher, WatchError]];
+alias ArmReply = actors.ReplyOf[Result[bool, WatchError]];
+alias SkipReply = actors.ReplyOf[usize];
+
+/// A watch on some folders: `await w.next()` gives the next batch of changes. It holds no worker while it waits. Dropping the
+/// `Watcher` (or `close`) ends the watch.
+pub struct Watcher is Move, Sendable {
+  core: WatchCore;
+  pump: Pump;
+  group: CancelGroup;
+
+  /// Start watching `paths` (folders, or files whose folder's entry is of interest) as `opts` says, and answer the
+  /// watcher once it is armed: a change made after the answer is not missed. A path that is not there is `NotFound`;
+  /// `Native` on a system with no native backend is `Unsupported`; a tree with more than `opts.maxEntries` entries (for
+  /// the native backend on Linux, folders) is `TooManyEntries`.
+  pub fn over(paths: &List[Path], opts: &WatchOptions) actors.Awaitable[Result[Watcher, WatchError]] {
+    var roots = List[Path]();
+    each p in &*paths { roots.push(p.clone()); }
+    let group = CancelGroup.make();
+    let core = WatchCore(roots, copyOptions(opts), group.clone());
+    actors.Awaitable[Result[Watcher, WatchError]].make(fn(rp: OpenReply) [core] { core.open(rp); })
+  }
+
+  /// The next batch of changes; each path is in a batch once it has been quiet for `opts.debounce`. A batch is never empty,
+  /// except for one caller's `next()` that a second `next()` replaced: that older one answers an empty batch. After
+  /// `close` (or a failed watch) it answers an error. One caller waits at a time.
+  pub fn next(self: &) actors.Awaitable[Result[List[Change], WatchError]] {
+    let core = self.core.clone();
+    actors.Awaitable[Result[List[Change], WatchError]].make(fn(rp: NextReply) [core] { core.waitNext(rp); })
+  }
+
+  /// How many folders the watch skipped because it could not read them (permission denied and the like). The Windows
+  /// native backend counts only the folders unreadable when the watch started: the system gives it no later word of one.
+  pub fn skipped(self: &) actors.Awaitable[usize] {
+    let core = self.core.clone();
+    actors.Awaitable[usize].make(fn(rp: SkipReply) [core] { core.askSkipped(rp); })
+  }
+
+  /// Looks at the watched folders again: what the watcher does when the system tells it that changes were lost. Every root is
+  /// reported as `Rescanned`, and a program that has reason to think it missed changes (a machine that slept, a network
+  /// drive that came back) calls it, then looks at the tree.
+  pub fn rescan(self: &) {
+    pump.rescan();
+  }
+
+  /// Ends the watch: a wait on `next` answers `Closed`, and the system's handles are given back.
+  pub fn close(self: &) {
+    group.cancel();
+    core.shutdown();
+  }
+
+  fn final(self: &uni) {
+    self.close();
+  }
+}
+
+fn hasNative() bool {
+  #if #os == .macos { false } #else { true }
+}
+
+actor WatchCore {
+  roots: List[Path];
+  opts: WatchOptions;
+  group: CancelGroup;
+  queue: List[List[Change]];
+  waiter: Option[NextReply];
+  fatal: Option[WatchError];
+  gone: bool;
+  skips: usize;
+
+  fn init(self: &new, roots: List[Path], opts: WatchOptions, group: CancelGroup) {
+    *self = Self(roots: roots, opts: opts, group: group, queue: List[List[Change]](), waiter: None[NextReply],
+      fatal: None[WatchError], gone: false, skips: 0usize);
+  }
+
+  // Arms the backend, and answers the watcher (or why not)
+  async fn open(self, rp: OpenReply) {
+    each r in &roots {
+      if !fs.exists(r) {
+        group.cancel();
+        rp.answer(Err[Watcher, WatchError](failure(WatchErrorKind.NotFound, r, 0i32)));
+        return;
+      }
+    }
+    var native = false;
+    match opts.backend {
+      case Native {
+        if !hasNative() {
+          group.cancel();
+          rp.answer(Err[Watcher, WatchError](failure(WatchErrorKind.Unsupported, &Path.from(""), 0i32)));
+          return;
+        }
+        native = true;
+      }
+      case Auto { native = hasNative(); }
+      case Poll {}
+    }
+    var rootsCopy = List[Path]();
+    each r in &roots { rootsCopy.push(r.clone()); }
+    let pump = Pump(selfactor.clone(), group.clone(), copyOptions(&opts), rootsCopy);
+    var armed: Result[bool, WatchError] = Ok[bool, WatchError](true);
+    if !native {
+      armed = await actors.Awaitable[Result[bool, WatchError]].make(fn(a: ArmReply) [pump] { pump.armPoll(a); });
+    } else {
+      #if #os == .windows {
+        var i = 0usize;
+        while i < roots.len() {
+          let idx = i;
+          let one = await actors.Awaitable[Result[bool, WatchError]].make(fn(a: ArmReply) [pump, idx] { pump.armWin(idx, a); });
+          match &one {
+            case let &Err(e) { armed = Err[bool, WatchError](e.dup()); break; }
+            else {}
+          }
+          i = i + 1usize;
+        }
+      } #elif #os == .macos {
+        armed = Err[bool, WatchError](failure(WatchErrorKind.Unsupported, &Path.from(""), 0i32));
+      } #else {
+        armed = await actors.Awaitable[Result[bool, WatchError]].make(fn(a: ArmReply) [pump] { pump.armLinux(a); });
+      }
+    }
+    match &armed {
+      case let &Err(e) {
+        group.cancel();
+        rp.answer(Err[Watcher, WatchError](e.dup()));
+      }
+      else { rp.answer(Ok[Watcher, WatchError](Watcher(selfactor.clone(), pump, group.clone()))); }
+    }
+  }
+
+  // A batch from the pump
+  async fn deliver(self, batch: List[Change]) {
+    if gone { return; }
+    var w: Option[NextReply] = None[NextReply];
+    w <-> waiter;
+    match w {
+      case var Some(rp) { rp.answer(Ok[List[Change], WatchError](batch)); }
+      case is None { queue.push(batch); }
+    }
+  }
+
+  // The watch failed for good: the waiter (and every later `next`) gets the error
+  async fn fail(self, e: WatchError) {
+    if gone { return; }
+    var w: Option[NextReply] = None[NextReply];
+    w <-> waiter;
+    match w {
+      case var Some(rp) { rp.answer(Err[List[Change], WatchError](e.dup())); }
+      case is None {}
+    }
+    fatal = Some[WatchError](e);
+  }
+
+  async fn shutdown(self) {
+    if gone { return; }
+    gone = true;
+    var w: Option[NextReply] = None[NextReply];
+    w <-> waiter;
+    match w {
+      case var Some(rp) { rp.answer(Err[List[Change], WatchError](failure(WatchErrorKind.Closed, &Path.from(""), 0i32))); }
+      case is None {}
+    }
+  }
+
+  async fn waitNext(self, rp: NextReply) {
+    if queue.len() > 0usize {
+      rp.answer(Ok[List[Change], WatchError](queue.remove(0usize)));
+      return;
+    }
+    if gone {
+      rp.answer(Err[List[Change], WatchError](failure(WatchErrorKind.Closed, &Path.from(""), 0i32)));
+      return;
+    }
+    match &fatal {
+      case let &Some(e) { rp.answer(Err[List[Change], WatchError](e.dup())); return; }
+      else {}
+    }
+    var old: Option[NextReply] = None[NextReply];
+    old <-> waiter;
+    match old {
+      case var Some(prev) { prev.answer(Ok[List[Change], WatchError](List[Change]())); }   // one waiter at a time: an empty batch
+      case is None {}
+    }
+    waiter = Some[NextReply](rp);
+  }
+
+  async fn setSkipped(self, n: usize) { skips = n; }
+
+  async fn askSkipped(self, rp: SkipReply) { rp.answer(skips); }
+}
+
+// Reads the backend and coalesces: `pend` holds what has been seen and is not yet quiet; `tick` delivers what is due.
+actor Pump {
+  core: WatchCore;
+  group: CancelGroup;
+  opts: WatchOptions;
+  roots: List[Path];
+  pend: Pending;
+  ticking: bool;
+  skips: usize;
+  live: bool;                   // Linux: the watch is armed (the system's watch limit is then a rescan, not an error)
+  limit: bool;                  // Linux: the system's watch limit was reached since it was last reported
+  fd: i32;                      // Linux: the inotify descriptor, owned by aio's table once adopted
+  wds: Dict[u64, String];       // Linux: watch number -> folder
+  moves: Dict[u64, String];     // Linux: the old name of a move, by cookie, until its other half comes
+
+  fn init(self: &new, core: WatchCore, group: CancelGroup, opts: WatchOptions, roots: List[Path]) {
+    *self = Self(core: core, group: group, opts: opts, roots: roots, pend: Pending.make(), ticking: false, skips: 0usize, live: false, limit: false,
+      fd: -1i32, wds: Dict[u64, String](), moves: Dict[u64, String]());
+  }
+
+  // Delivers what is quiet, and arms the next tick
+  async fn tick(self, at: Instant) {
+    let r = await aio.sleepUntilIn(at, IoLimits.within(group.clone()));
+    match &r {
+      case let &Err(e) { return; }
+      else {}
+    }
+    ticking = false;
+    self.flush();
+  }
+
+  fn flush(self) {
+    let batch = pend.due(Instant.now(), opts.debounce);
+    if batch.len() > 0usize { core.deliver(batch); }
+    self.schedule();
+  }
+
+  fn schedule(self) {
+    if ticking { return; }
+    match pend.nextDue(opts.debounce) {
+      case let Some(t) {
+        // a short grace after the first path is due, so the paths of one action (a folder and the file made in it) come in one batch
+        var grace = opts.debounce / 10i64;
+        if grace > Duration.fromMillis(20i64) { grace = Duration.fromMillis(20i64); }
+        ticking = true;
+        selfactor.tick(t + grace);
+      }
+      case is None {}
+    }
+  }
+
+  // A change seen
+  fn note(self, kind: u8, path: &str) {
+    pend.add(kind, path, Instant.now());
+    self.checkBound();
+    self.schedule();
+  }
+
+  fn noteRename(self, from: &str, to: &str) {
+    pend.addRename(from, to, Instant.now());
+    self.checkBound();
+    self.schedule();
+  }
+
+  // Memory is bounded: more changes waiting out their debounce than opts.maxEntries is an error
+  fn checkBound(self) {
+    if pend.items.len() > opts.maxEntries { core.fail(failure(WatchErrorKind.TooManyEntries, &Path.from(""), 0i32)); }
+  }
+
+  fn countSkip(self) {
+    skips = skips + 1usize;
+    core.setSkipped(skips);
+  }
+
+  // The polling backend: sleep until a scan or a due change, then poll
+  async fn armPoll(self, rp: ArmReply) {
+    match PollWatcher.over(&roots, &opts) {
+      case var Err(e) { rp.answer(Err[bool, WatchError](e)); }
+      case var Ok(pw) {
+        rp.answer(Ok[bool, WatchError](true));
+        while true {
+          let r = await aio.sleepUntilIn(pw.wake(), IoLimits.within(group.clone()));
+          match &r {
+            case let &Err(e) { return; }
+            else {}
+          }
+          match pw.poll(Instant.now()) {
+            case var Ok(batch) { if batch.len() > 0usize { core.deliver(batch); } }
+            case var Err(e) { core.fail(e); return; }
+          }
+          core.setSkipped(pw.skipped());
+        }
+      }
+    }
+  }
+
+  // ---- Windows: one handle and one read loop for each root (the system's changes arrive through aio's completion port)
+
+  // The system's change read gives no word of a folder below the root that it could not enter, so once, as the watch starts,
+  // the tree is listed and the folders that cannot be listed are counted (those made unreadable later are not).
+  fn countUnreadable(self, root: &Path) {
+    var dirs = List[Path]();
+    dirs.push(root.clone());
+    while dirs.len() > 0usize {
+      let dir = dirs.remove(dirs.len() - 1usize);
+      if dir.view() != root.view() && !winCanList(&dir) {
+        self.countSkip();            // fs.readDir does not fail on a folder the system refuses: it must be opened
+        continue;
+      }
+      match fs.readDir(&dir) {
+        case var Ok(list) {
+          each e in &list {
+            if e.isDir && !nameExcluded(e.name.view(), &opts) { dirs.push(e.path.clone()); }
+          }
+        }
+        case is Err { if dir.view() != root.view() { self.countSkip(); } }
+      }
+    }
+  }
+
+  async fn armWin(self, idx: usize, rp: ArmReply) {
+    let root = roots[idx].clone();
+    var p = aio.Pipe.none();
+    let raw = winOpenDir(&root);
+    if raw == noHandle {
+      rp.answer(Err[bool, WatchError](failure(WatchErrorKind.Io, &root, lastErr())));
+      return;
+    }
+    match await aio.adoptRaw(raw) {
+      case var Ok(pp) { p <-> pp; }
+      case is Err { rp.answer(Err[bool, WatchError](failure(WatchErrorKind.Io, &root, 0i32))); return; }
+    }
+    let first = p.changesIn(IoBuf(65536usize), opts.recursive, IoLimits.within(group.clone()));
+    if opts.recursive { self.countUnreadable(&root); }
+    rp.answer(Ok[bool, WatchError](true));
+    var r = await first;
+    while true {
+      match &r {
+        case let &Ok(b) {
+          if b.len() == 0usize {
+            self.note(kRescanned, root.view());           // the system's buffer overflowed: changes were lost
+          } else {
+            self.applyWin(&root, parseWin(b.view()));
+          }
+        }
+        case let &Err(e) {
+          if e.isCancelled() { return; }
+          // the root is gone (or the handle failed): say so, and wait for it to come back
+          self.note(kRemoved, root.view());
+          p = aio.Pipe.none();
+          var back = false;
+          while !back {
+            let z = await aio.sleepIn(Duration.fromMillis(250i64), IoLimits.within(group.clone()));
+            match &z {
+              case let &Err(e2) { return; }
+              else {}
+            }
+            if !fs.exists(&root) { continue; }
+            let again = winOpenDir(&root);
+            if again == noHandle { continue; }
+            match await aio.adoptRaw(again) {
+              case var Ok(pp) { p <-> pp; back = true; }
+              case is Err {}
+            }
+          }
+          self.note(kRescanned, root.view());
+        }
+      }
+      r = await p.changesIn(IoBuf(65536usize), opts.recursive, IoLimits.within(group.clone()));
+    }
+  }
+
+  // The records of one answer, into the pending (a rename is the old name's record then the new name's)
+  fn applyWin(self, root: &Path, evs: List[WinEvent]) {
+    var old = String.from("");
+    var haveOld = false;
+    var oldOk = false;
+    each e in &evs {
+      let full = root.join(e.name.view());
+      let ok = pathAllowed(e.name.view(), &opts);
+      if e.action == 4u32 {
+        old = String.from(full.view());
+        oldOk = ok;
+        haveOld = true;
+        continue;
+      }
+      if e.action == 5u32 && haveOld {
+        haveOld = false;
+        if oldOk && ok { self.noteRename(old.view(), full.view()); }
+        else if oldOk { self.note(kRemoved, old.view()); }
+        else if ok { self.note(kCreated, full.view()); }
+        continue;
+      }
+      if haveOld {
+        haveOld = false;
+        if oldOk { self.note(kRemoved, old.view()); }
+      }
+      if !ok { continue; }
+      if e.action == 1u32 || e.action == 5u32 { self.note(kCreated, full.view()); }
+      else if e.action == 2u32 { self.note(kRemoved, full.view()); }
+      else if e.action == 3u32 {
+        var isDir = false;
+        match fs.lstat(&full) {
+          case let Ok(info) { isDir = info.isDir; }
+          case is Err {}
+        }
+        if !isDir { self.note(kModified, full.view()); }     // a folder's own "modified" says only that its contents changed
+      }
+    }
+    if haveOld && oldOk { self.note(kRemoved, old.view()); }
+  }
+
+  // ---- Linux: one inotify descriptor, one watch for each folder
+
+  // Watches dir, and the folders below it when recursive; every entry found is returned. An error when the watch limit
+  // or maxEntries is passed; a folder that can't be watched or read is skipped and counted.
+  fn addTree(self, top: &Path) Result[List[String], WatchError] {
+    var found = List[String]();
+    var dirs = List[Path]();
+    dirs.push(top.clone());
+    while dirs.len() > 0usize {
+      let dir = dirs.remove(dirs.len() - 1usize);
+      let wd = lxAdd(fd, &dir);
+      if wd < 0i32 {
+        let err = lastErr();
+        if err == 28i32 {                                  // ENOSPC: the system's watch limit
+          if !live { return Err[List[String], WatchError](failure(WatchErrorKind.Io, &dir, err)); }
+          limit = true;                                    // once armed: a rescan is reported; the folder is skipped and counted
+        }
+        self.countSkip();
+        continue;
+      }
+      let wkey = u64.from(wd);
+      wds.remove(&wkey);
+      wds.insert(wkey, String.from(dir.view()));
+      if wds.len() > opts.maxEntries { return Err[List[String], WatchError](failure(WatchErrorKind.TooManyEntries, &dir, 0i32)); }
+      match fs.readDir(&dir) {
+        case var Ok(list) {
+          each e in &list {
+            if nameExcluded(e.name.view(), &opts) { continue; }
+            if nameAllowed(e.name.view(), &opts) { found.push(String.from(e.path.view())); }
+            if e.isDir && !e.isLink && opts.recursive { dirs.push(e.path.clone()); }
+          }
+        }
+        case is Err { self.countSkip(); }
+      }
+    }
+    Ok[List[String], WatchError](found)
+  }
+
+  async fn armLinux(self, rp: ArmReply) {
+    fd = lxInit();
+    if fd < 0i32 {
+      rp.answer(Err[bool, WatchError](failure(WatchErrorKind.Io, &Path.from(""), lastErr())));
+      return;
+    }
+    var rs = List[Path]();
+    each r in &roots { rs.push(r.clone()); }
+    each r in &rs {
+      match self.addTree(r) {
+        case let Err(e) { rp.answer(Err[bool, WatchError](e)); return; }
+        case is Ok {}
+      }
+    }
+    var p = aio.Pipe.none();
+    match await aio.adoptRaw(usize.from(fd)) {
+      case var Ok(pp) { p <-> pp; }
+      case is Err { rp.answer(Err[bool, WatchError](failure(WatchErrorKind.Io, &Path.from(""), 0i32))); return; }
+    }
+    live = true;
+    rp.answer(Ok[bool, WatchError](true));
+    while true {
+      let r = await p.readIn(IoBuf(65536usize), IoLimits.within(group.clone()));
+      match &r {
+        case let &Ok(b) {
+          if b.len() == 0usize { return; }
+          self.applyLx(parseLx(b.view()));
+        }
+        case let &Err(e) {
+          if !e.isCancelled() { core.fail(failure(WatchErrorKind.Io, &Path.from(""), 0i32)); }
+          return;
+        }
+      }
+    }
+  }
+
+  // The system lost events (its queue overflowed): every root is looked at again (new folders watched) and reported
+  fn rescanLx(self) {
+    var rs = List[Path]();
+    each r in &roots { rs.push(r.clone()); }
+    each r in &rs {
+      match self.addTree(r) {
+        case let Err(e) { core.fail(e); }
+        case is Ok {}
+      }
+      self.note(kRescanned, r.view());
+    }
+  }
+
+  // A root is gone: wait for it to come back, then watch it again and report that
+  async fn rewatchLx(self, idx: usize) {
+    let root = roots[idx].clone();
+    self.note(kRemoved, root.view());
+    while true {
+      let z = await aio.sleepIn(Duration.fromMillis(250i64), IoLimits.within(group.clone()));
+      match &z {
+        case let &Err(e) { return; }
+        else {}
+      }
+      if fs.exists(&root) {
+        match self.addTree(&root) {
+          case let Err(e) { core.fail(e); return; }
+          case is Ok {}
+        }
+        self.note(kRescanned, root.view());
+        return;
+      }
+    }
+  }
+
+  async fn rescan(self) {
+    if fd >= 0i32 { self.rescanLx(); return; }
+    var rs = List[Path]();
+    each r in &roots { rs.push(r.clone()); }
+    each r in &rs { self.note(kRescanned, r.view()); }
+  }
+
+  // The watched folder's name given a rename of a folder: every watch below it follows
+  fn followMove(self, from: &str, to: &str) {
+    var changed = List[u64]();
+    each e in wds.entries() {
+      if underPath(e.value.view(), from) { changed.push(e.key); }
+    }
+    each k in &changed {
+      match wds.remove(k) {
+        case let Some(old) {
+          var moved = String.from(to);
+          moved <- old.view().slice(from.len(), old.len());
+          wds.insert(*k, moved);
+        }
+        case is None {}
+      }
+    }
+  }
+
+  // The events of one read, into the pending
+  fn applyLx(self, evs: List[LxEvent]) {
+    each e in &evs {
+      if (e.mask & inQOverflow) != 0u32 { self.rescanLx(); continue; }
+      if (e.mask & inIgnored) != 0u32 { wds.remove(&e.wd); continue; }
+      var dir = String.from("");
+      match wds.get(&e.wd) {
+        case let Some(d) { dir = String.from(d.view()); }
+        case is None { continue; }
+      }
+      if e.name.len() == 0usize {
+        // the watched folder itself: a root that is deleted or moved away is waited for
+        if (e.mask & (inDeleteSelf | inMoveSelf)) != 0u32 {
+          var i = 0usize;
+          while i < roots.len() {
+            if roots[i].view() == dir.view() { wds.remove(&e.wd); selfactor.rewatchLx(i); }
+            i = i + 1usize;
+          }
+        }
+        continue;
+      }
+      let full = Path.from(dir.view()).join(e.name.view());
+      let ok = nameAllowed(e.name.view(), &opts);
+      let isDir = (e.mask & inIsDir) != 0u32;
+      if (e.mask & inCreate) != 0u32 {
+        if ok { self.note(kCreated, full.view()); }
+        if isDir && opts.recursive && !nameExcluded(e.name.view(), &opts) { self.newTree(&full); }
+      } else if (e.mask & inDelete) != 0u32 {
+        if ok { self.note(kRemoved, full.view()); }
+      } else if (e.mask & inModify) != 0u32 {
+        if ok && !isDir { self.note(kModified, full.view()); }
+      } else if (e.mask & inMovedFrom) != 0u32 {
+        let ck = u64.from(e.cookie);
+        moves.remove(&ck);
+        moves.insert(ck, String.from(full.view()));
+      } else if (e.mask & inMovedTo) != 0u32 {
+        let ck2 = u64.from(e.cookie);
+        match moves.remove(&ck2) {
+          case let Some(from) {
+            let fromOk = nameAllowed(Path.from(from.view()).name(), &opts);
+            if fromOk && ok { self.noteRename(from.view(), full.view()); }
+            else if fromOk { self.note(kRemoved, from.view()); }
+            else if ok { self.note(kCreated, full.view()); }
+            if isDir { self.followMove(from.view(), full.view()); }
+          }
+          case is None {
+            if ok { self.note(kCreated, full.view()); }
+            if isDir && opts.recursive && !nameExcluded(e.name.view(), &opts) { self.newTree(&full); }
+          }
+        }
+      }
+    }
+    // a move out of the watched folders has no other half: it is a removal
+    var left = List[u64]();
+    each m in moves.entries() { left.push(m.key); }
+    each k in &left {
+      match moves.remove(k) {
+        case let Some(from) { if nameAllowed(Path.from(from.view()).name(), &opts) { self.note(kRemoved, from.view()); } }
+        case is None {}
+      }
+    }
+  }
+
+  // A folder that appeared: watched, and what it holds reported as created
+  fn newTree(self, dir: &Path) {
+    match self.addTree(dir) {
+      case let Ok(found) {
+        each f in &found { self.note(kCreated, f.view()); }
+        if limit { limit = false; self.note(kRescanned, dir.view()); }
+      }
+      case let Err(e) { core.fail(e); }
+    }
+  }
+}
+
+// Whether path is dir or below it
+fn underPath(path: &str, dir: &str) bool {
+  let a: &Array[u8] = path;
+  let b: &Array[u8] = dir;
+  if a.len < b.len { return false; }
+  var i = 0usize;
+  while i < b.len { if a[i] != b[i] { return false; } i = i + 1usize; }
+  a.len == b.len || a[b.len] == '/' || a[b.len] == '\\'
+}
