@@ -328,7 +328,7 @@ actor Acceptor {
   server: Server;
   left: Sender[u64];
 
-  pub async fn open(self, ports: Sender[u16]) {
+  pub async fn open(self, ports: Sender[u16]) trust {
     let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(HttpRoutes.make().queue("", "/")));
     var res = r;
     match &uni res {
@@ -401,7 +401,7 @@ fn flat(s: &str) String {
   out
 }
 
-fn showError(e: &ChatError) {
+fn showError(e: &ChatError) trust {
   printStr("  error ");
   // The json package's own words, where it says where and why, are not pinned here
   let text = String() <- e;
@@ -420,7 +420,7 @@ fn showError(e: &ChatError) {
   printStr("\n");
 }
 
-fn showDelta(d: &Delta) {
+fn showDelta(d: &Delta) trust {
   printStr("  delta");
   if d.role.len() > 0usize {
     printStr(" role=");
@@ -456,7 +456,7 @@ fn request(model: &str, usage: bool) ChatRequest {
   r
 }
 
-fn printDelta(r: &Result[Option[Delta], ChatError]) {
+fn printDelta(r: &Result[Option[Delta], ChatError]) trust {
   match r {
     case let &Ok(o) {
       match o {
@@ -476,7 +476,7 @@ actor Reader {
 chat: Chat;
 
   // Open a stream and print every delta, then how it ended
-  pub async fn read(self, label: String, model: String, usage: bool, ms: i64, done: OneshotSender[u64]) {
+  pub async fn read(self, label: String, model: String, usage: bool, ms: i64, done: OneshotSender[u64]) trust {
     printStr(label.view());
     printStr(":\n");
     var lim = IoLimits.none();
@@ -529,7 +529,7 @@ chat: Chat;
   }
 
   // A silent stream, ended by its cancel group's cancel (from main)
-  pub async fn cancelled(self, group: CancelGroup, done: OneshotSender[u64]) {
+  pub async fn cancelled(self, group: CancelGroup, done: OneshotSender[u64]) trust {
     printStr("silent, ended by a cancel:\n");
     let opened = await chat.streamIn(request("silent", false), IoLimits.within(group));
     match opened {
@@ -550,7 +550,7 @@ chat: Chat;
   }
 
   // The rest of a stream gathered into one reply
-  pub async fn whole(self, done: OneshotSender[u64]) {
+  pub async fn whole(self, done: OneshotSender[u64]) trust {
     printStr("collect:\n");
     let opened = await chat.stream(request("basic", true));
     match opened {
@@ -585,7 +585,7 @@ chat: Chat;
   }
 
   // Three 'next's asked before any is answered: each gets a delta of its own, in the order asked, none the end
-  pub async fn atOnce(self, done: OneshotSender[u64]) {
+  pub async fn atOnce(self, done: OneshotSender[u64]) trust {
     let opened = await chat.stream(request("split", false));
     match opened {
       case let Ok(cs) {
@@ -616,7 +616,7 @@ chat: Chat;
   }
 
   // Reads two deltas of an endless stream and goes: the ChatStream is dropped
-  pub async fn leave(self, done: OneshotSender[u64]) {
+  pub async fn leave(self, done: OneshotSender[u64]) trust {
     {
       let opened = await chat.stream(request("endless", false));
       match opened {
@@ -642,7 +642,7 @@ chat: Chat;
 
   // A 500 with an 8 MiB error object: the error is made of the first 64 KiB, which is not
   // a whole JSON object, and the rest of the body is let go
-  pub async fn bigError(self, done: OneshotSender[u64]) {
+  pub async fn bigError(self, done: OneshotSender[u64]) trust {
     let opened = await chat.stream(request("bigerror", false));
     match opened {
       case let Ok(cs) {printStr("big error: a stream, NO\n");}
@@ -659,7 +659,7 @@ chat: Chat;
   }
 
   // Tiny events, a reader that is slow: what is held stays within the window; then it leaves
-  pub async fn slowFlood(self, done: OneshotSender[u64]) {
+  pub async fn slowFlood(self, done: OneshotSender[u64]) trust {
     var peak = 0u64;
     {
       let opened = await chat.stream(request("flood", false));
@@ -716,7 +716,7 @@ fn run1(r: &Reader, label: &str, model: &str, usage: bool, ms: i64) {
   rx.recv();
 }
 
-fn main() i32 {
+fn main() i32 trust {
   initAll();
   env.set("CHATAPI_TEST_KEY", theKey());
   env.set("CHATAPI_TEST_WRONGKEY", "sk-wrong-key-9999");
