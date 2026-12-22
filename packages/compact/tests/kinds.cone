@@ -1,0 +1,204 @@
+// Every kind of value through both modes: all integer widths at their limits, floats with NaN, infinities and -0, empty
+// and non-BMP text, nested lists, enums with payloads, options (Some(0) is not None), a map, and the f32 width. A value
+// is written, read back, and written again: the two byte strings must be equal (which also holds for a NaN), and the
+// fields that matter are checked one by one.
+
+mod kinds;
+
+import testing use *;
+import collections use *;
+import compact use toCompact, fromCompact, toDescribed, fromDescribed;
+
+struct Ints is Serialize, Deserialize[Ints] {
+  pub a: i8; pub b: i16; pub c: i32; pub d: i64;
+  pub e: u8; pub f: u16; pub g: u32; pub h: u64;
+  pub lo8: i8; pub lo16: i16; pub lo32: i32; pub lo64: i64;
+}
+
+struct Floats is Serialize, Deserialize[Floats] {
+  pub nan: f64; pub inf: f64; pub ninf: f64; pub nz: f64; pub tiny: f64; pub big: f64;
+  pub snan: f32; pub sinf: f32; pub sz: f32; pub stiny: f32;
+}
+
+struct Pt is Serialize, Deserialize[Pt] { pub x: i32; pub y: i32; }
+
+enum Shape is Serialize, Deserialize[Shape] {
+  Dot;
+  Circle(i32);
+  Rect(Pt);
+  Tags(List[String]);
+  Named(String);
+}
+
+struct Texts is Serialize, Deserialize[Texts] { pub empty: String; pub accents: String; pub emoji: String; pub nul: String; pub long: String; }
+
+struct Mixed is Serialize, Deserialize[Mixed] {
+  pub flag: bool; pub off: bool;
+  pub some0: Option[i32]; pub none: Option[i32]; pub someText: Option[String]; pub nonePt: Option[Pt]; pub somePt: Option[Pt];
+  pub grid: List[List[i32]]; pub shapes: List[Shape]; pub names: List[String];
+}
+
+struct Lone is Serialize, Deserialize[Lone] { pub x: f32; }
+
+fn same(a: &List[u8], b: &List[u8]) bool {
+  if a.len() != b.len() { return false; }
+  var i = 0usize;
+  while i < a.len() {
+    if a[i] != b[i] { return false; }
+    i = i + 1usize;
+  }
+  true
+}
+
+fn bytesOf(l: &List[u8], want: &Array[u8]) bool {
+  if l.len() != want.len { return false; }
+  var i = 0usize;
+  while i < l.len() {
+    if l[i] != want[i] { return false; }
+    i = i + 1usize;
+  }
+  true
+}
+
+// Written, read back, written again, in both modes
+fn again[T](v: &T, what: &Array[u8]) where T is Serialize && T is Deserialize[T] {
+  let a = toCompact(v);
+  match fromCompact[T](a.view()) {
+    case let Ok(back) { expect(same(&a, &toCompact(&back)), what); }
+    case is Err { expect(false, what); }
+  }
+  let d = toDescribed(v);
+  match fromDescribed[T](d.view()) {
+    case let Ok(back) { expect(same(&d, &toDescribed(&back)), what); }
+    case is Err { expect(false, what); }
+  }
+}
+
+fn ints() Ints {
+  Ints(127i8, 32767i16, 2147483647i32, 9223372036854775807i64,
+       255u8, 65535u16, 4294967295u32, 18446744073709551615u64,
+       -128i8, -32768i16, -2147483647i32 - 1i32, -9223372036854775807i64 - 1i64)
+}
+
+fn floats() Floats {
+  Floats(f64.fromBits(0x7FF8000000000001u64), f64.fromBits(0x7FF0000000000000u64), f64.fromBits(0xFFF0000000000000u64),
+         f64.fromBits(0x8000000000000000u64), f64.fromBits(1u64), 1.7976931348623157e308,
+         f32.fromBits(0x7FC00001u32), f32.fromBits(0x7F800000u32), f32.fromBits(0x80000000u32), f32.fromBits(1u32))
+}
+
+fn main() i32 {
+  // Integers: the limits come back, and a few encodings are exact
+  let i = ints();
+  again(&i, "integers at their limits");
+  match fromCompact[Ints](toCompact(&i).view()) {
+    case let Ok(b) {
+      expectInt(i64.from(b.a), 127i64, "i8 max"); expectInt(i64.from(b.lo8), -128i64, "i8 min");
+      expectInt(i64.from(b.b), 32767i64, "i16 max"); expectInt(i64.from(b.lo16), -32768i64, "i16 min");
+      expectInt(i64.from(b.c), 2147483647i64, "i32 max"); expectInt(i64.from(b.lo32), -2147483648i64, "i32 min");
+      expectInt(b.d, 9223372036854775807i64, "i64 max"); expectInt(b.lo64, -9223372036854775807i64 - 1i64, "i64 min");
+      expectInt(i64.from(b.e), 255i64, "u8 max"); expectInt(i64.from(b.f), 65535i64, "u16 max");
+      expectInt(i64.from(b.g), 4294967295i64, "u32 max"); expectUInt(b.h, 18446744073709551615u64, "u64 max");
+    }
+    case is Err { expect(false, "integers read"); }
+  }
+  expect(bytesOf(&toCompact(&0u64), [0u8]), "u64 0 is one byte");
+  expect(bytesOf(&toCompact(&300u32), [172u8, 2u8]), "u32 300 is a varint of two bytes");
+  expect(bytesOf(&toCompact(&18446744073709551615u64), [255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 1u8]), "u64 max is ten bytes");
+  expect(bytesOf(&toCompact(&(-1i32)), [1u8]), "-1 zigzags to 1");
+  expect(bytesOf(&toCompact(&(-9223372036854775807i64 - 1i64)), [255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 1u8]), "i64 min is ten bytes");
+  expect(bytesOf(&toCompact(&9223372036854775807i64), [254u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 1u8]), "i64 max is ten bytes");
+  expect(bytesOf(&toCompact(&true), [1u8]) && bytesOf(&toCompact(&false), [0u8]), "a bool is a byte");
+
+  // Floats: the bits come back, NaN payload and the sign of zero included
+  let f = floats();
+  again(&f, "floats");
+  match fromCompact[Floats](toCompact(&f).view()) {
+    case let Ok(b) {
+      expectUInt(b.nan.bits(), 0x7FF8000000000001u64, "NaN payload"); expectUInt(b.inf.bits(), 0x7FF0000000000000u64, "infinity");
+      expectUInt(b.ninf.bits(), 0xFFF0000000000000u64, "-infinity"); expectUInt(b.nz.bits(), 0x8000000000000000u64, "-0");
+      expectUInt(b.tiny.bits(), 1u64, "denormal"); expectUInt(b.big.bits(), f.big.bits(), "max float");
+      expectUInt(u64.from(b.snan.bits()), 0x7FC00001u64, "f32 NaN payload"); expectUInt(u64.from(b.sinf.bits()), 0x7F800000u64, "f32 infinity");
+      expectUInt(u64.from(b.sz.bits()), 0x80000000u64, "f32 -0"); expectUInt(u64.from(b.stiny.bits()), 1u64, "f32 denormal");
+    }
+    case is Err { expect(false, "floats read"); }
+  }
+  // The f32 width: 4 bytes in the positional mode, 5 (a tag first) in the described
+  let lone = Lone(1.5f32);
+  expectInt(i64.from(toCompact(&lone).len()), 4i64, "an f32 field is 4 bytes");
+  expectInt(i64.from(toDescribed(&lone).len()), 10i64, "a described f32 record: tag, count, name (3 bytes), tag and 4 bytes");
+  expect(bytesOf(&toCompact(&lone), [0u8, 0u8, 192u8, 63u8]), "1.5f32 little-endian");
+  expect(bytesOf(&toCompact(&1.5f64), [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 248u8, 63u8]), "1.5f64 little-endian");
+
+  // Text
+  var long = String();
+  var k = 0usize;
+  while k < 300usize { long.append("0123456789"); k = k + 1usize; }
+  let t = Texts(String(), String.from("h\u00E9llo"), String.from("a\U0001F600b"), String.from("x\u0000y"), long);
+  again(&t, "texts");
+  match fromCompact[Texts](toCompact(&t).view()) {
+    case let Ok(b) {
+      expectInt(i64.from(b.empty.len()), 0i64, "empty text");
+      expectStr(b.accents.view(), "h\u00E9llo", "accents");
+      expectInt(i64.from(b.emoji.len()), 6i64, "non-BMP text is four bytes");
+      expectStr(b.emoji.view(), "a\U0001F600b", "non-BMP text");
+      expectInt(i64.from(b.nul.len()), 3i64, "a NUL inside text");
+      expectInt(i64.from(b.long.len()), 3000i64, "text of 3000 bytes");
+    }
+    case is Err { expect(false, "texts read"); }
+  }
+  expect(bytesOf(&toCompact(&String.from("hi")), [2u8, 104u8, 105u8]), "text is a length and its bytes");
+
+  // Options, lists, enums, in one record
+  var grid = List[List[i32]]();
+  var row = List[i32]();
+  row.push(1i32); row.push(-2i32);
+  grid.push(row);
+  grid.push(List[i32]());
+  var inner = List[String]();
+  inner.push(String.from("a")); inner.push(String());
+  var shapes = List[Shape]();
+  shapes.push(Shape.Dot); shapes.push(Shape.Circle(-7i32)); shapes.push(Shape.Rect(Pt(3i32, 4i32)));
+  shapes.push(Shape.Tags(inner)); shapes.push(Shape.Named(String.from("n")));
+  let m = Mixed(true, false, Some[i32](0i32), None, Some[String](String.from("s")), None, Some[Pt](Pt(1i32, 2i32)), grid, shapes, List[String]());
+  again(&m, "options, lists and enums");
+  match fromCompact[Mixed](toCompact(&m).view()) {
+    case let Ok(b) {
+      expect(b.flag && !b.off, "bools");
+      expect(b.some0.isTrue(), "Some(0) is not None");
+      expectInt(i64.from(b.some0.unwrap()), 0i64, "Some(0) holds 0");
+      expect(!b.none.isTrue(), "None is None");
+      expect(!b.nonePt.isTrue() && b.somePt.isTrue(), "an option of a record");
+      expectInt(i64.from(b.grid.len()), 2i64, "two rows");
+      expectInt(i64.from(b.grid[0usize][1usize]), -2i64, "nested list element");
+      expectInt(i64.from(b.grid[1usize].len()), 0i64, "empty row");
+      expectInt(i64.from(b.shapes.len()), 5i64, "five shapes");
+      match &b.shapes[2usize] { case let Rect(p) { expectInt(i64.from(p.y), 4i64, "a variant holding a record"); } else { expect(false, "Rect"); } }
+      match &b.shapes[1usize] { case let Circle(r) { expectInt(i64.from(r), -7i64, "a variant holding a number"); } else { expect(false, "Circle"); } }
+      match &b.shapes[3usize] { case let Tags(l) { expectInt(i64.from(l.len()), 2i64, "a variant holding a list"); } else { expect(false, "Tags"); } }
+      match &b.shapes[0usize] { case is Dot { expect(true, "a unit variant"); } else { expect(false, "Dot"); } }
+    }
+    case is Err { expect(false, "mixed read"); }
+  }
+  let a: Option[i32] = Some[i32](0i32);
+  let n: Option[i32] = None;
+  expect(bytesOf(&toCompact(&a), [1u8, 0u8]) && bytesOf(&toCompact(&n), [0u8]), "Some(0) is 1 0, None is 0");
+  expect(bytesOf(&toCompact(&Shape.Circle(1i32)), [1u8, 2u8]) && bytesOf(&toCompact(&Shape.Dot), [0u8]), "a variant is its index then its value");
+
+  // A map
+  var d = Dict[String, i32]();
+  d.insert(String.from("one"), 1i32);
+  d.insert(String.from("two"), 2i32);
+  let db = toCompact(&d);
+  match fromCompact[Dict[String, i32]](db.view()) {
+    case let Ok(b) {
+      expectInt(i64.from(b.len()), 2i64, "two entries");
+      expectInt(i64.from(*b.get("two").unwrap()), 2i64, "an entry back");
+    }
+    case is Err { expect(false, "map read"); }
+  }
+  match fromDescribed[Dict[String, i32]](toDescribed(&d).view()) {
+    case let Ok(b) { expectInt(i64.from(*b.get("one").unwrap()), 1i64, "an entry back, described"); }
+    case is Err { expect(false, "described map read"); }
+  }
+  done()
+}
