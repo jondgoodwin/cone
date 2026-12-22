@@ -6605,6 +6605,53 @@ class CnmallocDefault(unittest.TestCase):
         self.assertGreater(line.index("cn.lib"), line.index("msvcrt.lib"))
 
 
+class CnLibFreshness(unittest.TestCase):
+    """cn.lib's freshness is a stamp of its inputs, not a comparison of file times: a fresh install's
+    files are dated by the zip (hours ahead of the clock west of UTC), and a time comparison rebuilt
+    cn.lib on every call until the clock caught up (the download smoke test timed out, 22 Dec 2026)."""
+
+    def test_an_install_dated_in_the_future_builds_once_and_is_then_fresh(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            conec, conestd = root / "bin" / "conec.exe", root / "bin" / "conestd.lib"
+            src = root / "repo" / "packages" / "cnmalloc"
+            for f in (conec, conestd, src / "shim" / "build-cn.ps1", src / "shim" / "cn.c",
+                      src / "src" / "cn.cone", src / "congo.toml"):
+                write(f, "x")
+                future = time.time() + 86400
+                os.utime(f, (future, future))
+            builds = []
+
+            def fake_run(cmd, **kwargs):          # stands in for build-cn.ps1; a loop stops at 6 builds
+                builds.append(cmd)
+                if len(builds) > 5:
+                    raise AssertionError("cn.lib is being rebuilt again and again")
+                out = Path(cmd[cmd.index("-Out") + 1])
+                write(out / "cn.lib", "lib")
+                return _real_subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+            with mock.patch.object(congo, "REPO", root / "repo"), \
+                    mock.patch.dict(os.environ, {"CONESTD": str(conestd)}), \
+                    mock.patch.dict(congo._CN_STATE, clear=True), \
+                    mock.patch.object(congo.subprocess, "run", fake_run):
+                first = congo.cnmalloc_lib(conec)
+                self.assertEqual(len(builds), 1)
+                congo._CN_STATE.clear()           # a second process: no memory of the first
+                self.assertEqual(congo.cnmalloc_lib(conec), first)
+                self.assertEqual(len(builds), 1)
+                later = time.time() + 2 * 86400   # a newer conestd still rebuilds
+                os.utime(conestd, (later, later))
+                congo._CN_STATE.clear()
+                congo.cnmalloc_lib(conec)
+                self.assertEqual(len(builds), 2)
+                for count, changed in enumerate((conec, src / "src" / "cn.cone"), 3):   # so does a changed conec or source
+                    write(changed, "changed, and longer")
+                    congo._CN_STATE.clear()
+                    congo.cnmalloc_lib(conec)
+                    self.assertEqual(len(builds), count)
+
+
 @unittest.skipIf(CONGO_EXE, "tools/trustmap.py drives congo.py, not the Cone Congo")
 class TrustMap(unittest.TestCase):
     """tools/trustmap.py, over one package: it stands in for congo.compile_unit

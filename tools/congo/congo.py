@@ -1626,12 +1626,18 @@ def cnmalloc_lib(conec: Path) -> Path | None:
         return None
     folder = conestd_path(conec).parent / "cnmalloc"
     lib = folder / "cn.lib"
-    stamps = [t.stat().st_mtime for t in (*cnmalloc_sources(), conec, conestd_path(conec))
-              if t.is_file()]
-    newest = max(stamps, default=0.0)
+    # What cn.lib was built from: path, size and mtime of each input, kept beside it. Fresh means the
+    # stamp matches. File times are never compared with cn.lib's own: an install's files are dated by
+    # the zip, which can be hours ahead of the clock, and a comparison then rebuilt forever.
+    stamp_file = folder / "cn.stamp"
+    inputs = sorted((*cnmalloc_sources(), conec, conestd_path(conec)), key=str)
+    want = "".join(f"{t}\t{t.stat().st_size}\t{t.stat().st_mtime_ns}\n" for t in inputs if t.is_file())
 
     def fresh() -> bool:
-        return lib.is_file() and lib.stat().st_mtime >= newest
+        try:
+            return lib.is_file() and stamp_file.read_text(encoding="utf-8") == want
+        except OSError:
+            return False
 
     with _CN_LOCK:
         if "lib" in _CN_STATE and fresh():
@@ -1669,7 +1675,9 @@ def cnmalloc_lib(conec: Path) -> Path | None:
                                      " with --no-cnmalloc to skip it:\n"
                                      + console_text(result.stdout) + console_text(result.stderr))
                 os.replace(out / "cn.lib", lib)
+                stamp_file.write_text(want, encoding="utf-8")
                 shutil.rmtree(out, ignore_errors=True)
+                break                       # built once for this stamp: never twice in one call
             finally:
                 try:
                     lock.rmdir()
