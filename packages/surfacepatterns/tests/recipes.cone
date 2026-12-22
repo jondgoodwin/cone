@@ -199,30 +199,31 @@ fn main() i32 {
   // ---- loadOrBake ----
   let td = match fs.tempDir() { case let Ok(t) {t} case is Err {return 1;} };
   let root = td.path().clone();
-  let folder = root.join("cache").view().clone();
+  let folderPath = root.join("cache");
+  let folder = folderPath.view();
   let r = recipeOf(0, 9u32);
   let tpm = perMetre(SIZE, r.tileMetres());
-  var log = PatternCacheLog();
-  let first = loadOrBake(&r, tpm, folder.view(), &uni log);
+  var log = PatternCacheLog.make();
+  let first = loadOrBake(&r, tpm, folder, &uni log);
   expectInt(i64.from(log.baked), 1i64, "the first loadOrBake bakes");
   expectInt(i64.from(log.loaded), 0i64, "and loads nothing");
   expect(log.note.len() == 0usize, "and has no message");
   expect(sameMaps(&first, &directBake(0, 9u32)), "and bakes the recipe's maps");
-  let second = loadOrBake(&r, tpm, folder.view(), &uni log);
+  let second = loadOrBake(&r, tpm, folder, &uni log);
   expectInt(i64.from(log.loaded), 1i64, "the second loadOrBake loads");
   expectInt(i64.from(log.baked), 1i64, "and bakes nothing more");
   expect(sameMaps(&first, &second), "the loaded maps are the baked maps");
   expectInt(i64.from(second.heightMap.pixels.len()), 0i64, "a loaded set holds the other maps empty");
   // another seed, another size: another entry
   let other = recipeOf(0, 10u32);
-  loadOrBake(&other, tpm, folder.view(), &uni log);
+  loadOrBake(&other, tpm, folder, &uni log);
   expectInt(i64.from(log.baked), 2i64, "another seed bakes again");
-  loadOrBake(&r, tpm * 1.5, folder.view(), &uni log);
+  loadOrBake(&r, tpm * 1.5, folder, &uni log);
   expectInt(i64.from(log.baked), 3i64, "another size bakes again");
   expectInt(i64.from(log.loaded), 1i64, "and loads nothing");
 
   // damaged files: the first recipe's own file, found by its name
-  let file = TPath.from(folder.view()).join(cacheFileName(cacheKey(r.key(), SIZE, PATTERN_VERSION)).view());
+  let file = TPath.from(folder).join(cacheFileName(cacheKey(r.key(), SIZE, PATTERN_VERSION)).view());
   expect(fs.isFile(&file), "the file is named for the cache key");
   let good = readAll(&file);
   expect(good.len() > 100usize, "the file holds the maps");
@@ -230,7 +231,7 @@ fn main() i32 {
   let mid = bad.len() / 2usize;
   bad.set(mid, *bad[mid] ^ 0x55u8);
   match fs.writeFile(&file, bad.view()) { else {} }
-  let afterByte = loadOrBake(&r, tpm, folder.view(), &uni log);
+  let afterByte = loadOrBake(&r, tpm, folder, &uni log);
   expectInt(i64.from(log.baked), 4i64, "a file with one byte changed is baked again");
   expectInt(i64.from(log.loaded), 1i64, "not read");
   expect(sameMaps(&afterByte, &first), "and the maps are right");
@@ -238,78 +239,81 @@ fn main() i32 {
   var cut = good.clone();
   cut.truncate(good.len() / 2usize);
   match fs.writeFile(&file, cut.view()) { else {} }
-  loadOrBake(&r, tpm, folder.view(), &uni log);
+  loadOrBake(&r, tpm, folder, &uni log);
   expectInt(i64.from(log.baked), 5i64, "a file cut short is baked again");
   var format = good.clone();
   format.set(4usize, 99u8);
   match fs.writeFile(&file, format.view()) { else {} }
-  loadOrBake(&r, tpm, folder.view(), &uni log);
+  loadOrBake(&r, tpm, folder, &uni log);
   expectInt(i64.from(log.baked), 6i64, "a file of another format number is baked again");
   expectInt(i64.from(log.loaded), 1i64, "and none was read");
-  loadOrBake(&r, tpm, folder.view(), &uni log);
+  loadOrBake(&r, tpm, folder, &uni log);
   expectInt(i64.from(log.loaded), 2i64, "the replaced file loads");
 
   // a folder that cannot be written: it is under a file
   let blocker = root.join("blocker");
   match fs.writeFile(&blocker, good.view()) { else {} }
-  let blocked = blocker.join("sub").view().clone();
-  var blog = PatternCacheLog();
-  let uncached = loadOrBake(&r, tpm, blocked.view(), &uni blog);
+  let blockedPath = blocker.join("sub");
+  let blocked = blockedPath.view();
+  var blog = PatternCacheLog.make();
+  let uncached = loadOrBake(&r, tpm, blocked, &uni blog);
   expectInt(i64.from(blog.baked), 1i64, "an unwritable folder still bakes");
   expect(blog.note.len() > 0usize, "and says so");
   expect(sameMaps(&uncached, &first), "with the right maps");
-  var nlog = PatternCacheLog();
+  var nlog = PatternCacheLog.make();
   loadOrBake(&r, tpm, "", &uni nlog);
   expectInt(i64.from(nlog.baked), 1i64, "no folder bakes");
   expect(nlog.note.len() == 0usize, "without a message");
 
   // ---- loadOrMake ----
-  let mfolder = root.join("made").view().clone();
+  let mfolderPath = root.join("made");
+  let mfolder = mfolderPath.view();
   var calls = 0;
-  var mlog = PatternCacheLog();
+  var mlog = PatternCacheLog.make();
   let mp = PlankParams.siding(32, 4u32);
-  let make = fn() TextureSet { calls = calls + 1; bakePlanks(&mp) };
-  let m1 = loadOrMake(777u64, mfolder.view(), &uni mlog, &make);
+  var make = fn() TextureSet { calls = calls + 1; bakePlanks(&mp) };
+  let m1 = loadOrMake(777u64, mfolder, &uni mlog, &uni make);
   expectInt(i64.from(calls), 1i64, "loadOrMake makes the first time");
-  let m2 = loadOrMake(777u64, mfolder.view(), &uni mlog, &make);
+  let m2 = loadOrMake(777u64, mfolder, &uni mlog, &uni make);
   expectInt(i64.from(calls), 1i64, "and not the second");
   expectInt(i64.from(mlog.loaded), 1i64, "the second is loaded");
   expect(sameMaps(&m1, &m2), "the loaded maps are the made maps");
-  loadOrMake(778u64, mfolder.view(), &uni mlog, &make);
+  loadOrMake(778u64, mfolder, &uni mlog, &uni make);
   expectInt(i64.from(calls), 2i64, "another key makes again");
-  let mfile = TPath.from(mfolder.view()).join(cacheFileName(777u64).view());
+  let mfile = TPath.from(mfolder).join(cacheFileName(777u64).view());
   var mbad = readAll(&mfile);
   let mmid = mbad.len() / 2usize;
   mbad.set(mmid, *mbad[mmid] ^ 0x01u8);
   match fs.writeFile(&mfile, mbad.view()) { else {} }
-  loadOrMake(777u64, mfolder.view(), &uni mlog, &make);
+  loadOrMake(777u64, mfolder, &uni mlog, &uni make);
   expectInt(i64.from(calls), 3i64, "a damaged file is made again");
   expectInt(i64.from(mlog.loaded), 1i64, "not read");
 
   // ---- The cap ----
-  let cfolder = root.join("capped").view().clone();
-  var clog = PatternCacheLog();
+  let cfolderPath = root.join("capped");
+  let cfolder = cfolderPath.view();
+  var clog = PatternCacheLog.make();
   let cp = PlankParams.siding(16, 4u32);
-  let cmake = fn() TextureSet { bakePlanks(&cp) };
+  var cmake = fn() TextureSet { bakePlanks(&cp) };
   var key = 1u64;
   while key <= 4u64 {
-    loadOrMake(key, cfolder.view(), &uni clog, &cmake);
+    loadOrMake(key, cfolder, &uni clog, &uni cmake);
     // key n written n days into 1970 + 1 hour, so key 1 is the oldest
-    let f = TPath.from(cfolder.view()).join(cacheFileName(key).view());
+    let f = TPath.from(cfolder).join(cacheFileName(key).view());
     let t = time.Timestamp.fromUnixSeconds(3600i64 + 86400i64 * i64.from(key));
     match fs.utime(&f, t, t) { else {} }
     key = key + 1u64;
   }
-  let one = match fs.stat(&TPath.from(cfolder.view()).join(cacheFileName(1u64).view())) { case let Ok(i) {i.size} case is Err {0i64} };
+  let one = match fs.stat(&TPath.from(cfolder).join(cacheFileName(1u64).view())) { case let Ok(i) {i.size} case is Err {0i64} };
   expect(one > 0i64, "a cache file has a size");
-  let removed = trimCache(cfolder.view(), one * 2i64 + one / 2i64, cacheFileName(4u64).view());
+  let removed = trimCache(cfolder, one * 2i64 + one / 2i64, cacheFileName(4u64).view());
   expectInt(i64.from(removed), 2i64, "over the cap, the two oldest files go");
-  expect(!fs.exists(&TPath.from(cfolder.view()).join(cacheFileName(1u64).view())), "the oldest is gone");
-  expect(!fs.exists(&TPath.from(cfolder.view()).join(cacheFileName(2u64).view())), "the next oldest is gone");
-  expect(fs.exists(&TPath.from(cfolder.view()).join(cacheFileName(3u64).view())), "the newer ones stay");
-  expect(fs.exists(&TPath.from(cfolder.view()).join(cacheFileName(4u64).view())), "the newest stays");
-  expectInt(i64.from(trimCache(cfolder.view(), 0i64, cacheFileName(4u64).view())), 1i64, "even a zero cap keeps the file just written");
-  expect(fs.exists(&TPath.from(cfolder.view()).join(cacheFileName(4u64).view())), "which stays");
+  expect(!fs.exists(&TPath.from(cfolder).join(cacheFileName(1u64).view())), "the oldest is gone");
+  expect(!fs.exists(&TPath.from(cfolder).join(cacheFileName(2u64).view())), "the next oldest is gone");
+  expect(fs.exists(&TPath.from(cfolder).join(cacheFileName(3u64).view())), "the newer ones stay");
+  expect(fs.exists(&TPath.from(cfolder).join(cacheFileName(4u64).view())), "the newest stays");
+  expectInt(i64.from(trimCache(cfolder, 0i64, cacheFileName(4u64).view())), 1i64, "even a zero cap keeps the file just written");
+  expect(fs.exists(&TPath.from(cfolder).join(cacheFileName(4u64).view())), "which stays");
   let dflt = defaultCacheFolder();
   expect(dflt.len() == 0usize || dflt.view().endsWith("recipes"), "the default folder is a recipes folder, or none");
 
@@ -317,16 +321,16 @@ fn main() i32 {
   // The hashes of the colour, normal and ORM maps of each preset at 64 texels. A mismatch means a pattern's output
   // changed: bump PATTERN_VERSION and paste the printed hashes here.
   var changed = false;
-  changed = pinned(Recipe.Plank(PlankParams.siding(64, 1u32)), "siding", 0u64, 0u64, 0u64) || changed;
-  changed = pinned(Recipe.Plank(PlankParams.decking(64, 2u32)), "decking", 0u64, 0u64, 0u64) || changed;
-  changed = pinned(Recipe.Shingle(ShingleParams.cedar(64, 3u32)), "cedar", 0u64, 0u64, 0u64) || changed;
-  changed = pinned(Recipe.Flagstone(FlagstoneParams.garden(64, 4u32)), "garden", 0u64, 0u64, 0u64) || changed;
-  changed = pinned(Recipe.Rock(RockParams.granite(64, 5u32)), "granite", 0u64, 0u64, 0u64) || changed;
-  changed = pinned(Recipe.EdgingStone(EdgingStoneParams.fieldstone(64, 6u32)), "fieldstone", 0u64, 0u64, 0u64) || changed;
-  changed = pinned(Recipe.Bark(BarkParams.redMaple(64, 7u32)), "red maple", 0u64, 0u64, 0u64) || changed;
-  changed = pinned(Recipe.Bark(BarkParams.whitePine(64, 9u32)), "white pine", 0u64, 0u64, 0u64) || changed;
-  changed = pinned(Recipe.Bark(BarkParams.pine(64, 8u32)), "pine", 0u64, 0u64, 0u64) || changed;
-  changed = pinned(Recipe.Brick(BrickParams.standard(64, 10u32)), "brick", 0u64, 0u64, 0u64) || changed;
+  changed = pinned(Recipe.Plank(PlankParams.siding(64, 1u32)), "siding", 11834894042052870218u64, 8054275256692994452u64, 17248320189005982763u64) || changed;
+  changed = pinned(Recipe.Plank(PlankParams.decking(64, 2u32)), "decking", 17278943436236764665u64, 1917831362513118443u64, 16944609209536836017u64) || changed;
+  changed = pinned(Recipe.Shingle(ShingleParams.cedar(64, 3u32)), "cedar", 14627461503588062449u64, 15282945235568484365u64, 14953095281559060427u64) || changed;
+  changed = pinned(Recipe.Flagstone(FlagstoneParams.garden(64, 4u32)), "garden", 12871695003912235805u64, 13390351162645180874u64, 9564822502132183821u64) || changed;
+  changed = pinned(Recipe.Rock(RockParams.granite(64, 5u32)), "granite", 11307852312574469359u64, 1458989176702738390u64, 16742754594323363404u64) || changed;
+  changed = pinned(Recipe.EdgingStone(EdgingStoneParams.fieldstone(64, 6u32)), "fieldstone", 14714456678011210024u64, 2678277251493513257u64, 10383254590841903553u64) || changed;
+  changed = pinned(Recipe.Bark(BarkParams.redMaple(64, 7u32)), "red maple", 16959911503221452294u64, 3560563515558253232u64, 2125930869220320257u64) || changed;
+  changed = pinned(Recipe.Bark(BarkParams.whitePine(64, 9u32)), "white pine", 8266161777582223120u64, 6687054104319372822u64, 11521062894519242848u64) || changed;
+  changed = pinned(Recipe.Bark(BarkParams.pine(64, 8u32)), "pine", 269772670858913372u64, 1066169902690234359u64, 16651601802627601612u64) || changed;
+  changed = pinned(Recipe.Brick(BrickParams.standard(64, 9u32)), "brick", 840881677068934509u64, 11609824894281100299u64, 5994285834232756395u64) || changed;
   expect(!changed, "a pattern's output changed: bump PATTERN_VERSION and update these hashes");
   done()
 }

@@ -1,0 +1,86 @@
+// recipecost: the cost of the bake cache. For each preset recipe, at 512 and at 1024
+// texels, prints the milliseconds to bake it (bakeRecipe), to make and store it the
+// first time (loadOrBake into an empty folder), and to read it back (loadOrBake
+// again), with the cache file's size and how many times faster the read is.
+//
+//   congo run --release packages/surfacepatterns/examples/recipecost.cone
+//
+// Output: 'COST name size bakeMs firstMs loadMs bytes ratio' lines.
+
+mod recipecost;
+
+import stdio use *;
+import actors;
+import geomath use *;
+import time use Instant;
+import fs;
+import path use Path as CPath;
+import pbrmaterial use *;
+import surfacepatterns use *;
+
+fn recipeOf(i: i32, size: i32) Recipe {
+  match i {
+    case 0 { Recipe.Plank(PlankParams.siding(size, 1u32)) }
+    case 1 { Recipe.Plank(PlankParams.decking(size, 2u32)) }
+    case 2 { Recipe.Shingle(ShingleParams.cedar(size, 3u32)) }
+    case 3 { Recipe.Flagstone(FlagstoneParams.garden(size, 4u32)) }
+    case 4 { Recipe.Rock(RockParams.granite(size, 5u32)) }
+    case 5 { Recipe.EdgingStone(EdgingStoneParams.fieldstone(size, 6u32)) }
+    case 6 { Recipe.Bark(BarkParams.redMaple(size, 7u32)) }
+    case 7 { Recipe.Bark(BarkParams.whitePine(size, 8u32)) }
+    case 8 { Recipe.Bark(BarkParams.pine(size, 9u32)) }
+    else { Recipe.Brick(BrickParams.standard(size, 10u32)) }
+  }
+}
+
+fn nameOf(i: i32) &str {
+  match i {
+    case 0 { "siding" }
+    case 1 { "decking" }
+    case 2 { "cedar" }
+    case 3 { "garden" }
+    case 4 { "granite" }
+    case 5 { "fieldstone" }
+    case 6 { "redmaple" }
+    case 7 { "whitepine" }
+    case 8 { "pine" }
+    else { "brick" }
+  }
+}
+
+fn ms(t: Instant) f64 { t.elapsed().secondsF64() * 1000. }
+
+fn main() i32 {
+  let td = match fs.tempDir() { case let Ok(t) { t } case is Err { return 1; } };
+  var sizeIndex = 0;
+  while sizeIndex < 2 {
+    let size = if sizeIndex == 0 { 512 } else { 1024 };
+    var i = 0;
+    while i < 10 {
+      let r = recipeOf(i, size);
+      let tpm = f32.from(size) / r.tileMetres();
+      let t0 = Instant.now();
+      let direct, asked = bakeRecipe(&r, tpm);
+      let bakeMs = ms(t0);
+      let folderPath = td.path().join(nameOf(i)).join(if sizeIndex == 0 { "512" } else { "1024" });
+      var log = PatternCacheLog.make();
+      let t1 = Instant.now();
+      let first = loadOrBake(&r, tpm, folderPath.view(), &uni log);
+      let firstMs = ms(t1);
+      let t2 = Instant.now();
+      let second = loadOrBake(&r, tpm, folderPath.view(), &uni log);
+      let loadMs = ms(t2);
+      let file = folderPath.join(cacheFileName(cacheKey(r.key(), direct.size, PATTERN_VERSION)).view());
+      let bytes = match fs.stat(&file) { case let Ok(s) { s.size } case is Err { 0i64 } };
+      let ok = log.baked == 1u32 && log.loaded == 1u32 && mapHash(&second.baseColor) == mapHash(&direct.baseColor)
+        && mapHash(&second.normal) == mapHash(&direct.normal) && mapHash(&second.orm) == mapHash(&direct.orm)
+        && mapHash(&first.orm) == mapHash(&direct.orm) && direct.size == size && asked == size;
+      print <- "COST "; print <- nameOf(i); print <- " "; print <- size; print <- " "; print <- bakeMs; print <- " ";
+      print <- firstMs; print <- " "; print <- loadMs; print <- " "; print <- bytes; print <- " ";
+      print <- bakeMs / loadMs; print <- " "; print <- (if ok { "ok" } else { "WRONG" }); print <- "\n";
+      i = i + 1;
+    }
+    sizeIndex = sizeIndex + 1;
+  }
+  0
+}

@@ -1,28 +1,33 @@
-# HANDOVER row W549, lane 5661 (worktree C:\src\cone-wt-5661, branch lane-5661-recipes, base origin/master 8ed4c016e)
+# HANDOVER row W549 (lane 5669 -> next), worktree C:\src\cone-wt-5661, branch lane-5661-recipes, base origin/master 8ed4c016e
 
-Design: C:\src\zz-lane-checkpoints\row-W549-design.md (fresh-agent check done; its notes: tests/example/conifers check are acceptance items, add `///` on every pub item; trimmed: no RecipeSize struct (tuple), no clamped counter).
+Design: C:\src\zz-lane-checkpoints\row-W549-design.md. Brief: Sessions\brief-surfaces-p3-pattern-recipes-and-cache-2026-12-22.md.
 
-## Written, NEVER COMPILED yet (expect compile errors to fix)
-- packages/surfacepatterns/src/recipe.cone: `pub enum Recipe` (Plank, Shingle, Flagstone, Rock, EdgingStone, Bark, Brick; `key()`, `tileMetres()` methods taking `self: Recipe`), `recipeSize(tileMetres, tpm) i32, i32` (asked, used), `bakeRecipe(r: &Recipe, tpm) TextureSet, i32` (set, asked), MAX_RECIPE_SIZE. Private helpers rcMix*. Uncertain: `self: Recipe` vs `&Recipe` when called as `r.key()` on a `&Recipe`; `match *r`; `Array[f32, N]` generic `rcMixFloats[N]`; `.bits()` on f32.
-- packages/surfacepatterns/src/bakecache.cone: PatternCacheLog (loaded, baked, loadMs, bakeMs, note), cacheKey, cacheFileName, defaultCacheFolder (adds `recipes` subfolder), loadOrMake[F: fn() TextureSet](key, folder, log: &uni, make: &F), loadOrBake(r, tpm, folder, log), trimCache(folder, maxBytes, keep) with alias CacheFiles, MAX_CACHE_BYTES. Copied the island's file format (header 36 bytes), no SDL (time.Instant). Needs `.pat` files only.
-- surfacepatterns.cone: appended `import fs; import path use Path as BPath; import time;` and `pub const PATTERN_VERSION = 1u32;` (MOVE the imports above the const / keep with the other imports, fine either way). STILL TO DO: update the header's file list (recipe.cone, bakecache.cone, PATTERN_VERSION rule).
-- tests/recipes.cone: written (all acceptance 1, 2, 2b, 3, cap, version). The version test's `pinned(...)` calls have placeholder 0u64 hashes: run once, copy the printed hashes in (colour, normal, orm per preset; the colour/normal hashes of siding seed 1, decking 2, cedar 3, garden 4, granite 5, fieldstone 6, red maple 7, pine 8, brick: compare with the pins in tests/patterns.cone which use the same seeds at 64 as a sanity check (brick there is seed ? check; I used seed 10 for brick and 9 for whitePine: change brick to the patterns.cone seed to cross-check). Then write tests/recipes.out ("N checks passed" format like patterns.out: run and bless via `congo test recipes --bless`, after checking the count by hand).
-
-## Environment
-- Compiler copied into worktree build\x64-release from official 8ed4c016e (equal to merge-base). Run: in packages\surfacepatterns, `$env:CONE_DEPS="C:\src\cone\deps"; pwsh -NoProfile -File C:\src\factory\tools\loaded-run.ps1 -LrBuild -LrLane 5661 -LrCores 2 python ..\..\tools\congo\congo.py test recipes` (a `test <name>` filter works). Machine was busy: the turnstile queue had 10 waiting; a prove-first run was queued (build\prove-5661-master.log, 113 bytes: only "waiting"). Prove-first on master is: the test cannot compile (no Recipe) - get that log once (run the test on a clean origin/master worktree or just keep the log above if it ended with a compile error; otherwise re-run before the src files are added, e.g. `git stash`-free: copy tests/recipes.cone into a scratch checkout of master).
-- Never use a python write-open in a shell command (hook blocks it): use Edit/Write.
+## Done (all in the branch head)
+- Compiles; `congo test` in packages\surfacepatterns: 4 tests passed, 4 examples built (log build\head-surfacepatterns-5669-a.log). tests/recipes.cone + recipes.out: 129 checks (counted by hand: 21+21+14+14+4 keys... = 129), colour+normal pins agree with tests/patterns.cone (brick seed 9). Log build\head-recipes-5669-j.log.
+- Prove-first on master: build\prove-5669-master.log (108 errors: Recipe not declared) from detached worktree C:\src\cone-wt-5669-master (can be removed: `git worktree remove --force C:\src\cone-wt-5669-master`).
+- Mutant: planks.cone `cavity = 0.35` -> `0.36` (reverted): version test fails on decking ORM, log build\mutant-5669-cavity.log.
+- Header of surfacepatterns.cone updated (file list, RECIPES AND THE CACHE / version rule). Example examples/recipecost.cone written.
+- Timing (examples/recipecost.cone, run through loaded-run -LrCores 2, NOT quiet; machine was shared, the turnstile showed ~6 other lanes holding 20 cores around it; log build\recipecost-5669-a.log). ms: bakeRecipe / first loadOrBake (bake+store) / load; file 2.36 MB at 512, 9.44 MB at 1024:
+  512: siding 139.9/45.6/3.15 (first call to bake includes warm-up), decking 40.2/43.8/2.62, cedar 38.7/42.3/3.34, garden 71.0/85.1/3.05, granite 98.0/101.6/3.07, fieldstone 61.2/73.3/2.57, redmaple 59.6/62.8/2.77, whitepine 53.4/63.5/2.55, pine 58.7/63.1/3.52, brick 30.1/38.1/3.22.
+  1024: siding 165.0/197.2/13.39 (12.3x), decking 153.5/195.7/11.24 (13.7x), cedar 165.3/180.2/13.23, garden 260.1/272.0/11.56 (22.5x), granite 371.3/389.8/11.09, fieldstone 271.8/270.5/12.00, redmaple 233.9/250.5/12.30, whitepine 231.9/254.3/11.97, pine 237.9/246.5/11.89, brick 145.7/150.4/12.53.
+  Every row printed `ok` (loaded maps hash-equal). Brief's "if falls short" clause: plank (siding 12.3x, decking 13.7x) is under 20x at 1024; flagstone (22.5x) is over. REPORT which part dominates: the load cost is ~11-13 ms at 9.4 MB, flat across patterns, so it is read+checksum+decode, not the pattern; planks are just cheap to bake (165 ms). Not yet attributed among disk/checksum/decode: optional quick split = time `fs.readFile` of the file and a word-wise FNV pass over it in the example (cacheSum is private in bakecache.cone; load path = readFile, cacheSum, memcpy into new maps, bakecache.cone:187-200). Mergeable anyway (files are read, not rebaked).
 
 ## Still to do
-1. Compile and fix src + test; fill the pins; bless recipes.out.
-2. Prove-first log (test fails on master), mutant: change a pattern constant (e.g. `0.35` cavity in planks.cone) -> version test fails; save log; revert.
-3. `congo test` in packages\surfacepatterns (all pass) and build weberpenn\examples\conifers.cone (`congo test conifers`/build in packages\weberpenn).
-4. Timing (acceptance 5/7, in the hand-in): small example packages\surfacepatterns\examples\recipecost.cone printing ms to bake each of the 10 presets at 512 and 1024 and ms to load from cache (loadOrBake twice into a temp folder; log.bakeMs/loadMs). Not a quiet timed run needed (ratios >> 2x): run through loaded-run -LrCores 2, report CPU load. If second build < 20x faster at 1024 for plank and flagstone: report which part dominates.
-5. Header of surfacepatterns.cone; `///` docs on all pub items (struct fields of PatternCacheLog done; Recipe cases done); names-check `C:\src\factory\tools\names-check.ps1 C:\src\cone-wt-5661`.
-6. Quality pass (quality-pass.md), merge origin/master, commit with `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`, push, `gh pr create --base master` (body ends with the Claude Code line). result.json (outcome pr, checks table, left: []).
+1. (optional, <=2 rounds) attribute the load time as above; else say "not split".
+2. Build the other importer: `build\runcmd.ps1 packages\weberpenn <log> "build"` or congo test conifers per brief: use `pwsh -NoProfile -File build\runcmd.ps1 packages/weberpenn conifers-5669.log "run --release --example conifers"` is NOT wanted (do not run windows); use `"build"`/`"test"` of weberpenn so conifers.cone builds (examples are built by `congo test`). Save the log, result in checks.
+3. `pwsh -NoProfile -File C:\src\factory\tools\names-check.ps1 C:\src\cone-wt-5661` and fix flagged names (new public names: Recipe, recipeSize, bakeRecipe, MAX_RECIPE_SIZE, PatternCacheLog, cacheKey, cacheFileName, defaultCacheFolder, loadOrMake, loadOrBake, trimCache, MAX_CACHE_BYTES, CACHE_FORMAT?, PATTERN_VERSION, KeyHash is private).
+4. Quality pass (C:\Users\jondg\.claude\scripts\quality-pass.md); `///` on every pub item (check trimCache, cacheKey, CACHE_FORMAT, MAX_CACHE_BYTES); git status --ignored (tests/recipes.out must be committed).
+5. Merge origin/master, rerun `congo test` in surfacepatterns (build\runtest.ps1 "" <log>: params Test, Log), commit with `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`, push, `gh pr create --base master` (body ends with the Claude Code line, lists judgement calls, Shared mutable: none (`&uni` only), public names).
+6. result.json (outcome pr, checks table: acceptance 1,2,2b,3 = recipes test on head; 4 version test + mutant log + prove-first log on master; 5 congo test + conifers; 6 header; 7 timing from recipecost log; left: []).
+
+## Helper scripts (worktree build\, git-ignored): runtest.ps1 (param Test Log [Wt] [Pkg]; env EXTRA appended, e.g. --bless), runcmd.ps1 (param Dir Log "<congo words>"). Bash cannot `sed -i` (hook): use Edit.
 
 ## Judgement calls so far
-- loadOrMake drops the brief's `texelsPerMetre` (the key stands for all inputs) and takes `log` (no global); loadOrBake takes `log` too.
-- `bakeRecipe` returns a pair `(TextureSet, asked size)`; brief's step 1 and 2 disagree on this, the pair follows step 2.
-- Default cache folder has a `recipes` subfolder because the island's prune deletes foreign files a day old in its folder.
-- `cacheKey(recipeKey, size, version)` is public so the test can show the version enters the key; files named hex(key+format).pat.
-- Hash of `Recipe.key()` includes `size` (brief: every field); loadOrBake keys on the used size from recipeSize.
+- loadOrMake drops the brief's `texelsPerMetre` (the key stands for all inputs); takes `log: &uni PatternCacheLog` (no global) and `make: &uni F` (a closure that counts calls changes its state, so `&F` is refused: Error 1397).
+- `bakeRecipe` returns a pair `(TextureSet, asked size)` (brief step 1 vs 2 disagree; pair follows step 2). `recipeSize` returns (asked, used).
+- PatternCacheLog has no field defaults (a String default is not a constant: Error 1015), so `PatternCacheLog.make()`.
+- Default cache folder has a `recipes` subfolder (the island's prune deletes foreign day-old files in its folder). Files `.pat`; cap trims only `.pat`, keeps the file just written, oldest by write time.
+- `cacheKey(recipeKey, size, version)` and `cacheFileName` are public (the test shows the version enters the key).
+- Key struct `KeyHash` (private, FNV-1a, floats by .bits()); `rcMixFloats[N]` generic was refused (Error 1013), hence the struct.
+- Version-test pins at 64 texels for 10 presets (siding 1, decking 2, cedar 3, garden 4, granite 5, fieldstone 6, red maple 7, white pine 9, pine 8, brick 9).
+- Mutant changed decking only (siding has gap 0, so the planks constant is not seen in siding's maps).

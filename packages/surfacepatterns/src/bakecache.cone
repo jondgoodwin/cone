@@ -27,15 +27,20 @@ pub const MAX_CACHE_BYTES = 268435456i64;
 /// last message (an unwritable folder), empty if none.
 pub struct PatternCacheLog {
   /// Sets read back from the cache.
-  pub loaded: u32 = 0u32;
+  pub loaded: u32;
   /// Sets made.
-  pub baked: u32 = 0u32;
+  pub baked: u32;
   /// Milliseconds spent loading.
-  pub loadMs: f64 = 0.0;
+  pub loadMs: f64;
   /// Milliseconds spent making and storing.
-  pub bakeMs: f64 = 0.0;
+  pub bakeMs: f64;
   /// What went wrong without failing the bake: the folder could not be written. Empty if nothing did.
-  pub note: String = String();
+  pub note: String;
+
+  /// A log of nothing yet.
+  pub fn make() PatternCacheLog {
+    PatternCacheLog(0u32, 0u32, 0.0, 0.0, String())
+  }
 }
 
 fn cacheHex(x: u64) String {
@@ -61,7 +66,7 @@ fn cacheSum(p: *u8, n: usize) u64 {
   }
   var j = words * 8usize;
   while j < n {
-    h = rcMixByte(h, *(p + j));
+    h = (h ^ u64.from(*(p + j))) * RC_FNV_PRIME;
     j = j + 1usize;
   }
   h
@@ -69,11 +74,20 @@ fn cacheSum(p: *u8, n: usize) u64 {
 
 /// The key a recipe's baked set is kept under: the recipe's key, the bake size and the pattern version.
 pub fn cacheKey(recipeKey: u64, size: i32, version: u32) u64 {
-  rcMixU64(rcMixU64(rcMixU64(RC_FNV_OFFSET, recipeKey), u64.from(u32.from(size))), u64.from(version))
+  var k = KeyHash.make();
+  k.word(recipeKey);
+  k.word(u64.from(u32.from(size)));
+  k.word(u64.from(version));
+  k.h
 }
 
 // The key the file carries and is named for: the caller's key and the format number
-fn cacheFileKey(key: u64) u64 { rcMixU64(rcMixU64(RC_FNV_OFFSET, key), u64.from(CACHE_FORMAT)) }
+fn cacheFileKey(key: u64) u64 {
+  var k = KeyHash.make();
+  k.word(key);
+  k.word(u64.from(CACHE_FORMAT));
+  k.h
+}
 
 /// The name of the file a set kept under `key` is stored in.
 pub fn cacheFileName(key: u64) String {
@@ -309,7 +323,7 @@ fn msSince(t0: time.Instant) f64 { f64.from(t0.elapsed().nanos()) / 1000000.0 }
 /// returned. The key stands for all of the caller's inputs, including any version it needs. A loaded set holds the colour,
 /// normal and ORM maps; its other maps are empty. `folder` empty: no cache. A folder that cannot be written does not fail the
 /// bake: the set is made and `log.note` says so. Over `MAX_CACHE_BYTES` the oldest files of the folder are deleted.
-pub fn loadOrMake[F: fn() TextureSet](key: u64, folder: &str, log: &uni PatternCacheLog, make: &F) TextureSet {
+pub fn loadOrMake[F: fn() TextureSet](key: u64, folder: &str, log: &uni PatternCacheLog, make: &uni F) TextureSet {
   let t0 = time.Instant.now();
   let fileKey = cacheFileKey(key);
   let name = cacheFileName(key);
@@ -342,8 +356,9 @@ pub fn loadOrMake[F: fn() TextureSet](key: u64, folder: &str, log: &uni PatternC
 pub fn loadOrBake(r: &Recipe, texelsPerMetre: f32, folder: &str, log: &uni PatternCacheLog) TextureSet {
   let asked, used = recipeSize(r.tileMetres(), texelsPerMetre);
   let key = cacheKey(r.key(), used, PATTERN_VERSION);
-  loadOrMake(key, folder, log, () => {
+  var make = fn() TextureSet {
     let set, ignored = bakeRecipe(r, texelsPerMetre);
     set
-  })
+  };
+  loadOrMake(key, folder, log, &uni make)
 }
