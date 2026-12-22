@@ -59,3 +59,42 @@ TooManyEntries | NotFound | Io(code); `is Error`).
 2. fs now imports actors+aio+iocore: new coupling and link weight for every fs user. Alternative: a separate package. Brief says `fs`.
 3. New public concepts: Rescanned, adoptRaw, WatchError, WatchBackend, PollWatcher (PollWatcher is my addition so `poll(now)` works outside actors).
 4. Name-only include/exclude (brief allows saying which matcher).
+
+---
+# HANDOVER 2 (lane 5483 -> successor). Read the brief's last section ("Rulings on lane 5470's stop") first: they override the first handover above where they differ.
+
+## Done and committed/uncommitted in C:/src/cone-wt-5470 (branch lane-5470-fswatch, merged origin/master 0d0eb753f at start)
+- Compiler: official copy is in build/x64-release (commit 0d0eb753f = merge-base; copied, mtimes set). Re-copy via official-cone.ps1 -Pick if master moved and you must rebuild nothing (no compiler change in this row).
+- COMMITTED (not compiled yet, not tested): aio/iocore/diag change, in one commit "aio.adoptRaw, Pipe.changes and diag.kindDirChanges":
+  diag.kindDirChanges=16 (+kindName); iocore/windows.cone: ReadDirectoryChangesW FFI + `dirChangeFilter`; iocore/shared.cone: kindDirChanges added at the 6 kind lists (two bufRoom checks, `pipe` at ~1439 and ~1591,
+  bufGrow ~1896, dispatch ~2380) and a DirChanges branch in winIssuePipe (subtree = OpCore.at != 0; 0-byte completion = overflow, reader's rescan); aio.cone: opDirChanges=23, added to the two op lists (answerLentIn/answerNowIn),
+  `Pipe.changes(buf, subtree)` / `changesIn(buf, subtree, lim)` (on Linux it is the pipe read: kind chosen by `#if #os == .windows`, UNVERIFIED that #if as an argument expression compiles), `pub fn adoptRaw(raw: usize)`.
+  Linux needs nothing else (an inotify fd is adopted and read with Pipe.read; callerAdoptPipe makes it non-blocking).
+- UNCOMMITTED: fs: `pub fn matchName(pattern: &str, name: &str) bool` (wraps private nameMatches; hidden-name rule: a leading '.' matches only a pattern starting with '.') + packages/fs/tests/matchname.cone (needs matchname.out = "9 checks passed\n", check format against glob.out). This is the "make the matcher public" option of ruling 2.
+- NOTHING compiled yet. First action: build check of aio (`congo test` in packages/aio with a trivial test, or `congo build`) via loaded-run.ps1 -LrLane 5483 -LrCores 2, fix compile errors.
+
+## Still to do (in order)
+1. Compile aio/iocore change; write aio tests: `aio/tests/dirchanges.cone` (+ .out, .linux.out if differing): ONE test, same printed lines on both OSes:
+   Windows: CreateFileW(dir, FILE_LIST_DIRECTORY=1, share 7, null, OPEN_EXISTING=3, FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OVERLAPPED=0x42000000) -> adoptRaw -> changesIn(until +200ms) TimedOut; create a file -> bytes with
+   FILE_NOTIFY_INFORMATION (Action u32 at offset 4 == 1 added); cancelRead -> Cancelled.  Linux: pipe2 fds via libc/posix, adoptRaw read end, same three steps with write end. Also adoptRaw read test (can reuse pipechild/workerpipe
+   pattern: `aio.adoptRaw(end.intoRaw())` instead of adoptStdout) -> same bytes as adoptStdout.  (tests use `import testing use *; initAll(); ... finalAll(); done()`, actors with `async fn`, Channel to main: see aio/tests/stat.cone.)
+2. New package `fswatch` (own package, imports fs, aio, actors, iocore, time, collections, path, iobuf). Files: packages/fswatch/congo.toml ([package] name/version/output="library"), src/fswatch.cone (root: `mod fswatch;` + //! guide, imports; other src files are
+   fragments with `//` header, no mod/imports), tests/*.cone with .out. Add to its library domain page doc/library/*.html and run `python tools/library/check_catalogue.py`; run C:\src\factory\tools\names-check.ps1 on the worktree.
+   Cone syntax learned: enum with payload variants: `enum Change { Created(Path); Modified(Path); Removed(Path); Renamed(Path, Path); Rescanned(Path); }` built as `Change.Created(p)`, matched `case let Created(p) {..}` (doc/manual/examples/guide-enums.cone);
+   `Instant.fromNanos`, `Duration.fromMillis`, `Instant +/- Duration`, `Clock.synth()`; Dict[String,V] has insert/get/remove/contains/keys/entries/drain; List push/len/view/sortBy; fs.readDir (entries have name,path,isDir,isFile,isLink), fs.lstat (size i64, modified Timestamp whole seconds, isDir,isFile), fs.tempDir().path().
+   Tools: no `python - <<EOF` scripts that open() for write (a hook blocks it): use the Edit/Write tools.
+3. DESIGN (refines the first handover; uniform "pump" design so every backend yields batches):
+   - Types: WatchBackend{Auto,Native,Poll}; WatchOptions{recursive,debounce,include,exclude,maxEntries(100000),backend,interval(1s)} + defaults(); Change enum above; WatchError{kind TooManyEntries|NotFound|Io, code, text} is Error.
+   - `Pending` (private): Dict[String path, Entry{kind: created/modified/removed/renamed, from: String, last: Instant}], `add(kind, path, now)` with coalescing: Created+Modified=Created; Created+Removed=nothing; Removed+Created=Modified; Modified+Removed=Removed;
+     Renamed(from,to) where `from` is Created-unreported -> Modified(to) (editor write-then-rename); `due(now, debounce)` returns entries quiet >= debounce, sorted by path, and removes them; `nextDue(debounce) Option[Instant]`.
+   - `PollWatcher` (public Move struct, no actors): over(paths, &WatchOptions) Result[PollWatcher, WatchError] (baseline snapshot taken here), `poll(self: &uni, now: Instant) Result[List[Change], WatchError]`: scan when now >= nextScan (first poll scans at once), nextScan = now + interval,
+     diff snapshot (path -> size,mtime sec,kind via readDir + lstat, not following links; kind change reported Modified; dir mtime ignored) into Pending, then return Pending.due(now). skipped() counts unreadable dirs (EACCES etc., skipped not fatal). maxEntries exceeded -> Err TooManyEntries.
+     include applies to non-directories only, exclude to every entry (an excluded dir is not descended); both by entry NAME via fs.matchName (no `**`; say so in docs); exclude wins; recursive=false lists only each root's own entries.
+     Polling sees no renames (Removed+Created) and misses a same-size same-second rewrite: document.
+   - `Watcher` (actor): `Watcher.over(paths, opts)`; `next()` returns actors.Awaitable[Result[List[Change], WatchError]] built with `actors.Awaitable[R].make(fn(rp: actors.ReplyOf[R]) [me] {me.waitNext(rp);})` (pattern: actorhttp/src/clientactor.cone ~2376) over a behaviour `waitNext(self, rp)` that answers at once from a queue of
+     batches or keeps rp; pumps are actors (PollPump: sleepUntil next scan/due then PollWatcher.poll; WinPump one per root: open dir handle, adoptRaw, loop `pipe.changesIn(IoBuf(64KiB), recursive, IoLimits.until(due))`, parse FILE_NOTIFY_INFORMATION, Pending, deliver due batches to the Watcher
+     with `deliver`; 0-byte answer => rescan (diff via a PollWatcher-style scan, report Rescanned(root)); root removed (read fails) => poll for reappearance every 250 ms, reopen, Rescanned; LinuxPump: one inotify fd (inotify_init1 NONBLOCK|CLOEXEC; add FFI like iocore/linux.cone ~146), adoptRaw, `pipe.readIn`, parse
+     struct inotify_event (wd i32, mask u32, cookie u32, len u32, name), wd->dir table, per-dir inotify_add_watch (ENOSPC => rescan), IN_Q_OVERFLOW => rescan + Rescanned, IN_MOVED_FROM/TO paired by cookie => Renamed, new subdirs watched and scanned). `Watcher.close()` stops pumps (flag + cancelRead). Auto = Native on Windows/Linux, Poll elsewhere.
+   - Windows buffer 64 KiB; reads loop until closed; keep at most one outstanding read per pump.
+4. Tests (acceptance 1-4 in the brief; prove-first: run the new fswatch tests with the official compiler before the package exists and save that log path), polling tests with explicit Instants (no sleeping); native tests wait on next() with a deadline; 1-worker ping test; idle-CPU bench (10,000 files, 10 s, per backend) + full-scan time (timed run: write timed-request.json per protocol "Result file"); bench VM runs under bench lock, deallocate after.
+5. examples/reload.cone; docs: new doc/manual page (or section on lib-fs.html pointing to it; say which); PR body lists every new public name with its reason + the aio/iocore additions (`adoptRaw`, `Pipe.changes/changesIn`, `diag.kindDirChanges`) + package name `fswatch` with its reason (fs must not import actors/aio) + matchName. Remove build/HANDOVER.md from the branch before the PR (ruling 7). Never `git stash`.
