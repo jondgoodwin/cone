@@ -21,13 +21,16 @@
 //! ```cone
 //! import fswatch;
 //! import path use Path;
+//! import collections use List;
 //!
 //! actor Reloader {
 //!   pub async fn run(self, file: Path) {
 //!     var opts = fswatch.WatchOptions.defaults();
 //!     opts.debounce = time.Duration.fromMillis(100i64);
-//!     match fswatch.Watcher.over([file.parent()], &opts) {
-//!       case var Ok(w) {
+//!     var folders = List[Path]();
+//!     folders.push(file.parent());
+//!     match await fswatch.Watcher.over(&folders, &opts) {
+//!       case let Ok(w) {
 //!         while true {
 //!           match await w.next() {
 //!             case let Ok(batch) { /* reload when the batch names file */ }
@@ -40,6 +43,31 @@
 //!   }
 //! }
 //! ```
+//!
+//! A watch is of folders, not of one file: an editor that saves by writing a new file and renaming it over the old one
+//! is seen. `examples/reload.cone` is this made whole.
+//!
+//! ## What each backend reports
+//!
+//! - `Native` on Windows: a rename inside the watched tree is one `Renamed(from, to)`; a rename in from outside the tree is
+//!   a `Created`, out of it a `Removed`. A file saved by writing a new file and renaming it over the old one (an editor's
+//!   save) is one `Modified` of the file after the debounce. A folder's own "modified" events are not reported. When the
+//!   system's event buffer overflows, changes are lost: the watcher reports `Rescanned(root)`, which says "look again". It
+//!   holds no snapshot of the tree (that is why it costs nothing between changes), so it cannot say which paths changed.
+//!   When a watched root is removed, `Removed(root)` is reported, the watcher looks for the root again every 250 ms,
+//!   and when it is back reports `Rescanned(root)` and goes on. `opts.maxEntries` is not enforced (there is no table of
+//!   entries), and `skipped()` stays 0.
+//! - `Native` on Linux: the same, from inotify, with one watch per folder, and a folder that appears is watched and its
+//!   contents reported as `Created`. `opts.maxEntries` limits the folders watched (`WatchErrorKind.TooManyEntries`). A
+//!   folder that cannot be read (permission denied) is skipped, and counted by `skipped()`. When the kernel's queue
+//!   overflows (`IN_Q_OVERFLOW`) or the system's watch limit is reached, the watcher reports `Rescanned(root)` too.
+//! - `Poll`: no renames (a `Removed` and a `Created`), `skipped()` counts the folders it could not list, and it does not
+//!   see a rewrite that keeps the size and the modification time (a whole second). A scan costs time in proportion to the tree
+//!   and is repeated every `opts.interval`. It never reports `Rescanned`. A tree past `opts.maxEntries` is an error.
+//! - `Watcher.rescan()` asks for the same report as an overflow: `Rescanned` for each root.
+//!
+//! A `Watcher`'s reading ends when it is dropped or `close()` is called; a `next()` waiting then answers `Err` of kind
+//! `Closed`. A second `next()` while one waits answers the older one with an empty batch.
 
 mod fswatch;
 
