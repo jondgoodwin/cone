@@ -1,0 +1,835 @@
+//! SQLite, the embedded SQL database, for services that keep their state in a file, without ever blocking an actor's worker.
+//!
+//! A `Database` is a SQLite connection that lives on a thread of its own, a lane of the blocking pool (`iocore.addLane`) with one
+//! thread, outside the actors' workers. Every call on a `Database` is awaited: it sends one whole job to that thread and the caller's
+//! worker goes on running other actors until the answer comes back. A call costs one hop to the database's thread and back.
+//!
+//! The job is a closure. `db.call(work)` runs `work` on the database's thread and hands it the `Conn`, the synchronous API: `prepare`,
+//! the `Stmt` binds, `step`, the column reads, `rows`, `exec`, `changes`, `lastInsertRowid`. Code between the statements (read counts,
+//! decide, then write) is plain Cone in `work`. `db.transact(work)` is the same between `BEGIN IMMEDIATE` and `COMMIT`, and rolls
+//! back when `work` answers an `Err`. `db.query` and `db.execute` are one statement as one call. The `Conn` and its `Stmt`s cannot
+//! leave `work` (they are not Sendable, and a `Stmt` borrows its `Conn`), so nothing touches the connection from another thread.
+//!
+//! A deadline (`callIn(work, IoLimits.until(t))`) or a cancel stops a long query: the caller's side calls `sqlite3_interrupt` on the
+//! connection and the call answers an `Interrupted` error. A job still queued is taken out without running.
+//!
+//! The library is the system's: `winsqlite3.dll` on Windows 10 and later, `libsqlite3` on Linux. No SQLite source is built here.
+//!
+//! ```cone
+//! mod sqlitedemo;
+//! import actors;
+//! import collections use *;
+//! import sqlite use *;
+//!
+//! actor Counter {
+//!   pub async fn run(self) i64 {
+//!     var db = match await Database.openMemory() { case let Ok(d) {d} case let Err(e) {return -1i64;} };
+//!     let made = await db.execute("create table t (id integer primary key, name text)", Values());
+//!     let n = await db.transact[i64](Work[i64](fn(c: &Conn) Result[i64, SqliteError] {
+//!       let seen = c.query("select count(*) from t", &Values())?;
+//!       let next = seen[0][0].asInt() + 1i64;
+//!       var args = Values();
+//!       args.push(Value.text("ada"));
+//!       c.execute("insert into t (name) values (?1)", &args)?;
+//!       Ok[i64, SqliteError](next)
+//!     }));
+//!     let rows = await db.query("select id, name from t", Values());
+//!     match n { case let Ok(k) {k} case let Err(e) {-1i64} }
+//!   }
+//! }
+//! ```
+
+mod sqlite;
+
+import collections use *;
+import libc;
+import sync use Mutex;
+import actors;
+import aio use IoLimits;
+import iobuf use IoBuf, IoHome;
+import iocore use IoError, Lane, Outcome, LaneConfig, addLane;
+
+extern {
+  fn @c sqlite3_libversion() *u8;
+  fn @c sqlite3_open_v2(file: cstr, db: &uni *u8, flags: i32, vfs: *u8) i32;
+  fn @c sqlite3_close_v2(db: *u8) i32;
+  fn @c sqlite3_busy_timeout(db: *u8, ms: i32) i32;
+  fn @c sqlite3_exec(db: *u8, sql: cstr, cb: *u8, arg: *u8, err: *u8) i32;
+  fn @c sqlite3_errmsg(db: *u8) *u8;
+  fn @c sqlite3_errcode(db: *u8) i32;
+  fn @c sqlite3_extended_errcode(db: *u8) i32;
+  fn @c sqlite3_extended_result_codes(db: *u8, on: i32) i32;
+  fn @c sqlite3_interrupt(db: *u8);
+  fn @c sqlite3_progress_handler(db: *u8, n: i32, cb: &fn @c (ctx: *u8) i32, ctx: *u8);
+  fn @c sqlite3_prepare_v2(db: *u8, sql: cstr, nbytes: i32, stmt: &uni *u8, tail: *u8) i32;
+  fn @c sqlite3_step(stmt: *u8) i32;
+  fn @c sqlite3_reset(stmt: *u8) i32;
+  fn @c sqlite3_clear_bindings(stmt: *u8) i32;
+  fn @c sqlite3_finalize(stmt: *u8) i32;
+  fn @c sqlite3_bind_null(stmt: *u8, i: i32) i32;
+  fn @c sqlite3_bind_int64(stmt: *u8, i: i32, v: i64) i32;
+  fn @c sqlite3_bind_double(stmt: *u8, i: i32, v: f64) i32;
+  fn @c sqlite3_bind_text(stmt: *u8, i: i32, text: *u8, n: i32, destructor: *u8) i32;
+  fn @c sqlite3_bind_blob(stmt: *u8, i: i32, data: *u8, n: i32, destructor: *u8) i32;
+  fn @c sqlite3_bind_zeroblob(stmt: *u8, i: i32, n: i32) i32;
+  fn @c sqlite3_column_type(stmt: *u8, i: i32) i32;
+  fn @c sqlite3_column_int64(stmt: *u8, i: i32) i64;
+  fn @c sqlite3_column_double(stmt: *u8, i: i32) f64;
+  fn @c sqlite3_column_text(stmt: *u8, i: i32) *u8;
+  fn @c sqlite3_column_blob(stmt: *u8, i: i32) *u8;
+  fn @c sqlite3_column_bytes(stmt: *u8, i: i32) i32;
+  fn @c sqlite3_changes(db: *u8) i32;
+  fn @c sqlite3_last_insert_rowid(db: *u8) i64;
+  fn @c sqlite3_column_count(stmt: *u8) i32;
+}
+
+// SQLITE_OPEN_READONLY 1, READWRITE 2, CREATE 4, NOMUTEX 0x8000: the connection is used by one thread only, so the library's
+// multi-thread mode is enough
+const OPEN_READ_ONLY = 0x8001i32;
+const OPEN_READ_WRITE_CREATE = 0x8006i32;
+const SQLITE_ROW = 100i32;
+const SQLITE_DONE = 101i32;
+const SQLITE_BUSY = 5i32;
+const SQLITE_LOCKED = 6i32;
+const SQLITE_READONLY = 8i32;
+const SQLITE_INTERRUPT = 9i32;
+const SQLITE_CORRUPT = 11i32;
+const SQLITE_NOTFOUND = 12i32;
+const SQLITE_CONSTRAINT = 19i32;
+const SQLITE_NOTADB = 26i32;
+const SQLITE_RANGE = 25i32;
+
+/// The column type `colType` answers for an integer.
+pub const COL_INTEGER = 1i32;
+/// The column type `colType` answers for a floating-point number.
+pub const COL_FLOAT = 2i32;
+/// The column type `colType` answers for text.
+pub const COL_TEXT = 3i32;
+/// The column type `colType` answers for a blob (bytes).
+pub const COL_BLOB = 4i32;
+/// The column type `colType` answers for NULL.
+pub const COL_NULL = 5i32;
+
+// SQLITE_TRANSIENT: SQLite copies what is bound at once, so the caller's bytes need only live through the call
+fn transient() *u8 { 0xFFFFFFFFFFFFFFFFusize as *u8 }
+
+/// Returns the version of the SQLite library linked in, such as "3.53.4".
+pub fn version() String { trust String.fromCStr(cstr.fromPtr(sqlite3_libversion())) }
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+/// What kind of failure a `SqliteError` is, from SQLite's primary result code.
+pub enum SqliteErrorKind {
+  /// Another connection holds the lock and the wait ran out (SQLITE_BUSY).
+  Busy,
+  /// A table of this connection is locked (SQLITE_LOCKED).
+  Locked,
+  /// A constraint (unique, not null, foreign key, check) refused the write.
+  Constraint,
+  /// SQLite could not find what was asked for (SQLITE_NOTFOUND).
+  NotFound,
+  /// The database file is damaged or not a database.
+  Corrupt,
+  /// The database is read-only.
+  ReadOnly,
+  /// The call was stopped: a deadline, a cancel, or `sqlite3_interrupt`.
+  Interrupted,
+  /// A text column held bytes that are not UTF-8.
+  InvalidText,
+  /// Any other failure, such as a syntax error.
+  Other
+}
+
+/// A failed call: SQLite's primary and extended result codes, its message, and the `kind()` that sorts them.
+pub struct SqliteError is Sendable {
+  /// SQLite's primary result code (0 when the error is not SQLite's own).
+  pub primary: i32;
+  /// SQLite's extended result code (0 when the error is not SQLite's own).
+  pub extended: i32;
+  /// SQLite's message, led by the step that failed ("prepare: ...").
+  pub message: String;
+  k: SqliteErrorKind;
+
+  /// Returns the kind of the failure.
+  pub fn kind(self: &) SqliteErrorKind { k }
+}
+
+fn kindOfCode(primary: i32) SqliteErrorKind {
+  if primary == SQLITE_BUSY { SqliteErrorKind.Busy }
+  else if primary == SQLITE_LOCKED { SqliteErrorKind.Locked }
+  else if primary == SQLITE_CONSTRAINT { SqliteErrorKind.Constraint }
+  else if primary == SQLITE_NOTFOUND { SqliteErrorKind.NotFound }
+  else if primary == SQLITE_CORRUPT || primary == SQLITE_NOTADB { SqliteErrorKind.Corrupt }
+  else if primary == SQLITE_READONLY { SqliteErrorKind.ReadOnly }
+  else if primary == SQLITE_INTERRUPT { SqliteErrorKind.Interrupted }
+  else { SqliteErrorKind.Other }
+}
+
+fn errorOf(what: &str, extended: i32, msg: &str) SqliteError {
+  var line = String.from(what);
+  line.append(": ");
+  line.append(msg);
+  SqliteError(extended & 255i32, extended, line, kindOfCode(extended & 255i32))
+}
+
+fn plainError(what: &str, k: SqliteErrorKind) SqliteError {
+  SqliteError(if k == SqliteErrorKind.Interrupted { SQLITE_INTERRUPT } else { 0i32 }, 0i32, String.from(what), k)
+}
+
+// ---------------------------------------------------------------------------
+// Value
+// ---------------------------------------------------------------------------
+
+const VALUE_NULL = 0u8;
+const VALUE_INT = 1u8;
+const VALUE_REAL = 2u8;
+const VALUE_TEXT = 3u8;
+const VALUE_BLOB = 4u8;
+
+/// A value bound to a statement or read from a row: NULL, an integer, a floating-point number, text or bytes.
+pub struct Value is Sendable {
+  kind: u8;
+  number: i64;
+  dbl: f64;
+  bytes: List[u8];
+
+  /// Makes the NULL value.
+  pub fn sqlNull() Value { Value(VALUE_NULL, 0i64, 0.0, List[u8]()) }
+  /// Makes an integer value.
+  pub fn int(n: i64) Value { Value(VALUE_INT, n, 0.0, List[u8]()) }
+  /// Makes a floating-point value.
+  pub fn real(x: f64) Value { Value(VALUE_REAL, 0i64, x, List[u8]()) }
+  /// Makes a text value holding a copy of 't'.
+  pub fn text(t: &str) Value {
+    var b = List[u8]();
+    b.appendSlice(t);
+    Value(VALUE_TEXT, 0i64, 0.0, b)
+  }
+  /// Makes a blob value holding a copy of the bytes 'v'.
+  pub fn blob(v: &Array[u8]) Value {
+    var b = List[u8]();
+    b.appendSlice(v);
+    Value(VALUE_BLOB, 0i64, 0.0, b)
+  }
+
+  /// Returns whether the value is NULL.
+  pub fn isNull(self: &) bool { kind == VALUE_NULL }
+  /// Returns whether the value is an integer.
+  pub fn isInt(self: &) bool { kind == VALUE_INT }
+  /// Returns whether the value is a floating-point number.
+  pub fn isReal(self: &) bool { kind == VALUE_REAL }
+  /// Returns whether the value is text.
+  pub fn isText(self: &) bool { kind == VALUE_TEXT }
+  /// Returns whether the value is a blob.
+  pub fn isBlob(self: &) bool { kind == VALUE_BLOB }
+
+  /// Returns the integer the value holds (0 for a value that is not an integer).
+  pub fn asInt(self: &) i64 { number }
+  /// Returns the floating-point number the value holds (0 for a value that is not one).
+  pub fn asReal(self: &) f64 { dbl }
+  /// Returns a copy of the value's bytes as text (empty for a value that is not text).
+  pub fn asText(self: &) String { String.fromBytes(bytes.view()) }
+  /// Returns a copy of the value's bytes (empty for a value that is neither text nor a blob).
+  pub fn asBlob(self: &) List[u8] {
+    var out = List[u8]();
+    out.appendSlice(bytes.view());
+    out
+  }
+}
+
+/// The values bound to a statement, or the columns of one row.
+pub alias Values = List[Value];
+
+/// What a statement answers: a list of rows, which is empty for a statement that only writes.
+pub alias Rows = List[Values];
+
+// ---------------------------------------------------------------------------
+// The shared state of one database, and the progress handler that polls it
+// ---------------------------------------------------------------------------
+
+// One database's state, in one counted heap block: the connection handle, which job runs on it, and the flag that stops it. The
+// database's own thread makes and closes the connection; another thread's only touch is 'abandon', which holds 'lock'
+struct Core {
+  lock: Mutex;
+  h: *u8;                   // the connection, or null before it is opened and after it is closed
+  running: u64;             // the id of the job running on the lane's thread, or 0
+  stop: Atomic[u32];        // 1 once the running job has been interrupted
+  nextId: Atomic[u64];
+  refs: Atomic[usize];
+}
+
+fn coreMake() *Core trust {
+  let p = libc.malloc(mem.sizeof[Core]()) as *Core;
+  if p as usize == 0usize { panic("sqlite: out of memory"); }
+  mem.writeRaw[Core](p, Core(Mutex.make(), null, 0u64, Atomic[u32].of(0u32), Atomic[u64].of(0u64), Atomic[usize].of(1usize)));
+  p
+}
+
+fn coreHold(c: *Core) trust { (*c).refs.add(1usize); }
+
+fn coreRelease(c: *Core) trust {
+  if (*c).refs.sub(1usize) == 1usize {
+    mem.finalize(c);
+    libc.free(c as *u8);
+  }
+}
+
+// SQLite calls this every few thousand steps of a statement, on the lane's thread: a nonzero answer interrupts it. It closes
+// the gap where an interrupt falls between two statements
+fn @c progressCheck(ctx: *u8) i32 trust {
+  if (*(ctx as *Core)).stop.load() != 0u32 { 1i32 } else { 0i32 }
+}
+
+// ---------------------------------------------------------------------------
+// Conn and Stmt: the synchronous API, reachable only on the database's thread
+// ---------------------------------------------------------------------------
+
+/// The connection, handed to the `work` of `call` and `transact`. It lives only for that call, on the database's own thread, and
+/// cannot be stored, returned or sent.
+pub struct Conn {
+  core: *Core;
+
+  fn h(self: &) *u8 trust { (*core).h }
+
+  fn stopped(self: &) bool trust { (*core).stop.load() != 0u32 }
+
+  fn failed(self: &, what: &str) SqliteError {
+    let db = self.h();
+    let msg = trust String.fromCStr(cstr.fromPtr(sqlite3_errmsg(db)));
+    errorOf(what, trust sqlite3_extended_errcode(db), msg.view())
+  }
+
+  /// Runs SQL that returns no rows: one statement or several. The result is the reason when it fails.
+  pub fn exec(self: &, sql: &str) Result[void, SqliteError] {
+    if self.stopped() { return Err[void, SqliteError](plainError("exec: interrupted", SqliteErrorKind.Interrupted)); }
+    var text = String.from(sql);
+    if trust sqlite3_exec(self.h(), text.cstr(), null, null, null) != 0i32 { return Err[void, SqliteError](self.failed("exec")); }
+    Ok[void, SqliteError](nil)
+  }
+
+  /// Makes a prepared statement of the SQL text 'sql' (one statement, with parameters written ?1, ?2 and so on). It is finished
+  /// when it is dropped or `close`d.
+  pub fn prepare(self: &, sql: &str) Result[Stmt, SqliteError] {
+    if self.stopped() { return Err[Stmt, SqliteError](plainError("prepare: interrupted", SqliteErrorKind.Interrupted)); }
+    var text = String.from(sql);
+    var s: *u8 = null;
+    if trust sqlite3_prepare_v2(self.h(), text.cstr(), -1i32, &uni s, null) != 0i32 { return Err[Stmt, SqliteError](self.failed("prepare")); }
+    Ok[Stmt, SqliteError](Stmt(s, Conn(core)))
+  }
+
+  // What the lane's thread runs to open or close the connection (it is made and ended there, as it is used there)
+  fn openAt(self: &, path: &str, flags: i32) Result[void, SqliteError] trust {
+    var text = String.from(path);
+    var h: *u8 = null;
+    let rc = sqlite3_open_v2(text.cstr(), &uni h, flags, null);
+    if rc != 0i32 {
+      let msg = if h as usize != 0usize { String.fromCStr(cstr.fromPtr(sqlite3_errmsg(h))) } else { String.from("out of memory") };
+      let ext = if h as usize != 0usize { sqlite3_extended_errcode(h) } else { rc };
+      if h as usize != 0usize { sqlite3_close_v2(h); }
+      return Err[void, SqliteError](errorOf("open", ext, msg.view()));
+    }
+    sqlite3_extended_result_codes(h, 1i32);
+    sqlite3_busy_timeout(h, 5000i32);
+    (*core).lock.lock();
+    (*core).h = h;
+    (*core).lock.unlock();
+    sqlite3_progress_handler(h, 1000i32, &progressCheck, core as *u8);
+    if flags != OPEN_READ_ONLY { self.exec("pragma journal_mode = wal")?; }
+    self.exec("pragma synchronous = full")?;
+    self.exec("pragma foreign_keys = on")?;
+    Ok[void, SqliteError](nil)
+  }
+
+  fn closeAt(self: &) trust {
+    (*core).lock.lock();
+    let h = (*core).h;
+    (*core).h = null;
+    (*core).lock.unlock();
+    if h as usize != 0usize { sqlite3_close_v2(h); }
+  }
+
+  // Runs SQL when the job was interrupted too (a rollback must not be refused by the stop flag)
+  fn execForce(self: &, sql: &str) Result[void, SqliteError] {
+    trust { (*core).stop.store(0u32); }
+    self.exec(sql)
+  }
+
+  /// Returns how many rows the latest insert, update or delete changed.
+  pub fn changes(self: &) i64 { i64.from(trust sqlite3_changes(self.h())) }
+
+  /// Returns the rowid of the latest successful insert.
+  pub fn lastInsertRowid(self: &) i64 { trust sqlite3_last_insert_rowid(self.h()) }
+
+  /// Prepares 'sql', binds 'params' in order (the first to parameter 1), and returns every row.
+  pub fn query(self: &, sql: &str, params: &Values) Result[Rows, SqliteError] {
+    var s = self.prepare(sql)?;
+    s.rows(params)
+  }
+
+  /// Runs the statement 'sql' with 'params' bound, and returns how many rows it changed.
+  pub fn execute(self: &, sql: &str, params: &Values) Result[i64, SqliteError] {
+    var s = self.prepare(sql)?;
+    s.rows(params)?;
+    Ok[i64, SqliteError](self.changes())
+  }
+}
+
+/// A prepared statement, made by `Conn.prepare`: bind its parameters (counted from 1), `step` it, and read the columns of the
+/// current row (counted from 0). It borrows its `Conn`, so it cannot outlive `work`.
+pub struct Stmt is Move {
+  h: *u8;
+  c: Conn;
+
+  /// Binds parameter 'i' (counting from 1) to NULL.
+  pub fn bindNull(self: &uni, i: i32) Result[void, SqliteError] {
+    if trust sqlite3_bind_null(h, i) != 0i32 { return Err[void, SqliteError](c.failed("bind")); }
+    Ok[void, SqliteError](nil)
+  }
+  /// Binds parameter 'i' (counting from 1) to the integer 'v'.
+  pub fn bindInt(self: &uni, i: i32, v: i64) Result[void, SqliteError] {
+    if trust sqlite3_bind_int64(h, i, v) != 0i32 { return Err[void, SqliteError](c.failed("bind")); }
+    Ok[void, SqliteError](nil)
+  }
+  /// Binds parameter 'i' (counting from 1) to the floating-point number 'v'.
+  pub fn bindReal(self: &uni, i: i32, v: f64) Result[void, SqliteError] {
+    if trust sqlite3_bind_double(h, i, v) != 0i32 { return Err[void, SqliteError](c.failed("bind")); }
+    Ok[void, SqliteError](nil)
+  }
+  /// Binds parameter 'i' (counting from 1) to a copy of the text 'v'.
+  pub fn bindText(self: &uni, i: i32, v: &str) Result[void, SqliteError] {
+    let b: &Array[u8] = v;
+    // a null pointer would bind NULL, so empty text points at a byte of its own
+    let one = Array[u8, 1]() <- fill 0u8;
+    let p = if b.len == 0usize { &[]one as *u8 } else { b as *u8 };
+    if trust sqlite3_bind_text(h, i, p, i32.from(b.len), transient()) != 0i32 { return Err[void, SqliteError](c.failed("bind")); }
+    Ok[void, SqliteError](nil)
+  }
+  /// Binds parameter 'i' (counting from 1) to a copy of the bytes 'v'.
+  pub fn bindBlob(self: &uni, i: i32, v: &Array[u8]) Result[void, SqliteError] {
+    if v.len == 0usize {
+      if trust sqlite3_bind_zeroblob(h, i, 0i32) != 0i32 { return Err[void, SqliteError](c.failed("bind")); }
+      return Ok[void, SqliteError](nil);
+    }
+    if trust sqlite3_bind_blob(h, i, v as *u8, i32.from(v.len), transient()) != 0i32 { return Err[void, SqliteError](c.failed("bind")); }
+    Ok[void, SqliteError](nil)
+  }
+
+  /// Runs the statement one step. The result is true when a row is ready to read, and false when the statement is done.
+  pub fn step(self: &uni) Result[bool, SqliteError] {
+    if c.stopped() { return Err[bool, SqliteError](plainError("step: interrupted", SqliteErrorKind.Interrupted)); }
+    let r = trust sqlite3_step(h);
+    if r == SQLITE_ROW { return Ok[bool, SqliteError](true); }
+    if r == SQLITE_DONE { return Ok[bool, SqliteError](false); }
+    Err[bool, SqliteError](c.failed("step"))
+  }
+
+  /// Puts the statement back to before its first step, with its bindings kept. The failure of an earlier step is reported here too.
+  pub fn reset(self: &uni) Result[void, SqliteError] {
+    if trust sqlite3_reset(h) != 0i32 { return Err[void, SqliteError](c.failed("reset")); }
+    Ok[void, SqliteError](nil)
+  }
+
+  /// Sets every parameter of the statement back to NULL.
+  pub fn clearBindings(self: &uni) { trust sqlite3_clear_bindings(h); }
+
+  /// Returns how many columns each row of this statement has (0 for one that only writes).
+  pub fn columns(self: &) i32 { trust sqlite3_column_count(h) }
+
+  /// Returns the type stored in column 'i' (counting from 0) of the current row: `COL_INTEGER`, `COL_FLOAT`, `COL_TEXT`, `COL_BLOB`
+  /// or `COL_NULL`.
+  pub fn colType(self: &, i: i32) i32 { trust sqlite3_column_type(h, i) }
+
+  /// Returns whether column 'i' (counting from 0) of the current row is NULL.
+  pub fn colIsNull(self: &, i: i32) bool { trust sqlite3_column_type(h, i) == COL_NULL }
+
+  /// Returns column 'i' (counting from 0) of the current row as an integer, converted by SQLite if it is another type.
+  pub fn colInt(self: &, i: i32) i64 { trust sqlite3_column_int64(h, i) }
+
+  /// Returns column 'i' (counting from 0) of the current row as a floating-point number, converted by SQLite if it is another type.
+  pub fn colReal(self: &, i: i32) f64 { trust sqlite3_column_double(h, i) }
+
+  /// Returns column 'i' (counting from 0) of the current row as UTF-8 text, converted by SQLite if it is another type; NULL gives
+  /// empty text. Bytes that are not UTF-8 are an `InvalidText` error, not a panic.
+  pub fn colText(self: &, i: i32) Result[String, SqliteError] {
+    let p = trust sqlite3_column_text(h, i);
+    if p as usize == 0usize { return Ok[String, SqliteError](String()); }
+    let n = usize.from(trust sqlite3_column_bytes(h, i));
+    match String.fromUtf8(trust mem.sliceFromParts[u8](p, n)) {
+      case let Ok(s) { Ok[String, SqliteError](s) }
+      case let Err(e) { Err[String, SqliteError](plainError("column: text is not UTF-8", SqliteErrorKind.InvalidText)) }
+    }
+  }
+
+  /// Returns column 'i' (counting from 0) of the current row as a copy of its bytes.
+  pub fn colBlob(self: &, i: i32) List[u8] {
+    var out = List[u8]();
+    let p = trust sqlite3_column_blob(h, i);
+    let n = usize.from(trust sqlite3_column_bytes(h, i));
+    if n > 0usize { out.appendSlice(trust mem.sliceFromParts[u8](p, n)); }
+    out
+  }
+
+  /// Binds the values 'args' in order (the first to parameter 1), steps to the end, copies every row out and resets the statement,
+  /// so a statement kept prepared may be run again. Each column comes back as the `Value` of its stored type.
+  pub fn rows(self: &uni, args: &Values) Result[Rows, SqliteError] {
+    var i = 0usize;
+    while i < args.len() {
+      let at = i32.from(i) + 1i32;
+      let a = &args[i];
+      if a.isNull() { self.bindNull(at)?; }
+      else if a.isInt() { self.bindInt(at, a.asInt())?; }
+      else if a.isReal() { self.bindReal(at, a.asReal())?; }
+      else if a.isText() { let t = a.asText(); self.bindText(at, t.view())?; }
+      else { let b = a.asBlob(); self.bindBlob(at, b.view())?; }
+      i = i + 1usize;
+    }
+    var out = List[Values]();
+    while self.step()? {
+      var row = List[Value]();
+      var col = 0i32;
+      while col < self.columns() {
+        let t = self.colType(col);
+        if t == COL_INTEGER { row.push(Value.int(self.colInt(col))); }
+        else if t == COL_FLOAT { row.push(Value.real(self.colReal(col))); }
+        else if t == COL_TEXT { let txt = self.colText(col)?; row.push(Value.text(txt.view())); }
+        else if t == COL_BLOB { row.push(Value.blob(self.colBlob(col).view())); }
+        else { row.push(Value.sqlNull()); }
+        col = col + 1i32;
+      }
+      out.push(row);
+    }
+    self.reset()?;
+    Ok[Rows, SqliteError](out)
+  }
+
+  /// Finishes the statement now. It is finished anyway when dropped.
+  pub fn close(self: &uni) { trust sqlite3_finalize(h); h = null; }
+
+  fn final(self: &uni) { if h as usize != 0usize { trust sqlite3_finalize(h); } }
+}
+
+// ---------------------------------------------------------------------------
+// The lane of a database: one thread of the blocking pool, outside the actors' workers
+// ---------------------------------------------------------------------------
+
+// Lanes of the blocking pool live as long as the process (and there are at most 64), so a closed database gives its lane back:
+// bit n of 'freeLanes' is set while lane n is free. An open takes the lowest set bit, or adds a lane of one thread when none is
+let freeLanes: Atomic[u64];
+
+fn @initpure init() { freeLanes = Atomic[u64].of(0u64); }
+
+fn takeLane() Lane {
+  var seen = freeLanes.load();
+  while seen != 0u64 {
+    var id = 0u32;
+    while (seen >> u64.from(id)) & 1u64 == 0u64 { id = id + 1u32; }
+    let want = seen & (0xFFFFFFFFFFFFFFFFu64 - (1u64 << u64.from(id)));
+    var now = 0u64;
+    var won = false;
+    now, won = freeLanes.compareSwap(seen, want);
+    if won { return Lane(id); }
+    seen = now;
+  }
+  addLane(LaneConfig(name: "sqlite", minThreads: 0u32, maxThreads: 1u32, queueBound: 4096u32))
+}
+
+fn giveLaneBack(lane: Lane) { freeLanes.bitOr(1u64 << u64.from(lane.id)); }
+
+// ---------------------------------------------------------------------------
+// A job: the caller's closure and its answer, away on the database's lane
+// ---------------------------------------------------------------------------
+
+/// The closure that `call` and `transact` send to the database's thread: it is handed the `Conn` and its result comes back to
+/// the caller. What it captures must be Sendable.
+pub alias Work[T] = Uni[fn(c: &Conn) Result[T, SqliteError] + Sendable];
+
+// The record that goes to the lane: the closure, then its answer. Two holders count it: the caller's driver and the pool's side
+// (the guard on the job's buffer), which lets go when the buffer dies on any path (ran, taken out unrun, or abandoned running
+// after a deadline)
+struct Job[T: Sendable] {
+  work: Option[Work[T]];
+  result: Option[Result[T, SqliteError]];
+  core: *Core;
+  id: u64;
+  abandoned: Atomic[u32];
+  refs: Atomic[usize];
+}
+
+fn jobMake[T: Sendable](core: *Core, work: Work[T]) *Job[T] trust {
+  let p = libc.malloc(mem.sizeof[Job[T]]()) as *Job[T];
+  if p as usize == 0usize { panic("sqlite: out of memory"); }
+  coreHold(core);
+  let id = (*core).nextId.add(1u64) + 1u64;
+  mem.writeRaw[Job[T]](p, Job[T](Some[Work[T]](work), None[Result[T, SqliteError]], core, id, Atomic[u32].of(0u32), Atomic[usize].of(2usize)));
+  p
+}
+
+fn jobRelease[T: Sendable](j: *Job[T]) trust {
+  if (*j).refs.sub(1usize) == 1usize {
+    let core = (*j).core;
+    mem.finalize(j);
+    libc.free(j as *u8);
+    coreRelease(core);
+  }
+}
+
+struct JobGuard[T: Sendable] is trust Sendable {
+  j: *Job[T];
+  fn final(self: &uni) { jobRelease[T](j); }
+}
+
+fn giveJob[T: Sendable](g: &JobGuard[T], b: IoBuf) {}
+
+// The work of the pool's thread: it runs on the database's lane, and only there is the connection touched
+fn runJob[T: Sendable](arg: u64, buf: &uni IoBuf) Outcome trust {
+  let j = usize.from(arg) as *Job[T];
+  let core = (*j).core;
+  (*core).lock.lock();
+  (*core).running = (*j).id;
+  (*core).stop.store(0u32);
+  (*core).lock.unlock();
+  var w = None[Work[T]];
+  w <-> (*j).work;
+  var out: Result[T, SqliteError];
+  if (*j).abandoned.load() != 0u32 {
+    out = Err[T, SqliteError](plainError("call: interrupted before it started", SqliteErrorKind.Interrupted));
+  } else {
+    match w {
+      case let Some(f) {
+        let conn = Conn(core);
+        out = f(&conn);
+      }
+      case is None[Work[T]] { out = Err[T, SqliteError](plainError("call: no work", SqliteErrorKind.Other)); }
+    }
+  }
+  (*j).result = Some[Result[T, SqliteError]](out);
+  (*core).lock.lock();
+  (*core).running = 0u64;
+  (*core).lock.unlock();
+  Outcome.Done(0usize)
+}
+
+// The caller's side gives up on job j (its deadline passed, or it was cancelled): when it is the one running, SQLite is
+// interrupted; when it has not started, it will see 'abandoned' and not run
+fn abandon[T: Sendable](j: *Job[T]) trust {
+  let core = (*j).core;
+  (*core).lock.lock();
+  (*j).abandoned.store(1u32);
+  if (*core).running == (*j).id && (*core).h as usize != 0usize {
+    (*core).stop.store(1u32);
+    sqlite3_interrupt((*core).h);
+  }
+  (*core).lock.unlock();
+}
+
+// One call's driver: awaits the pool's answer on its own, so the actor that called goes on with its other work
+actor CallDriver[T: Sendable] {
+  jobAt: u64;
+  lane: Lane;
+  lim: IoLimits;
+
+  pub fn init(self: &new, jobAt: u64, lane: Lane, lim: IoLimits) {
+    *self = Self(jobAt: jobAt, lane: lane, lim: lim);
+  }
+
+  pub async fn go(self, rp: actors.ReplyOf[Result[T, SqliteError]]) {
+    let j = trust usize.from(jobAt) as *Job[T];
+    var buf = IoBuf(16usize);
+    {
+      let home = trust IoHome.make[JobGuard[T]](JobGuard[T](j), &giveJob[T]);
+      buf.setHome(&home);
+    }
+    let r = await aio.onPoolIn(lane, &runJob[T], jobAt, buf, lim);
+    var out: Result[T, SqliteError];
+    match r {
+      case let Ok(d) {
+        var res = None[Result[T, SqliteError]];
+        trust { res <-> (*j).result; }
+        match res {
+          case let Some(v) { out = v; }
+          case is None[Result[T, SqliteError]] { out = Err[T, SqliteError](plainError("call: no answer", SqliteErrorKind.Other)); }
+        }
+      }
+      case let Err(e) {
+        if e.isTimedOut() {
+          abandon[T](j);
+          out = Err[T, SqliteError](plainError("call: interrupted, its deadline passed", SqliteErrorKind.Interrupted));
+        } else if e.isCancelled() {
+          abandon[T](j);
+          out = Err[T, SqliteError](plainError("call: interrupted, it was cancelled", SqliteErrorKind.Interrupted));
+        } else {
+          out = Err[T, SqliteError](plainError("call: the database's lane refused the job", SqliteErrorKind.Other));
+        }
+      }
+    }
+    trust jobRelease[T](j);
+    rp.answer(out);
+  }
+}
+
+fn submit[T: Sendable](core: *Core, lane: Lane, work: Work[T], lim: IoLimits) actors.Awaitable[Result[T, SqliteError]] {
+  let j = jobMake[T](core, work);
+  let drv = CallDriver[T](addrOf[Job[T]](j), lane, lim);
+  actors.Awaitable[Result[T, SqliteError]].make(fn(rp: actors.ReplyOf[Result[T, SqliteError]]) [drv] { drv.go(rp); })
+}
+
+// ---------------------------------------------------------------------------
+// Database
+// ---------------------------------------------------------------------------
+
+/// An open SQLite database. It owns a thread of the blocking pool, on which its connection lives; every call is one whole job sent
+/// there and awaited. Close it with `close`; one that is dropped open is closed the same way, in the background.
+pub struct Database is trust Move, Sendable, Shareable {
+  core: *Core;
+  lane: Lane;
+
+  /// Opens (or creates) the database file at 'path'.
+  pub fn open(path: &str) actors.Awaitable[Result[Database, SqliteError]] { openWith(String.from(path), OPEN_READ_WRITE_CREATE) }
+
+  /// Opens a database that lives in memory only, and is gone when it is closed.
+  pub fn openMemory() actors.Awaitable[Result[Database, SqliteError]] { openWith(String.from(":memory:"), OPEN_READ_WRITE_CREATE) }
+
+  /// Opens the existing database file at 'path' for reading only.
+  pub fn openReadOnly(path: &str) actors.Awaitable[Result[Database, SqliteError]] { openWith(String.from(path), OPEN_READ_ONLY) }
+
+  /// Runs 'work' on the database's thread, handed the connection, and answers its result. 'work' must not keep the `Conn` or a
+  /// `Stmt` (the types refuse that).
+  pub fn call[T: Sendable](self: &, work: Work[T]) actors.Awaitable[Result[T, SqliteError]] { submit[T](core, lane, work, IoLimits.none()) }
+
+  /// `call` with a deadline or a cancel group (`IoLimits`): when it passes, a running query is stopped with `sqlite3_interrupt` and the
+  /// call answers an `Interrupted` error; a job still queued is taken out without running.
+  pub fn callIn[T: Sendable](self: &, work: Work[T], lim: IoLimits) actors.Awaitable[Result[T, SqliteError]] { submit[T](core, lane, work, lim) }
+
+  /// `call` between `BEGIN IMMEDIATE` and `COMMIT`: when 'work' answers an `Err` the transaction is rolled back.
+  pub fn transact[T: Sendable](self: &, work: Work[T]) actors.Awaitable[Result[T, SqliteError]] { self.transactIn[T](work, IoLimits.none()) }
+
+  /// `transact` with a deadline or a cancel group.
+  pub fn transactIn[T: Sendable](self: &, work: Work[T], lim: IoLimits) actors.Awaitable[Result[T, SqliteError]] {
+    let wrapped = Work[T](fn(c: &Conn) [var w = work] Result[T, SqliteError] {
+      c.exec("begin immediate")?;
+      let r = w(c);
+      match r {
+        case let Ok(v) {
+          match c.exec("commit") {
+            case let Ok(z) { Ok[T, SqliteError](v) }
+            case let Err(e) { c.execForce("rollback"); Err[T, SqliteError](e) }
+          }
+        }
+        case let Err(e) { c.execForce("rollback"); Err[T, SqliteError](e) }
+      }
+    });
+    submit[T](core, lane, wrapped, lim)
+  }
+
+  /// Runs one statement with 'params' bound and answers all its rows.
+  pub fn query(self: &, sql: &str, params: Values) actors.Awaitable[Result[Rows, SqliteError]] {
+    let text = String.from(sql);
+    self.call[Rows](Work[Rows](fn(c: &Conn) [text, params] Result[Rows, SqliteError] { c.query(text.view(), &params) }))
+  }
+
+  /// Runs one statement with 'params' bound and answers how many rows it changed.
+  pub fn execute(self: &, sql: &str, params: Values) actors.Awaitable[Result[i64, SqliteError]] {
+    let text = String.from(sql);
+    self.call[i64](Work[i64](fn(c: &Conn) [text, params] Result[i64, SqliteError] { c.execute(text.view(), &params) }))
+  }
+
+  /// Closes the database: the close is one more job on its thread, so it waits for the jobs queued before it, and the thread goes
+  /// back to be used by the next `open`.
+  pub fn close(var self: Database) actors.Awaitable[Result[void, SqliteError]] {
+    let c = self.core;
+    let l = self.lane;
+    self.core = null;
+    let drv = Closer(addrOf[Core](c), l.id);
+    actors.Awaitable[Result[void, SqliteError]].make(fn(rp: actors.ReplyOf[Result[void, SqliteError]]) [drv] { drv.go(rp); })
+  }
+
+  fn final(self: &uni) {
+    if core as usize != 0usize {
+      let drv = Closer(addrOf[Core](core), lane.id);
+      drv.dropped();
+    }
+  }
+}
+
+fn addrOf[X](p: *X) u64 { u64.from(p as usize) }
+
+fn closeWork() Work[bool] {
+  Work[bool](fn(c: &Conn) Result[bool, SqliteError] { c.closeAt(); Ok[bool, SqliteError](true) })
+}
+
+fn openWork(path: String, flags: i32) Work[bool] {
+  Work[bool](fn(c: &Conn) [path, flags] Result[bool, SqliteError] {
+    c.openAt(path.view(), flags)?;
+    Ok[bool, SqliteError](true)
+  })
+}
+
+fn openWith(path: String, flags: i32) actors.Awaitable[Result[Database, SqliteError]] {
+  let lane = takeLane();
+  let core = coreMake();
+  let drv = Opener(addrOf[Core](core), lane.id, path, flags);
+  actors.Awaitable[Result[Database, SqliteError]].make(fn(rp: actors.ReplyOf[Result[Database, SqliteError]]) [drv] { drv.go(rp); })
+}
+
+// Opens the connection as the first job of a new database's lane
+actor Opener {
+  coreAt: u64;
+  laneId: u32;
+  path: String;
+  flags: i32;
+
+  pub fn init(self: &new, coreAt: u64, laneId: u32, path: String, flags: i32) {
+    *self = Self(coreAt: coreAt, laneId: laneId, path: path, flags: flags);
+  }
+
+  pub async fn go(self, rp: actors.ReplyOf[Result[Database, SqliteError]]) {
+    let core = trust usize.from(coreAt) as *Core;
+    let lane = Lane(laneId);
+    let p = String.from(path.view());
+    let f = flags;
+    let r = await submit[bool](core, lane, openWork(p, f), IoLimits.none());
+    match r {
+      case let Ok(z) { rp.answer(Ok[Database, SqliteError](Database(core, lane))); }
+      case let Err(e) {
+        // a failed open ends the connection it may have made and gives the lane and the state back
+        let c2 = await submit[bool](core, lane, closeWork(), IoLimits.none());
+        giveLaneBack(lane);
+        trust coreRelease(core);
+        rp.answer(Err[Database, SqliteError](e));
+      }
+    }
+  }
+}
+
+// Closes a database's connection as a job on its lane, then gives the lane and the state back
+actor Closer {
+  coreAt: u64;
+  laneId: u32;
+
+  pub fn init(self: &new, coreAt: u64, laneId: u32) {
+    *self = Self(coreAt: coreAt, laneId: laneId);
+  }
+
+  pub async fn go(self, rp: actors.ReplyOf[Result[void, SqliteError]]) {
+    let core = trust usize.from(coreAt) as *Core;
+    let lane = Lane(laneId);
+    let r = await submit[bool](core, lane, closeWork(), IoLimits.none());
+    giveLaneBack(lane);
+    trust coreRelease(core);
+    match r {
+      case let Ok(z) { rp.answer(Ok[void, SqliteError](nil)); }
+      case let Err(e) { rp.answer(Err[void, SqliteError](e)); }
+    }
+  }
+
+  // A database dropped open: the same close, nobody waiting for its answer
+  pub async fn dropped(self) {
+    let core = trust usize.from(coreAt) as *Core;
+    let lane = Lane(laneId);
+    let r = await submit[bool](core, lane, closeWork(), IoLimits.none());
+    giveLaneBack(lane);
+    trust coreRelease(core);
+  }
+}
