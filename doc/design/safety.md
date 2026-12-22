@@ -110,8 +110,8 @@ operations, `safe-intrinsics.html`), compile with or without it.
 `@needstrust` (a function marked so is a site at each call or taking as a value
 outside `trust`; its own body is not trusted) and `is trust` (it vouches for the
 whole `is` list of a struct) are built, and only reported, not refused.
-`core` is the first package swept, with its unchecked spots marked and its functions
-that need a promise marked `@needstrust`; the other packages follow in rows 1310 to 1315.
+`core` and `collections` are swept, with their unchecked spots marked and their functions
+that need a promise marked `@needstrust`; the other packages follow in rows 1311 to 1315.
 
 **Spellings.** `trust` before an expression takes one operand with its suffixes
 and `as` chain, not binary operators, so `trust *p = v` covers the write and not
