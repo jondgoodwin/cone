@@ -452,8 +452,8 @@ fn btClear(h: *Heap, ti: usize, i: usize) {
   }
 }
 
-fn btTest(h: *Heap, ti: usize, i: usize) bool trust {
-  if *flagPtr(h, ti, 0usize) == 0u8 { return false; }
+fn btTest(h: *Heap, ti: usize, i: usize) bool {
+  trust { if *flagPtr(h, ti, 0usize) == 0u8 { return false; } }
   (l0word(h, ti, i >> 6usize) & (1u64 << u64.from(i & 63usize))) != 0u64
 }
 
@@ -793,53 +793,63 @@ fn smallAlloc(h: *Heap, cl: usize, fresh: *u32) usize {
 
 // The body of smallAlloc, with c's lock held and left held (the caller unlocks); the batch allocate (row 426)
 // calls it once per cell under one take of the lock.
-fn takeCell(h: *Heap, c: *Class, cl: usize, fresh: *u32) usize trust {
-  if c.cur == none {
+fn takeCell(h: *Heap, c: *Class, cl: usize, fresh: *u32) usize {
+  if trust (c.cur == none) {
     var q = btFirst(h, cl);
     if q == none {
-      if c.spare != none {
-        q = c.spare;
-        c.spare = none;
-        c.spareHits = c.spareHits + 1u64;
-        descOf(h, q).state = stActive;
-        c.pages = c.pages + 1u64;
+      if trust (c.spare != none) {
+        trust {
+          q = c.spare;
+          c.spare = none;
+          c.spareHits = c.spareHits + 1u64;
+          descOf(h, q).state = stActive;
+          c.pages = c.pages + 1u64;
+        }
         btSet(h, cl, q);
       } else {
-        q = poolTake(h, c.commit);
+        trust { q = poolTake(h, c.commit); }
         if q == none { return 0usize; }
         let nd = descOf(h, q);
-        nd.cls = u32.from(cl);          // written before any cell of the page is handed out (see freeSmall)
-        nd.state = stActive;
-        nd.used = 0u32;
-        nd.freeHead = 0usize;
-        nd.bump = 0u32;
-        nd.limit = u32.from(c.limit);
-        c.pages = c.pages + 1u64;
+        trust {
+          nd.cls = u32.from(cl);          // written before any cell of the page is handed out (see freeSmall)
+          nd.state = stActive;
+          nd.used = 0u32;
+          nd.freeHead = 0usize;
+          nd.bump = 0u32;
+          nd.limit = u32.from(c.limit);
+          c.pages = c.pages + 1u64;
+        }
         btSet(h, cl, q);
       }
     }
-    c.cur = q;
+    trust { c.cur = q; }
   }
-  let page = c.cur;
+  let page = trust c.cur;
   let d = descOf(h, page);
   var a = 0usize;
-  if d.freeHead != 0usize {
-    a = d.freeHead;
-    d.freeHead = usize.from(rd(a));
-    *fresh = 0u32;
+  if trust (d.freeHead != 0usize) {
+    trust {
+      a = d.freeHead;
+      d.freeHead = usize.from(rd(a));
+      *fresh = 0u32;
+    }
   } else {
-    let off = usize.from(d.bump);
+    let off = trust usize.from(d.bump);
     a = pageAddr(h, page) + off;
-    d.bump = u32.from(off + c.size);
-    if usize.from(d.dirty) <= off { *fresh = 1u32; } else { *fresh = 0u32; }
-    if off + c.size > usize.from(d.dirty) { d.dirty = u32.from(off + c.size); }
+    trust {
+      d.bump = u32.from(off + c.size);
+      if usize.from(d.dirty) <= off { *fresh = 1u32; } else { *fresh = 0u32; }
+      if off + c.size > usize.from(d.dirty) { d.dirty = u32.from(off + c.size); }
+    }
   }
-  d.used = d.used + 1u32;
-  c.allocs = c.allocs + 1u64;
-  c.live = c.live + 1u64;
-  if d.freeHead == 0usize && usize.from(d.bump) + c.size > usize.from(d.limit) {
+  trust {
+    d.used = d.used + 1u32;
+    c.allocs = c.allocs + 1u64;
+    c.live = c.live + 1u64;
+  }
+  if trust (d.freeHead == 0usize && usize.from(d.bump) + c.size > usize.from(d.limit)) {
     btClear(h, cl, page);
-    c.cur = none;
+    trust { c.cur = none; }
   }
   a
 }
@@ -869,15 +879,17 @@ fn freeSmall(h: *Heap, a: usize) {
 // The body of freeSmall, with c's lock held and left held: push a onto its page's free list, and retire the page
 // if that was its last live cell. Returns whether a page was retired (the caller arms the timer, after unlocking).
 // The batch free (row 426) calls it once per cell under one take of the lock.
-fn putCell(h: *Heap, c: *Class, cl: usize, page: usize, d: *Desc, a: usize) bool trust {
-  let full = d.freeHead == 0usize && usize.from(d.bump) + c.size > usize.from(d.limit);
-  wr(a, u64.from(d.freeHead));
-  d.freeHead = a;
-  d.used = d.used - 1u32;
-  c.frees = c.frees + 1u64;
-  c.live = c.live - 1u64;
+fn putCell(h: *Heap, c: *Class, cl: usize, page: usize, d: *Desc, a: usize) bool {
+  let full = trust { d.freeHead == 0usize && usize.from(d.bump) + c.size > usize.from(d.limit) };
+  trust {
+    wr(a, u64.from(d.freeHead));
+    d.freeHead = a;
+    d.used = d.used - 1u32;
+    c.frees = c.frees + 1u64;
+    c.live = c.live - 1u64;
+  }
   var waiting = false;
-  if d.used == 0u32 {
+  if trust (d.used == 0u32) {
     // Retiring is safe because it happens under c's lock: no thread can be allocating from this page,
     // since allocation needs the same lock, and no cell of it is live.
     if !full { btClear(h, cl, page); }
@@ -885,9 +897,9 @@ fn putCell(h: *Heap, c: *Class, cl: usize, page: usize, d: *Desc, a: usize) bool
     waiting = true;
   } else if full {
     btSet(h, cl, page);
-    if c.cur != none && page < c.cur { c.cur = page; }
-  } else if c.cur != none && page < c.cur {
-    c.cur = page;
+    trust { if c.cur != none && page < c.cur { c.cur = page; } }
+  } else if trust (c.cur != none && page < c.cur) {
+    trust { c.cur = page; }
   }
   waiting
 }
@@ -1389,10 +1401,12 @@ pub fn cnm_lf_info(hh: usize) usize trust { (hh as *Heap).lf }
 /// How many collisions a lock-free operation tolerates before it falls back.
 pub fn cnm_lf_collision_limit(hh: usize) usize trust { (hh as *Heap).collLimit }
 /// the park timeout the actors scheduler uses under design 2: the give-back delay in milliseconds (at least 1), 0 under design 1
-pub fn cnm_park_ms(hh: usize) u64 trust {
+pub fn cnm_park_ms(hh: usize) u64 {
   let h = hh as *Heap;
-  if h.design != 2usize { return 0u64; }
-  if h.mode == modeDelay { if h.delayMs < 1u64 { return 1u64; } return h.delayMs; }
+  trust {
+    if h.design != 2usize { return 0u64; }
+    if h.mode == modeDelay { if h.delayMs < 1u64 { return 1u64; } return h.delayMs; }
+  }
   1u64
 }
 /// statistics the shim keeps for the heap: calloc calls and bytes filled, small allocations by threads that are not workers
@@ -1414,14 +1428,16 @@ fn entryAt(l: *Large, i: usize) *LEntry trust { (l.table + i * 48usize) as *LEnt
 fn capOf(e: *LEntry) usize trust { e.base + e.reserved - e.addr }
 
 // find the slot of a block, or none. Large lock held.
-fn largeFind(l: *Large, addr: usize) usize trust {
-  if l.table == 0usize { return none; }
+fn largeFind(l: *Large, addr: usize) usize {
+  trust { if l.table == 0usize { return none; } }
   var i = hashSlot(l, addr);
   while true {
     let e = entryAt(l, i);
-    if e.addr == addr { return i; }
-    if e.addr == 0usize { return none; }
-    i = (i + 1usize) & (l.cap - 1usize);
+    trust {
+      if e.addr == addr { return i; }
+      if e.addr == 0usize { return none; }
+      i = (i + 1usize) & (l.cap - 1usize);
+    }
   }
   none
 }
@@ -1975,13 +1991,13 @@ pub fn cnm_readEnv(s: *Settings, buf: usize) {
 }
 
 /// Makes a heap: its own region, its three reservations, its classes. Returns its address, or 0.
-pub fn cnm_create(s: *Settings) usize trust {
+pub fn cnm_create(s: *Settings) usize {
   let region = osplat.reserve(regionBytes);
   if region == 0usize { return 0usize; }
   if !osplat.commit(region, regionBytes) { osplat.release(region, regionBytes); return 0usize; }
   let h = region as *Heap;
-  h.region = region;
-  var size = roundUp(s.reserve, pageSize);
+  trust { h.region = region; }
+  var size = trust roundUp(s.reserve, pageSize);
   if size < 67108864usize { size = 67108864usize; }
   if size > 1099511627776usize { size = 1099511627776usize; }
   var base = osplat.reserve(size);
@@ -1990,83 +2006,101 @@ pub fn cnm_create(s: *Settings) usize trust {
     base = osplat.reserve(size);
   }
   if base == 0usize { osplat.release(region, regionBytes); return 0usize; }
-  h.base = base;
-  h.size = size;
-  h.npages = size >> pageShift;
-  h.l0w = (h.npages + 63usize) >> 6usize;
-  h.l1w = (h.l0w + 63usize) >> 6usize;
-  h.l2w = (h.l1w + 63usize) >> 6usize;
-  h.firstBytes = roundUp((h.l2w + h.l1w) * 8usize, 4096usize);
-  h.firstChunks = h.firstBytes >> 12usize;
-  h.treeStride = h.firstBytes + roundUp(h.l0w * 8usize, 4096usize);
-  h.chunksPerTree = h.treeStride >> 12usize;
-  h.flags = region + flagsOff;
-  h.metaReserve = nTrees * h.treeStride;
-  h.descReserve = h.npages * 64usize;
-  h.metaBase = osplat.reserve(h.metaReserve);
-  h.descBase = osplat.reserve(h.descReserve);
-  if h.metaBase == 0usize || h.descBase == 0usize {
-    if h.metaBase != 0usize { osplat.release(h.metaBase, h.metaReserve); }
-    if h.descBase != 0usize { osplat.release(h.descBase, h.descReserve); }
+  trust {
+    h.base = base;
+    h.size = size;
+    h.npages = size >> pageShift;
+    h.l0w = (h.npages + 63usize) >> 6usize;
+    h.l1w = (h.l0w + 63usize) >> 6usize;
+    h.l2w = (h.l1w + 63usize) >> 6usize;
+    h.firstBytes = roundUp((h.l2w + h.l1w) * 8usize, 4096usize);
+    h.firstChunks = h.firstBytes >> 12usize;
+    h.treeStride = h.firstBytes + roundUp(h.l0w * 8usize, 4096usize);
+    h.chunksPerTree = h.treeStride >> 12usize;
+    h.flags = region + flagsOff;
+    h.metaReserve = nTrees * h.treeStride;
+    h.descReserve = h.npages * 64usize;
+    h.metaBase = osplat.reserve(h.metaReserve);
+    h.descBase = osplat.reserve(h.descReserve);
+  }
+  if trust (h.metaBase == 0usize || h.descBase == 0usize) {
+    trust {
+      if h.metaBase != 0usize { osplat.release(h.metaBase, h.metaReserve); }
+      if h.descBase != 0usize { osplat.release(h.descBase, h.descReserve); }
+    }
     osplat.release(base, size);
     osplat.release(region, regionBytes);
     return 0usize;
   }
-  h.mode = s.mode;
-  h.delayMs = s.delayMs;
-  h.largeCap = s.largeCap;
-  h.largeSlack = roundUp(s.largeSlack, 4096usize);
-  h.largeReserve = s.largeReserve;
-  h.largeReserveCap = s.largeReserveCap;
-  h.stats = s.stats;
-  h.cacheCap = s.cacheCap;
-  h.cacheMax = s.cacheMax;
-  h.design = s.design;
-  if s.design == 2usize {
+  trust {
+    h.mode = s.mode;
+    h.delayMs = s.delayMs;
+    h.largeCap = s.largeCap;
+    h.largeSlack = roundUp(s.largeSlack, 4096usize);
+    h.largeReserve = s.largeReserve;
+    h.largeReserveCap = s.largeReserveCap;
+    h.stats = s.stats;
+    h.cacheCap = s.cacheCap;
+    h.cacheMax = s.cacheMax;
+    h.design = s.design;
+  }
+  if trust (s.design == 2usize) {
     // the second design's descriptors and records: the lock design never reserves them
-    h.d2Reserve = h.npages * d2Stride;
-    h.d2Base = osplat.reserve(h.d2Reserve);
+    trust {
+      h.d2Reserve = h.npages * d2Stride;
+      h.d2Base = osplat.reserve(h.d2Reserve);
+    }
     let lfBytes = lfHeadBytes + nClasses * lfClsStride;
-    h.lf = osplat.reserve(lfBytes);
-    if h.d2Base == 0usize || h.lf == 0usize || !osplat.commit(h.lf, lfBytes) {
-      if h.d2Base != 0usize { osplat.release(h.d2Base, h.d2Reserve); }
-      if h.lf != 0usize { osplat.release(h.lf, lfBytes); }
-      osplat.release(h.metaBase, h.metaReserve);
-      osplat.release(h.descBase, h.descReserve);
+    trust { h.lf = osplat.reserve(lfBytes); }
+    if trust (h.d2Base == 0usize || h.lf == 0usize || !osplat.commit(h.lf, lfBytes)) {
+      trust {
+        if h.d2Base != 0usize { osplat.release(h.d2Base, h.d2Reserve); }
+        if h.lf != 0usize { osplat.release(h.lf, lfBytes); }
+        osplat.release(h.metaBase, h.metaReserve);
+        osplat.release(h.descBase, h.descReserve);
+      }
       osplat.release(base, size);
       osplat.release(region, regionBytes);
       return 0usize;
     }
     // row 580: the default (0) is min(processors, 32); an explicit slots=<n> is clamped to 32 only (a test may set it above the processor count)
-    var cap = s.slotCap;
+    var cap = trust s.slotCap;
     if cap == 0usize {
       cap = osplat.processors();
       if cap > lfMaxSlots { cap = lfMaxSlots; }
     }
     if cap < 1usize { cap = 1usize; }
-    h.slotCap = cap;
-    h.collLimit = s.collLimit;
-    h.lfK = s.relist;
-    h.lfQ = s.relistq;
+    trust {
+      h.slotCap = cap;
+      h.collLimit = s.collLimit;
+      h.lfK = s.relist;
+      h.lfQ = s.relistq;
+    }
     // the header the shim reads: page base, descriptor base, the heap's size, the first class record, the statistics flag
-    wr(h.lf, u64.from(h.base)); wr(h.lf + 8usize, u64.from(h.d2Base)); wr(h.lf + 16usize, u64.from(h.size));
-    wr(h.lf + 24usize, u64.from(h.lf + lfHeadBytes)); wr(h.lf + 32usize, u64.from(h.stats));
+    trust {
+      wr(h.lf, u64.from(h.base)); wr(h.lf + 8usize, u64.from(h.d2Base)); wr(h.lf + 16usize, u64.from(h.size));
+      wr(h.lf + 24usize, u64.from(h.lf + lfHeadBytes)); wr(h.lf + 32usize, u64.from(h.stats));
+    }
     var k = 0usize;
     while k < nClasses {
       let L = lfc(h, k);
-      wr32(L + 64usize, 1u32); wr32(L + 68usize, u32.from(cap)); wr32(L + 72usize, u32.from(s.collLimit));
+      trust {
+        wr32(L + 64usize, 1u32); wr32(L + 68usize, u32.from(cap)); wr32(L + 72usize, u32.from(s.collLimit));
+      }
       k = k + 1usize;
     }
   }
   var c = 0usize;
   while c < nClasses {
     let k = classAt(h, c);
-    k.idx = c;
-    k.size = classSizeOf(c);
-    k.limit = (pageSize / k.size) * k.size;
-    k.commit = roundUp(k.limit, 4096usize);
-    k.cur = none;
-    k.spare = none;
+    trust {
+      k.idx = c;
+      k.size = classSizeOf(c);
+      k.limit = (pageSize / k.size) * k.size;
+      k.commit = roundUp(k.limit, 4096usize);
+      k.cur = none;
+      k.spare = none;
+    }
     c = c + 1usize;
   }
   var i = 0usize;
@@ -2074,17 +2108,19 @@ pub fn cnm_create(s: *Settings) usize trust {
     let n = i * 16usize;
     var cl = 0usize;
     if i == 0usize { cl = 0usize; } else if n <= 128usize { cl = i - 1usize; } else { cl = classOfBig(n); }
-    *((region + sizeMapOff + i) as *u8) = u8.from(cl);
+    trust { *((region + sizeMapOff + i) as *u8) = u8.from(cl); }
     i = i + 1usize;
   }
   // where a foreign block goes: the C library's own functions, found by the platform's layer (never by the names this heap's
   // shim replaces)
-  h.ucfree = osplat.foreignFree();
-  h.ucrealloc = osplat.foreignRealloc();
-  h.ucmsize = osplat.foreignMsize();
-  h.ucafree = osplat.foreignAFree();
-  h.ucarealloc = osplat.foreignARealloc();
-  h.ucamsize = osplat.foreignAMsize();
+  trust {
+    h.ucfree = osplat.foreignFree();
+    h.ucrealloc = osplat.foreignRealloc();
+    h.ucmsize = osplat.foreignMsize();
+    h.ucafree = osplat.foreignAFree();
+    h.ucarealloc = osplat.foreignARealloc();
+    h.ucamsize = osplat.foreignAMsize();
+  }
   region
 }
 
@@ -2190,9 +2226,9 @@ pub fn cnm_destroy(hh: usize) {
 // ---------------------------------------------------------------------------
 
 /// the ownership test: one subtract and one compare
-pub fn cnm_owns(hh: usize, p: usize) bool trust {
+pub fn cnm_owns(hh: usize, p: usize) bool {
   let h = hh as *Heap;
-  (p - h.base) < h.size
+  trust { (p - h.base) < h.size }
 }
 
 /// CNMALLOC=stats was set: the C file prints the counters at exit
@@ -2224,10 +2260,10 @@ pub fn cnm_calloc(hh: usize, count: usize, size: usize) *u8 {
 }
 
 // the usable size of a block that is ours (small or large), or none when it is neither
-fn sizeOfMine(h: *Heap, a: usize) usize trust {
-  if (a - h.base) < h.size {
-    let d = descOf(h, (a - h.base) >> pageShift);
-    return classAt(h, usize.from(d.cls)).size;
+fn sizeOfMine(h: *Heap, a: usize) usize {
+  if trust ((a - h.base) < h.size) {
+    let d = trust descOf(h, (a - h.base) >> pageShift);
+    trust { return classAt(h, usize.from(d.cls)).size; }
   }
   largeSize(h, a)
 }
@@ -2419,11 +2455,11 @@ pub fn cnm_class_size(hh: usize, cl: usize) usize trust { classAt(hh as *Heap, c
 
 /// the class of a block of ours that lives in a page, or none (a large or foreign block). Read without the lock,
 /// on the same argument as freeSmall's: the caller holds a live block.
-pub fn cnm_cell_class(hh: usize, p: *u8) usize trust {
+pub fn cnm_cell_class(hh: usize, p: *u8) usize {
   let h = hh as *Heap;
   let a = p as usize;
-  if (a - h.base) >= h.size { return none; }
-  usize.from(descOf(h, (a - h.base) >> pageShift).cls)
+  trust { if (a - h.base) >= h.size { return none; } }
+  trust usize.from(descOf(h, (a - h.base) >> pageShift).cls)
 }
 
 /// Up to n cells of class cl, taken under one take of the class's lock, chained through their first words (the
@@ -2554,8 +2590,8 @@ pub fn cnm_stats(hh: usize, out: *u64, max: usize) usize {
 
 // ---- printing, with no allocation: lines are built in the heap's own scratch area -----------------------
 
-fn putStr(buf: usize, pos: usize, s: cstr, len: usize) usize trust {
-  copyLit((buf + pos) as *u8, s, len);
+fn putStr(buf: usize, pos: usize, s: cstr, len: usize) usize {
+  trust { copyLit((buf + pos) as *u8, s, len); }
   pos + len
 }
 
