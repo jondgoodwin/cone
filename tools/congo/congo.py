@@ -481,19 +481,23 @@ def read_fetch(path: Path, label: str, table: object, wanted: str) -> Fetch:
     sha256, files = table.get("sha256"), table.get("files")
     if (sha256 is None) == (files is None):
         raise CongoError(f"{path}: {label} needs sha256 (the one archive at url) or a files"
-                         " table of name = sha256 (url is then the folder they are in), not both")
+                         " list of \"<sha256>  <name>\" (url is then the folder they are in), not both")
     if sha256 is not None and (not isinstance(sha256, str) or not SHA256_RE.match(sha256)):
         raise CongoError(f"{path}: {label} sha256 must be the 64 hex digits (lower case) of the"
                          " download's SHA-256")
     names = {}
     if files is not None:
-        if not isinstance(files, dict) or not files:
-            raise CongoError(f"{path}: {label} files must be a table of file name = SHA-256")
-        for name, digest in files.items():
-            if (not isinstance(digest, str) or not SHA256_RE.match(digest)
-                    or Path(name).name != name or name in ("", ".", "..")):
-                raise CongoError(f"{path}: {label} files: \"{name}\" must be a file name"
-                                 " (no folder) with its SHA-256 as 64 lower case hex digits")
+        if not isinstance(files, list) or not files or not all(isinstance(f, str) for f in files):
+            raise CongoError(f"{path}: {label} files must be a list of \"<sha256>  <name>\","
+                             " one for each file")
+        for entry in files:
+            digest, _, name = entry.partition(" ")
+            name = name.strip()
+            if (not SHA256_RE.match(digest) or Path(name).name != name
+                    or name in ("", ".", "..") or " " in name or name in names):
+                raise CongoError(f"{path}: {label} files: \"{entry}\" must be a file's SHA-256"
+                                 " (64 lower case hex digits), a space, and its name (no folder),"
+                                 " each file once")
             names[name] = digest
         url = url if url.endswith("/") else url + "/"
     root, folders = table.get("root", ""), table.get("paths", ["."])

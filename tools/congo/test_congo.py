@@ -4020,11 +4020,11 @@ class NativeLibraries(unittest.TestCase):
 
     def fetched(self, url: str, hashes: dict[str, str], extra: str = "", version: str = "1.2.3",
                 system: str = "linux") -> str:
-        files = "".join(f'"{n}" = "{h}"\n' for n, h in hashes.items())
+        files = "".join(f'  "{h}  {n}",\n' for n, h in hashes.items())
         return (f'\n[native.tri]\nversion = "1.0"\nlicence = "MIT"\n'
                 f'[native.tri.{system}]\nlibraries = ["tri"]\n'
                 f'[native.tri.{system}.fetch]\nurl = "{url}"\nversion = "{version}"\n{extra}\n'
-                f'[native.tri.{system}.fetch.files]\n{files}')
+                f'files = [\n{files}]\n')
 
     def test_the_manifest_is_read_for_one_system(self):
         [ssl] = self.natives(self.OPENSSL, "linux")
@@ -4051,7 +4051,9 @@ class NativeLibraries(unittest.TestCase):
             "system": (good + '[native.z.beos]\nlibraries = ["a"]\n', "beos"),
             "suffix": (good + '[native.z.linux]\nlibraries = ["a.so"]\n', "bare name"),
             "older": (good + '[native.z.windows.fetch]\nurl = "file:///x/"\nversion = "0.9"\n'
-                      '[native.z.windows.fetch.files]\n"a.dll" = "' + "0" * 64 + '"\n', "older"),
+                      'files = ["' + "0" * 64 + '  a.dll"]\n', "older"),
+            "files": (good + '[native.z.windows.fetch]\nurl = "file:///x/"\nversion = "1.0"\n'
+                      'files = ["abc a.dll"]\n', "64 lower case hex digits"),
             "hash": (good + '[native.z.windows.fetch]\nurl = "file:///x/"\nversion = "1.0"\n'
                      'sha256 = "abc"\n', "SHA-256"),
             "nohash": (good + '[native.z.windows.fetch]\nurl = "file:///x/"\nversion = "1.0"\n',
@@ -4287,6 +4289,7 @@ class NativeLibraries(unittest.TestCase):
         self.assertEqual([p for p in self.cache.rglob("*.dll")], [])
 
 
+@unittest.skipIf(CONGO_EXE, "the Cone Congo has no [native] tables or 'native' command yet (row 1651 is congo.py's; the port waits on row 1460)")
 class NativeBuilds(unittest.TestCase):
     """A package that declares a native library, built and reported by Congo
     itself: the library is built here, served as a file:// folder, fetched,
@@ -4320,8 +4323,8 @@ class NativeBuilds(unittest.TestCase):
         return {"libtri3.so": (work / "libtri3.so").read_bytes()}
 
     def package(self, packages: Path, url: str, hashes: dict[str, str]) -> None:
-        files = "".join(f'"{n}" = "{h}"\n' for n, h in hashes.items())
-        runtime = 'runtime = ["tri3"]\n' if sys.platform == "win32" else ""
+        files = "".join(f'"{h}  {n}", ' for n, h in hashes.items())
+        runtime ='runtime = ["tri3"]\n' if sys.platform == "win32" else ""
         write(packages / "tri" / "congo.toml", f"""
             [package]
             name = "tri"
@@ -4338,8 +4341,8 @@ class NativeBuilds(unittest.TestCase):
             [native.tri3.{congo.HOST_OS}.fetch]
             url = "{url}"
             version = "1.0.0"
-            [native.tri3.{congo.HOST_OS}.fetch.files]
-            {files}""")
+            files = [{files}]
+            """)
         write(packages / "tri" / "src" / "tri.cone", "mod @c tri;\n\npub extern fn triple(n: i32) i32;\n")
         write(self.root / "app.cone", """
             mod app;

@@ -684,10 +684,10 @@ runtime = ["libssl-3", "libcrypto-3"]
 url = "https://raw.githubusercontent.com/python/cpython-bin-deps/openssl-bin-3.5.9/amd64/"
 version = "3.5.9"                # what the pin is: never less than `version`
 signer = "Python Software Foundation"
-
-[native.openssl.windows.fetch.files]   # a folder URL: each file, and its SHA-256
-"libssl-3.dll" = "8957..."
-"libssl.lib" = "0175..."
+files = [                        # a folder URL: each file, its SHA-256 and its name
+  "8957...  libssl-3.dll",
+  "0175...  libssl.lib",
+]
 ```
 
 | Key | Value |
@@ -698,7 +698,7 @@ signer = "Python Software Foundation"
 | `libraries`, `paths`, `runtime` | as in `[link]`, plain (every system) and in `.windows`, `.linux`, `.macos`, which add to the plain ones. `paths` are relative to the package folder |
 | `pkgconfig` | the pkg-config module to ask the version and folders of; the library's name where not written; `""` says there is none |
 | `install` | free text said when the system has no copy and no fetch is named: what usually has it |
-| `[...<system>.fetch]` | the download for that system, only inside a system's section: `url`, `version`, then either `sha256` (and `root`, the folder inside the archive that holds the files) for a `.zip`, `.tar.gz`, `.tgz` or `.conda` (conda-forge's package; unpacking it needs Python 3.14 or the `zstd` program) at `url`, or a `files` table for a folder URL, each file's name appended to it. Optional `paths`, the folders of the fetched tree that hold libraries and DLLs (`["."]` where not written), and `signer`, the Authenticode signer each fetched `.dll` must have (Windows) |
+| `[...<system>.fetch]` | the download for that system, only inside a system's section: `url`, `version`, then either `sha256` (and `root`, the folder inside the archive that holds the files) for a `.zip`, `.tar.gz`, `.tgz` or `.conda` (conda-forge's package; unpacking it needs Python 3.14 or the `zstd` program) at `url`, or a `files` list for a folder URL, each entry a file's SHA-256, a space and its name (the name is appended to the URL). It is a list, not a table of `name = hash`, because the Cone Congo's TOML reads no quoted keys. Optional `paths`, the folders of the fetched tree that hold libraries and DLLs (`["."]` where not written), and `signer`, the Authenticode signer each fetched `.dll` must have (Windows) |
 
 Two packages that declare one library (`tls` and `quic` both declare `openssl`)
 are linked once: the higher `version` wins, and its section is used.
@@ -745,7 +745,7 @@ sdl	unknown	system C:\SDL3\lib\x64	Zlib
 
 Name, version, source and licence. The source is `system` and the path or
 module that found it, or `fetch`, the URL, and the SHA-256 of the pin (for a
-`files` table, the SHA-256 of its sorted `name=hash` lines). `congo native`
+`files` list, the SHA-256 of its sorted `name=hash` lines). `congo native`
 prints the same for the package in this folder (or one lone file) and what it
 imports, with nothing compiled; a fetch is done if it has to be.
 

@@ -356,8 +356,8 @@ def ship_native(path: Path, paths: str) -> None:
     """A package's manifest as released: its windows native library (OpenSSL) is the copy that
     travels in clib, so the fetch tables go and the library's paths name where the files are."""
     text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
-    text, dropped = re.subn(r"\[native\.\w+\.windows\.fetch\][^\[]*\[native\.\w+\.windows\.fetch\.files\][^\[]*",
-                            "", text)
+    # The fetch table runs to the next table header: its files list holds no line that starts with [
+    text, dropped = re.subn(r"\[native\.\w+\.windows\.fetch\]\n(?:(?!\[)[^\n]*\n)*", "", text)
     text, runtime = re.subn(r'(\[native\.\w+\.windows\]\nlibraries = [^\n]*\nruntime = [^\n]*\n)',
                             lambda m: m.group(1) + f"paths = {paths}\n", text)
     if dropped != 1 or runtime != 1:
