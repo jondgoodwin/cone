@@ -4966,6 +4966,12 @@ struct Worker {
   pub park: Atomic[u32];
   /// Padding after the worker's fields, so they do not share a cache line with what follows.
   pub gap6: Array[u8, 60];
+  /// THE AGE RULE (trial): the head of this queue when a thief last began to watch it, and the clock then (0: not watched); written by thieves only
+  pub obsHead: Atomic[u64];
+  pub obsAt: Atomic[u64];
+  /// row 1645 (mode 64): the clock when a thief last judged this queue worth stealing from (0: not); written by thieves only
+  pub obsOk: Atomic[u64];
+  pub gap7: Array[u8, 40];
 }
 
 // A worker's park word (THE PARK WORD, in the header)
@@ -5006,8 +5012,13 @@ struct Sched {
   pub injectLen: Atomic[u64];
   /// activations begun off the workers
   pub extStarted: Atomic[u64];
-  /// Padding between the scheduler's fields, so they do not share a cache line.
-  pub gap2: Array[u8, 32];
+  /// row 1645, in what was this padding, so that the size and the lines of Sched stay as they were: what a steal costs, in ticks (CONE_COST_NS), for the age rule's mode 16
+  pub costTicks: u64;
+  /// the lone searcher's wait between looks (CONE_WAIT_NS; 0: a quarter of the bound), and the heads that must have moved before the rate is read (CONE_GATE_HEADS, mode 32)
+  pub waitTicks: u64;
+  pub gateHeads: u64;
+  /// mode 64: how long a queue judged worth stealing from stays open, in ticks (CONE_OK_US)
+  pub okTicks: u64;
   /// How many workers there are.
   pub nworkers: u32;
   /// How many messages an actor may handle at one turn.
@@ -5022,6 +5033,10 @@ struct Sched {
   pub monitorMicros: u32;
   /// 1: a push to one's own queue calls notify even when the queue was empty (the header, THE SEARCH INVARIANT, duty 3; Options.wakeOnPush)
   pub wakeOnPush: u32;
+  /// THE AGE RULE (trial): CONE_AGE_MODE bits: 1 a thief leaves fresh work alone, 2 one searcher stays and the rest park, 4 the spin reads the clock every 8 looks; 0: as before
+  pub ageMode: u32;
+  /// the age bound in the clock's ticks (CONE_AGE_US)
+  pub ageTicks: u64;
   /// the test hook holdNextPark's state: 0 off; beside spinCap, which spin reads, so the park's look at it finds the line already read
   pub parkHold: Atomic[u32];
   /// THE SPIN's bound in the clock's ticks (Options.spinMicros); 0: no spin
@@ -5369,16 +5384,125 @@ fn queuePop(w: *Worker) *Header {
   nullHeader()
 }
 
+// The number in an environment variable, or 0
+fn envNum(e: *u8) u64 {
+  var t = 0u64;
+  if e as usize != 0usize {
+    var p = e;
+    while *p >= 48u8 && *p <= 57u8 && t < 1000000000u64 {
+      t = t * 10u64 + u64.from(*p - 48u8);
+      p = p + 1;
+    }
+  }
+  t
+}
+
+// THE AGE RULE (trial). Whether v's queue, seen holding hd..t at the clock's `now`, is
+// worth a thief's trouble: its owner has not taken an actor off it for the bound (what is
+// queued is stuck behind a long turn), or at the rate the owner took them off since the
+// thief began to watch, what is queued would take more than the bound. The thief's
+// first sight of a queue only starts the watch (obsHead, obsAt, written by thieves; the
+// owner never touches them)
+fn ageOk(v: *Worker, hd: u64, t: u64, now: u64, bound: u64) bool {
+  let sc0 = (*v).sched;
+  if ((*sc0).ageMode & 64u32) != 0u32 {
+    // Row 1645: a queue judged worth stealing from stays open for okTicks, the watch or not
+    let ok = (*v).obsOk.loadOrdered(MemOrder.Relaxed);
+    if ok != 0u64 && now >= ok && now - ok < (*sc0).okTicks {
+      return true;
+    }
+  }
+  let at =(*v).obsAt.loadOrdered(MemOrder.Relaxed);
+  let h0 = (*v).obsHead.loadOrdered(MemOrder.Relaxed);
+  if at == 0u64 || hd < h0 || now < at {
+    (*v).obsHead.storeOrdered(hd, MemOrder.Relaxed);
+    (*v).obsAt.storeOrdered(now, MemOrder.Relaxed);
+    return false;
+  }
+  let dt = now - at;
+  if hd == h0 {
+    if dt >= bound {
+      // Row 1645 (mode 128): a queue stuck behind a long turn stays open for the verdict window too
+      if ((*v).sched.ageMode & 192u32) == 192u32 {
+        (*v).obsOk.storeOrdered(now, MemOrder.Relaxed);
+      }
+      return true;
+    }
+    return false;
+  }
+  let sc = (*v).sched;
+  if ((*sc).ageMode & 32u32) != 0u32 {
+    // Row 1645: enough heads moved to read a rate, or the quarter bound has passed
+    if hd - h0 < (*sc).gateHeads && dt < bound / 4u64 {
+      return false;
+    }
+  } else if dt < bound / 4u64 {
+    return false;
+  }
+  if ((*sc).ageMode & 16u32) != 0u32 {
+    // Row 1645: what the thief would take (half the queue) at the owner's mean turn (dt over
+    // the heads that moved) is worth more than what a steal costs
+    let n = t - hd;
+    let k = n - n / 2u64;
+    if k * dt > (*sc).costTicks * (hd - h0) {
+      if ((*sc).ageMode & 64u32) != 0u32 {
+        (*v).obsOk.storeOrdered(now, MemOrder.Relaxed);
+      }
+      return true;
+    }
+  } else if (t - hd) * dt > bound * (hd - h0) {
+    return true;
+  }
+  if dt >= 4u64 * bound {
+    (*v).obsHead.storeOrdered(hd, MemOrder.Relaxed);
+    (*v).obsAt.storeOrdered(now, MemOrder.Relaxed);
+  }
+  false
+}
+
+// What a look at the queues says (the age rule): 0 no work; 1 work to take (the inject
+// queue, a loop piece, a queue whose age says steal); 2 only work that is too fresh
+fn workState(w: *Worker, now: u64) u32 {
+  let s = (*w).sched;
+  if (*s).injectLen.load() != 0u64 || taskWork(s) || seemWork.loadOrdered(MemOrder.Relaxed) != 0u32 {
+    return 1u32;
+  }
+  var fresh = false;
+  var i = 0u32;
+  while i < (*s).nworkers {
+    let v = workerAt(s, i);
+    let hd = (*v).head.load();
+    let t = (*v).tail.load();
+    if t != hd {
+      if v as usize == w as usize || ageOk(v, hd, t, now, (*s).ageTicks) {
+        return 1u32;
+      }
+      fresh = true;
+    } else if (*v).obsAt.loadOrdered(MemOrder.Relaxed) != 0u64 {
+      (*v).obsAt.storeOrdered(0u64, MemOrder.Relaxed);
+    }
+    i = i + 1u32;
+  }
+  if fresh {2u32} else {0u32}
+}
+
 // Steal half of v's queue into w's own, which is empty: one of them to run,
 // or 0
 fn stealFrom(w: *Worker, v: *Worker) *Header {
   let headp = &(*v).head;
   let tailp = &(*v).tail;
   let ot = (*w).tail.loadOrdered(MemOrder.Relaxed);
+  let ageOn = ((*(*w).sched).ageMode & 1u32) != 0u32;
   while true {
     let hd = headp.loadOrdered(MemOrder.Acquire);
     let t = tailp.loadOrdered(MemOrder.Acquire);
     if hd >= t {
+      if ageOn && (*v).obsAt.loadOrdered(MemOrder.Relaxed) != 0u64 {
+        (*v).obsAt.storeOrdered(0u64, MemOrder.Relaxed);
+      }
+      return nullHeader();
+    }
+    if ageOn && !ageOk(v, hd, t, clockTicks(), (*(*w).sched).ageTicks) {
       return nullHeader();
     }
     let n = t - hd;
@@ -5678,6 +5802,18 @@ fn anyWork(s: *Sched) bool {
   false
 }
 
+// The park's look, after the worker has published itself a sleeper (THE AGE RULE): the
+// same as anyWork, except that work too fresh to take is passed over while some worker
+// spins (a spinner stays while any work is queued, and looks at all of it once more
+// after it leaves 'spinning': spin)
+fn parkWork(w: *Worker) bool {
+  let s = (*w).sched;
+  if ((*s).ageMode & 2u32) == 0u32 || (*s).spinning.load() == 0u32 {
+    return anyWork(s);
+  }
+  workState(w, clockTicks()) == 1u32
+}
+
 // Whether the turn that has spent its budget may go on: only under the
 // CONE_ACTOR_TURN knob, and only when nothing waits for the worker (no actor or
 // loop piece on any queue, no hook, timer or pause asked for between turns)
@@ -5744,21 +5880,65 @@ fn spin(w: *Worker) bool {
   tally(&(*stat).spins, 1u64);
   let start = clockTicks();
   var found = false;
+  var gone = false;
+  let mode = (*s).ageMode;
+  var looks = 0u32;
+  var now = start;
   while !found {
     // A look at the worker port, without waiting, on each step: while something
     // waits there and nobody holds the role (busyPoll's own guard). A completion
     // that lands while this worker spins is taken now, not when the spin ends
     // (row 578; 92-94% of a socket ping-pong's completions land in a spin)
     busyPoll(w);
-    if anyWork(s) {
-      found = true;
-    } else if clockTicks() - start >= (*s).spinTicks {
-      break;
+    if mode == 0u32 {
+      if anyWork(s) {
+        found = true;
+      } else if clockTicks() - start >= (*s).spinTicks {
+        break;
+      }
+    } else {
+      looks = looks + 1u32;
+      if (mode & 4u32) == 0u32 || (looks & 7u32) == 0u32 {
+        now = clockTicks();
+      }
+      let st = if (mode & 2u32) != 0u32 {workState(w, now)} else if anyWork(s) {1u32} else {0u32};
+      if st == 1u32 {
+        found = true;
+      } else if st == 2u32 {
+        // Only work too fresh to take (THE AGE RULE): one worker stays to watch it
+        // and the others go to park. The last one cannot leave by the compare, which
+        // fails when it alone is counted
+        if now - start >= (*s).spinTicks {
+          var c = np.loadOrdered(MemOrder.Relaxed);
+          while c > 1u32 && !gone {
+            var ok = false;
+            c, ok = np.compareSwapOrdered(c, c - 1u32, MemOrder.SeqCst, MemOrder.Relaxed);
+            gone = ok;
+          }
+          if gone {
+            break;
+          }
+        }
+        // The watcher looks again in a quarter of the bound, no sooner: a look
+        // at the same queues earlier cannot say more (ageOk), and reads the lines the owners write
+        if (mode & 8u32) != 0u32 {
+          let until = now + (*s).waitTicks;
+          var c = clockTicks();
+          while c < until {
+            c = clockTicks();
+          }
+          now = c;
+        }
+      } else if now - start >= (*s).spinTicks {
+        break;
+      }
     }
   }
   // Sequentially consistent: the pairing with notify's read of 'spinning'
   // (the header, NO WAKE IS LOST) needs this before idle's next look
-  np.sub(1u32);
+  if !gone {
+    np.sub(1u32);
+  }
   if found {
     tally(&(*stat).spinsFound, 1u64);
   } else {
@@ -6011,7 +6191,7 @@ fn idle(w: *Worker) bool {
   // A held entry's cancel note (heldCancelAt) is the same: pushed before its wake looks for this worker's bit, so
   // seen here or the wake finds the bit. Not looked for, a note pushed between the step and the publish was left
   // lying (the entry kept in the wheel, counted live, until this worker next ran for another reason)
-  if anyWork(s) || kickWait.load() != 0u32 || (ts as usize != 0usize && ((timersStopped.load() == 0u32 && (*ts).sweep.load() != 0u32)
+  if parkWork(w) || kickWait.load() != 0u32 || (ts as usize != 0usize && ((timersStopped.load() == 0u32 && (*ts).sweep.load() != 0u32)
       || (*ts).cancelIn.load() != 0usize)) {
     if (*s).parkHold.loadOrdered(MemOrder.Relaxed) != 0u32 {
       parkHoldHere(s, w, 3u32);
@@ -6898,6 +7078,15 @@ fn startWorkers() {
   (*s).spinCap = if chosenCap != 0u32 {chosenCap}
     else if half == 0u32 {1u32} else if half > defaultSpinMost {defaultSpinMost} else {half};
   (*s).spinTicks = clockFrequency() * u64.from(chosenSpinMicros.load()) / 1000000u64;
+  (*s).ageMode = u32.from(envNum(libc.getenv("CONE_AGE_MODE")));
+  var ageUs = envNum(libc.getenv("CONE_AGE_US"));
+  if ageUs == 0u64 {ageUs = u64.from(chosenSpinMicros.load());}
+  (*s).ageTicks = clockFrequency() * ageUs / 1000000u64;
+  (*s).costTicks = clockFrequency() * envNum(libc.getenv("CONE_COST_NS")) / 1000000000u64;
+  let waitNs = envNum(libc.getenv("CONE_WAIT_NS"));
+  (*s).waitTicks = if waitNs == 0u64 {(*s).ageTicks / 4u64} else {clockFrequency() * waitNs / 1000000000u64};
+  (*s).gateHeads = envNum(libc.getenv("CONE_GATE_HEADS"));
+  (*s).okTicks = clockFrequency() * envNum(libc.getenv("CONE_OK_US")) / 1000000u64;
   let chosenIE = chosenInjectEvery.load();
   (*s).injectEvery = if chosenIE == 0u32 {defaultInjectEvery} else {chosenIE};
   (*s).wakeOnPush = chosenWakeOnPush.load();
