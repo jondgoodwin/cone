@@ -1284,9 +1284,9 @@ pub struct Once is Move {
   // Whether this caller is to run the function: true once it has marked the
   // Once running; false once the function has completed, waiting while
   // another thread runs it
-  fn begin(self: &opaq) bool trust {
+  fn begin(self: &opaq) bool {
     let p = self.word();
-    var s = mem.atomicLoad[u32](p, MemOrder.Acquire);
+    var s = trust mem.atomicLoad[u32](p, MemOrder.Acquire);
     var done = false;
     while true {
       let state = s & onceStateMask;
@@ -1294,7 +1294,7 @@ pub struct Once is Move {
         return false;
       }
       if state == onceIncomplete {
-        s, done = mem.atomicCompareSwap[u32](p, s, onceRunning | (s & onceQueued),
+        s, done = trust mem.atomicCompareSwap[u32](p, s, onceRunning | (s & onceQueued),
           MemOrder.Acquire, MemOrder.Acquire);
         if done {
           return true;
@@ -1307,14 +1307,14 @@ pub struct Once is Move {
         // (Rust's success ordering here is Relaxed, with an Acquire failure;
         // core's compareSwap refuses a failure ordering stronger than its
         // success, so both are Acquire)
-        s, done = mem.atomicCompareSwap[u32](p, s, queued, MemOrder.Acquire, MemOrder.Acquire);
+        s, done = trust mem.atomicCompareSwap[u32](p, s, queued, MemOrder.Acquire, MemOrder.Acquire);
         if !done {
           continue;
         }
         s = queued;
       }
       rawWait(p, s, forever);
-      s = mem.atomicLoad[u32](p, MemOrder.Acquire);
+      s = trust mem.atomicLoad[u32](p, MemOrder.Acquire);
     }
     false
   }
@@ -1587,15 +1587,15 @@ fn cellAt[T](ring: *Cell[T], i: u64) *Cell[T] {
 // Put v in a bounded channel's ring, waiting while it is full if mayWait,
 // for at most timeoutNs: None once it is there, or Some(v) back when the
 // channel is closed, or full and this may not wait longer
-fn ringSend[T](c: *Chan[T], v: T, mayWait: bool, timeoutNs: u64) Option[T] trust {
-  let tailp = &(*c).tail as *u64;
-  let seenp = &(*c).seen as *u64;
-  let takenp = &(*c).taken as *u64;
-  let ring = (*c).ring;
-  let mask = (*c).mask;
+fn ringSend[T](c: *Chan[T], v: T, mayWait: bool, timeoutNs: u64) Option[T] {
+  let tailp = trust &(*c).tail as *u64;
+  let seenp = trust &(*c).seen as *u64;
+  let takenp = trust &(*c).taken as *u64;
+  let ring = trust (*c).ring;
+  let mask = trust (*c).mask;
   // Relaxed: the index only says which position to try for; the claim, a
   // compare-and-swap on it, is what orders
-  var tail = mem.atomicLoad[u64](tailp, MemOrder.Relaxed);
+  var tail = trust mem.atomicLoad[u64](tailp, MemOrder.Relaxed);
   var spins = 0u32;
   var started = false;
   var start = 0u64;
@@ -1610,10 +1610,10 @@ fn ringSend[T](c: *Chan[T], v: T, mayWait: bool, timeoutNs: u64) Option[T] trust
     // the store Release: the receiver's release of 'taken' comes after it
     // moved that value out, which must be before this send writes the cell,
     // however many senders' hands 'seen' has passed through.
-    var room = pos <= mem.atomicLoad[u64](seenp, MemOrder.Acquire) + mask;
+    var room = pos <= (trust mem.atomicLoad[u64](seenp, MemOrder.Acquire)) + mask;
     if !room {
-      let taken = mem.atomicLoad[u64](takenp, MemOrder.Acquire);
-      mem.atomicStore[u64](seenp, taken, MemOrder.Release);
+      let taken = trust mem.atomicLoad[u64](takenp, MemOrder.Acquire);
+      trust mem.atomicStore[u64](seenp, taken, MemOrder.Release);
       room = pos <= taken + mask;
     }
     if room {
@@ -1623,15 +1623,15 @@ fn ringSend[T](c: *Chan[T], v: T, mayWait: bool, timeoutNs: u64) Option[T] trust
       // grows.
       var now = 0u64;
       var claimed = false;
-      now, claimed = mem.atomicCompareSwap[u64](tailp, tail, tail + chanOne,
+      now, claimed = trust mem.atomicCompareSwap[u64](tailp, tail, tail + chanOne,
         MemOrder.SeqCst, MemOrder.Relaxed);
       if claimed {
         let cell = cellAt[T](ring, pos & mask);
-        mem.writeRaw[T](&(*cell).value as *T, v);
+        trust mem.writeRaw[T](&(*cell).value as *T, v);
         // Release: the value, written above, is seen by the receiver that
         // acquires this stamp
-        mem.atomicStore[u64](&(*cell).stamp as *u64, pos + 1u64, MemOrder.Release);
-        chanWake(&(*c).sleeping as *u32);
+        trust mem.atomicStore[u64](&(*cell).stamp as *u64, pos + 1u64, MemOrder.Release);
+        chanWake(trust &(*c).sleeping as *u32);
         return None;
       }
       tail = now;
@@ -1643,7 +1643,7 @@ fn ringSend[T](c: *Chan[T], v: T, mayWait: bool, timeoutNs: u64) Option[T] trust
     }
     if spins < spinLimit {
       spins = spins + 1u32;
-      tail = mem.atomicLoad[u64](tailp, MemOrder.Relaxed);
+      tail = trust mem.atomicLoad[u64](tailp, MemOrder.Relaxed);
       continue;
     }
     var left = forever;
@@ -1660,7 +1660,7 @@ fn ringSend[T](c: *Chan[T], v: T, mayWait: bool, timeoutNs: u64) Option[T] trust
     }
     ringPark[T](c, left);
     spins = 0u32;
-    tail = mem.atomicLoad[u64](tailp, MemOrder.Relaxed);
+    tail = trust mem.atomicLoad[u64](tailp, MemOrder.Relaxed);
   }
   Some[T](v)
 }
@@ -1978,15 +1978,15 @@ pub struct Sender[T: Sendable] is trust Sendable {
   }
 
   // An unbounded channel's send
-  fn listSend(self: &, v: T) Option[T] trust {
+  fn listSend(self: &, v: T) Option[T] {
     let c = chan;
-    let tailp = &(*c).tail as *u64;
-    let blockp = &(*c).tailBlock as **Block[T];
+    let tailp = trust &(*c).tail as *u64;
+    let blockp = trust &(*c).tailBlock as **Block[T];
     // Acquire: the installer of a block stores the block, then moves the
     // index on to its lap, releasing; an index seen in that lap brings the
     // block with it, and the zeroed memory under it
-    var tail = mem.atomicLoad[u64](tailp, MemOrder.Acquire);
-    var block = mem.atomicLoad[*Block[T]](blockp, MemOrder.Acquire);
+    var tail = trust mem.atomicLoad[u64](tailp, MemOrder.Acquire);
+    var block = trust mem.atomicLoad[*Block[T]](blockp, MemOrder.Acquire);
     // The next block, made before the claim of a block's last slot so the
     // other senders wait on the installer as briefly as can be
     var spare: *Block[T] = null;
@@ -1996,7 +1996,7 @@ pub struct Sender[T: Sendable] is trust Sendable {
     while !claimed {
       if (tail & chanClosed) != 0u64 {
         if spare as usize != 0usize {
-          libc.free(spare as *u8);
+          trust libc.free(spare as *u8);
         }
         return Some[T](v);
       }
@@ -2004,8 +2004,8 @@ pub struct Sender[T: Sendable] is trust Sendable {
       // Another sender is installing the next block: wait for it
       if offset == blockCap {
         step = chanBackoff(step);
-        tail = mem.atomicLoad[u64](tailp, MemOrder.Acquire);
-        block = mem.atomicLoad[*Block[T]](blockp, MemOrder.Acquire);
+        tail = trust mem.atomicLoad[u64](tailp, MemOrder.Acquire);
+        block = trust mem.atomicLoad[*Block[T]](blockp, MemOrder.Acquire);
         continue;
       }
       if offset + 1u64 == blockCap && spare as usize == 0usize {
@@ -2015,11 +2015,11 @@ pub struct Sender[T: Sendable] is trust Sendable {
       // pairing is made with (the receiver rereads this word before it
       // sleeps). On failure, Acquire, as the first load.
       var seen = 0u64;
-      seen, claimed = mem.atomicCompareSwap[u64](tailp, tail, tail + chanOne,
+      seen, claimed = trust mem.atomicCompareSwap[u64](tailp, tail, tail + chanOne,
         MemOrder.SeqCst, MemOrder.Acquire);
       if !claimed {
         tail = seen;
-        block = mem.atomicLoad[*Block[T]](blockp, MemOrder.Acquire);
+        block = trust mem.atomicLoad[*Block[T]](blockp, MemOrder.Acquire);
       }
     }
     // The block is the one the claimed position falls in: the index never
@@ -2032,19 +2032,19 @@ pub struct Sender[T: Sendable] is trust Sendable {
       // senders' acquiring loads; then the link the receiver follows,
       // releasing for its acquire. All three come before this slot is marked
       // written, which the receiver waits for before it follows the link.
-      mem.atomicStore[*Block[T]](blockp, spare, MemOrder.Release);
-      mem.atomicAdd[u64](tailp, (chanLap - blockCap) << chanShift, MemOrder.Release);
-      mem.atomicStore[*Block[T]](&(*block).next as **Block[T], spare, MemOrder.Release);
+      trust mem.atomicStore[*Block[T]](blockp, spare, MemOrder.Release);
+      trust mem.atomicAdd[u64](tailp, (chanLap - blockCap) << chanShift, MemOrder.Release);
+      trust mem.atomicStore[*Block[T]](&(*block).next as **Block[T], spare, MemOrder.Release);
     } else if spare as usize != 0usize {
       // Made for an earlier try that another sender won
-      libc.free(spare as *u8);
+      trust libc.free(spare as *u8);
     }
     let slot = slotAt[T](block, offset);
-    mem.writeRaw[T](&(*slot).value as *T, v);
+    trust mem.writeRaw[T](&(*slot).value as *T, v);
     // Release: the value, written above, is seen by the receiver that
     // acquires this state
-    mem.atomicStore[u32](&(*slot).state as *u32, 1u32, MemOrder.Release);
-    chanWake(&(*c).sleeping as *u32);
+    trust mem.atomicStore[u32](&(*slot).state as *u32, 1u32, MemOrder.Release);
+    chanWake(trust &(*c).sleeping as *u32);
     None
   }
 
@@ -2072,16 +2072,16 @@ pub struct Sender[T: Sendable] is trust Sendable {
 
   // The last sender to go closes the channel, and wakes the receiver, which
   // takes what is left and then sees it closed
-  fn final(self: &uni) trust {
+  fn final(self: &uni) {
     let c = chan;
     // AcqRel: each sender's release, and the last one's acquire, bring every
     // sender's doings before the close, and so before the receiver's
     // acquiring load that sees it
-    if mem.atomicSub[u64](&(*c).senders as *u64, 1u64, MemOrder.AcqRel) == 1u64 {
+    if (trust mem.atomicSub[u64](&(*c).senders as *u64, 1u64, MemOrder.AcqRel)) == 1u64 {
       // SeqCst: the close is a change the receiver must not sleep through,
       // paired with chanWake's load as a claim is
-      mem.atomicOr[u64](&(*c).tail as *u64, chanClosed, MemOrder.SeqCst);
-      chanWake(&(*c).sleeping as *u32);
+      trust mem.atomicOr[u64](&(*c).tail as *u64, chanClosed, MemOrder.SeqCst);
+      chanWake(trust &(*c).sleeping as *u32);
       chanRelease[T](c);
     }
   }
@@ -2131,14 +2131,14 @@ pub struct SoloSender[T: Sendable] is trust Sendable {
   // The send itself. Room first, from what the sender last saw of the
   // receiver's count, reading the count itself only when that says full.
   // Then the busy mark, the check for a close, the value, and the new index.
-  fn put(self: &uni, v: T, mayWait: bool, timeoutNs: u64) Option[T] trust {
+  fn put(self: &uni, v: T, mayWait: bool, timeoutNs: u64) Option[T] {
     if tail == room {
       if !self.findRoom(mayWait, timeoutNs) {
         return Some[T](v);
       }
     }
     let c = chan;
-    let busyp = &(*c).busy as *u64;
+    let busyp = trust &(*c).busy as *u64;
     // Mark the send busy, then read 'refused': a store, then a load, the
     // sender's half of soloRefuse's pairing. A close either sees the mark
     // and waits for this send to finish, or comes before this load, which
@@ -2148,21 +2148,21 @@ pub struct SoloSender[T: Sendable] is trust Sendable {
     // what a fence here would. The mark is on a line of its own, which the
     // receiver reads only as it closes, so the two stores cost the sender
     // no more than stores to its own stack.
-    mem.atomicStore[u64](busyp, 1u64, MemOrder.Relaxed);
-    if mem.atomicLoad[u32](&(*c).refused as *u32, MemOrder.SeqCst) != 0u32 {
-      mem.atomicStore[u64](busyp, 0u64, MemOrder.Relaxed);
+    trust mem.atomicStore[u64](busyp, 1u64, MemOrder.Relaxed);
+    if (trust mem.atomicLoad[u32](&(*c).refused as *u32, MemOrder.SeqCst)) != 0u32 {
+      trust mem.atomicStore[u64](busyp, 0u64, MemOrder.Relaxed);
       return Some[T](v);
     }
-    mem.writeRaw[T](ring + usize.from(tail & mask), v);
+    trust mem.writeRaw[T](ring + usize.from(tail & mask), v);
     tail = tail + 1u64;
     // Release: the value, written above, is seen by the receiver that
     // acquires the index. The mark is cleared after, releasing, so a close
     // that acquires it clear then sees the index too. Then the receiver's
     // sleep flag, the sender's half of soloPark's pairing, fenced as the
     // busy mark is.
-    mem.atomicStore[u64](&(*c).tail as *u64, tail << soloShift, MemOrder.Release);
-    mem.atomicStore[u64](busyp, 0u64, MemOrder.Release);
-    chanWake(&(*c).sleeping as *u32);
+    trust mem.atomicStore[u64](&(*c).tail as *u64, tail << soloShift, MemOrder.Release);
+    trust mem.atomicStore[u64](busyp, 0u64, MemOrder.Release);
+    chanWake(trust &(*c).sleeping as *u32);
     None
   }
 
@@ -2170,20 +2170,20 @@ pub struct SoloSender[T: Sendable] is trust Sendable {
   // while it stays full, spin, then sleep until the receiver takes a value
   // or goes. Whether there is room now: false when there is none and this
   // may not wait longer, or the channel is closed.
-  fn findRoom(self: &uni, mayWait: bool, timeoutNs: u64) bool trust {
+  fn findRoom(self: &uni, mayWait: bool, timeoutNs: u64) bool {
     let c = chan;
-    let takenp = &(*c).taken as *u64;
+    let takenp = trust &(*c).taken as *u64;
     var spins = 0u32;
     var started = false;
     var start = 0u64;
     while true {
       // Acquire: the receiver stores its count, releasing, after it moved
       // out the value in the slot this send will write
-      room = mem.atomicLoad[u64](takenp, MemOrder.Acquire) + mask + 1u64;
+      room = (trust mem.atomicLoad[u64](takenp, MemOrder.Acquire)) + mask + 1u64;
       if tail != room {
         return true;
       }
-      if !mayWait || mem.atomicLoad[u32](&(*c).refused as *u32, MemOrder.Relaxed) != 0u32 {
+      if !mayWait || (trust mem.atomicLoad[u32](&(*c).refused as *u32, MemOrder.Relaxed)) != 0u32 {
         return false;
       }
       if spins < spinLimit {
@@ -2211,10 +2211,10 @@ pub struct SoloSender[T: Sendable] is trust Sendable {
   // The sender's going closes the channel: the index, with the closed bit,
   // then the receiver's sleep flag, as a send's are. SeqCst, the store: it
   // is made once.
-  fn final(self: &uni) trust {
+  fn final(self: &uni) {
     let c = chan;
-    mem.atomicStore[u64](&(*c).tail as *u64, (tail << soloShift) | soloClosed, MemOrder.SeqCst);
-    chanWake(&(*c).sleeping as *u32);
+    trust mem.atomicStore[u64](&(*c).tail as *u64, (tail << soloShift) | soloClosed, MemOrder.SeqCst);
+    chanWake(trust &(*c).sleeping as *u32);
     chanRelease[T](c);
   }
 }
@@ -2539,7 +2539,7 @@ pub struct Receiver[T: Sendable] is trust Sendable {
 
   // Sleep until a send or a close may have changed what poll finds, or until
   // timeoutNs passes. Spin first, since a send often comes within it.
-  fn park(self: &uni, timeoutNs: u64) trust {
+  fn park(self: &uni, timeoutNs: u64) {
     var n = 0u32;
     if ring as usize != 0usize {
       while n < spinLimit {
@@ -2557,26 +2557,26 @@ pub struct Receiver[T: Sendable] is trust Sendable {
       }
     }
     let c = chan;
-    let sleeping = &(*c).sleeping as *u32;
+    let sleeping = trust &(*c).sleeping as *u32;
     // Say that the receiver sleeps, then reread the senders' index: both
     // SeqCst, the receiver's half of the Dekker pairing chanWake describes.
     // A claim or a close this reread does not see comes after it, and its
     // sender's load then sees the 1 and wakes this thread.
-    mem.atomicStore[u32](sleeping, 1u32, MemOrder.SeqCst);
-    let tail = mem.atomicLoad[u64](&(*c).tail as *u64, MemOrder.SeqCst);
+    trust mem.atomicStore[u32](sleeping, 1u32, MemOrder.SeqCst);
+    let tail = trust mem.atomicLoad[u64](&(*c).tail as *u64, MemOrder.SeqCst);
     if chanPos(tail) == chanPos(head) && (tail & chanClosed) == 0u64 {
       rawWait(sleeping, 1u32, timeoutNs);
     }
     // Relaxed: only this thread sets it to 1, and its next sleep sets it
     // again, SeqCst, before it rereads
-    mem.atomicStore[u32](sleeping, 0u32, MemOrder.Relaxed);
+    trust mem.atomicStore[u32](sleeping, 0u32, MemOrder.Relaxed);
   }
 
   // The receiver's going closes the channel, so each later send gets its
   // value back; finalizes each value still in it, each once, waiting out any
   // send that claimed a slot before the close and has not written it; and
   // frees the blocks, the senders touching none once they see it closed.
-  fn final(self: &uni) trust {
+  fn final(self: &uni) {
     let c = chan;
     if ring as usize != 0usize {
       if solo {
@@ -2586,27 +2586,27 @@ pub struct Receiver[T: Sendable] is trust Sendable {
       ringFinal[T](c, head);
       return;
     }
-    let tailp = &(*c).tail as *u64;
-    mem.atomicOr[u64](tailp, chanClosed, MemOrder.Relaxed);
+    let tailp = trust &(*c).tail as *u64;
+    trust mem.atomicOr[u64](tailp, chanClosed, MemOrder.Relaxed);
     // No claim follows the close; one that came before it may still be
     // installing the next block (offset 32), after which the index is final
-    var tail = mem.atomicLoad[u64](tailp, MemOrder.Acquire);
+    var tail = trust mem.atomicLoad[u64](tailp, MemOrder.Acquire);
     var step = 0u32;
     while chanOffset(tail) == blockCap {
       step = chanBackoff(step);
-      tail = mem.atomicLoad[u64](tailp, MemOrder.Acquire);
+      tail = trust mem.atomicLoad[u64](tailp, MemOrder.Acquire);
     }
     while chanPos(head) != chanPos(tail) {
       let offset = chanOffset(head);
       let slot = slotAt[T](block, offset);
       step = 0u32;
-      while mem.atomicLoad[u32](&(*slot).state as *u32, MemOrder.Acquire) == 0u32 {
+      while (trust mem.atomicLoad[u32](&(*slot).state as *u32, MemOrder.Acquire)) == 0u32 {
         step = chanBackoff(step);
       }
-      mem.finalize[T](&(*slot).value as *T);
+      trust mem.finalize[T](&(*slot).value as *T);
       self.advance(offset);
     }
-    libc.free(block as *u8);
+    trust libc.free(block as *u8);
     chanRelease[T](c);
   }
 }
@@ -2751,11 +2751,11 @@ pub struct OneshotReceiver[T: Sendable] is trust Sendable {
     v
   }
 
-  fn recvFor(self: &uni, timeoutNs: u64) Option[T] trust {
-    let st = &(*slot).state as *u32;
+  fn recvFor(self: &uni, timeoutNs: u64) Option[T] {
+    let st = trust &(*slot).state as *u32;
     let start = if timeoutNs == forever {0u64} else {nowNs()};
     while true {
-      let s = mem.atomicLoad[u32](st, MemOrder.Acquire);
+      let s = trust mem.atomicLoad[u32](st, MemOrder.Acquire);
       if s == oneFull {
         return Some[T](self.take());
       }
@@ -2765,7 +2765,7 @@ pub struct OneshotReceiver[T: Sendable] is trust Sendable {
       if s == oneEmpty {
         var seen = 0u32;
         var done = false;
-        seen, done = mem.atomicCompareSwap[u32](st, oneEmpty, oneWaiting, MemOrder.Acquire, MemOrder.Acquire);
+        seen, done = trust mem.atomicCompareSwap[u32](st, oneEmpty, oneWaiting, MemOrder.Acquire, MemOrder.Acquire);
         if !done {
           continue;
         }
