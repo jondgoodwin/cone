@@ -1371,7 +1371,9 @@ enough, a method's receiver included. It is taken only where all of these hold:
   arena holds, are not such slots;
 - the callee's body may put it there: the parameter's own lifetime flows to one
   its pointee holds, or one name ties them (the question `loanStoredApart` asks
-  of that body). A method with `self: &mut` on a struct declaring lifetimes ties
+  of that body; a store into a field of a generic instance whose type arguments
+  are the slots is tested against that field's slot alone, so a borrow of `'s`
+  stored where the signature writes `'n` is refused). A method with `self: &mut` on a struct declaring lifetimes ties
   nothing, and leaves no loan;
 - the loan is one the argument itself borrows (a near loan), and not of an arena.
 
