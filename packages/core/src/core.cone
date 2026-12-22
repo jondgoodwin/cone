@@ -4682,14 +4682,22 @@ pub struct MemRegion {
   /// The caller promises that `block` is one of this region's, of `bytes`, released once and not used again.
   pub fn @needstrust release(self: &, block: *u8, bytes: usize) inline {
     let f = releaseFn;
+    if f === &regionReleaseNothing { return; }
     f(self as *MemRegion, block, bytes);
   }
   /// The room a request of `bytes` at `align` takes in this region, through its `sizeFn`.
   pub fn sizeFor(self: &, bytes: usize, align: usize) usize inline {
     let f = sizeFn;
+    if f === &regionSizeExact { return bytes; }
     f(self as *MemRegion, bytes, align)
   }
 }
+/// A `MemRegion.releaseFn` that does nothing: a region that frees its blocks all at once installs it, and
+/// `MemRegion.release` then skips the indirect call.
+pub fn regionReleaseNothing(r: *MemRegion, block: *u8, bytes: usize) {}
+/// A `MemRegion.sizeFn` that answers the bytes asked: a region whose blocks take exactly what was asked installs it,
+/// and `MemRegion.sizeFor` then skips the indirect call.
+pub fn regionSizeExact(r: *MemRegion, bytes: usize, align: usize) usize { bytes }
 // The heap's region: the one object every collection made without a region
 // points to, always there and never null. Its functions are the raw blocks
 // layer's above (conestd's heapregion.c defines it), and its blocks are

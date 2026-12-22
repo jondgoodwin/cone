@@ -1,0 +1,38 @@
+// MemRegion.release and MemRegion.sizeFor skip the call for the two hooks a region
+// that frees all at once installs (regionReleaseNothing, regionSizeExact): sizeFor
+// answers the bytes asked and release does nothing. A region with hooks of its own
+// still has them called: sizeFor answers what its hook says (rounded up to 16), and
+// release is counted.
+
+mod regionhooks;
+
+import stdio use *;
+
+struct Counting {
+  header: MemRegion;
+  releases: usize;
+}
+
+fn nopAlloc(r: *MemRegion, bytes: usize, align: usize) *u8 { null }
+fn nopResize(r: *MemRegion, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 { null }
+
+fn countRelease(r: *MemRegion, block: *u8, bytes: usize) {
+  let c = r as *Counting;
+  (*c).releases = (*c).releases + 1usize;
+}
+fn roundSize(r: *MemRegion, bytes: usize, align: usize) usize { (bytes + 15usize) & (0usize - 16usize) }
+
+fn main() {
+  var plain = Counting(MemRegion(&nopAlloc, &nopResize, &regionReleaseNothing, &regionSizeExact), 0usize);
+  var own = Counting(MemRegion(&nopAlloc, &nopResize, &countRelease, &roundSize), 0usize);
+  let p = (&plain as *Counting) as &MemRegion;
+  let o = (&own as *Counting) as &MemRegion;
+  printStr("plain size "); printUInt(u64.from(p.sizeFor(21usize, 8usize)));
+  p.release(null, 21usize);
+  printStr(" releases "); printUInt(u64.from(plain.releases));
+  printStr("\nown size "); printUInt(u64.from(o.sizeFor(21usize, 8usize)));
+  o.release(null, 21usize);
+  o.release(null, 21usize);
+  printStr(" releases "); printUInt(u64.from(own.releases));
+  printStr("\n");
+}
