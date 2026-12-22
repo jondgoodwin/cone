@@ -260,37 +260,37 @@ pub struct Pool[T] is Default, ShapeChanging, CarriesRegion, GcTraceElements {
   pub fn add(self: &mut, value: T) Ref[T] {
     var i = free;
     if i != noSlot {
-      free = ((slots + usize.from(i)) as &Slot[T]).next;
+      free = (trust (slots + usize.from(i)) as &Slot[T]).next;
     }
     else {
       if high == cap { self.grow(); }
       i = high;
       high = high + 1u32;
-      ((slots + usize.from(i)) as &mut Slot[T]).gen = 0u32;
+      (trust (slots + usize.from(i)) as &mut Slot[T]).gen = 0u32;
     }
-    let s = (slots + usize.from(i)) as &mut Slot[T];
+    let s = trust (slots + usize.from(i)) as &mut Slot[T];
     s.gen = s.gen + 1u32;
-    mem.writeRaw(&mut s.value as *T, value);
+    trust mem.writeRaw(&mut s.value as *T, value);
     live = live + 1u32;
-    poolTake.emit(u64.from(mem.sizeof[Slot[T]]()), u64.from(live), u64.from(self as usize), u64.from(high - live));
+    poolTake.emit(u64.from(mem.sizeof[Slot[T]]()), u64.from(live), u64.from(trust self as usize), u64.from(high - live));
     Ref[T].of(i, s.gen)
   }
 
   /// Whether `r` names a value the pool holds.
   pub fn alive(self: &, r: Ref[T]) bool {
-    r.slot() < high && ((slots + usize.from(r.slot())) as &Slot[T]).gen == r.generation()
+    r.slot() < high && (trust (slots + usize.from(r.slot())) as &Slot[T]).gen == r.generation()
   }
 
   /// Some borrow of the value `r` names, or None if it has been removed.
   pub fn get(self: &, r: Ref[T]) Option[&T] {
     if !self.alive(r) { return None; }
-    Some[&T](&slots[usize.from(r.slot())].value)
+    Some[&T](trust &slots[usize.from(r.slot())].value)
   }
 
   /// Some mutable borrow of the value `r` names, or None if it has been removed.
   pub fn getMut(self: &mut, r: Ref[T]) Option[&mut T] {
     if !self.alive(r) { return None; }
-    Some[&mut T](&mut slots[usize.from(r.slot())].value)
+    Some[&mut T](trust &mut slots[usize.from(r.slot())].value)
   }
 
   /// Some `&uni` of the value `r` names, or None, from a pool held `&uni`.
@@ -298,7 +298,7 @@ pub struct Pool[T] is Default, ShapeChanging, CarriesRegion, GcTraceElements {
   /// The pool stays borrowed while it is used.
   pub fn getUni(self: &uni, r: Ref[T]) Option[&uni T] {
     if !self.alive(r) { return None; }
-    Some[&uni T](((&slots[usize.from(r.slot())].value) as *T) as &uni T)
+    Some[&uni T](trust ((&slots[usize.from(r.slot())].value) as *T) as &uni T)
   }
 
   /// Some copy of the value `r` names, or None: the read for a shared path.
@@ -306,7 +306,7 @@ pub struct Pool[T] is Default, ShapeChanging, CarriesRegion, GcTraceElements {
   /// Only where `T` is `Clone`.
   pub fn getCopy(self: &, r: Ref[T]) Option[T] where T is Clone {
     if !self.alive(r) { return None; }
-    Some[T]((&slots[usize.from(r.slot())].value).clone())
+    Some[T]((trust &slots[usize.from(r.slot())].value).clone())
   }
 
   /// Puts `value` in place of the one `r` names, finalizing the old one, and returns true.
@@ -314,9 +314,9 @@ pub struct Pool[T] is Default, ShapeChanging, CarriesRegion, GcTraceElements {
   /// Returns false, and `value` dies, if the value `r` names has been removed.
   pub fn set(self: &uni, r: Ref[T], value: T) bool {
     if !self.alive(r) { return false; }
-    let p = (&slots[usize.from(r.slot())].value) as *T;
-    mem.finalize(p);
-    mem.writeRaw(p, value);
+    let p = trust (&slots[usize.from(r.slot())].value) as *T;
+    trust mem.finalize(p);
+    trust mem.writeRaw(p, value);
     true
   }
 
@@ -325,7 +325,7 @@ pub struct Pool[T] is Default, ShapeChanging, CarriesRegion, GcTraceElements {
   /// Panics if it has been removed, reported at the line of the caller, which `file` and `line` default to.
   pub fn `[]`(self: &, r: Ref[T], file: &Array[u8] = srcFile(), line: u32 = srcLine()) &T {
     if !self.alive(r) { deadRef(file, line); }
-    &slots[usize.from(r.slot())].value
+    trust &slots[usize.from(r.slot())].value
   }
 
   /// `&mut pool[r]`: a mutable borrow of the value `r` names.
@@ -333,7 +333,7 @@ pub struct Pool[T] is Default, ShapeChanging, CarriesRegion, GcTraceElements {
   /// Panics if it has been removed, as for `pool[r]`.
   pub fn `&[]`(self: &mut, r: Ref[T], file: &Array[u8] = srcFile(), line: u32 = srcLine()) &mut T {
     if !self.alive(r) { deadRef(file, line); }
-    &mut slots[usize.from(r.slot())].value
+    trust &mut slots[usize.from(r.slot())].value
   }
 
   /// Removes the value `r` names, finalizing it where it sits, and returns true.
@@ -342,15 +342,15 @@ pub struct Pool[T] is Default, ShapeChanging, CarriesRegion, GcTraceElements {
   pub fn remove(self: &mut, r: Ref[T]) bool {
     if !self.alive(r) { return false; }
     let i = r.slot();
-    let s = (slots + usize.from(i)) as &mut Slot[T];
+    let s = trust (slots + usize.from(i)) as &mut Slot[T];
     let retire = s.gen == lastGen;
     // Gone from here on, to anything its finalizer asks the pool
     s.gen = s.gen + 1u32;
     live = live - 1u32;
-    poolReturn.emit(u64.from(mem.sizeof[Slot[T]]()), u64.from(live), u64.from(self as usize), u64.from(high - live));
+    poolReturn.emit(u64.from(mem.sizeof[Slot[T]]()), u64.from(live), u64.from(trust self as usize), u64.from(high - live));
     if mem.needsFinal[T]() {
       dying = dying + 1u32;
-      mem.finalize(&mut s.value as *T);
+      trust mem.finalize(&mut s.value as *T);
       dying = dying - 1u32;
     }
     // Only now is the slot free for another value: none could be put in it
@@ -359,7 +359,7 @@ pub struct Pool[T] is Default, ShapeChanging, CarriesRegion, GcTraceElements {
       retired = retired + 1u32;
     }
     else {
-      let now = (slots + usize.from(i)) as &mut Slot[T];
+      let now = trust (slots + usize.from(i)) as &mut Slot[T];
       now.next = free;
       free = i;
     }
@@ -387,31 +387,31 @@ pub struct Pool[T] is Default, ShapeChanging, CarriesRegion, GcTraceElements {
   fn growTo(self: &mut, want: u32) {
     let size = mem.sizeof[Slot[T]]();
     if usize.from(want) > (0usize - 1usize) / size { outOfMemory(); }
-    let r = region as &MemRegion;
+    let r = trust region as &MemRegion;
     if dying == 0u32 {
       #if #defined("MEMSTATS") { msAsk(6u32, size); }
-      let fresh = r.resize(slots as *u8, usize.from(cap) * size, usize.from(want) * size, mem.alignof[Slot[T]]());
+      let fresh = trust r.resize(slots as *u8, usize.from(cap) * size, usize.from(want) * size, mem.alignof[Slot[T]]());
       #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
       if fresh as usize == 0usize { outOfMemory(); }
       slots = fresh as *Slot[T];
     }
     else {
       #if #defined("MEMSTATS") { msAsk(6u32, size); }
-      let fresh = r.allocate(usize.from(want) * size, mem.alignof[Slot[T]]());
+      let fresh = trust r.allocate(usize.from(want) * size, mem.alignof[Slot[T]]());
       #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
       let node = libc.malloc(mem.sizeof[Stale]()) as *Stale;
       if fresh as usize == 0usize || node as usize == 0usize { outOfMemory(); }
-      libc.memcpy(fresh, slots as *u8, usize.from(cap) * size);
-      mem.writeRaw(node, Stale(stale, slots as *u8, usize.from(cap) * size));
+      trust libc.memcpy(fresh, slots as *u8, usize.from(cap) * size);
+      trust mem.writeRaw(node, Stale(stale, slots as *u8, usize.from(cap) * size));
       stale = node;
       slots = fresh as *Slot[T];
     }
     let was = cap;
     cap = want;
     if was == 0u32 {
-      poolMake.emit(u64.from(size), u64.from(want), u64.from(self as usize), 0u64);
+      poolMake.emit(u64.from(size), u64.from(want), u64.from(trust self as usize), 0u64);
     } else {
-      poolGrow.emit(u64.from(size), u64.from(want), u64.from(self as usize), u64.from(was));
+      poolGrow.emit(u64.from(size), u64.from(want), u64.from(trust self as usize), u64.from(was));
     }
   }
 
@@ -419,9 +419,9 @@ pub struct Pool[T] is Default, ShapeChanging, CarriesRegion, GcTraceElements {
   fn freeStale(self: &mut) {
     while stale as usize != 0usize {
       let node = stale;
-      stale = (node as &Stale).prev;
-      (region as &MemRegion).release((node as &Stale).block, (node as &Stale).bytes);
-      libc.free(node as *u8);
+      stale = (trust node as &Stale).prev;
+      trust (region as &MemRegion).release((node as &Stale).block, (node as &Stale).bytes);
+      trust libc.free(node as *u8);
     }
   }
 
@@ -435,7 +435,7 @@ pub struct Pool[T] is Default, ShapeChanging, CarriesRegion, GcTraceElements {
       while live > 0u32 {
         var i = 0u32;
         while i < high {
-          let gen = ((slots + usize.from(i)) as &Slot[T]).gen;
+          let gen = (trust (slots + usize.from(i)) as &Slot[T]).gen;
           if (gen & 1u32) == 1u32 {
             self.remove(Ref[T].of(i, gen));
           }
@@ -445,7 +445,7 @@ pub struct Pool[T] is Default, ShapeChanging, CarriesRegion, GcTraceElements {
       dying = dying - 1u32;
     }
     self.freeStale();
-    (region as &MemRegion).release(slots as *u8, usize.from(cap) * mem.sizeof[Slot[T]]());
+    trust (region as &MemRegion).release(slots as *u8, usize.from(cap) * mem.sizeof[Slot[T]]());
   }
 }
 
@@ -459,7 +459,7 @@ pub struct PoolGcTraceItems['a, T] is Iterator[&mut T] {
   /// A writable reference to the value in the next occupied slot, or None at the end.
   pub fn next(self: &mut) Option[&'a mut T] {
     while pos < pool.high {
-      let s = (pool.slots + usize.from(pos)) as &mut Slot[T];
+      let s = trust (pool.slots + usize.from(pos)) as &mut Slot[T];
       pos = pos + 1u32;
       if (s.gen & 1u32) == 1u32 {
         return Some[&mut T](&mut s.value);

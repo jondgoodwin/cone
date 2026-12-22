@@ -287,7 +287,7 @@ let gcFree: Kind4[u64, u64, u64, u64];
 fn @initpure init() {
   gcMake = Kind4[u64, u64, u64, u64].make("gc.make", "memory", Level.Trace, "elem", "n", "inst", "aux");
   gcFree = Kind4[u64, u64, u64, u64].make("gc.free", "memory", Level.Trace, "elem", "n", "inst", "aux");
-  exitId = cone_threadExitAdd(&collectorThreadEnded);
+  exitId = trust cone_threadExitAdd(&collectorThreadEnded);
 }
 
 // The colour bits: two whites, whose meanings swap at each flip, black, and
@@ -433,9 +433,9 @@ pub struct Gc is RegionRef, Traced {
     // Born the current white: during marking, reached only through the
     // roots, traced again at the atomic step, or through a store, which the
     // barrier shades; during the sweep, the new white, which survives it
-    let fin = ((ty as &TypeRecord).flags & 1u32) != 0u32;
+    let fin = ((trust ty as &TypeRecord).flags & 1u32) != 0u32;
     let extra = u32.from((bytes - objBytes(ty)) / 8usize);
-    mem.writeRaw(p as *Gc, Gc(if fin {finobj} else {allgc}, 0usize, ty, curWhite, extra));
+    trust mem.writeRaw(p as *Gc, Gc(if fin {finobj} else {allgc}, 0usize, ty, curWhite, extra));
     if fin { finobj = p as usize; } else { allgc = p as usize; }
     totalBytes = totalBytes + bytes;
     nobjects = nobjects + 1usize;
@@ -466,23 +466,23 @@ pub struct Gc is RegionRef, Traced {
   fn readEnv() {
     if !envRead {
       envRead = true;
-      cone_threadExitArm(exitId);    // so collectorThreadEnded runs when this thread ends (0: no slot, nothing is armed)
+      trust cone_threadExitArm(exitId);    // so collectorThreadEnded runs when this thread ends (0: no slot, nothing is armed)
       // Once a thread, on its first allocation: an actors worker is shared by every actor
       // that runs on it, so a 'Gc' made there is collected and finalized during other actors'
       // turns, on whatever worker (row 993). The compiler's ErrorGcStopgap refuses a 'Gc' written
       // in an actor; this refuses one made by a plain helper an actor calls.
-      if cone_isActorWorker() != 0u32 {
+      if trust cone_isActorWorker() != 0u32 {
         panic("Gc: a Gc is made on an actors worker thread, which every actor that runs on it shares, so a collection there would free or finalize what other actors hold. Inside an actor or a parallel each, allocate with 'new self[T](...)' and hold an ActorGc (the actors package's); use Gc only on a plain thread.");
       }
-      let val = libc.getenv("CONE_GC_STRESS");
+      let val = trust libc.getenv("CONE_GC_STRESS");
       if val as usize != 0usize {
         stressOn = true;
-        stressFull = libc.strcmp(cstr.fromPtr(val), "full") == 0i32;
+        stressFull = trust libc.strcmp(cstr.fromPtr(val), "full") == 0i32;
       }
-      let mode = libc.getenv("CONE_GC_MODE");
+      let mode = trust libc.getenv("CONE_GC_MODE");
       if mode as usize != 0usize {
-        if libc.strcmp(cstr.fromPtr(mode), "generational") == 0i32 { genOn = true; }
-        else if libc.strcmp(cstr.fromPtr(mode), "incremental") == 0i32 { genOn = false; }
+        if trust libc.strcmp(cstr.fromPtr(mode), "generational") == 0i32 { genOn = true; }
+        else if trust libc.strcmp(cstr.fromPtr(mode), "incremental") == 0i32 { genOn = false; }
       }
     }
   }
@@ -535,12 +535,12 @@ pub struct Gc is RegionRef, Traced {
   // layout, whose permission takes no room (the compiler refuses a traced
   // region with one that does)
   fn valueOffset(ty: *TypeRecord) usize {
-    roundUp(mem.sizeof[Gc](), (ty as &TypeRecord).align)
+    roundUp(mem.sizeof[Gc](), (trust ty as &TypeRecord).align)
   }
 
   // The bytes an object takes, as the compiler sized it for 'alloc'
   fn objBytes(ty: *TypeRecord) usize {
-    let rec = ty as &TypeRecord;
+    let rec = trust ty as &TypeRecord;
     var al = rec.align;
     if al < mem.alignof[Gc]() { al = mem.alignof[Gc](); }
     roundUp(valueOffset(ty) + rec.size, al)
@@ -550,7 +550,7 @@ pub struct Gc is RegionRef, Traced {
   // count, or more when the object is a body longer than its one element. Never
   // fewer than the size asked for, so what is allocated is what is counted.
   fn bodyBytes(size: usize, ty: *TypeRecord) usize {
-    let rec = ty as &TypeRecord;
+    let rec = trust ty as &TypeRecord;
     var al = rec.align;
     if al < mem.alignof[Gc]() { al = mem.alignof[Gc](); }
     let asked = roundUp(size, al);
@@ -564,7 +564,7 @@ pub struct Gc is RegionRef, Traced {
   }
 
   fn header(at: usize) &uni Gc {
-    at as &uni Gc
+    trust at as &uni Gc
   }
 
   // The value of the object whose header is at 'at'
@@ -598,7 +598,7 @@ pub struct Gc is RegionRef, Traced {
       markedBytes = markedBytes + bytes;
     }
     nmarked = nmarked + 1usize;
-    let rec = h.ty as &TypeRecord;
+    let rec = trust h.ty as &TypeRecord;
     if rec.flags & 2u32 != 0u32 {
       let tracefn = rec.trace;
       tracefn(valueOf(at), 0u32);
@@ -772,9 +772,9 @@ pub struct Gc is RegionRef, Traced {
       // Under stress, a freed object is scribbled over first, so a
       // reference the roots or the barrier missed reads 0xDD bytes, not
       // its old value
-      if stressOn { libc.memset(at as *u8, 221i32, bytes); }
+      if stressOn { trust libc.memset(at as *u8, 221i32, bytes); }
       gcFree.emit(u64.from(bytes), u64.from(totalBytes), 0u64, u64.from(nobjects));
-      libc.free(at as *u8);
+      trust libc.free(at as *u8);
     }
     else {
       if !sweepGen || h.marked & keptBit != 0u32 {
@@ -813,7 +813,7 @@ pub struct Gc is RegionRef, Traced {
     allgc = at;
     nfinalized = nfinalized + 1usize;
     if tobefnz == 0usize { gcPhase = pausePhase; }
-    let fin = (h.ty as &TypeRecord).finalize;
+    let fin = (trust h.ty as &TypeRecord).finalize;
     fin(valueOf(at));
     heldBytes(h)
   }
@@ -910,7 +910,7 @@ pub struct Gc is RegionRef, Traced {
       h.next = allgc;
       allgc = at;
       nfinalized = nfinalized + 1usize;
-      let fin = (h.ty as &TypeRecord).finalize;
+      let fin = (trust h.ty as &TypeRecord).finalize;
       fin(valueOf(at));
     }
     var at = allgc;
@@ -922,7 +922,7 @@ pub struct Gc is RegionRef, Traced {
       nobjects = nobjects - 1usize;
       nfreed = nfreed + 1usize;
       gcFree.emit(u64.from(bytes), u64.from(totalBytes), 0u64, u64.from(nobjects));
-      libc.free(at as *u8);
+      trust libc.free(at as *u8);
       at = next;
     }
     allgc = 0usize;

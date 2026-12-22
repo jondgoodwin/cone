@@ -32,7 +32,7 @@ const W_SLEEP = 6usize;        // one word a worker from here
 const SPIN_LIMIT = 40000u32;   // looks at the generation before a worker parks
 const MIN_PARALLEL = 384usize;
 
-struct WorkerArg is Sendable {
+struct WorkerArg is trust Sendable {
   /// The workers' shared control words.
   pub ctl: *u64;
   /// The substep the workers read.
@@ -58,23 +58,23 @@ fn workerMain(a: WorkerArg) i32 {
   var seen = 0u64;
   while true {
     var spins = 0u32;
-    while mem.atomicLoad[u64](a.ctl + W_GEN, MemOrder.SeqCst) == seen {
+    while trust mem.atomicLoad[u64](a.ctl + W_GEN, MemOrder.SeqCst) == seen {
       spins = spins + 1u32;
       if spins > SPIN_LIMIT {
-        mem.atomicStore[u64](a.ctl + W_SLEEP + usize.from(a.id), 1u64, MemOrder.SeqCst);
-        if mem.atomicLoad[u64](a.ctl + W_GEN, MemOrder.SeqCst) == seen { thread.park(); }
-        mem.atomicStore[u64](a.ctl + W_SLEEP + usize.from(a.id), 0u64, MemOrder.SeqCst);
+        trust mem.atomicStore[u64](a.ctl + W_SLEEP + usize.from(a.id), 1u64, MemOrder.SeqCst);
+        if trust mem.atomicLoad[u64](a.ctl + W_GEN, MemOrder.SeqCst) == seen { thread.park(); }
+        trust mem.atomicStore[u64](a.ctl + W_SLEEP + usize.from(a.id), 0u64, MemOrder.SeqCst);
         spins = 0u32;
       }
     }
-    seen = mem.atomicLoad[u64](a.ctl + W_GEN, MemOrder.SeqCst);
-    if mem.atomicLoad[u64](a.ctl + W_STOP, MemOrder.SeqCst) != 0u64 { return 0i32; }
-    let kind = u32.from(mem.atomicLoad[u64](a.ctl + W_KIND, MemOrder.SeqCst));
-    let lo = usize.from(mem.atomicLoad[u64](a.ctl + W_LO, MemOrder.SeqCst));
-    let hi = usize.from(mem.atomicLoad[u64](a.ctl + W_HI, MemOrder.SeqCst));
+    seen = trust mem.atomicLoad[u64](a.ctl + W_GEN, MemOrder.SeqCst);
+    if trust mem.atomicLoad[u64](a.ctl + W_STOP, MemOrder.SeqCst) != 0u64 { return 0i32; }
+    let kind = u32.from(trust mem.atomicLoad[u64](a.ctl + W_KIND, MemOrder.SeqCst));
+    let lo = usize.from(trust mem.atomicLoad[u64](a.ctl + W_LO, MemOrder.SeqCst));
+    let hi = usize.from(trust mem.atomicLoad[u64](a.ctl + W_HI, MemOrder.SeqCst));
     let sl = sliceOf(lo, hi, a.id, a.count);
-    runRegion(&*a.view, kind, sl.0, sl.1);
-    mem.atomicAdd[u64](a.ctl + W_DONE, 1u64, MemOrder.SeqCst);
+    runRegion(trust &*a.view, kind, sl.0, sl.1);
+    trust mem.atomicAdd[u64](a.ctl + W_DONE, 1u64, MemOrder.SeqCst);
   }
   0i32
 }
@@ -126,20 +126,20 @@ pub struct Workers {
     }
     let ctl = ctl.viewMut() as *u64;
     self.view.set(0usize, *view);
-    mem.atomicStore[u64](ctl + W_KIND, u64.from(kind), MemOrder.SeqCst);
-    mem.atomicStore[u64](ctl + W_LO, u64.from(lo), MemOrder.SeqCst);
-    mem.atomicStore[u64](ctl + W_HI, u64.from(hi), MemOrder.SeqCst);
-    mem.atomicStore[u64](ctl + W_DONE, 0u64, MemOrder.SeqCst);
-    mem.atomicAdd[u64](ctl + W_GEN, 1u64, MemOrder.SeqCst);
+    trust mem.atomicStore[u64](ctl + W_KIND, u64.from(kind), MemOrder.SeqCst);
+    trust mem.atomicStore[u64](ctl + W_LO, u64.from(lo), MemOrder.SeqCst);
+    trust mem.atomicStore[u64](ctl + W_HI, u64.from(hi), MemOrder.SeqCst);
+    trust mem.atomicStore[u64](ctl + W_DONE, 0u64, MemOrder.SeqCst);
+    trust mem.atomicAdd[u64](ctl + W_GEN, 1u64, MemOrder.SeqCst);
     var i = 0usize;
     while i + 1usize < usize.from(count) {
-      if mem.atomicLoad[u64](ctl + W_SLEEP + 1usize + i, MemOrder.SeqCst) != 0u64 { handles[i].unpark(); }
+      if trust mem.atomicLoad[u64](ctl + W_SLEEP + 1usize + i, MemOrder.SeqCst) != 0u64 { handles[i].unpark(); }
       i = i + 1usize;
     }
     let sl = sliceOf(lo, hi, 0u32, count);
     runRegion(view, kind, sl.0, sl.1);
     let want = u64.from(count - 1u32);
-    while mem.atomicLoad[u64](ctl + W_DONE, MemOrder.SeqCst) < want { }
+    while trust mem.atomicLoad[u64](ctl + W_DONE, MemOrder.SeqCst) < want { }
   }
 
   /// Tell the workers to leave, and wait until each has: when this returns no thread touches the pool's memory,
@@ -147,8 +147,8 @@ pub struct Workers {
   pub fn stop(self: &uni) {
     if count < 2u32 { return; }
     let ctl = ctl.viewMut() as *u64;
-    mem.atomicStore[u64](ctl + W_STOP, 1u64, MemOrder.SeqCst);
-    mem.atomicAdd[u64](ctl + W_GEN, 1u64, MemOrder.SeqCst);
+    trust mem.atomicStore[u64](ctl + W_STOP, 1u64, MemOrder.SeqCst);
+    trust mem.atomicAdd[u64](ctl + W_GEN, 1u64, MemOrder.SeqCst);
     var i = 0usize;
     while i < handles.len() {
       handles[i].unpark();
@@ -168,8 +168,8 @@ pub struct Workers {
   fn final(self: &uni) {
     if count >= 2u32 {
       let ctl = ctl.viewMut() as *u64;
-      mem.atomicStore[u64](ctl + W_STOP, 1u64, MemOrder.SeqCst);
-      mem.atomicAdd[u64](ctl + W_GEN, 1u64, MemOrder.SeqCst);
+      trust mem.atomicStore[u64](ctl + W_STOP, 1u64, MemOrder.SeqCst);
+      trust mem.atomicAdd[u64](ctl + W_GEN, 1u64, MemOrder.SeqCst);
       var i = 0usize;
       while i < handles.len() {
         handles[i].unpark();
