@@ -5514,6 +5514,14 @@ const stealCostNanos = 24000u64;
 // watch each queue afresh never gets that many chances (without it `many` with 1 us work at 8 cores 0.68 s
 // against 0.20 s). 100, 200 and 400 us were all close
 const stealOpenMicros = 200u64;
+// THE STEAL RULE's check on itself (steerTick): the length of an epoch in microseconds, how many epochs a verdict
+// holds before the other setting is tried again, the fewest messages an epoch must handle for its rate to count,
+// and how much faster (percent) the program must run with every queue open for the rule to be set aside
+const steerEpochMicros = 1000u64;
+const steerHoldEpochs = 128u32;
+const steerHoldMin = 16u32;
+const steerMinMessages = 2000u64;
+const steerGainPercent = 15u64;
 
 // THE STEAL RULE. Whether v's queue, seen holding hd..t at the clock's `now`, is worth a thief's trouble.
 // A thief's first sight of a queue only starts a watch (obsHead, obsAt: thieves write them, the owner never
@@ -5528,6 +5536,9 @@ const stealOpenMicros = 200u64;
 // fast enough that the owner finishes the thief's share first, or for the bound after the watch began while it stands still
 fn ageOk(v: *Worker, hd: u64, t: u64, now: u64, bound: u64) bool {
   let sc = (*v).sched;
+  if steerOn.loadOrdered(MemOrder.Relaxed) != 0u32 {
+    return true;
+  }
   let ok = (*v).obsOk.loadOrdered(MemOrder.Relaxed);
   if ok != 0u64 && now >= ok && now - ok < (*sc).okTicks {
     return true;
@@ -5876,6 +5887,102 @@ fn stealActor(w: *Worker) *Header {
 // end every worker. For a test's last step before its end
 let seemWork: Atomic[u32];
 
+// THE STEAL RULE's check on itself. The workers that look for work (spin) cut the run into epochs of
+// steerEpochMicros and count the messages handled in each. One epoch runs with the rule (steerOn 0), the
+// next with every queue open to thieves, as before the rule (1); the setting that handled more messages
+// holds for steerHoldEpochs, then the two are tried again. The rule loses only where stealing pays and the
+// rate cannot see it (a pipeline of short turns, chain); a program the rule suits (many) runs at the rule's
+// rate for all but one epoch in steerHoldEpochs + 2
+let steerOn: Atomic[u32];       // 1: ageOk says yes to every queue
+let steerAt: Atomic[u64];       // the clock when the epoch ends
+let steerLast: Atomic[u64];     // the clock when it began
+let steerMsgs: Atomic[u64];     // the messages handled by then, all workers
+let steerRate: Atomic[u64];     // messages per million ticks in the epoch run with the rule
+let steerPhase: Atomic[u32];    // 0: the epoch with the rule runs, 1: the epoch with every queue open, 2: a verdict holds
+let steerHold: Atomic[u32];     // epochs left of the verdict
+let steerOpenRate: Atomic[u64]; // messages per million ticks in the epoch run with every queue open
+let steerOpenMsgs: Atomic[u64]; // the messages it handled
+let steerBack: Atomic[u32];     // epochs the rule holds after the next probe it wins
+
+// The messages handled so far, all workers (the stats slots, Relaxed)
+fn sumMessages() u64 trust {
+  let n = statWorkers.load();
+  let slots = statSlots.load();
+  var m = 0u64;
+  var i = 0u32;
+  while i < n {
+    let slot = (slots + usize.from(i) * mem.sizeof[StatSlot]()) as *StatSlot;
+    m = m + (*slot).messages.loadOrdered(MemOrder.Relaxed);
+    i = i + 1u32;
+  }
+  m
+}
+
+// Called by a worker that looks for work, with the clock. At the end of an epoch one of them (the compare)
+// reads the messages handled and moves the setting on: after the epoch with the rule, open every queue; after
+// that one, keep what was faster; after steerHoldEpochs, back to the rule. An epoch that ran longer than 4
+// (nobody looked: the program was busy or idle) says nothing and starts again with the rule
+fn steerTick(now: u64) {
+  let at = steerAt.loadOrdered(MemOrder.Relaxed);
+  if now < at {
+    return;
+  }
+  let epoch = clockFrequency() * steerEpochMicros / 1000000u64;
+  var seen = 0u64;
+  var won = false;
+  seen, won = steerAt.compareSwapOrdered(at, now + epoch, MemOrder.AcqRel, MemOrder.Relaxed);
+  if !won {
+    return;
+  }
+  let msgs = sumMessages();
+  let dm = msgs - steerMsgs.loadOrdered(MemOrder.Relaxed);
+  let dt = now - steerLast.loadOrdered(MemOrder.Relaxed);
+  steerMsgs.storeOrdered(msgs, MemOrder.Relaxed);
+  steerLast.storeOrdered(now, MemOrder.Relaxed);
+  let phase = steerPhase.loadOrdered(MemOrder.Relaxed);
+  if dt == 0u64 || dt > 4u64 * epoch {
+    steerOn.storeOrdered(0u32, MemOrder.Relaxed);
+    steerPhase.storeOrdered(0u32, MemOrder.Relaxed);
+    steerBack.storeOrdered(steerHoldMin, MemOrder.Relaxed);
+    return;
+  }
+  let rate = dm * 1000000u64 / dt;
+  if phase == 0u32 {
+    steerRate.storeOrdered(rate, MemOrder.Relaxed);
+    steerOn.storeOrdered(1u32, MemOrder.Relaxed);
+    steerPhase.storeOrdered(1u32, MemOrder.Relaxed);
+  } else if phase == 1u32 {
+    steerOpenRate.storeOrdered(rate, MemOrder.Relaxed);
+    steerOpenMsgs.storeOrdered(dm, MemOrder.Relaxed);
+    steerOn.storeOrdered(0u32, MemOrder.Relaxed);
+    steerPhase.storeOrdered(3u32, MemOrder.Relaxed);
+  } else if phase == 3u32 {
+    // The epoch with every queue open, against the mean of the two with the rule around it: a program still
+    // starting runs faster in each epoch than the one before, which is no gain of the open queues
+    let base = (steerRate.loadOrdered(MemOrder.Relaxed) + rate) / 2u64;
+    var left = steerBack.loadOrdered(MemOrder.Relaxed);
+    if steerOpenMsgs.loadOrdered(MemOrder.Relaxed) >= steerMinMessages
+        && steerOpenRate.loadOrdered(MemOrder.Relaxed) * 100u64 > base * (100u64 + steerGainPercent) {
+      steerOn.storeOrdered(1u32, MemOrder.Relaxed);
+      left = steerHoldEpochs;
+      steerBack.storeOrdered(steerHoldMin, MemOrder.Relaxed);
+    } else {
+      // The rule keeps the program for longer each time it holds, so that a program it suits pays
+      // for few probes
+      steerBack.storeOrdered(if left * 2u32 > steerHoldEpochs {steerHoldEpochs} else {left * 2u32}, MemOrder.Relaxed);
+    }
+    steerHold.storeOrdered(left, MemOrder.Relaxed);
+    steerPhase.storeOrdered(2u32, MemOrder.Relaxed);
+  } else {
+    let left = steerHold.loadOrdered(MemOrder.Relaxed) - 1u32;
+    steerHold.storeOrdered(left, MemOrder.Relaxed);
+    if left == 0u32 {
+      steerOn.storeOrdered(0u32, MemOrder.Relaxed);
+      steerPhase.storeOrdered(0u32, MemOrder.Relaxed);
+    }
+  }
+}
+
 /// A test hook: makes the workers act as though work remained, so that none stops; for a test's last step before its end.
 pub fn seemWorkForever() {
   seemWork.store(1u32);
@@ -5988,6 +6095,7 @@ fn spin(w: *Worker) bool trust {
     looks = looks + 1u32;
     if (looks & 7u32) == 0u32 {
       now = clockTicks();
+      steerTick(now);
     }
     let st = workState(w, now);
     if st == 1u32 {
@@ -6015,6 +6123,7 @@ fn spin(w: *Worker) bool trust {
         c = clockTicks();
       }
       now = c;
+      steerTick(now);
     } else if now - start >= (*s).spinTicks {
       break;
     }
@@ -7021,6 +7130,16 @@ fn @initpure init() {
   monitorTickNow = Atomic[u32].of(0u32);
   statSlots = Atomic[usize].of(0usize);
   statWorkers = Atomic[u32].of(0u32);
+  steerOn = Atomic[u32].of(0u32);
+  steerAt = Atomic[u64].of(0u64);
+  steerLast = Atomic[u64].of(0u64);
+  steerMsgs = Atomic[u64].of(0u64);
+  steerRate = Atomic[u64].of(0u64);
+  steerPhase = Atomic[u32].of(0u32);
+  steerHold = Atomic[u32].of(0u32);
+  steerOpenRate = Atomic[u64].of(0u64);
+  steerOpenMsgs = Atomic[u64].of(0u64);
+  steerBack = Atomic[u32].of(0u32);
   taskStealsTotal = Atomic[u64].of(0u64);
   traceMask = Atomic[u32].of(0u32);
   traceSink = Atomic[usize].of(0usize);
@@ -7166,6 +7285,12 @@ fn startWorkers() trust {
   (*s).ageTicks = clockFrequency() * stealWatchMicros / 1000000u64;
   (*s).costTicks = clockFrequency() * stealCostNanos / 1000000000u64;
   (*s).okTicks = clockFrequency() * stealOpenMicros / 1000000u64;
+  steerOn.store(0u32);
+  steerPhase.store(0u32);
+  steerBack.store(steerHoldMin);
+  steerMsgs.store(0u64);
+  steerLast.store(clockTicks());
+  steerAt.store(clockTicks() + clockFrequency() * steerEpochMicros / 1000000u64);
   let chosenIE = chosenInjectEvery.load();
   (*s).injectEvery = if chosenIE == 0u32 {defaultInjectEvery} else {chosenIE};
   (*s).wakeOnPush = chosenWakeOnPush.load();
