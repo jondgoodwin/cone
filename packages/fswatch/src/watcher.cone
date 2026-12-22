@@ -202,12 +202,14 @@ actor Pump {
   pend: Pending;
   ticking: bool;
   skips: usize;
+  live: bool;                   // Linux: the watch is armed (the system's watch limit is then a rescan, not an error)
+  limit: bool;                  // Linux: the system's watch limit was reached since it was last reported
   fd: i32;                      // Linux: the inotify descriptor, owned by aio's table once adopted
   wds: Dict[u64, String];       // Linux: watch number -> folder
   moves: Dict[u64, String];     // Linux: the old name of a move, by cookie, until its other half comes
 
   fn init(self: &new, core: WatchCore, group: CancelGroup, opts: WatchOptions, roots: List[Path]) {
-    *self = Self(core: core, group: group, opts: opts, roots: roots, pend: Pending.make(), ticking: false, skips: 0usize,
+    *self = Self(core: core, group: group, opts: opts, roots: roots, pend: Pending.make(), ticking: false, skips: 0usize, live: false, limit: false,
       fd: -1i32, wds: Dict[u64, String](), moves: Dict[u64, String]());
   }
 
@@ -245,12 +247,19 @@ actor Pump {
   // A change seen
   fn note(self, kind: u8, path: &str) {
     pend.add(kind, path, Instant.now());
+    self.checkBound();
     self.schedule();
   }
 
   fn noteRename(self, from: &str, to: &str) {
     pend.addRename(from, to, Instant.now());
+    self.checkBound();
     self.schedule();
+  }
+
+  // Memory is bounded: more changes waiting out their debounce than opts.maxEntries is an error
+  fn checkBound(self) {
+    if pend.items.len() > opts.maxEntries { core.fail(failure(WatchErrorKind.TooManyEntries, &Path.from(""), 0i32)); }
   }
 
   fn countSkip(self) {
@@ -386,7 +395,10 @@ actor Pump {
       let wd = lxAdd(fd, &dir);
       if wd < 0i32 {
         let err = lastErr();
-        if err == 28i32 { return Err[List[String], WatchError](failure(WatchErrorKind.Io, &dir, err)); }   // ENOSPC: the system's watch limit
+        if err == 28i32 {                                  // ENOSPC: the system's watch limit
+          if !live { return Err[List[String], WatchError](failure(WatchErrorKind.Io, &dir, err)); }
+          limit = true;                                    // once armed: a rescan is reported; the folder is skipped and counted
+        }
         self.countSkip();
         continue;
       }
@@ -427,6 +439,7 @@ actor Pump {
       case var Ok(pp) { p <-> pp; }
       case is Err { rp.answer(Err[bool, WatchError](failure(WatchErrorKind.Io, &Path.from(""), 0i32))); return; }
     }
+    live = true;
     rp.answer(Ok[bool, WatchError](true));
     while true {
       let r = await p.readIn(IoBuf(65536usize), IoLimits.within(group.clone()));
@@ -568,7 +581,9 @@ actor Pump {
   // A folder that appeared: watched, and what it holds reported as created
   fn newTree(self, dir: &Path) {
     match self.addTree(dir) {
-      case let Ok(found) { each f in &found { self.note(kCreated, f.view()); } }
+      case let Ok(found) { each f in &found { self.note(kCreated, f.view()); } 
+        if limit { limit = false; self.note(kRescanned, dir.view()); }
+      }
       case let Err(e) { core.fail(e); }
     }
   }

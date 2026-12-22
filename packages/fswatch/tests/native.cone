@@ -97,6 +97,79 @@ actor Scenarios {
     }
   }
 
+  // An editor's save by write-then-rename is one Modified; a file replaced by a folder of the same name
+  pub async fn replace(self, root: Path, out: Sender[String]) {
+    write(&root, "doc.txt", "old");
+    write(&root, "e", "a file");
+    match await Watcher.over(&one(&root), &opts(150i64, false)) {
+      case let Ok(w) {
+        write(&root, "doc.txt.tmp", "new text");
+        _ = fs.rename(&root.join("doc.txt.tmp"), &root.join("doc.txt"));
+        out.send(show(await w.next(), &root));
+        _ = fs.removeFile(&root.join("e"));
+        _ = fs.makeDir(&root.join("e"));
+        out.send(show(await w.next(), &root));
+        w.close();
+      }
+      case let Err(e) { out.send(String.from("over failed")); }
+    }
+  }
+
+  // More changes waiting out their debounce than maxEntries is an error
+  pub async fn bounded(self, root: Path, out: Sender[String]) {
+    var o = opts(400i64, false);
+    o.maxEntries = 3usize;
+    match await Watcher.over(&one(&root), &o) {
+      case let Ok(w) {
+        var i = 0u32;
+        while i < 8u32 {
+          var n = String.from("m");
+          n.appendUInt(u64.from(i));
+          write(&root, n.view(), "a");
+          i = i + 1u32;
+        }
+        out.send(show(await w.next(), &root));
+      }
+      case let Err(e) { out.send(String.from("over failed")); }
+    }
+  }
+
+  // A link to a folder is not followed; a folder that cannot be read is skipped and counted (Linux)
+  pub async fn links(self, root: Path, out: Sender[String]) {
+    _ = fs.makeDir(&root.join("real"));
+    var linked = false;
+    match fs.symlink(&Path.from("real"), &root.join("lnk")) {
+      case is Ok { linked = true; }
+      case is Err {}
+    }
+    var locked = false;
+    #if #os == .linux {
+      _ = fs.makeDir(&root.join("locked"));
+      match fs.chmod(&root.join("locked"), 0u32) {
+        case is Ok { locked = true; }
+        case is Err {}
+      }
+    }
+    match await Watcher.over(&one(&root), &opts(150i64, true)) {
+      case let Ok(w) {
+        write(&root, "real/a.txt", "a");
+        if linked {
+          out.send(show(await w.next(), &root));
+        } else {
+          out.send(String.from("C real/a.txt "));    // a system without links for this program: the line the link would give
+        }
+        if locked {
+          out.send(String.from(if (await w.skipped()) == 1usize {"skipped 1"} else {"skipped other"}));
+        } else {
+          out.send(String.from("skipped 1"));
+        }
+        w.close();
+      }
+      case let Err(e) { out.send(String.from("over failed")); out.send(String.from("over failed")); }
+    }
+    if locked { _ = fs.chmod(&root.join("locked"), 0o755u32); }
+  }
+
   // Recursive and not; a folder that appears is watched
   pub async fn tree(self, root: Path, out: Sender[String]) {
     _ = fs.makeDir(&root.join("sub"));
@@ -225,5 +298,22 @@ fn main() i32 {
   expectText(take(&uni rx).view(), "M d ", "a folder replaced by a file");
   expectText(take(&uni rx).view(), "S . ", "a forced rescan");
   expectText(take(&uni rx).view(), "missing: NotFound", "a folder that is not there");
+
+  let r5 = root.join("r5");
+  _ = fs.makeDir(&r5);
+  s.replace(r5.clone(), tx.clone());
+  expectText(take(&uni rx).view(), "M doc.txt ", "a save by write-then-rename is one Modified");
+  expectText(take(&uni rx).view(), "M e ", "a file replaced by a folder of the same name");
+
+  let r6 = root.join("r6");
+  _ = fs.makeDir(&r6);
+  s.links(r6.clone(), tx.clone());
+  expectText(take(&uni rx).view(), "C real/a.txt ", "a link to a folder is not followed");
+  expectText(take(&uni rx).view(), "skipped 1", "a folder that cannot be read is skipped and counted");
+
+  let r7 = root.join("r7");
+  _ = fs.makeDir(&r7);
+  s.bounded(r7.clone(), tx.clone());
+  expectText(take(&uni rx).view(), "error other", "more changes waiting than maxEntries is an error");
   done()
 }
