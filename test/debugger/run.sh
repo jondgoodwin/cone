@@ -105,7 +105,7 @@ judgeStop() { # prog dbg check outfile want-file:line want-func declaration-line
   local f=${got%% *} where=${got#* }
   if [ -n "$5" ] && [ "$where" != "$5" ]; then report "$1" "$2" "$3" FAIL "wrong line: $got (want $5)"
   elif [ -n "$6" ] && [ "$f" != "$6" ]; then report "$1" "$2" "$3" FAIL "wrong function: $got (the line stop is in $6)"
-  elif [ -n "$7" ] && [ "${where##*:}" = "$7" ]; then report "$1" "$2" "$3" FAIL "stopped on the declaration line, not in the body: $got"
+  elif [ -n "${7:-}" ] && [ "${where##*:}" = "$7" ]; then report "$1" "$2" "$3" FAIL "stopped on the declaration line, not in the body: $got"
   else report "$1" "$2" "$3" PASS "$got"; fi
 }
 
