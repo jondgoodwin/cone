@@ -67,8 +67,8 @@ var @threadlocal fctl: usize = 0usize;
 
 fn at(p: *u8, i: usize) *u8 { ((p as usize) + i) as *u8 }
 fn word(base: usize, i: usize) *usize { (base + i * 8usize) as *usize }
-fn ld(base: usize, i: usize) usize { mem.atomicLoad[usize](word(base, i), MemOrder.SeqCst) }
-fn st(base: usize, i: usize, v: usize) { mem.atomicStore[usize](word(base, i), v, MemOrder.SeqCst); }
+fn ld(base: usize, i: usize) usize trust { mem.atomicLoad[usize](word(base, i), MemOrder.SeqCst) }
+fn st(base: usize, i: usize, v: usize) trust { mem.atomicStore[usize](word(base, i), v, MemOrder.SeqCst); }
 
 // the shim's park point: before every swap of a take, on the taker only, while armed
 fn @c hookPre(cl: usize, old: u64) {
@@ -81,7 +81,7 @@ fn @c hookPre(cl: usize, old: u64) {
   }
 }
 
-fn taker(arg: usize) u64 {
+fn taker(arg: usize) u64 trust {
   let c = arg;
   fctl = c;
   if ld(c, cBegin) != 0usize { (ld(c, cBegin) as *u8 as Call)(); }
@@ -119,7 +119,7 @@ fn watchdog(c: usize) u64 {
   0u64
 }
 
-fn nowMs() i64 { cnmalloc.cnm_hostMonoMs() as i64 }
+fn nowMs() i64 trust { cnmalloc.cnm_hostMonoMs() as i64 }
 
 // until word i is at least `want`, or about 5 s have passed
 fn waitAtLeast(c: usize, i: usize, want: usize) bool {
@@ -138,12 +138,12 @@ fn waitParkOrDone(c: usize, n: usize) {
 
 fn cleanup(coll: Collect) { coll(1i32); coll(1i32); }
 
-fn stamp(p: usize, size: usize, v: usize) {
+fn stamp(p: usize, size: usize, v: usize) trust {
   *word(p, 0usize) = size;
   *word(p, size / 8usize - 1usize) = v;
 }
 
-fn stampOk(p: usize, size: usize, v: usize) bool {
+fn stampOk(p: usize, size: usize, v: usize) bool trust {
   *word(p, 0usize) == size && *word(p, size / 8usize - 1usize) == v
 }
 
@@ -176,7 +176,7 @@ const kGStamp = 14usize;    // round 4: stamps of the new life overwritten
 const kGColl = 15usize;     // round 4: no collision, one free-only retry
 const kTook = 16usize;      // allocations taken from the page by the taker, summed over the rounds of kinds 1 to 3 (info)
 
-fn bump(k: usize, i: usize) { *word(k, i) = *word(k, i) + 1usize; }
+fn bump(k: usize, i: usize) trust { *word(k, i) = *word(k, i) + 1usize; }
 
 fn startTaker(t: usize) {
   st(t, cDone, 0usize);
@@ -194,13 +194,13 @@ fn abandon(t: usize) {
   waitDone(t);
 }
 
-fn freeCell(cells: usize, i: usize) {
+fn freeCell(cells: usize, i: usize) trust {
   libc.free(*word(cells, i) as *u8);
   *word(cells, i) = 0usize;
 }
 
 // the round's end: the taker's cache back to the heap (a worker), then every cell still held, and the taker's cell
-fn endRound(t: usize, cells: usize, fillv: bool, extra: usize) {
+fn endRound(t: usize, cells: usize, fillv: bool, extra: usize) trust {
   if fillv { st(t, cDone, 0usize); st(t, cCmd, 3usize); waitDone(t); }
   var n = 0usize;
   while n < 64usize { if *word(cells, n) != 0usize { freeCell(cells, n); } n = n + 1usize; }
@@ -210,7 +210,7 @@ fn endRound(t: usize, cells: usize, fillv: bool, extra: usize) {
 }
 
 // the page: all 64 cells of the 1024 class taken by the main thread (one page, cell n is bit n); 0 when they are not on one page
-fn setup(cells: usize, coll: Collect) usize {
+fn setup(cells: usize, coll: Collect) usize trust {
   cleanup(coll);
   var n = 0usize;
   while n < 64usize { *word(cells, n) = libc.malloc(1024usize) as usize; n = n + 1usize; }
@@ -236,7 +236,7 @@ fn tookOk(t: usize, x0: usize, pk: Peek, free: u64, took: usize, fillv: bool) bo
 }
 
 // round 1 (test 1): a swap lost to one free is retried on the same word, and is no collision
-fn freeOnlyRound(t: usize, k: usize, cells: usize, coll: Collect, tot: Total, pk: Peek, fillv: bool) {
+fn freeOnlyRound(t: usize, k: usize, cells: usize, coll: Collect, tot: Total, pk: Peek, fillv: bool) trust {
   let x0 = setup(cells, coll);
   if x0 == 0usize { bump(k, kErr); return; }
   let b0 = bitOf(*word(cells, 0usize));
@@ -262,7 +262,7 @@ fn freeOnlyRound(t: usize, k: usize, cells: usize, coll: Collect, tot: Total, pk
 }
 
 // round 2 (test 2): a swap lost to a taker is one collision, and is not retried as a free-only failure
-fn takerRound(t: usize, k: usize, cells: usize, coll: Collect, tot: Total, pk: Peek, fillv: bool) {
+fn takerRound(t: usize, k: usize, cells: usize, coll: Collect, tot: Total, pk: Peek, fillv: bool) trust {
   let x0 = setup(cells, coll);
   if x0 == 0usize { bump(k, kErr); return; }
   let b0 = bitOf(*word(cells, 0usize));
@@ -291,7 +291,7 @@ fn takerRound(t: usize, k: usize, cells: usize, coll: Collect, tot: Total, pk: P
 }
 
 // round 3 (test 3): five frees in a row; four free-only retries, the fifth failure is one collision and the taker moves on
-fn boundRound(t: usize, k: usize, cells: usize, coll: Collect, tot: Total, pk: Peek, fillv: bool) {
+fn boundRound(t: usize, k: usize, cells: usize, coll: Collect, tot: Total, pk: Peek, fillv: bool) trust {
   let x0 = setup(cells, coll);
   if x0 == 0usize { bump(k, kErr); return; }
   var mask = bitOf(*word(cells, 0usize));
@@ -321,7 +321,7 @@ fn boundRound(t: usize, k: usize, cells: usize, coll: Collect, tot: Total, pk: P
 }
 
 // round 4: the retry's swap lands on the page's next life; Rule G (the g1 read before the first swap) must undo it
-fn ruleGRound(t: usize, k: usize, cells: usize, coll: Collect, tot: Total, pk: Peek, fillv: bool, round: usize) {
+fn ruleGRound(t: usize, k: usize, cells: usize, coll: Collect, tot: Total, pk: Peek, fillv: bool, round: usize) trust {
   let x0 = setup(cells, coll);
   if x0 == 0usize { bump(k, kErr); return; }
   let b0 = bitOf(*word(cells, 0usize));
@@ -371,7 +371,7 @@ fn ruleGRound(t: usize, k: usize, cells: usize, coll: Collect, tot: Total, pk: P
   endRound(t, cells, fillv, 0usize);
 }
 
-fn envNum(name: cstr, dflt: usize) usize {
+fn envNum(name: cstr, dflt: usize) usize trust {
   let p = libc.getenv(name);
   if p as usize == 0usize { return dflt; }
   var v = 0usize;
@@ -385,13 +385,13 @@ fn envNum(name: cstr, dflt: usize) usize {
   if i == 0usize { dflt } else { v }
 }
 
-fn putStr(buf: *u8, pos: usize, s: cstr) usize {
+fn putStr(buf: *u8, pos: usize, s: cstr) usize trust {
   let n = strlen(s);
   copyLit(at(buf, pos), s, n);
   pos + n
 }
 
-fn putNum(buf: *u8, pos: usize, v: usize) usize {
+fn putNum(buf: *u8, pos: usize, v: usize) usize trust {
   var digits = 1usize;
   var t = v;
   while t >= 10usize { t = t / 10usize; digits = digits + 1usize; }
@@ -401,7 +401,7 @@ fn putNum(buf: *u8, pos: usize, v: usize) usize {
   pos + digits
 }
 
-fn errLine(label: cstr, a: usize, mid: cstr, b: usize, tail: cstr, c: usize) {
+fn errLine(label: cstr, a: usize, mid: cstr, b: usize, tail: cstr, c: usize) trust {
   let buf = libc.malloc(256usize);
   var n = 0usize;
   n = putStr(buf, n, label); n = putNum(buf, n, a);
@@ -417,7 +417,7 @@ fn errLine(label: cstr, a: usize, mid: cstr, b: usize, tail: cstr, c: usize) {
   libc.free(buf);
 }
 
-fn main() i32 {
+fn main() i32 trust {
   let setHooks = cnmalloc.cnm_hostSym("cnmalloc_lfSetHooks");
   if setHooks == 0usize { return testing.skip("lfcas: the cnmalloc shim is not linked: cnmalloc_lfSetHooks was not found (the shim is not linked or, on Linux, not exported by the link)"); }
   let collect = cnmalloc.cnm_hostSym("cnmalloc_collect");

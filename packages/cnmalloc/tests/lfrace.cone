@@ -46,7 +46,7 @@ var @threadlocal hseed: u64 = 0u64;
 fn at(p: *u8, i: usize) *u8 { ((p as usize) + i) as *u8 }
 fn word(base: usize, i: usize) *usize { (base + i * 8usize) as *usize }
 
-fn next(s: *u64) u64 {
+fn next(s: *u64) u64 trust {
   var x = *s;
   x = x ^ (x << 13u64);
   x = x ^ (x >> 7u64);
@@ -89,7 +89,7 @@ struct Job {
 }
 
 // the first word is the size, the second the stamp, then words of stamp + i, the last the stamp
-fn stampCell(p: *u8, size: usize, stamp: usize) {
+fn stampCell(p: *u8, size: usize, stamp: usize) trust {
   *(p as *usize) = size;
   var i = 8usize;
   while i + 8usize <= size { *((at(p, i)) as *usize) = stamp + i; i = i + 8usize; }
@@ -97,7 +97,7 @@ fn stampCell(p: *u8, size: usize, stamp: usize) {
   *word(p as usize, size / 8usize - 1usize) = stamp;
 }
 
-fn checkCell(p: *u8, size: usize, stamp: usize) bool {
+fn checkCell(p: *u8, size: usize, stamp: usize) bool trust {
   if *(p as *usize) != size { return false; }
   if *word(p as usize, 1usize) != stamp { return false; }
   if *word(p as usize, size / 8usize - 1usize) != stamp { return false; }
@@ -113,7 +113,7 @@ fn pickSize(group: usize, r: u64) usize {
 }
 
 // groups 0 (short lives) and the other two (many cells held, then all freed)
-fn worker(arg: usize) u64 {
+fn worker(arg: usize) u64 trust {
   let job = arg as *Job;
   if job.begin != 0usize { (job.begin as *u8 as Call)(); }
   let tid = usize.from(mem.atomicAdd[usize](word(job.errs, 2usize), 1usize, MemOrder.SeqCst));
@@ -181,7 +181,7 @@ fn worker(arg: usize) u64 {
   u64.from(tid)
 }
 
-fn envNum(name: cstr, dflt: usize) usize {
+fn envNum(name: cstr, dflt: usize) usize trust {
   let p = libc.getenv(name);
   if p as usize == 0usize { return dflt; }
   var v = 0usize;
@@ -195,13 +195,13 @@ fn envNum(name: cstr, dflt: usize) usize {
   if i == 0usize { dflt } else { v }
 }
 
-fn putStr(buf: *u8, pos: usize, s: cstr) usize {
+fn putStr(buf: *u8, pos: usize, s: cstr) usize trust {
   let n = strlen(s);
   copyLit(at(buf, pos), s, n);
   pos + n
 }
 
-fn putNum(buf: *u8, pos: usize, v: usize) usize {
+fn putNum(buf: *u8, pos: usize, v: usize) usize trust {
   var digits = 1usize;
   var t = v;
   while t >= 10usize { t = t / 10usize; digits = digits + 1usize; }
@@ -211,7 +211,7 @@ fn putNum(buf: *u8, pos: usize, v: usize) usize {
   pos + digits
 }
 
-fn errLine(label: cstr, a: usize, mid: cstr, b: usize, tail: cstr, c: usize) {
+fn errLine(label: cstr, a: usize, mid: cstr, b: usize, tail: cstr, c: usize) trust {
   let buf = libc.malloc(256usize);
   var n = 0usize;
   n = putStr(buf, n, label); n = putNum(buf, n, a);
@@ -228,7 +228,7 @@ fn errLine(label: cstr, a: usize, mid: cstr, b: usize, tail: cstr, c: usize) {
   libc.free(buf);
 }
 
-fn main() i32 {
+fn main() i32 trust {
   // not linked with the shim: nothing to test, and the test says so (skipped), not passed
   let setHooks = cnmalloc.cnm_hostSym("cnmalloc_lfSetHooks");
   if setHooks == 0usize { return testing.skip("lfrace: the cnmalloc shim is not linked: cnmalloc_lfSetHooks was not found (the shim is not linked or, on Linux, not exported by the link)"); }

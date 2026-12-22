@@ -54,10 +54,10 @@ var @threadlocal ctl: usize = 0usize;
 
 fn at(p: *u8, i: usize) *u8 { ((p as usize) + i) as *u8 }
 fn word(base: usize, i: usize) *usize { (base + i * 8usize) as *usize }
-fn ld(base: usize, i: usize) usize { mem.atomicLoad[usize](word(base, i), MemOrder.SeqCst) }
-fn st(base: usize, i: usize, v: usize) { mem.atomicStore[usize](word(base, i), v, MemOrder.SeqCst); }
+fn ld(base: usize, i: usize) usize trust { mem.atomicLoad[usize](word(base, i), MemOrder.SeqCst) }
+fn st(base: usize, i: usize, v: usize) trust { mem.atomicStore[usize](word(base, i), v, MemOrder.SeqCst); }
 
-fn next(s: *u64) u64 {
+fn next(s: *u64) u64 trust {
   var x = *s;
   x = x ^ (x << 13u64);
   x = x ^ (x >> 7u64);
@@ -84,7 +84,7 @@ fn @c hookDetach(cl: usize) {
 }
 
 // the other thread: when told, waits a little, then frees the target
-fn freer(arg: usize) u64 {
+fn freer(arg: usize) u64 trust {
   let c = arg;
   let grouped = ld(c, cFlush) != 0usize;
   if grouped { (ld(c, cBegin) as *u8 as Call)(); }
@@ -107,7 +107,7 @@ fn freer(arg: usize) u64 {
   0u64
 }
 
-fn envNum(name: cstr, dflt: usize) usize {
+fn envNum(name: cstr, dflt: usize) usize trust {
   let p = libc.getenv(name);
   if p as usize == 0usize { return dflt; }
   var v = 0usize;
@@ -121,13 +121,13 @@ fn envNum(name: cstr, dflt: usize) usize {
   if i == 0usize { dflt } else { v }
 }
 
-fn putStr(buf: *u8, pos: usize, s: cstr) usize {
+fn putStr(buf: *u8, pos: usize, s: cstr) usize trust {
   let n = strlen(s);
   copyLit(at(buf, pos), s, n);
   pos + n
 }
 
-fn putNum(buf: *u8, pos: usize, v: usize) usize {
+fn putNum(buf: *u8, pos: usize, v: usize) usize trust {
   var digits = 1usize;
   var t = v;
   while t >= 10usize { t = t / 10usize; digits = digits + 1usize; }
@@ -137,7 +137,7 @@ fn putNum(buf: *u8, pos: usize, v: usize) usize {
   pos + digits
 }
 
-fn errLine(label: cstr, a: usize, mid: cstr, b: usize, tail: cstr, c: usize) {
+fn errLine(label: cstr, a: usize, mid: cstr, b: usize, tail: cstr, c: usize) trust {
   let buf = libc.malloc(256usize);
   var n = 0usize;
   n = putStr(buf, n, label); n = putNum(buf, n, a);
@@ -153,7 +153,7 @@ fn errLine(label: cstr, a: usize, mid: cstr, b: usize, tail: cstr, c: usize) {
   libc.free(buf);
 }
 
-fn main() i32 {
+fn main() i32 trust {
   let setHooks = cnmalloc.cnm_hostSym("cnmalloc_lfSetHooks");
   if setHooks == 0usize { return testing.skip("lfpage: the cnmalloc shim is not linked: cnmalloc_lfSetHooks was not found (the shim is not linked or, on Linux, not exported by the link)"); }
   let collect = cnmalloc.cnm_hostSym("cnmalloc_collect");
