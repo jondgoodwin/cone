@@ -2623,9 +2623,33 @@ def download_checked(url: str, target: Path, digest: str, native: Native, folder
     os.replace(part, target)
 
 
+def zstd_decompress(source: Path, target: Path) -> None:
+    """Decompress a .zst file into target: with Python's compression.zstd (3.14
+    and later) where there is one, else the zstd program (Debian, Ubuntu and
+    Fedora have it as the package zstd). Neither is a CongoError saying so."""
+    try:
+        from compression import zstd    # type: ignore[import-not-found]
+    except ImportError:
+        zstd = None
+    if zstd is not None:
+        with zstd.open(source, "rb") as src, target.open("wb") as out:
+            shutil.copyfileobj(src, out)
+        return
+    program = shutil.which("zstd")
+    if program is None:
+        raise CongoError(f"{source.name}: unpacking it needs the zstd program (apt install zstd,"
+                         " dnf install zstd) or Python 3.14, and neither is here")
+    ran = subprocess.run([program, "-d", "-q", "-f", "-o", str(target), str(source)],
+                         capture_output=True, text=True, timeout=600)
+    if ran.returncode != 0:
+        raise CongoError(f"{source.name}: zstd could not unpack it: {ran.stderr.strip()}")
+
+
 def unpack_archive(archive: Path, into: Path) -> None:
-    """Unpack a .zip, .tar.gz or .tgz into a new folder, refusing an archive
-    with an entry that would land outside it or a link that points outside."""
+    """Unpack a .zip, .tar.gz, .tgz or .conda into a new folder, refusing an
+    archive with an entry that would land outside it or a link that points
+    outside. A .conda (conda-forge's package: a zip that holds pkg-*.tar.zst,
+    the files, and info-*.tar.zst, which is left packed) unpacks to its files."""
     inside = into.resolve()
 
     def check(name: str, link: str | None = None, hard: bool = False) -> None:
@@ -2637,22 +2661,42 @@ def unpack_archive(archive: Path, into: Path) -> None:
                 raise CongoError(f"{archive.name}: the entry {name} would be written outside the"
                                  " folder it unpacks into; the archive is refused")
 
-    into.mkdir(parents=True)
-    if archive.name.lower().endswith(".zip"):
-        with zipfile.ZipFile(archive) as z:
-            for name in z.namelist():
-                check(name)
-            z.extractall(into)
-    elif archive.name.lower().endswith((".tar.gz", ".tgz")):
-        with tarfile.open(archive) as t:
+    def extract_tar(path: Path) -> None:
+        with tarfile.open(path) as t:
             members = t.getmembers()
             for m in members:
                 check(m.name, m.linkname if (m.issym() or m.islnk()) else None, m.islnk())
             t.extractall(into, members=members,
                          **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+
+    into.mkdir(parents=True)
+    lower = archive.name.lower()
+    if lower.endswith(".zip"):
+        with zipfile.ZipFile(archive) as z:
+            for name in z.namelist():
+                check(name)
+            z.extractall(into)
+    elif lower.endswith((".tar.gz", ".tgz")):
+        extract_tar(archive)
+    elif lower.endswith(".conda"):
+        with zipfile.ZipFile(archive) as z:
+            inner = [n for n in z.namelist() if re.fullmatch(r"pkg-[^/\\]+\.tar\.zst", n)]
+            if len(inner) != 1:
+                raise CongoError(f"{archive.name}: a .conda holds one pkg-*.tar.zst, and this"
+                                 f" holds {len(inner)}")
+            packed = into.parent / f"{into.name}.pkg.tar.zst"
+            plain = into.parent / f"{into.name}.pkg.tar"
+            try:
+                with z.open(inner[0]) as src, packed.open("wb") as out:
+                    shutil.copyfileobj(src, out)
+                zstd_decompress(packed, plain)
+                extract_tar(plain)
+            finally:
+                packed.unlink(missing_ok=True)
+                plain.unlink(missing_ok=True)
     else:
-        raise CongoError(f"{archive.name}: a download that is one archive must be a .zip, .tar.gz"
-                         " or .tgz")
+        raise CongoError(f"{archive.name}: a download that is one archive must be a .zip, .tar.gz,"
+                         " .tgz or .conda")
 
 
 def signature_of(path: Path) -> tuple[str, str] | None:

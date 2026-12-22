@@ -4176,6 +4176,63 @@ class NativeLibraries(unittest.TestCase):
         self.assertFalse((self.cache / "tri" / "escaped.txt").exists())
         self.assertFalse(list(self.cache.rglob("escaped.txt")))
 
+    def test_a_conda_package_is_unpacked_to_its_files(self):
+        # conda-forge's .conda: a zip holding pkg-*.tar.zst (the files) and info-*.tar.zst
+        import io
+        import tarfile
+        import zipfile
+        if not (shutil.which("zstd") or sys.version_info >= (3, 14)):
+            self.skipTest("unpacking a .conda needs the zstd program or Python 3.14")
+        tar_bytes = io.BytesIO()
+        with tarfile.open(fileobj=tar_bytes, mode="w") as t:
+            for name, data in (("lib/libtri.so.3", b"tri-bytes"), ("include/tri.h", b"h")):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                t.addfile(info, io.BytesIO(data))
+            link = tarfile.TarInfo("lib/libtri.so")
+            link.type, link.linkname = tarfile.SYMTYPE, "libtri.so.3"
+            t.addfile(link)
+        plain = self.root / "pkg.tar"
+        plain.write_bytes(tar_bytes.getvalue())
+        if shutil.which("zstd"):
+            subprocess.run([shutil.which("zstd"), "-q", "-f", str(plain), "-o", f"{plain}.zst"],
+                           check=True)
+        else:
+            from compression import zstd
+            Path(f"{plain}.zst").write_bytes(zstd.compress(plain.read_bytes()))
+        archive = self.root / "served" / "tri-1.2.3-h0_0.conda"
+        archive.parent.mkdir(parents=True)
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("metadata.json", "{}")
+            z.write(f"{plain}.zst", "pkg-tri-1.2.3-h0_0.tar.zst")
+            z.writestr("info-tri-1.2.3-h0_0.tar.zst", "not unpacked")
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        text = (f'\n[native.tri]\nversion = "1.0"\nlicence = "MIT"\n[native.tri.linux]\n'
+                f'libraries = ["tri"]\n[native.tri.linux.fetch]\nurl = "{archive.as_uri()}"\n'
+                f'version = "1.2.3"\nsha256 = "{digest}"\npaths = ["lib"]\n')
+        [tri] = self.natives(text)
+        with self.mock.patch.object(congo, "pkgconfig_probe", return_value=None), \
+                self.mock.patch.object(congo, "linker_search", return_value=None):
+            got = congo.resolve_native(tri, "linux")
+        self.assertEqual((got.paths[0] / "libtri.so.3").read_bytes(), b"tri-bytes")
+        self.assertEqual(sorted(p.name for p in got.paths[0].parent.iterdir()), ["include", "lib"])
+
+    def test_a_conda_package_with_no_files_inside_is_refused(self):
+        import zipfile
+        archive = self.root / "served" / "empty.conda"
+        archive.parent.mkdir(parents=True)
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("metadata.json", "{}")
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        text = (f'\n[native.tri]\nversion = "1.0"\nlicence = "MIT"\n[native.tri.linux]\n'
+                f'libraries = ["tri"]\n[native.tri.linux.fetch]\nurl = "{archive.as_uri()}"\n'
+                f'version = "1.2.3"\nsha256 = "{digest}"\n')
+        [tri] = self.natives(text)
+        with self.mock.patch.object(congo, "pkgconfig_probe", return_value=None), \
+                self.mock.patch.object(congo, "linker_search", return_value=None):
+            with self.assertRaisesRegex(congo.CongoError, r"holds one pkg-\*\.tar\.zst"):
+                congo.resolve_native(tri, "linux")
+
     def test_a_download_with_the_wrong_hash_is_refused_and_nothing_is_kept(self):
         url, hashes = self.serve({"libtri.so": b"tri-bytes"})
         [tri] = self.natives(self.fetched(url, {"libtri.so": "0" * 64}))

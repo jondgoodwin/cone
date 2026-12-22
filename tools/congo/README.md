@@ -698,7 +698,7 @@ signer = "Python Software Foundation"
 | `libraries`, `paths`, `runtime` | as in `[link]`, plain (every system) and in `.windows`, `.linux`, `.macos`, which add to the plain ones. `paths` are relative to the package folder |
 | `pkgconfig` | the pkg-config module to ask the version and folders of; the library's name where not written; `""` says there is none |
 | `install` | free text said when the system has no copy and no fetch is named: what usually has it |
-| `[...<system>.fetch]` | the download for that system, only inside a system's section: `url`, `version`, then either `sha256` (and `root`, the folder inside the archive that holds the files) for a `.zip`, `.tar.gz` or `.tgz` at `url`, or a `files` table for a folder URL, each file's name appended to it. Optional `paths`, the folders of the fetched tree that hold libraries and DLLs (`["."]` where not written), and `signer`, the Authenticode signer each fetched `.dll` must have (Windows) |
+| `[...<system>.fetch]` | the download for that system, only inside a system's section: `url`, `version`, then either `sha256` (and `root`, the folder inside the archive that holds the files) for a `.zip`, `.tar.gz`, `.tgz` or `.conda` (conda-forge's package; unpacking it needs Python 3.14 or the `zstd` program) at `url`, or a `files` table for a folder URL, each file's name appended to it. Optional `paths`, the folders of the fetched tree that hold libraries and DLLs (`["."]` where not written), and `signer`, the Authenticode signer each fetched `.dll` must have (Windows) |
 
 Two packages that declare one library (`tls` and `quic` both declare `openssl`)
 are linked once: the higher `version` wins, and its section is used.
