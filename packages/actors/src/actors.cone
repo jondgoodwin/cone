@@ -4969,7 +4969,9 @@ struct Worker {
   /// THE AGE RULE (trial): the head of this queue when a thief last began to watch it, and the clock then (0: not watched); written by thieves only
   pub obsHead: Atomic[u64];
   pub obsAt: Atomic[u64];
-  pub gap7: Array[u8, 48];
+  /// row 1645 (mode 64): the clock when a thief last judged this queue worth stealing from (0: not); written by thieves only
+  pub obsOk: Atomic[u64];
+  pub gap7: Array[u8, 40];
 }
 
 // A worker's park word (THE PARK WORD, in the header)
@@ -5032,6 +5034,11 @@ struct Sched {
   pub ageTicks: u64;
   /// row 1645: what a steal costs, in ticks (CONE_COST_NS), for the age rule's mode 16
   pub costTicks: u64;
+  /// row 1645: the lone searcher's wait between looks (CONE_WAIT_NS; 0: a quarter of the bound), and the heads that must have moved before the rate is read (CONE_GATE_HEADS, mode 32)
+  pub waitTicks: u64;
+  pub gateHeads: u64;
+  /// row 1645, mode 64: how long a queue judged worth stealing from stays open, in ticks (CONE_OK_US)
+  pub okTicks: u64;
   /// the test hook holdNextPark's state: 0 off; beside spinCap, which spin reads, so the park's look at it finds the line already read
   pub parkHold: Atomic[u32];
   /// THE SPIN's bound in the clock's ticks (Options.spinMicros); 0: no spin
@@ -5399,7 +5406,15 @@ fn envNum(e: *u8) u64 {
 // first sight of a queue only starts the watch (obsHead, obsAt, written by thieves; the
 // owner never touches them)
 fn ageOk(v: *Worker, hd: u64, t: u64, now: u64, bound: u64) bool {
-  let at = (*v).obsAt.loadOrdered(MemOrder.Relaxed);
+  let sc0 = (*v).sched;
+  if ((*sc0).ageMode & 64u32) != 0u32 {
+    // Row 1645: a queue judged worth stealing from stays open for okTicks, the watch or not
+    let ok = (*v).obsOk.loadOrdered(MemOrder.Relaxed);
+    if ok != 0u64 && now >= ok && now - ok < (*sc0).okTicks {
+      return true;
+    }
+  }
+  let at =(*v).obsAt.loadOrdered(MemOrder.Relaxed);
   let h0 = (*v).obsHead.loadOrdered(MemOrder.Relaxed);
   if at == 0u64 || hd < h0 || now < at {
     (*v).obsHead.storeOrdered(hd, MemOrder.Relaxed);
@@ -5410,16 +5425,24 @@ fn ageOk(v: *Worker, hd: u64, t: u64, now: u64, bound: u64) bool {
   if hd == h0 {
     return dt >= bound;
   }
-  if dt < bound / 4u64 {
+  let sc = (*v).sched;
+  if ((*sc).ageMode & 32u32) != 0u32 {
+    // Row 1645: enough heads moved to read a rate, or the quarter bound has passed
+    if hd - h0 < (*sc).gateHeads && dt < bound / 4u64 {
+      return false;
+    }
+  } else if dt < bound / 4u64 {
     return false;
   }
-  let sc = (*v).sched;
   if ((*sc).ageMode & 16u32) != 0u32 {
     // Row 1645: what the thief would take (half the queue) at the owner's mean turn (dt over
     // the heads that moved) is worth more than what a steal costs
     let n = t - hd;
     let k = n - n / 2u64;
     if k * dt > (*sc).costTicks * (hd - h0) {
+      if ((*sc).ageMode & 64u32) != 0u32 {
+        (*v).obsOk.storeOrdered(now, MemOrder.Relaxed);
+      }
       return true;
     }
   } else if (t - hd) * dt > bound * (hd - h0) {
@@ -5903,7 +5926,7 @@ fn spin(w: *Worker) bool {
         // The watcher looks again in a quarter of the bound, no sooner: a look
         // at the same queues earlier cannot say more (ageOk), and reads the lines the owners write
         if (mode & 8u32) != 0u32 {
-          let until = now + (*s).ageTicks / 4u64;
+          let until = now + (*s).waitTicks;
           var c = clockTicks();
           while c < until {
             c = clockTicks();
@@ -7074,6 +7097,10 @@ fn startWorkers() {
   if ageUs == 0u64 {ageUs = u64.from(chosenSpinMicros.load());}
   (*s).ageTicks = clockFrequency() * ageUs / 1000000u64;
   (*s).costTicks = clockFrequency() * envNum(libc.getenv("CONE_COST_NS")) / 1000000000u64;
+  let waitNs = envNum(libc.getenv("CONE_WAIT_NS"));
+  (*s).waitTicks = if waitNs == 0u64 {(*s).ageTicks / 4u64} else {clockFrequency() * waitNs / 1000000000u64};
+  (*s).gateHeads = envNum(libc.getenv("CONE_GATE_HEADS"));
+  (*s).okTicks = clockFrequency() * envNum(libc.getenv("CONE_OK_US")) / 1000000u64;
   let chosenIE = chosenInjectEvery.load();
   (*s).injectEvery = if chosenIE == 0u32 {defaultInjectEvery} else {chosenIE};
   (*s).wakeOnPush = chosenWakeOnPush.load();
