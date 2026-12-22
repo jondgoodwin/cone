@@ -474,20 +474,22 @@ pub struct Connection is Move {
   // ---------------------------------------------------------------------------
 
   /// One UDP payload that came from the peer.
-  pub fn handleInput(self: &uni, packet: &Array[u8], now: Instant) trust {
+  pub fn handleInput(self: &uni, packet: &Array[u8], now: Instant) {
     // OpenSSL's error queue is the thread's: another connection's leftovers on this worker are not this one's
     ERR_clear_error();
     self.expire(now);
     if closed || packet.len == 0usize {return;}
     let pi = PktInfo.none();
-    let rv = ngtcp2_conn_read_pkt_versioned(conn, &(*(ps as *PathStorage)).path, pktInfoV1, &pi,
+    let rv = trust ngtcp2_conn_read_pkt_versioned(conn, &(*(ps as *PathStorage)).path, pktInfoV1, &pi,
       &packet[0usize] as *u8, packet.len, tsOf(now));
     self.harvest();
     if rv == 0i32 {return;}
     if rv == errDraining {
       // The peer closed the connection: its CONNECTION_CLOSE came
       let cc = ngtcp2_conn_get_ccerr(conn);
-      self.ended(true, (*cc).kind == ccerrApplication, (*cc).errorCode, false);
+      let kind = trust (*cc).kind;
+      let code = trust (*cc).errorCode;
+      self.ended(true, kind == ccerrApplication, code, false);
     } else if rv == errClosing {
       // This end is closing: the packet is dropped
     } else if rv == errDropConn {
@@ -787,23 +789,24 @@ pub struct Connection is Move {
   ///
   /// A packet from the peer carries one of them as its
   /// Destination Connection ID.
-  pub fn localIds(self: &, out: &uni List[u8]) usize trust {
+  pub fn localIds(self: &, out: &uni List[u8]) usize {
     let n = ngtcp2_conn_get_scid(conn, null);
     if n == 0usize {return 0usize;}
-    let ids = libc.malloc(n * mem.sizeof[Cid]()) as *Cid;
+    let ids = trust libc.malloc(n * mem.sizeof[Cid]()) as *Cid;
     if ids as usize == 0usize {return 0usize;}
     let got = ngtcp2_conn_get_scid(conn, ids);
     var k = 0usize;
     while k < got {
-      let c = ids + k;
+      let c = trust ids + k;
+      let len = trust (*c).datalen;
       var j = 0usize;
-      while j < (*c).datalen {
-        out.push((*c).data[j]);
+      while j < len {
+        out.push(trust (*c).data[j]);
         j = j + 1usize;
       }
       k = k + 1usize;
     }
-    libc.free(ids as *u8);
+    trust libc.free(ids as *u8);
     got
   }
 
@@ -856,12 +859,12 @@ pub struct Connection is Move {
   }
 
   /// The protocol ALPN chose, or empty.
-  pub fn alpn(self: &) String trust {
+  pub fn alpn(self: &) String {
     var p = null as *u8;
     var n = 0u32;
     SSL_get0_alpn_selected(ssl, &uni p, &uni n);
     var out = String();
-    if n > 0u32 {out.appendBytes(mem.sliceFromParts(p, usize.from(n)));}
+    if n > 0u32 {out.appendBytes(trust mem.sliceFromParts(p, usize.from(n)));}
     out
   }
 

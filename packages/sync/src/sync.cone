@@ -2345,13 +2345,13 @@ pub struct Receiver[T: Sendable] is trust Sendable {
   /// refuses. Bounded, SeqCst, and the senders asleep while it is full are
   /// woken, to find it closed: ringPark's pairing. Single-sender, soloRefuse,
   /// which also waits out a send already under way.
-  pub fn close(self: &uni) trust {
+  pub fn close(self: &uni) {
     if ring as usize == 0usize {
-      mem.atomicOr[u64](&(*chan).tail as *u64, chanClosed, MemOrder.Relaxed);
+      trust mem.atomicOr[u64](&(*chan).tail as *u64, chanClosed, MemOrder.Relaxed);
     } else if solo {
       soloRefuse[T](chan);
     } else {
-      mem.atomicOr[u64](&(*chan).tail as *u64, chanClosed, MemOrder.SeqCst);
+      trust mem.atomicOr[u64](&(*chan).tail as *u64, chanClosed, MemOrder.SeqCst);
       ringWake[T](chan);
     }
   }
@@ -2362,10 +2362,10 @@ pub struct Receiver[T: Sendable] is trust Sendable {
   ///
   /// Acquire, as poll's load of the same word.
   /// (Single-sender: the sender's closed bit, or the receiver's own close.)
-  pub fn isClosed(self: &) bool trust {
-    let tail = mem.atomicLoad[u64](&(*chan).tail as *u64, MemOrder.Acquire);
+  pub fn isClosed(self: &) bool {
+    let tail = trust mem.atomicLoad[u64](&(*chan).tail as *u64, MemOrder.Acquire);
     if solo {
-      return (tail & soloClosed) != 0u64 || mem.atomicLoad[u32](&(*chan).refused as *u32, MemOrder.Relaxed) != 0u32;
+      return (tail & soloClosed) != 0u64 || (trust mem.atomicLoad[u32](&(*chan).refused as *u32, MemOrder.Relaxed)) != 0u32;
     }
     (tail & chanClosed) != 0u64
   }
@@ -2656,14 +2656,16 @@ fn oneRelease[T](s: *OneSlot[T]) trust {
 /// The constructor: `Oneshot[T].make()`, which answers the two ends
 pub struct Oneshot[T: Sendable] {
   /// A new one-shot channel: its sending end and its receiving end
-  pub fn make() OneshotSender[T], OneshotReceiver[T] trust {
-    let s = libc.malloc(mem.sizeof[OneSlot[T]]()) as *OneSlot[T];
+  pub fn make() OneshotSender[T], OneshotReceiver[T] {
+    let s = trust libc.malloc(mem.sizeof[OneSlot[T]]()) as *OneSlot[T];
     if s as usize == 0usize {
       die("sync: out of memory for a one-shot channel\n");
     }
-    (*s).state = oneEmpty;
-    (*s).sides = 2u32;
-    (*s).gone = 0u32;
+    trust {
+      (*s).state = oneEmpty;
+      (*s).sides = 2u32;
+      (*s).gone = 0u32;
+    }
     OneshotSender[T](s, false), OneshotReceiver[T](s)
   }
 }
@@ -2675,14 +2677,14 @@ pub struct OneshotSender[T: Sendable] is trust Sendable {
 
   /// Send v: None once it is there for the receiver; Some(v), handed back,
   /// when a value was sent already or the receiver has gone. Never waits.
-  pub fn send(self: &uni, v: T) Option[T] trust {
-    if sent || mem.atomicLoad[u32](&(*slot).gone as *u32, MemOrder.Acquire) != 0u32 {
+  pub fn send(self: &uni, v: T) Option[T] {
+    if sent || (trust mem.atomicLoad[u32](&(*slot).gone as *u32, MemOrder.Acquire)) != 0u32 {
       return Some[T](v);
     }
     sent = true;
-    mem.writeRaw[T](&(*slot).value as *T, v);
-    let st = &(*slot).state as *u32;
-    if mem.atomicSwap[u32](st, oneFull, MemOrder.AcqRel) == oneWaiting {
+    trust mem.writeRaw[T](&(*slot).value as *T, v);
+    let st = trust &(*slot).state as *u32;
+    if (trust mem.atomicSwap[u32](st, oneFull, MemOrder.AcqRel)) == oneWaiting {
       rawWake(st);
     }
     None
