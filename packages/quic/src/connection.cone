@@ -1356,11 +1356,11 @@ pub struct Connection is Move {
     if !joined {events.push(Event.Data(stream, buf, fin));}
   }
 
-  fn harvest(self: &uni) trust {
+  fn harvest(self: &uni) {
     let bx = box as *Box;
     var at = 0usize;
-    let len = (*bx).inLen;
-    let base = (*bx).inbox;
+    let len = trust (*bx).inLen;
+    let base = trust (*bx).inbox;
     var delivered = 0u64;
     // Consecutive records of one stream's bytes go into one IoBuf while it
     // has room
@@ -1369,7 +1369,7 @@ pub struct Connection is Move {
     var curStream = 0i64;
     var curFin = false;
     while at < len {
-      let r = *((base + at) as *Rec);
+      let r = trust *((base + at) as *Rec);
       let n = usize.from(r.len);
       let data = base + at + mem.sizeof[Rec]();
       if r.kind == recData {
@@ -1391,7 +1391,7 @@ pub struct Connection is Move {
           }
         }
         if curOn && curStream == r.stream && !curFin && cur.room() >= n {
-          if n > 0usize {cur.append(mem.sliceFromParts(data, n));}
+          if n > 0usize {cur.append(trust mem.sliceFromParts(data, n));}
           curFin = fin;
         } else {
           if curOn {self.queueData(curStream, cur, curFin);}
@@ -1419,7 +1419,7 @@ pub struct Connection is Move {
               }
             }
           }
-          if n > 0usize {cur.append(mem.sliceFromParts(data, n));}
+          if n > 0usize {cur.append(trust mem.sliceFromParts(data, n));}
           curOn = true;
           curStream = r.stream;
           curFin = fin;
@@ -1475,19 +1475,19 @@ pub struct Connection is Move {
       at = at + mem.sizeof[Rec]() + padded(n);
     }
     if curOn {self.queueData(curStream, cur, curFin);}
-    (*bx).inLen = 0usize;
+    trust (*bx).inLen = 0usize;
     // The connection's credit comes back as bytes arrive; a stream's, as its
     // owner releases them (see the package's header, CREDIT)
     if delivered > 0u64 && !closed {ngtcp2_conn_extend_max_offset(conn, delivered);}
-    if (*bx).oom != 0u32 && !closed {
-      (*bx).oom = 0u32;
+    if (trust (*bx).oom) != 0u32 && !closed {
+      trust (*bx).oom = 0u32;
       self.fail(callbackFailure, "out of memory in a callback");
       self.closeFor(callbackFailure);
     }
     // The verify callback stopped the handshake: a pinned key is checked
     // now; the OS's verifier is the owner's to run
-    if (*bx).verifyWanted != 0u32 {
-      (*bx).verifyWanted = 0u32;
+    if (trust (*bx).verifyWanted) != 0u32 {
+      trust (*bx).verifyWanted = 0u32;
       if verifyStage == stageIdle && !closed {
         verifyStage = stageWanted;
         if kind == tls.VerifyKind.Pinned {
