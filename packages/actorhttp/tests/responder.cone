@@ -11,7 +11,8 @@
 //   cancel group cancelled, and 'actors.currentGroup()' in 'handle' that group;
 // - an interim response before the final head reaches the client, and one sent after it is dropped (while a 2 MiB body
 //   is still going out); none to an HTTP/1.0 client;
-// - a stream the client resets (HTTP/2) cancels the request's group;
+// - a stream the client resets (HTTP/2) cancels the request's group; so does an HTTP/1.1 client that resets, closes or
+//   half-closes its connection while the handler works, within 100 ms of its act (as Go's server does);
 // - the queue route by 'next()': the request and its reply, its body taken whole, past its limit 413, and
 //   Closed once the server is closed; a 'next()' route beside it is unchanged; a reply let go unanswered, with its
 //   request or by another actor it was handed to, answers 500 and the connection goes on.
@@ -419,6 +420,83 @@ actor Old {
   }
 }
 
+// An HTTP/1.1 client that sends GET /hang, waits for the handler to be in it, then leaves: mode 0 resets, 1 closes,
+// 2 half-closes (and then reads what the server sends, to its end, at most 6 s in all). It answers the ms from its act
+// to the handler's group being seen cancelled (10000 if not within 0.4 s), and for a half-close 1000000 more when its
+// read did not end
+actor Leaver {
+  pub async fn run(self, port: u16, mode: u32, var done: Sender[u64]) {
+    let c = await aio.connect(SocketAddr.localhost(port));
+    match c {
+      case var Ok(sock) {
+        var head = String.from("GET /hang HTTP/1.1\r\nHost: x\r\n\r\n");
+        match IoBuf.tryMake(head.len()) {
+          case var Some(b) {
+            b.append(head.view() as &Array[u8]);
+            let w = await sock.write(b);
+          }
+          else {}
+        }
+        var waits = 0u32;
+        while hanging.load() == 0u64 && waits < 500u32 {
+          let z = await aio.sleep(Duration.fromMillis(10i64));
+          waits = waits + 1u32;
+        }
+        let z2 = await aio.sleep(Duration.fromMillis(200i64));   // the handler is in its sleep
+        let t0 = Instant.now();
+        if mode == 0u32 {
+          sock.reset();
+          done.send(u64.from(cancelledAfter(t0)));
+        } else if mode == 1u32 {
+          gone(sock);
+          done.send(u64.from(cancelledAfter(t0)));
+        } else {
+          let w = await sock.closeWrite();
+          let ms = cancelledAfter(t0);
+          var extra = 0u64;
+          // what the server sends (an empty or error response) and then its close end this read; a hang does not
+          var ended = false;
+          var reads = 0u32;
+          while !ended && reads < 4u32 {
+            let r = await sock.readIn(IoLimits.until(Instant.now() + Duration.fromMillis(3000i64)));
+            match r {
+              case let Ok(b) {if b.len() == 0usize {ended = true;}}
+              case let Err(e) {ended = true;}
+            }
+            reads = reads + 1u32;
+          }
+          if !ended {extra = 1000000u64;}
+          done.send(u64.from(ms) + extra);
+        }
+      }
+      case let Err(e) {done.send(99999u64);}
+    }
+  }
+}
+
+fn gone(s: aio.Socket) {}
+
+// The ms from t0 until the handler's group is seen cancelled, polled every 2 ms; 10000 if it is not within 0.4 s
+fn cancelledAfter(t0: Instant) i64 {
+  var loops = 0u32;
+  while cancelled.load() == 0u64 && loops < 200u32 {
+    thread.sleep(Duration.fromMillis(2i64));
+    loops = loops + 1u32;
+  }
+  if cancelled.load() != 0u64 {(Instant.now() - t0).millis()} else {10000i64}
+}
+
+fn leaves(port: u16, mode: u32) u64 {
+  hanging.store(0u64);
+  cancelled.store(0u64);
+  var tx: Sender[u64];
+  var rx: Receiver[u64];
+  tx, rx = Channel[u64].make();
+  let l = Leaver();
+  l.run(port, mode, tx.clone());
+  rx.recv() || 99999u64
+}
+
 fn cfgFor(h2: bool) ServerConfig {
   let table = HttpRoutes.make()
     .respond("", "/", &makeApp).unlimitedBody()
@@ -495,6 +573,17 @@ fn run(h2: bool) {
     let old = Old();
     old.run(port, otx.clone());
     printStr("HTTP/1.0 gets a 200 first, no 103: "); printStr(yes((orx.recv() || 0u64) == 1u64)); printStr("\n");
+    // a client that leaves while its handler works: the request's group is cancelled within 100 ms
+    var mode = 0u32;
+    while mode < 3u32 {
+      let ms = leaves(port, mode);
+      printStr(if mode == 0u32 {"reset"} else if mode == 1u32 {"close"} else {"half-close"});
+      printStr(" by the client: group cancelled within 100 ms "); printStr(yes(ms <= 100u64));
+      if mode == 2u32 {printStr(", its read ended "); printStr(yes(ms < 1000000u64));}
+      printStr("\n");
+      if ms > 100u64 {say("  ms (or 10000 for never)", ms);}
+      mode = mode + 1u32;
+    }
   } else {
     var gone = ask("GET", "/hang", 0usize);
     gone.cancelAfter = true;

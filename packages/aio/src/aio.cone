@@ -189,6 +189,44 @@
 //! and a buffer is never taken for a failed read. A read's bytes are the same
 //! either way; only when the buffer is taken differs, and so does the cost.
 //!
+//! ## A peer that has gone
+//!
+//! A program that is busy learns that its peer has gone by keeping one read
+//! pending beside its work (`sock.read()`, or `read(buf)`), started on an actor
+//! of its own. The read ends at once, with no write needed, when the peer
+//! resets (an error: the system's reset error), when it closes, and when it
+//! only half-closes (`Ok` with a zero-length buffer: a close and a half-close
+//! are not told apart, and the peer of a half-close may still be waiting for a
+//! reply). A write is no test: on Windows an empty write to a half-closed peer
+//! answers Ok. The read takes any bytes the peer sends: keep them, they are the
+//! peer's next message. After a reset, Windows has dropped the bytes the peer
+//! sent just before it, and Linux returns them first. A program that finishes
+//! first ends the read with a group's cancel (as below) or `cancelRead`.
+//! There is no call that waits and takes nothing: this is the cost, one read
+//! and what it holds. (tests/peerleft.cone holds this example, compiled and run.)
+//!
+//! ```cone
+//! // Keeps one read pending beside the work of another actor, and cancels 'peer' when the peer has gone
+//! actor Watcher {
+//!   pub async fn watch(self, sock: Socket, peer: CancelGroup, stop: CancelGroup) {
+//!     var more = true;
+//!     while more {
+//!       let r = await sock.readIn(IoLimits.within(stop.clone()));
+//!       match r {
+//!         case let Ok(b) {more = b.len() != 0usize;}   // b holds what the peer sent: a program keeps it
+//!         case let Err(e) {more = false;}              // a reset, or 'stop' (the work finished first)
+//!       }
+//!     }
+//!     if !stop.isCancelled() {peer.cancel();}
+//!   }
+//! }
+//! ```
+//!
+//! The work checks `peer.isCancelled()` between its steps, or waits in the
+//! group (`aio.sleepIn(d, IoLimits.within(peer))`), and cancels `stop` when it
+//! is done. A routed HTTP/1.1 server's handler is told in this way: its
+//! request's group is cancelled when its client resets, closes or half-closes.
+//!
 //! ## How it waits
 //!
 //! Linux first tries a receive into a buffer of the room asked, and

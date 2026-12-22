@@ -1,0 +1,161 @@
+// A busy program learns that its peer has gone by keeping one 'read()' pending (the package guide, "A peer that has gone").
+// On a loopback pair the client resets, closes, or half-closes while the server's read is pending, with nothing sent:
+//  - the pending read ends within 100 ms of the client's act: with an error on a reset, and with no bytes on a close and on a
+//    half-close (the two are not told apart);
+//  - the guide's Watcher, which keeps such a read beside the work of another actor, cancels its peer group in all three,
+//    and a Watcher whose work finishes first is stopped by its stop group, and does not cancel the peer group.
+// The Watcher below is the guide's example, word for word.
+
+mod peerleft;
+
+import stdio use *;
+import thread;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import time use Instant, Duration;
+import iobuf use IoBuf;
+import iocore use SocketAddr, IoError, CancelGroup;
+import actors;
+import aio use Socket, IoLimits;
+
+// (the guide's example begins)
+// Keeps one read pending beside the work of another actor, and cancels 'peer' when the peer has gone
+actor Watcher {
+  pub async fn watch(self, sock: Socket, peer: CancelGroup, stop: CancelGroup) {
+    var more = true;
+    while more {
+      let r = await sock.readIn(IoLimits.within(stop.clone()));
+      match r {
+        case let Ok(b) {more = b.len() != 0usize;}   // b holds what the peer sent: a program keeps it
+        case let Err(e) {more = false;}              // a reset, or 'stop' (the work finished first)
+      }
+    }
+    if !stop.isCancelled() {peer.cancel();}
+  }
+}
+// (the guide's example ends)
+
+let answer: Atomic[u64];   // 0 pending, 1 an error, 2 no bytes, 3 bytes
+
+fn @initpure init() {
+  answer = Atomic[u64].of(0u64);
+}
+
+fn socketOf(r: Result[Socket, IoError]) Socket {
+  match r {
+    case var Ok(s) {s}
+    case let Err(e) {panic("socket failed", "", 0u32)}
+  }
+}
+
+fn letGo(s: Socket) {}
+
+actor Reader {
+  pub async fn go(self, sock: Socket) {
+    let r = await sock.readIn(IoLimits.until(Instant.now() + Duration.fromMillis(3000i64)));
+    match r {
+      case let Ok(b) {answer.store(if b.len() == 0usize {2u64} else {3u64});}
+      case let Err(e) {answer.store(1u64);}
+    }
+  }
+}
+
+fn actName(mode: u32) &str {if mode == 0u32 {"reset"} else if mode == 1u32 {"close"} else {"half-close"}}
+
+actor Pair {
+  // mode: the client's act (0 reset, 1 close, 2 half-close); watch: the Watcher's read, else a Reader's
+  pub async fn run(self, mode: u32, watch: bool, var done: OneshotSender[u64]) {
+    let ls = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+    let port = match await ls.localAddr() {
+      case let Ok(a) {a.port()}
+      case let Err(e) {panic("localAddr", "", 0u32)}
+    };
+    var client = socketOf(await aio.connect(SocketAddr.localhost(port)));
+    let srv = socketOf(await ls.accept());
+    answer.store(0u64);
+    let peer = CancelGroup.make();
+    let stop = CancelGroup.make();
+    if watch {
+      let w = Watcher();
+      w.watch(srv, peer, stop.clone());
+    } else {
+      let rd = Reader();
+      rd.go(srv);
+    }
+    let z = await aio.sleep(Duration.fromMillis(200i64));   // the read is pending
+    let t0 = Instant.now();
+    if mode == 0u32 {
+      client.reset();
+    } else if mode == 1u32 {
+      letGo(client);
+    } else {
+      let cw = await client.closeWrite();
+    }
+    var polls = 0u32;
+    while (if watch {!peer.isCancelled()} else {answer.load() == 0u64}) && polls < 500u32 {
+      let y = await aio.sleep(Duration.fromMillis(2i64));
+      polls = polls + 1u32;
+    }
+    let ms = (Instant.now() - t0).millis();
+    stop.cancel();
+    if watch {
+      printStr(actName(mode)); printStr(": the watcher's peer group cancelled within 100 ms ");
+      printStr(if peer.isCancelled() && ms <= 100i64 {"yes"} else {"NO"}); printStr("\n");
+    } else {
+      printStr(actName(mode)); printStr(": the pending read ended with ");
+      let a = answer.load();
+      printStr(if a == 1u64 {"an error"} else if a == 2u64 {"no bytes"} else if a == 3u64 {"BYTES"} else {"NOTHING"});
+      printStr(", within 100 ms "); printStr(if a != 0u64 && ms <= 100i64 {"yes"} else {"NO"}); printStr("\n");
+    }
+    done.send(1u64);
+  }
+}
+
+// A Watcher whose work finishes first: 'stop' ends its read, and the peer group is left alone
+actor Early {
+  pub async fn run(self, var done: OneshotSender[u64]) {
+    let ls = socketOf(await aio.listen(SocketAddr.localhost(0u16)));
+    let port = match await ls.localAddr() {
+      case let Ok(a) {a.port()}
+      case let Err(e) {panic("localAddr", "", 0u32)}
+    };
+    let client = socketOf(await aio.connect(SocketAddr.localhost(port)));
+    let srv = socketOf(await ls.accept());
+    let peer = CancelGroup.make();
+    let stop = CancelGroup.make();
+    let w = Watcher();
+    w.watch(srv, peer, stop.clone());
+    let z = await aio.sleep(Duration.fromMillis(200i64));
+    stop.cancel();
+    let y = await aio.sleep(Duration.fromMillis(200i64));
+    printStr("work finished first: the peer group left alone "); printStr(if peer.isCancelled() {"NO"} else {"yes"}); printStr("\n");
+    done.send(1u64);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  var mode = 0u32;
+  while mode < 3u32 {
+    var k = 0u32;
+    while k < 2u32 {
+      var tx: OneshotSender[u64];
+      var rx: OneshotReceiver[u64];
+      tx, rx = Oneshot[u64].make();
+      let p = Pair();
+      p.run(mode, k == 1u32, tx);
+      let r = rx.recvTimeout(Duration.fromMillis(20000i64));
+      if r is None {printStr("TIMED OUT\n");}
+      k = k + 1u32;
+    }
+    mode = mode + 1u32;
+  }
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  let e = Early();
+  e.run(tx);
+  let r = rx.recvTimeout(Duration.fromMillis(20000i64));
+  if r is None {printStr("TIMED OUT\n");}
+  finalAll();
+  0
+}
