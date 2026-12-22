@@ -235,14 +235,14 @@ pub struct OpCore {
 
   /// SendTo's destination, Connect's address.
   pub fn setPeer(self: &mut, a: SocketAddr) {
-    *(&mut addr as *SocketAddr) = a;
+    trust *(&mut addr as *SocketAddr) = a;
   }
 
   /// The address the answer names: a datagram's sender or destination, a
   /// connection's; one of size 0 for the rest, and for a receive that took no
   /// datagram (a truncated one did)
   pub fn peer(self: &) SocketAddr {
-    let a = *(&addr as *SocketAddr);
+    let a = trust *(&addr as *SocketAddr);
     let named = kind == diag.kindConnect || kind == diag.kindSendTo || kind == diag.kindAccept
       || (kind == diag.kindRecvFrom && (status == diag.outcomeDone || code == datagramCut()));
     if named && a.size > 0i32 {a} else {SocketAddr(Array[u8, 28]() <- fill 0u8, 0i32)}
@@ -316,8 +316,8 @@ pub struct OpCore {
         while k < total && k < max {
           let b = &mut t.slots[k].buf;
           if b.room() == 0usize {return 0usize;}
-          (*(out + k)).base = b.base() + b.len();
-          (*(out + k)).len = b.room();
+          trust (*(out + k)).base = b.base() + b.len();
+          trust (*(out + k)).len = b.room();
           k = k + 1usize;
         }
         filled = k;
@@ -346,7 +346,7 @@ pub struct OpCore {
   // The one datagram a one-datagram receive (Windows') took into the first
   // buffer, its sender in the address area: put in the batch
   fn batchOne(self: &mut, cut: bool) {
-    let from = *(&addr as *SocketAddr);
+    let from = trust *(&addr as *SocketAddr);
     self.batchPut(0usize, 0usize, cut, from);
   }
 
@@ -404,8 +404,8 @@ pub struct OpCore {
               if skip >= len {
                 skip = skip - len;
               } else if filled < max {
-                (*(out + filled)).base = b.base() + skip;
-                (*(out + filled)).len = len - skip;
+                trust (*(out + filled)).base = b.base() + skip;
+                trust (*(out + filled)).len = len - skip;
                 skip = 0usize;
                 filled = filled + 1usize;
               }
@@ -543,7 +543,7 @@ pub struct OpRec[A] {
 // declares Sendable, a promise taken on trust: the free list is changed under
 // 'lock', the directory only grows (under the lock, before the count), and the
 // batch is the owner thread's alone
-struct PoolHome is Sendable {
+struct PoolHome is trust Sendable {
   lock: Mutex;
   free: *OpCore;           // the shared free list, linked by 'qnext'
   chunkDir: *usize;        // the fixed directory: maxChunks chunk addresses
@@ -564,7 +564,7 @@ struct PoolHome is Sendable {
   // Its lists, changed under its lock through a shared reference
   fn lists(self: &) &mut PoolHome {
     let p = self as *PoolHome;
-    p as &mut PoolHome
+    trust p as &mut PoolHome
   }
 }
 
@@ -586,14 +586,14 @@ fn nextGen(g: u32) u32 {if g == 0xFFFFFFFFu32 {1u32} else {g + 1u32}}
 // loads 'gen' (Acquire), then 'state' (Relaxed). A reader that sees a
 // generation sees the state stored before it.
 fn publishWord(p: *OpCore, st: u32, gen: u32) {
-  mem.atomicStore[u32](&(*p).state as *u32, st, MemOrder.Relaxed);
-  mem.atomicStore[u32](&(*p).gen as *u32, gen, MemOrder.Release);
+  trust mem.atomicStore[u32](&(*p).state as *u32, st, MemOrder.Relaxed);
+  trust mem.atomicStore[u32](&(*p).gen as *u32, gen, MemOrder.Release);
 }
 
 // Record p's state alone, stored atomically (Relaxed): every write of a
 // record's state goes through here or publishWord
 fn setState(p: *OpCore, st: u32) {
-  mem.atomicStore[u32](&(*p).state as *u32, st, MemOrder.Relaxed);
+  trust mem.atomicStore[u32](&(*p).state as *u32, st, MemOrder.Relaxed);
 }
 
 // Record p is free, at generation 'gen'
@@ -615,8 +615,8 @@ fn publishFree(p: *OpCore, gen: u32) {publishWord(p, stFree, gen);}
 // OpId: it is taken by the issuer, answered by it before it is handed over
 // (linkIssued), and from then on is the Loop's thread's alone.
 fn inFlightAt(p: *OpCore, gen: u32) bool {
-  if mem.atomicLoad[u32](&(*p).gen as *u32, MemOrder.Acquire) != gen {return false;}
-  mem.atomicLoad[u32](&(*p).state as *u32, MemOrder.Relaxed) == stFlight
+  if trust mem.atomicLoad[u32](&(*p).gen as *u32, MemOrder.Acquire) != gen {return false;}
+  trust mem.atomicLoad[u32](&(*p).state as *u32, MemOrder.Relaxed) == stFlight
 }
 
 /// Whether the record at p still holds the operation `id` names, asked by one
@@ -632,56 +632,56 @@ fn inFlightAt(p: *OpCore, gen: u32) bool {
 /// `id()` reads the generation plainly, and the index, which `fill` writes
 /// plainly (the same value) when the record is taken again.
 pub fn holdsOp(p: *OpCore, id: OpId) bool {
-  mem.atomicLoad[u32](&(*p).gen as *u32, MemOrder.Acquire) == id.gen
+  trust mem.atomicLoad[u32](&(*p).gen as *u32, MemOrder.Acquire) == id.gen
 }
 
 // size bytes from src to dst, but for the 4 bytes at offset a and the 4 at b
 fn copyAround(dst: *u8, src: *u8, size: usize, a: usize, b: usize) {
   let lo = if a < b {a} else {b};
   let hi = if a < b {b} else {a};
-  libc.memcpy(dst, src, lo);
-  libc.memcpy(dst + lo + 4usize, src + lo + 4usize, hi - lo - 4usize);
-  libc.memcpy(dst + hi + 4usize, src + hi + 4usize, size - hi - 4usize);
+  trust libc.memcpy(dst, src, lo);
+  trust libc.memcpy(dst + lo + 4usize, src + lo + 4usize, hi - lo - 4usize);
+  trust libc.memcpy(dst + hi + 4usize, src + hi + 4usize, size - hi - 4usize);
 }
 
 // A chunk of free records, chained in index order onto the free list: the
 // lock is held
 fn growPool(h: *PoolHome) {
-  let st = h as &mut PoolHome;
+  let st = trust h as &mut PoolHome;
   let c = st.chunks.load();
   if c >= maxChunks {panic("iocore: more than 524,288 records held in one pool");}
-  let block = libc.malloc(usize.from(recsPerChunk) * st.stride);
+  let block = trust libc.malloc(usize.from(recsPerChunk) * st.stride);
   if block as usize == 0usize {panic("iocore: out of memory for a chunk of records");}
   var j = recsPerChunk;
   while j > 0u32 {
     j = j - 1u32;
     let r = (block + usize.from(j) * st.stride) as *OpCore;
-    (*r).index = c * recsPerChunk + j;
+    trust (*r).index = c * recsPerChunk + j;
     publishFree(r, 1u32);
-    (*r).qnext = st.free;
+    trust (*r).qnext = st.free;
     st.free = r;
   }
-  *(st.chunkDir + usize.from(c)) = block as usize;
+  trust *(st.chunkDir + usize.from(c)) = block as usize;
   st.chunks.store(c + 1u32);
 }
 
 // A free record, off the shared list (the lock taken here)
 fn takeCell(h: *PoolHome) *OpCore {
-  let st = (h as &PoolHome).lists();
+  let st = trust (h as &PoolHome).lists();
   st.lock.lock();
   if st.free as usize == 0usize {growPool(h);}
   let p = st.free;
-  st.free = (*p).qnext;
+  st.free = trust (*p).qnext;
   st.lock.unlock();
   p
 }
 
 // Record p is free again: its generation moves on, onto the shared list
 fn giveCell(h: *PoolHome, p: *OpCore) {
-  publishFree(p, nextGen((*p).gen));
-  let st = (h as &PoolHome).lists();
+  trust publishFree(p, nextGen((*p).gen));
+  let st = trust (h as &PoolHome).lists();
   st.lock.lock();
-  (*p).qnext = st.free;
+  trust (*p).qnext = st.free;
   st.free = p;
   st.lock.unlock();
   st.live.sub(1u32);
@@ -691,8 +691,8 @@ fn giveCell(h: *PoolHome, p: *OpCore) {
 // what it owns dies, its asker's part with it (an answer it owed is
 // abandoned), and the record is free
 fn dropRecord[A](p: *OpCore) {
-  let h = (*p).home;
-  let r = mem.readRaw[OpRec[A]](p as *OpRec[A]);
+  let h = trust (*p).home;
+  let r = trust mem.readRaw[OpRec[A]](p as *OpRec[A]);
   giveCell(h, p);
   _ = r;
 }
@@ -707,32 +707,32 @@ const jobWaiting = 3u32;
 
 // Whether record p is away: its job queued or running, the pool's thread's
 fn isAway(p: *OpCore) bool {
-  let s = (*p).jstate.load();
+  let s = trust (*p).jstate.load();
   s == jobQueued || s == jobRunning || s == jobWaiting
 }
 
 // One more hold on pool h: a record going away
-fn holdPool(h: *PoolHome) {(*h).holds.add(1u32);}
+fn holdPool(h: *PoolHome) {trust (*h).holds.add(1u32);}
 
 // A hold on pool h let go, from any thread: the last one frees it
 fn releasePool(h: *PoolHome) {
-  if (*h).holds.sub(1u32) == 1u32 {freePool(h);}
+  if trust (*h).holds.sub(1u32) == 1u32 {freePool(h);}
 }
 
 // Pool h's memory freed: its chunks, its directory and its state. Nothing in it
 // is taken any more (its owner finalized what it held; the records away
 // dissolved themselves before letting go)
 fn freePool(h: *PoolHome) {
-  let st = h as &mut PoolHome;
+  let st = trust h as &mut PoolHome;
   let made = st.chunks.load();
   var c = 0u32;
   while c < made {
-    libc.free(*(st.chunkDir + usize.from(c)) as *u8);
+    trust libc.free(*(st.chunkDir + usize.from(c)) as *u8);
     c = c + 1u32;
   }
-  libc.free(st.chunkDir as *u8);
-  mem.finalize[PoolHome](h);
-  libc.free(h as *u8);
+  trust libc.free(st.chunkDir as *u8);
+  trust mem.finalize[PoolHome](h);
+  trust libc.free(h as *u8);
   poolsLive.sub(1u32);
 }
 
@@ -741,12 +741,12 @@ fn freePool(h: *PoolHome) {
 // buffer home, a Linux file job's descriptor closed -- and its hold on its
 // pool let go, which frees the pool if it was the last
 fn homeDead(p: *OpCore) {
-  if (#if #os != .windows {(*p).jfd >= 0i32} #else {false}) {
-    sysClose((*p).jfd);
-    (*p).jfd = 0i32 - 1i32;
+  if trust (#if #os != .windows {(*p).jfd >= 0i32} #else {false}) {
+    trust sysClose((*p).jfd);
+    trust (*p).jfd = 0i32 - 1i32;
   }
-  let h = (*p).home;
-  let f = (*h).dropper;
+  let h = trust (*p).home;
+  let f = trust (*h).dropper;
   f(p);
   releasePool(h);
 }
@@ -757,16 +757,16 @@ fn homeDead(p: *OpCore) {
 /// Move, and Sendable on trust as its
 /// state is: shared through an Arc (or held by the one thread that owns it), it
 /// may be taken from on any thread.
-pub struct OpPool[A: Sendable] is Move, Sendable {
+pub struct OpPool[A: Sendable] is trust Move, Sendable {
   home: *PoolHome;
 
   /// An empty pool: it grows a chunk of 64 records at a time. Its ceiling is
   /// 262,144 records in use, until `setCeiling` lowers it.
   pub fn make() OpPool[A] {
-    let h = libc.malloc(mem.sizeof[PoolHome]()) as *PoolHome;
-    let d = libc.calloc(usize.from(maxChunks), 8usize) as *usize;
+    let h = trust libc.malloc(mem.sizeof[PoolHome]()) as *PoolHome;
+    let d = trust libc.calloc(usize.from(maxChunks), 8usize) as *usize;
     if h as usize == 0usize || d as usize == 0usize {panic("iocore: out of memory for a pool of records");}
-    mem.writeRaw[PoolHome](h, PoolHome(Mutex.make(), null, d, Atomic[u32].of(0u32),
+    trust mem.writeRaw[PoolHome](h, PoolHome(Mutex.make(), null, d, Atomic[u32].of(0u32),
       mem.sizeof[OpRec[A]](), Atomic[u32].of(0u32), null, null, &dropRecord[A], Atomic[u32].of(1u32),
       Atomic[u32].of(maxCeiling), Atomic[u64].of(0u64)));
     poolsLive.add(1u32);
@@ -782,22 +782,22 @@ pub struct OpPool[A: Sendable] is Move, Sendable {
   /// The same on the owner thread: the records it gave back since its last
   /// flushHere come first, without the lock.
   pub fn takeHere(self: &, ask: A) *OpRec[A] {
-    let st = (home as &PoolHome).lists();
+    let st = trust (home as &PoolHome).lists();
     let p = st.batch;
     if p as usize == 0usize {return self.fill(takeCell(home), ask);}
-    st.batch = (*p).qnext;
+    st.batch = trust (*p).qnext;
     if st.batch as usize == 0usize {st.batchTail = null;}
     self.fill(p, ask)
   }
 
   // The record written whole: a fresh OpCore with its index and generation
   fn fill(self: &, p: *OpCore, ask: A) *OpRec[A] {
-    let index = (*p).index;
-    let gen = (*p).gen;
+    let index = trust (*p).index;
+    let gen = trust (*p).gen;
     let r = p as *OpRec[A];
     // Counted before it is written, so two takers at the ceiling cannot both
     // see room for one
-    let st = home as &PoolHome;
+    let st = trust home as &PoolHome;
     let over = st.live.add(1u32) >= st.ceiling.load();
     if over {_ = st.refusals.add(1u64);}
     var fresh = OpRec[A](OpCore(index: index, gen: gen, home: home, state: stTaken, over: over,
@@ -820,7 +820,7 @@ pub struct OpPool[A: Sendable] is Move, Sendable {
   /// Record p read out whole, from any thread, and its cell free: the value,
   /// to take apart with a field list.
   pub fn dissolve(self: &, p: *OpRec[A]) OpRec[A] {
-    let r = mem.readRaw[OpRec[A]](p);
+    let r = trust mem.readRaw[OpRec[A]](p);
     giveCell(home, p as *OpCore);
     r
   }
@@ -828,12 +828,12 @@ pub struct OpPool[A: Sendable] is Move, Sendable {
   /// The same on the owner thread: the cell waits in its batch for flushHere
   /// (or takeHere)
   pub fn dissolveHere(self: &, p: *OpRec[A]) OpRec[A] {
-    let r = mem.readRaw[OpRec[A]](p);
+    let r = trust mem.readRaw[OpRec[A]](p);
     let c = p as *OpCore;
-    publishFree(c, nextGen((*c).gen));
-    (*c).qnext = null;
-    let st = (home as &PoolHome).lists();
-    if st.batchTail as usize == 0usize {st.batch = c;} else {(*st.batchTail).qnext = c;}
+    trust publishFree(c, nextGen((*c).gen));
+    trust (*c).qnext = null;
+    let st = trust (home as &PoolHome).lists();
+    if st.batchTail as usize == 0usize {st.batch = c;} else {trust (*st.batchTail).qnext = c;}
     st.batchTail = c;
     st.live.sub(1u32);
     r
@@ -841,10 +841,10 @@ pub struct OpPool[A: Sendable] is Move, Sendable {
 
   /// The owner thread's give-backs onto the shared list, under one lock.
   pub fn flushHere(self: &) {
-    let st = (home as &PoolHome).lists();
+    let st = trust (home as &PoolHome).lists();
     if st.batch as usize == 0usize {return;}
     st.lock.lock();
-    (*st.batchTail).qnext = st.free;
+    trust (*st.batchTail).qnext = st.free;
     st.free = st.batch;
     st.lock.unlock();
     st.batch = null;
@@ -854,30 +854,30 @@ pub struct OpPool[A: Sendable] is Move, Sendable {
   /// Record i (taken or free), or null past the records made: by the fixed
   /// directory, from any thread.
   pub fn at(self: &, i: u32) *OpRec[A] {
-    let st = home as &PoolHome;
+    let st = trust home as &PoolHome;
     if i / recsPerChunk >= st.chunks.load() {return null;}
-    let block = *(st.chunkDir + usize.from(i / recsPerChunk)) as *u8;
+    let block = trust *(st.chunkDir + usize.from(i / recsPerChunk)) as *u8;
     (block + usize.from(i % recsPerChunk) * st.stride) as *OpRec[A]
   }
 
   /// Records taken and not given back.
-  pub fn inUse(self: &) u32 {(home as &PoolHome).live.load()}
+  pub fn inUse(self: &) u32 {trust (home as &PoolHome).live.load()}
 
   /// The ceiling: a record taken with n or more already in use is refused
   /// (`core.isRefused()`). 262,144 at most, which a greater n is read as. Records
   /// already taken are not touched.
   pub fn setCeiling(self: &, n: u32) {
-    (home as &PoolHome).ceiling.store(if n > maxCeiling {maxCeiling} else {n});
+    trust (home as &PoolHome).ceiling.store(if n > maxCeiling {maxCeiling} else {n});
   }
 
   /// Ceiling.
-  pub fn ceiling(self: &) u32 {(home as &PoolHome).ceiling.load()}
+  pub fn ceiling(self: &) u32 {trust (home as &PoolHome).ceiling.load()}
 
   /// Records refused since the pool was made.
-  pub fn refused(self: &) u64 {(home as &PoolHome).refusals.load()}
+  pub fn refused(self: &) u64 {trust (home as &PoolHome).refusals.load()}
 
   /// Records made, free or taken.
-  pub fn size(self: &) u32 {(home as &PoolHome).chunks.load() * recsPerChunk}
+  pub fn size(self: &) u32 {trust (home as &PoolHome).chunks.load() * recsPerChunk}
 
   // Its death, the owner letting go: a record still taken is finalized whole
   // (its buffer goes home, its asker's part dies), but for one AWAY, which is
@@ -885,16 +885,16 @@ pub struct OpPool[A: Sendable] is Move, Sendable {
   // home; then the owner's hold goes, and the pool is freed by whoever lets go
   // of the last hold, here or as the last record away comes home
   fn final(self: &uni) {
-    let st = home as &mut PoolHome;
+    let st = trust home as &mut PoolHome;
     let made = st.chunks.load();
     var c = 0u32;
     while c < made {
-      let block = *(st.chunkDir + usize.from(c)) as *u8;
+      let block = trust *(st.chunkDir + usize.from(c)) as *u8;
       var j = 0u32;
       while j < recsPerChunk {
         let r = (block + usize.from(j) * st.stride) as *OpCore;
         // Away is asked first: a record away is not this thread's to read
-        if !isAway(r) && (*r).state != stFree {mem.finalize[OpRec[A]](r as *OpRec[A]);}
+        if !isAway(r) && trust (*r).state != stFree {trust mem.finalize[OpRec[A]](r as *OpRec[A]);}
         j = j + 1u32;
       }
       c = c + 1u32;

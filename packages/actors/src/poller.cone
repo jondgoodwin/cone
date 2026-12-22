@@ -229,7 +229,7 @@ fn portHere() *WorkerPort {portAt.load() as *WorkerPort}
 
 // Make the port (once): nothing if the system will not give one (the park is
 // then row 483's, each worker timing its own)
-fn portMake() {
+fn portMake() trust {
   let p = libc.calloc(1usize, mem.sizeof[WorkerPort]()) as *WorkerPort;
   if p as usize == 0usize {
     die("actors: out of memory for the runtime");
@@ -322,9 +322,9 @@ fn portClose() {
   }
   portAt.store(0usize);
   #if #os == .windows {
-    if (*p).packet != 0usize {CloseHandle((*p).packet);}
-    if (*p).timer != 0usize {CloseHandle((*p).timer);}
-    CloseHandle((*p).handle);
+    if trust (*p).packet != 0usize {trust CloseHandle(trust (*p).packet);}
+    if trust (*p).timer != 0usize {trust CloseHandle(trust (*p).timer);}
+    trust CloseHandle(trust (*p).handle);
   } #elif #os == .macos {
     portSysClose(i32.from((*p).handle));
   } #else {
@@ -343,7 +343,7 @@ fn portClose() {
 /// none, or once the stop has closed it
 pub fn workerPort() usize {
   let p = portEnsure();
-  if p as usize == 0usize {0usize} else {(*p).handle}
+  if p as usize == 0usize {0usize} else {trust (*p).handle}
 }
 
 /// The same: the hook every other entry of the port goes to, on the worker (or
@@ -358,11 +358,11 @@ pub fn workerEvents(events: &fn(a: usize, b: usize, n: u32) bool) {
   if portHookAt.load() != 0usize {
     return;
   }
-  let h = libc.malloc(mem.sizeof[PortHook]()) as *PortHook;
+  let h = trust libc.malloc(mem.sizeof[PortHook]()) as *PortHook;
   if h as usize == 0usize {
     die("actors: out of memory for the worker hooks");
   }
-  mem.writeRaw[PortHook](h, PortHook(events));
+  trust mem.writeRaw[PortHook](h, PortHook(events));
   portHookAt.store(h as usize);
 }
 
@@ -373,34 +373,34 @@ pub fn workerPortWaits(more: bool) {
   if p as usize == 0usize {
     return;
   }
-  if more {(*p).waiting.add(1u64);} else {(*p).waiting.sub(1u64);}
+  if more {trust (*p).waiting.add(1u64);} else {trust (*p).waiting.sub(1u64);}
 }
 
 // THE POLLER ROLE: taken by w if free
 fn roleTake(p: *WorkerPort, w: *Worker) bool {
-  let seen, ok = (*p).pollerAt.compareSwap(0u32, (*w).index + 1u32);
+  let seen, ok = trust (*p).pollerAt.compareSwap(0u32, (*w).index + 1u32);
   ok
 }
 
 fn roleDrop(p: *WorkerPort) {
-  (*p).pollerAt.store(0u32);
+  trust (*p).pollerAt.store(0u32);
 }
 
 // Whether w holds the role now
 fn isPoller(w: *Worker) bool {
   let p = portHere();
-  p as usize != 0usize && (*p).pollerAt.load() == (*w).index + 1u32
+  p as usize != 0usize && trust (*p).pollerAt.load() == trust (*w).index + 1u32
 }
 
 // A BREAK: the poller's wait ends (or the next one does at once). Coalesced:
 // one in the port at a time. Any thread
 fn portBreak(p: *WorkerPort) {
-  if (*p).breakPending.swap(1u32) != 0u32 {
+  if trust (*p).breakPending.swap(1u32) != 0u32 {
     return;
   }
-  (*p).breaks.addOrdered(1u64, MemOrder.Relaxed);
+  trust (*p).breaks.addOrdered(1u64, MemOrder.Relaxed);
   #if #os == .windows {
-    PostQueuedCompletionStatus((*p).handle, 0u32, portKeyBreak, null);
+    trust PostQueuedCompletionStatus(trust (*p).handle, 0u32, portKeyBreak, null);
   } #elif #os == .macos {
     var t = PortKevent(usize.from(portDatumBreak), portFilterUser, 0u16, portNoteTrigger, 0i64, 0usize);
     kevent(i32.from((*p).handle), &uni t as *PortKevent, 1i32, null, 0i32, null);
@@ -414,10 +414,10 @@ fn portBreak(p: *WorkerPort) {
 // took before it published PARKED, else its futex word (THE POLLER ROLE)
 fn wakeMarked(w: *Worker) {
   let p = portHere();
-  if p as usize != 0usize && (*p).pollerAt.load() == (*w).index + 1u32 {
+  if p as usize != 0usize && trust (*p).pollerAt.load() == trust (*w).index + 1u32 {
     portBreak(p);
   } else {
-    sync.futexWake(&(*w).park);
+    sync.futexWake(trust &(*w).park);
   }
 }
 
@@ -427,10 +427,10 @@ fn wakeMarked(w: *Worker) {
 fn parkedEarliest(s: *Sched, w: *Worker) i64 {
   var m = noDue;
   var i = 0u32;
-  while i < (*s).nworkers {
-    if i != (*w).index {
+  while i < trust (*s).nworkers {
+    if i != trust (*w).index {
       let ts = timerStoreOf(i);
-      if ts as usize != 0usize && (*ts).due.load() != 0i64 {
+      if ts as usize != 0usize && trust (*ts).due.load() != 0i64 {
         let nx = nextOf(ts);
         if nx < m {
           m = nx;
@@ -451,7 +451,7 @@ fn pollPlan(p: *WorkerPort, s: *Sched, w: *Worker, own: i64) i64 {
     m = e;
   }
   while true {
-    (*p).pollUntil.store(m);
+    trust (*p).pollUntil.store(m);
     let again = parkedEarliest(s, w);
     if again >= m {
       break;
@@ -465,7 +465,7 @@ fn pollPlan(p: *WorkerPort, s: *Sched, w: *Worker, own: i64) i64 {
 fn entriesHere(p: *WorkerPort) *u8 {
   if myEntries == 0usize {
     #if #os == .windows {
-      myEntries = libc.calloc(usize.from((*p).batch), mem.sizeof[PortEntry]()) as usize;
+      myEntries = trust libc.calloc(usize.from((*p).batch), mem.sizeof[PortEntry]()) as usize;
     } #elif #os == .macos {
       myEntries = libc.calloc(usize.from((*p).batch), mem.sizeof[PortKevent]()) as usize;
     } #else {
@@ -480,13 +480,13 @@ fn entriesHere(p: *WorkerPort) *u8 {
 
 fn entriesRelease() {
   if myEntries != 0usize {
-    libc.free(myEntries as *u8);
+    trust libc.free(myEntries as *u8);
     myEntries = 0usize;
   }
   if myDeputy != 0usize {
     let d = myDeputy as *DeputyScratch;
-    let x = mem.readRaw[DeputyScratch](d);
-    libc.free(d as *u8);
+    let x = trust mem.readRaw[DeputyScratch](d);
+    trust libc.free(d as *u8);
     myDeputy = 0usize;
   }
 }
@@ -494,7 +494,7 @@ fn entriesRelease() {
 // Arm the timer for 'until' (unless it already is) and say the wait's own
 // timeout in milliseconds: none (INFINITE) when 'until' never comes, else a
 // backstop a millisecond past it; 0 when it has come
-fn portArm(p: *WorkerPort, until: i64, now: i64) u32 {
+fn portArm(p: *WorkerPort, until: i64, now: i64) u32 trust {
   if until == noDue {
     return portInfinite;
   }
@@ -557,7 +557,7 @@ fn portWait(p: *WorkerPort, ms: u32) u32 {
   let buf = entriesHere(p);
   #if #os == .windows {
     var got = 0u32;
-    if GetQueuedCompletionStatusEx((*p).handle, buf as *PortEntry, (*p).batch, &uni got as *u32, ms, 0i32) == 0i32 {
+    if trust GetQueuedCompletionStatusEx(trust (*p).handle, buf as *PortEntry, trust (*p).batch, &uni got as *u32, ms, 0i32) == 0i32 {
       return 0u32;
     }
     got
@@ -590,7 +590,7 @@ fn portWait(p: *WorkerPort, ms: u32) u32 {
 // needed sends that poller round its loop once. 'holder' says the wait was
 // the role holder's, for the test hook only (place 6, before the clearing:
 // tests/pollerhandover.cone). True when the hook answered anything
-fn portTake(p: *WorkerPort, got: u32, holder: bool) bool {
+fn portTake(p: *WorkerPort, got: u32, holder: bool) bool trust {
   (*p).entries.addOrdered(u64.from(got), MemOrder.Relaxed);
   let buf = entriesHere(p);
   var own = false;
@@ -657,7 +657,7 @@ fn portTake(p: *WorkerPort, got: u32, holder: bool) bool {
 // cleared (on Linux after the eventfd's read). Off, two relaxed loads
 fn portTakeHold() {
   let s = running.loadOrdered(MemOrder.Relaxed) as *Sched;
-  if s as usize != 0usize && me != 0usize && (*s).parkHold.loadOrdered(MemOrder.Relaxed) != 0u32 {
+  if s as usize != 0usize && me != 0usize && trust (*s).parkHold.loadOrdered(MemOrder.Relaxed) != 0u32 {
     parkHoldHere(s, me as *Worker, 6u32);
   }
 }
@@ -667,7 +667,7 @@ fn portHook(a: usize, b: usize, n: u32) bool {
   if at == 0usize {
     return false;
   }
-  let f = (*(at as *PortHook)).events;
+  let f = trust (*(at as *PortHook)).events;
   let was = inHook;
   inHook = true;
   let more = f(a, b, n);
@@ -677,20 +677,20 @@ fn portHook(a: usize, b: usize, n: u32) bool {
 
 // THE DEPUTY of parked workers: every parked worker's overdue cells but w's,
 // fired by w, the poller just back from its wait. True if it answered any
-fn portDeputy(p: *WorkerPort, s: *Sched, w: *Worker) bool {
+fn portDeputy(p: *WorkerPort, s: *Sched, w: *Worker) bool trust {
   let now = time.Instant.now();
   var any = false;
   var i = 0u32;
-  while i < (*s).nworkers {
-    if i != (*w).index {
+  while i < trust (*s).nworkers {
+    if i != trust (*w).index {
       let ts = timerStoreOf(i);
-      if ts as usize != 0usize && (*ts).due.load() != 0i64 && nextOf(ts) <= now.nanos() {
+      if ts as usize != 0usize && trust (*ts).due.load() != 0i64 && nextOf(ts) <= now.nanos() {
         if myDeputy == 0usize {
-          let d = libc.malloc(mem.sizeof[DeputyScratch]()) as *DeputyScratch;
+          let d = trust libc.malloc(mem.sizeof[DeputyScratch]()) as *DeputyScratch;
           if d as usize == 0usize {
             die("actors: out of memory for the runtime");
           }
-          mem.writeRaw[DeputyScratch](d, deputyScratch());
+          trust mem.writeRaw[DeputyScratch](d, deputyScratch());
           myDeputy = d as usize;
         }
         let was = inHook;
@@ -714,10 +714,10 @@ fn portDeputy(p: *WorkerPort, s: *Sched, w: *Worker) bool {
 // SPIN), while something waits there and nobody holds the role
 fn busyPoll(w: *Worker) {
   let p = portHere();
-  if p as usize == 0usize || (*p).waiting.loadOrdered(MemOrder.Relaxed) == 0u64 || (*p).pollerAt.load() != 0u32 {
+  if p as usize == 0usize || trust (*p).waiting.loadOrdered(MemOrder.Relaxed) == 0u64 || trust (*p).pollerAt.load() != 0u32 {
     return;
   }
-  (*p).busyPolls.addOrdered(1u64, MemOrder.Relaxed);
+  trust (*p).busyPolls.addOrdered(1u64, MemOrder.Relaxed);
   let got = portWait(p, 0u32);
   if got != 0u32 {
     portTake(p, got, false);
@@ -730,7 +730,7 @@ fn busyPoll(w: *Worker) {
 // waits in the port a sleeper is woken to take the role, or, with none, the
 // monitor polls without waiting itself, its answers going to the inject queue.
 // True if it did anything
-fn portGap(s: *Sched) bool {
+fn portGap(s: *Sched) bool trust {
   let p = portHere();
   if p as usize == 0usize || (*p).pollerAt.load() != 0u32 || (*s).stopping.load() != 0u32 {
     return false;
@@ -774,7 +774,7 @@ fn portGap(s: *Sched) bool {
 // hands the port's entries on. True to look for work again, false once the
 // stop has begun. 'parkMs' is cnmalloc's give-back delay (0 none), 'watch' the
 // instant the park ends by whatever comes (WORKER WATCH; noDue none)
-fn pollerPark(s: *Sched, w: *Worker, p: *WorkerPort, parkMs: u32, watch: i64) bool {
+fn pollerPark(s: *Sched, w: *Worker, p: *WorkerPort, parkMs: u32, watch: i64) bool trust {
   let pk = &(*w).park;
   let ts = myTimers as *TimerStore;
   var timed = parkMs != 0u32;
@@ -932,7 +932,7 @@ pub struct PollerStats {
 }
 
 /// What the poller has done so far, as a [`PollerStats`].
-pub fn pollerStats() PollerStats {
+pub fn pollerStats() PollerStats trust {
   let p = portEver.load() as *WorkerPort;
   if p as usize == 0usize {
     return PollerStats(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0i64, 0u32, false);

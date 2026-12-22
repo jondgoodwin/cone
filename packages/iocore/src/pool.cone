@@ -53,7 +53,7 @@ fn jobKind(k: u32) bool {
 // with, and holds its pool (record.cone) until it is home. For an external
 // operation, whose Completer holds it from now on
 fn sendAway(p: *OpCore, w: Waker, state: u32) {
-  let r = p as &mut OpCore;
+  let r = trust p as &mut OpCore;
   r.waker = Some[Waker](w);
   r.jstatus = 0u32;
   r.jn = 0usize;
@@ -67,7 +67,7 @@ fn sendAway(p: *OpCore, w: Waker, state: u32) {
 // by it): its waker, if it still has one, goes, a Linux file job's descriptor
 // is closed, and its hold on its pool goes. On the loop's thread
 fn bringHome(p: *OpCore) {
-  let r = p as &mut OpCore;
+  let r = trust p as &mut OpCore;
   homeState(p);
   releasePool(r.home);
 }
@@ -76,7 +76,7 @@ fn bringHome(p: *OpCore) {
 // bringHome does but for the release (a job answered directly lets go of the
 // hold after its answer is made, so the pool lives until then)
 fn homeState(p: *OpCore) {
-  let r = p as &mut OpCore;
+  let r = trust p as &mut OpCore;
   r.jstate.store(jobHome);
   r.waker = None;
   if (#if #os != .windows {r.jfd >= 0i32} #else {false}) {
@@ -104,7 +104,7 @@ pub struct Lane is Eq, Hash {
   pub fn stats(self) LaneStats {
     let l = laneAt(id);
     if l as usize == 0usize {return LaneStats.zero();}
-    let s = l as &mut LaneState;
+    let s = trust l as &mut LaneState;
     s.lock.lock();
     let st = LaneStats(s.queued, s.maxQueued, s.running, s.threads, s.maxThreads,
       s.started, s.ran, s.cancelled, s.refused, s.waitNs, s.maxWaitNs, s.waiting);
@@ -238,7 +238,7 @@ pub fn addLane(cfg: LaneConfig, file: &Array[u8] = srcFile(), line: u32 = srcLin
 }
 
 fn addLaneLocked(cfg: LaneConfig) Lane {
-  let p = libc.malloc(mem.sizeof[LaneState]()) as *LaneState;
+  let p = trust libc.malloc(mem.sizeof[LaneState]()) as *LaneState;
   if p as usize == 0usize {panic("iocore: out of memory for a lane");}
   var name = Array[u8, 32]() <- fill 0u8;
   var k = 0usize;
@@ -246,7 +246,7 @@ fn addLaneLocked(cfg: LaneConfig) Lane {
     name[k] = cfg.name[k];
     k = k + 1usize;
   }
-  mem.writeRaw[LaneState](p, LaneState(
+  trust mem.writeRaw[LaneState](p, LaneState(
     lock: Mutex.make(), ready: Condvar.make(), head: null, tail: null,
     wHead: null, wTail: null, waiting: 0u32, waits: cfg.waitWhenFull,
     queued: 0u32, maxQueued: 0u32, bound: if cfg.queueBound == 0u32 {1u32} else {cfg.queueBound},
@@ -257,10 +257,10 @@ fn addLaneLocked(cfg: LaneConfig) Lane {
     started: 0u64, ran: 0u64, cancelled: 0u64, refused: 0u64, waitNs: 0u64, maxWaitNs: 0u64,
     name: name, nameLen: k));
   let id = laneCount.load();
-  *(laneTable.load() + usize.from(id)) = p as usize;
+  trust *(laneTable.load() + usize.from(id)) = p as usize;
   laneCount.store(id + 1u32);
   // The threads it keeps even when idle
-  let s = p as &mut LaneState;
+  let s = trust p as &mut LaneState;
   var started = 0u32;
   while started < s.minThreads && started < s.maxThreads {
     s.threads = s.threads + 1u32;
@@ -274,18 +274,18 @@ fn addLaneLocked(cfg: LaneConfig) Lane {
 // Lane id's state, or null when there is no such lane
 fn laneAt(id: u32) *LaneState {
   if id >= maxLanes {return null;}
-  *(laneTable.load() + usize.from(id)) as *LaneState
+  trust *(laneTable.load() + usize.from(id)) as *LaneState
 }
 
 // What a lane's thread is handed: its lane. It declares Sendable, a promise
 // taken on trust: the lane is reached only under its lock
-struct WorkerArg is Sendable {
+struct WorkerArg is trust Sendable {
   lane: *LaneState;
 }
 
 fn startWorker(l: *LaneState) {
-  let s = l as &mut LaneState;
-  let t = thread.startWith(thread.Options(name: &s.name[0usize ..< s.nameLen] as &str),
+  let s = trust l as &mut LaneState;
+  let t = thread.startWith(thread.Options(name: trust &s.name[0usize ..< s.nameLen] as &str),
     WorkerArg(l), &worker);
   t.detach();
 }
@@ -294,7 +294,7 @@ fn startWorker(l: *LaneState) {
 // home; wait while there is none, and leave after the lane's idle time if
 // it has more threads than its least
 fn worker(a: WorkerArg) {
-  let s = a.lane as &mut LaneState;
+  let s = trust a.lane as &mut LaneState;
   s.lock.lock();
   while true {
     if s.head as usize == 0usize {
@@ -321,9 +321,9 @@ fn worker(a: WorkerArg) {
     let p = s.head;
     unlinkJob(s, p);
     promoteWaiting(s);
-    (*p).jstate.store(jobRunning);
+    trust (*p).jstate.store(jobRunning);
     s.running = s.running + 1u32;
-    let waited = u64.from((*p).submitted.elapsed().nanos());
+    let waited = trust u64.from((*p).submitted.elapsed().nanos());
     s.waitNs = s.waitNs + waited;
     if waited > s.maxWaitNs {s.maxWaitNs = waited;}
     s.lock.unlock();
@@ -336,7 +336,7 @@ fn worker(a: WorkerArg) {
 
 // Run record p's job on the record, in place, and post it home
 fn runJob(p: *OpCore) {
-  let r = p as &mut OpCore;
+  let r = trust p as &mut OpCore;
   if (#if #os != .windows {r.jfd >= 0i32} #else {false}) {
     settleJob(p, lxFileJob(r));
     return;
@@ -349,7 +349,7 @@ fn runJob(p: *OpCore) {
   var o = Outcome.Failed(badParameter());
   // One holder: while the record is away the pool's thread owns 'buf' (record.cone, A job's part), and
   // nothing else reaches it here; the job's callback takes it as &uni
-  match &mut r.buf as *Option[IoBuf] as &uni Option[IoBuf] {
+  match trust &mut r.buf as *Option[IoBuf] as &uni Option[IoBuf] {
     case var &uni Some(buf) {o = (r.work)(r.at, buf);}
     else {}
   }
@@ -362,7 +362,7 @@ fn runJob(p: *OpCore) {
 // it is posted, so that in the port's queue it holds no owner of the port; the
 // copy kept to post with goes after
 fn settleJob(p: *OpCore, o: Outcome) {
-  let r = p as &mut OpCore;
+  let r = trust p as &mut OpCore;
   match o {
     case let Done(d) {r.jstatus = diag.outcomeDone; r.jn = d.n;}
     case let Failed(f) {r.jstatus = diag.outcomeFailed; r.jcode = f.code;}
@@ -393,7 +393,7 @@ fn settleJob(p: *OpCore, o: Outcome) {
 }
 
 // Take record p out of its lane's queue: its lock is held
-fn unlinkJob(s: &mut LaneState, p: *OpCore) {
+fn unlinkJob(s: &mut LaneState, p: *OpCore) trust {
   let prev = (*p).jprev;
   let next = (*p).jnext;
   if prev as usize == 0usize {s.head = next;} else {(*prev).jnext = next;}
@@ -404,7 +404,7 @@ fn unlinkJob(s: &mut LaneState, p: *OpCore) {
 }
 
 // Take record p out of its lane's waiting list: its lock is held
-fn unlinkWaiting(s: &mut LaneState, p: *OpCore) {
+fn unlinkWaiting(s: &mut LaneState, p: *OpCore) trust {
   let prev = (*p).jprev;
   let next = (*p).jnext;
   if prev as usize == 0usize {s.wHead = next;} else {(*prev).jnext = next;}
@@ -421,7 +421,7 @@ fn promoteWaiting(s: &mut LaneState) {
   while s.wHead as usize != 0usize && s.queued < s.bound {
     let w = s.wHead;
     unlinkWaiting(s, w);
-    (*w).jstate.store(jobQueued);
+    trust (*w).jstate.store(jobQueued);
     pushJob(s, w);
     if s.idle > 0u32 {s.ready.notifyOne();}
   }
@@ -429,9 +429,9 @@ fn promoteWaiting(s: &mut LaneState) {
 
 // Record p at the queue's end: the lock is held and the bound has room
 fn pushJob(s: &mut LaneState, p: *OpCore) {
-  (*p).jprev = s.tail;
-  (*p).jnext = null;
-  if s.tail as usize == 0usize {s.head = p;} else {(*s.tail).jnext = p;}
+  trust (*p).jprev = s.tail;
+  trust (*p).jnext = null;
+  if s.tail as usize == 0usize {s.head = p;} else {trust (*s.tail).jnext = p;}
   s.tail = p;
   s.queued = s.queued + 1u32;
   if s.queued > s.maxQueued {s.maxQueued = s.queued;}
@@ -441,14 +441,14 @@ fn pushJob(s: &mut LaneState, p: *OpCore) {
 // wait (counted). A lane that waits keeps the record in its waiting list and
 // answers true: the record is away, and holds no thread
 fn enqueueJob(p: *OpCore, l: *LaneState) bool {
-  let s = l as &mut LaneState;
+  let s = trust l as &mut LaneState;
   s.lock.lock();
   if s.queued >= s.bound {
     if s.waits {
-      (*p).jstate.store(jobWaiting);
-      (*p).jprev = s.wTail;
-      (*p).jnext = null;
-      if s.wTail as usize == 0usize {s.wHead = p;} else {(*s.wTail).jnext = p;}
+      trust (*p).jstate.store(jobWaiting);
+      trust (*p).jprev = s.wTail;
+      trust (*p).jnext = null;
+      if s.wTail as usize == 0usize {s.wHead = p;} else {trust (*s.wTail).jnext = p;}
       s.wTail = p;
       s.waiting = s.waiting + 1u32;
       s.lock.unlock();
@@ -477,22 +477,22 @@ fn enqueueJob(p: *OpCore, l: *LaneState) bool {
 // when it was taken out (it will never run, and is home). False for an
 // external operation's, which no lane holds
 fn removeJob(p: *OpCore) bool {
-  if (*p).kind == diag.kindExternal {return false;}
-  let l = laneAt((*p).lane.id);
+  if trust (*p).kind == diag.kindExternal {return false;}
+  let l = trust laneAt((*p).lane.id);
   if l as usize == 0usize {return false;}
-  let s = l as &mut LaneState;
+  let s = trust l as &mut LaneState;
   s.lock.lock();
-  let st = (*p).jstate.load();
+  let st = trust (*p).jstate.load();
   var taken = false;
   if st == jobQueued {
     unlinkJob(s, p);
-    (*p).jstate.store(jobHome);
+    trust (*p).jstate.store(jobHome);
     s.cancelled = s.cancelled + 1u64;
     taken = true;
     promoteWaiting(s);
   } else if st == jobWaiting {
     unlinkWaiting(s, p);
-    (*p).jstate.store(jobHome);
+    trust (*p).jstate.store(jobHome);
     s.cancelled = s.cancelled + 1u64;
     taken = true;
   }
@@ -550,14 +550,14 @@ let directHookAt: Atomic[usize];
 /// changes nothing.
 pub fn setDirectHook(f: &fn(p: *OpCore, how: u32)) {
   if directHookAt.load() != 0usize {return;}
-  let h = libc.malloc(mem.sizeof[DirectHook]()) as *DirectHook;
+  let h = trust libc.malloc(mem.sizeof[DirectHook]()) as *DirectHook;
   if h as usize == 0usize {panic("iocore: out of memory for the direct hook");}
-  mem.writeRaw[DirectHook](h, DirectHook(f));
+  trust mem.writeRaw[DirectHook](h, DirectHook(f));
   directHookAt.store(h as usize);
 }
 
 fn callDirectHook(p: *OpCore, how: u32) {
-  let r = p as &mut OpCore;
+  let r = trust p as &mut OpCore;
   if how == directDone || how == directBack {
     // How the job went, as the record's answer: a count only for Done, a code only for Failed
     r.status = r.jstatus;
@@ -565,7 +565,7 @@ fn callDirectHook(p: *OpCore, how: u32) {
     r.code = if r.jstatus == diag.outcomeFailed {r.jcode} else {0u32};
   }
   let at = directHookAt.load();
-  let f = (*(at as *DirectHook)).answer;
+  let f = trust (*(at as *DirectHook)).answer;
   f(p, how);
 }
 
@@ -578,7 +578,7 @@ fn callDirectHook(p: *OpCore, how: u32) {
 /// pool's: the caller touches it by its id only.
 pub fn startDirect(p: *OpCore) u32 {
   if directHookAt.load() == 0usize {return badParameter();}
-  let r = p as &mut OpCore;
+  let r = trust p as &mut OpCore;
   let l = laneAt(r.lane.id);
   if l as usize == 0usize {return badParameter();}
   r.jdirect = true;
@@ -609,19 +609,19 @@ pub fn startDirect(p: *OpCore) u32 {
 /// runs or ended, or someone else answers it. Safe from any thread.
 pub fn takeBackDirect(p: *OpCore, id: OpId, why: u32) bool {
   if !holdsOp(p, id) {return false;}
-  let lid = (*p).lane.id;
+  let lid = trust (*p).lane.id;
   let l = laneAt(lid);
   if l as usize == 0usize {return false;}
-  let s = l as &mut LaneState;
+  let s = trust l as &mut LaneState;
   s.lock.lock();
   // Under the lane's lock: the record is still the same job (a stale id's record may have been refilled)
-  let st = (*p).jstate.load();
-  if !holdsOp(p, id) || (*p).lane.id != lid || !(st == jobQueued || st == jobWaiting) {
+  let st = trust (*p).jstate.load();
+  if !holdsOp(p, id) || trust (*p).lane.id != lid || !(st == jobQueued || st == jobWaiting) {
     s.lock.unlock();
     return false;
   }
   let open = (u64.from(id.gen) << 3u64) | finOpen;
-  let seen, ok = (*p).jfin.compareSwap(open, (u64.from(id.gen) << 3u64) | finBack);
+  let seen, ok = trust (*p).jfin.compareSwap(open, (u64.from(id.gen) << 3u64) | finBack);
   if !ok {
     s.lock.unlock();
     return false;
@@ -634,7 +634,7 @@ pub fn takeBackDirect(p: *OpCore, id: OpId, why: u32) bool {
   }
   s.cancelled = s.cancelled + 1u64;
   s.lock.unlock();
-  let r = p as &mut OpCore;
+  let r = trust p as &mut OpCore;
   let h = r.home;
   homeState(p);
   r.jstatus = why;
@@ -653,13 +653,13 @@ pub fn takeBackDirect(p: *OpCore, id: OpId, why: u32) bool {
 pub fn markAskedDirect(p: *OpCore, id: OpId) bool {
   if !holdsOp(p, id) {return false;}
   let open = (u64.from(id.gen) << 3u64) | finOpen;
-  if (*p).jfin.load() != open {return false;}
-  let seen, ok = (*p).jasked.compareSwap(0u32, 1u32);
+  if trust (*p).jfin.load() != open {return false;}
+  let seen, ok = trust (*p).jasked.compareSwap(0u32, 1u32);
   if !ok {return false;}
   // The job may have settled between the look and the note, its hook having read the note before it was made:
   // then the note is taken back here, or, when the hook took it first, the hook's answer stands for it
-  if (*p).jfin.load() != open {
-    let seen2, back = (*p).jasked.compareSwap(1u32, 0u32);
+  if trust (*p).jfin.load() != open {
+    let seen2, back = trust (*p).jasked.compareSwap(1u32, 0u32);
     return !back;
   }
   true
@@ -668,7 +668,7 @@ pub fn markAskedDirect(p: *OpCore, id: OpId) bool {
 /// From the direct hook, at the end of the job's own thread (directDone, directLate), before the record is
 /// touched for any answer: whether `markAskedDirect` left its note, which is taken.
 pub fn takeAskedDirect(p: *OpCore) bool {
-  let seen, ok = (*p).jasked.compareSwap(1u32, 0u32);
+  let seen, ok = trust (*p).jasked.compareSwap(1u32, 0u32);
   ok
 }
 
@@ -682,11 +682,11 @@ pub fn takeAskedDirect(p: *OpCore) bool {
 pub fn answerEarlyDirect(p: *OpCore, id: OpId) bool {
   if !holdsOp(p, id) {return false;}
   let g = u64.from(id.gen) << 3u64;
-  let seen, ok = (*p).jfin.compareSwap(g | finOpen, g | finEarly);
+  let seen, ok = trust (*p).jfin.compareSwap(g | finOpen, g | finEarly);
   if !ok {return false;}
-  let h = (*p).home;
+  let h = trust (*p).home;
   callDirectHook(p, directEarly);
-  let seen2, done = (*p).jfin.compareSwap(g | finEarly, g | finEarlyDone);
+  let seen2, done = trust (*p).jfin.compareSwap(g | finEarly, g | finEarlyDone);
   if done {return true;}
   // The pool thread ended while the answer was made: the record is ours to dissolve
   homeState(p);
@@ -698,7 +698,7 @@ pub fn answerEarlyDirect(p: *OpCore, id: OpId) bool {
 // A direct job's thread has ended it, its outcome in jstatus, jn and jcode:
 // the arbitration word says who answers
 fn settleDirect(p: *OpCore) {
-  let r = p as &mut OpCore;
+  let r = trust p as &mut OpCore;
   let h = r.home;
   while true {
     let v = r.jfin.load();
@@ -748,7 +748,7 @@ pub fn addressesIn(buf: &IoBuf) List[SocketAddr] {
   let n = buf.len() / mem.sizeof[SocketAddr]();
   var k = 0usize;
   while k < n {
-    out.push(*((buf.base() as *SocketAddr) + k));
+    trust out.push(*((buf.base() as *SocketAddr) + k));
     k = k + 1usize;
   }
   out
@@ -764,7 +764,7 @@ pub fn resolveWork(arg: u64, buf: &uni IoBuf) Outcome {
     if w as usize == 0usize {return Outcome.Failed(errorNoUnicodeTranslation);}
     var hints = AddrInfo(0i32, 0i32, sockStream, ipprotoTcp, 0usize, null, null, null);
     var res = null as *AddrInfo;
-    let rc = GetAddrInfoW(w, null, &mut hints as *AddrInfo, &uni res);
+    let rc = trust GetAddrInfoW(w, null, &mut hints as *AddrInfo, &uni res);
     unwiden(w, &mut wide as *u16);
     if rc != 0i32 {return Outcome.Failed(u32.from(rc));}
     buf.clear();
@@ -772,16 +772,16 @@ pub fn resolveWork(arg: u64, buf: &uni IoBuf) Outcome {
     var a = res;
     let recSize = mem.sizeof[SocketAddr]();
     while a as usize != 0usize {
-      if (*a).addrlen <= 28usize && buf.room() >= recSize {
-        var s = SocketAddr(Array[u8, 28]() <- fill 0u8, i32.from((*a).addrlen));
-        libc.memcpy(&mut s.raw as *u8, (*a).addr, (*a).addrlen);
+      if trust (*a).addrlen <= 28usize && buf.room() >= recSize {
+        var s = trust SocketAddr(Array[u8, 28]() <- fill 0u8, i32.from((*a).addrlen));
+        trust libc.memcpy(&mut s.raw as *u8, (*a).addr, (*a).addrlen);
         s.setPort(u16.from(arg));
-        buf.append(mem.sliceFromParts(&mut s as *u8, recSize));
+        trust buf.append(mem.sliceFromParts(&mut s as *u8, recSize));
         count = count + 1usize;
       }
-      a = (*a).next;
+      a = trust (*a).next;
     }
-    FreeAddrInfoW(res);
+    trust FreeAddrInfoW(res);
     Outcome.Done(count)
   } #else {
     lxResolve(arg, buf)
@@ -818,11 +818,11 @@ pub fn fileStatIn(buf: &IoBuf) FileStat {
   if buf.len() < 36usize {return FileStat(0u64, 0u32, Timestamp.fromUnixNanos(0i64));}
   // WIN32_FILE_ATTRIBUTE_DATA: attributes, three FILETIMEs (the last
   // written the third), the size's high word and its low word
-  let written = (u64.from(*(p + 6usize)) << 32u64) | u64.from(*(p + 5usize));
-  let size = (u64.from(*(p + 7usize)) << 32u64) | u64.from(*(p + 8usize));
+  let written = trust (u64.from(*(p + 6usize)) << 32u64) | trust u64.from(*(p + 5usize));
+  let size = trust (u64.from(*(p + 7usize)) << 32u64) | trust u64.from(*(p + 8usize));
   // A FILETIME counts 100 ns from 1601; 11,644,473,600 s before 1970
   let unix100 = i64.from(written) - 116444736000000000i64;
-  FileStat(size, *p, Timestamp.fromUnixNanos(unix100 * 100i64))
+  trust FileStat(size, *p, Timestamp.fromUnixNanos(unix100 * 100i64))
 }
 
 fn statWork(arg: u64, buf: &uni IoBuf) Outcome {
@@ -831,11 +831,11 @@ fn statWork(arg: u64, buf: &uni IoBuf) Outcome {
     let w = widenIn(buf.view(), &mut wide as *u16, 520usize);
     if w as usize == 0usize {return Outcome.Failed(errorNoUnicodeTranslation);}
     var data = Array[u32, 9]() <- fill 0u32;
-    let ok = GetFileAttributesExW(w, 0i32, &mut data as *u8);
+    let ok = trust GetFileAttributesExW(w, 0i32, &mut data as *u8);
     unwiden(w, &mut wide as *u16);
     if ok == 0i32 {return Outcome.Failed(GetLastError());}
     buf.clear();
-    buf.append(mem.sliceFromParts(&mut data as *u8, 36usize));
+    trust buf.append(mem.sliceFromParts(&mut data as *u8, 36usize));
     Outcome.Done(36usize)
   } #else {
     lxStat(arg, buf)
@@ -862,7 +862,7 @@ fn readFileWork(arg: u64, buf: &uni IoBuf) Outcome {
     var wide = Array[u16, 520]() <- fill 0u16;
     let w = widenIn(buf.view(), &mut wide as *u16, 520usize);
     if w as usize == 0usize {return Outcome.Failed(errorNoUnicodeTranslation);}
-    let h = CreateFileW(w, genericRead, shareAll, null, openExisting, 0u32, 0usize);
+    let h = trust CreateFileW(w, genericRead, shareAll, null, openExisting, 0u32, 0usize);
     unwiden(w, &mut wide as *u16);
     if h == invalidHandle {return Outcome.Failed(GetLastError());}
     buf.clear();
@@ -872,7 +872,7 @@ fn readFileWork(arg: u64, buf: &uni IoBuf) Outcome {
     // offset and returns when the read is done
     var ov = Overlapped(0usize, 0usize, u32.from(arg & 0xFFFFFFFFu64), u32.from(arg >> 32u64), 0usize);
     var got = 0u32;
-    let ok = ReadFile(h, buf.base(), want, &mut got as *u32, &mut ov as *u8);
+    let ok = trust ReadFile(h, buf.base(), want, &mut got as *u32, &mut ov as *u8);
     let code = if ok == 0i32 {GetLastError()} else {0u32};
     CloseHandle(h);
     if ok == 0i32 && code != errorHandleEof {return Outcome.Failed(code);}

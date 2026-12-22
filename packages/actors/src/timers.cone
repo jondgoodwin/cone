@@ -201,7 +201,7 @@ fn noAnswer(rp: &uni Reply, outcome: u32) {}
 
 // The table for n workers, at startWorkers
 fn timerTableMake(n: u32) {
-  let t = libc.calloc(usize.from(n), mem.sizeof[usize]()) as usize;
+  let t = trust libc.calloc(usize.from(n), mem.sizeof[usize]()) as usize;
   if t == 0usize {
     die("actors: out of memory for the runtime");
   }
@@ -216,11 +216,11 @@ fn timerStoreOf(i: u32) *TimerStore {
     return null;
   }
   let t = timerTable.load();
-  mem.atomicLoad[usize]((t + usize.from(i) * mem.sizeof[usize]()) as *usize, MemOrder.Acquire) as *TimerStore
+  trust mem.atomicLoad[usize]((t + usize.from(i) * mem.sizeof[usize]()) as *usize, MemOrder.Acquire) as *TimerStore
 }
 
 // This worker's store, made at its first timer; 0 off the workers
-fn timersHere() *TimerStore {
+fn timersHere() *TimerStore trust {
   if myTimers != 0usize {
     return myTimers as *TimerStore;
   }
@@ -264,7 +264,7 @@ fn timersHere() *TimerStore {
 }
 
 // A Ready cell from the owner's free list (a new chunk when it is empty)
-fn cellTake(ts: *TimerStore) *TimerCell {
+fn cellTake(ts: *TimerStore) *TimerCell trust {
   if (*ts).free as usize == 0usize {
     let size = mem.sizeof[TimerCell]();
     let block = libc.malloc(cellsPerChunk * size) as *TimerCell;
@@ -297,7 +297,7 @@ fn cellTake(ts: *TimerStore) *TimerCell {
 fn wheelLock(ts: *TimerStore) {
   var spins = 0u32;
   while true {
-    let seen, ok = (*ts).lock.compareSwap(0u32, 1u32);
+    let seen, ok = trust (*ts).lock.compareSwap(0u32, 1u32);
     if ok {
       return;
     }
@@ -311,25 +311,25 @@ fn wheelLock(ts: *TimerStore) {
 }
 
 fn wheelTry(ts: *TimerStore) bool {
-  let seen, ok = (*ts).lock.compareSwap(0u32, 1u32);
+  let seen, ok = trust (*ts).lock.compareSwap(0u32, 1u32);
   ok
 }
 
 fn wheelUnlock(ts: *TimerStore) {
-  (*ts).lock.store(0u32);
+  trust (*ts).lock.store(0u32);
 }
 
 // When the owner must next call its wheel's expired
 fn nextOf(ts: *TimerStore) i64 {
-  (*ts).next.loadOrdered(MemOrder.Relaxed)
+  trust (*ts).next.loadOrdered(MemOrder.Relaxed)
 }
 
 // 'next' from the wheel's own earliest, noDue when it is empty (the lock held)
 fn nextSet(ts: *TimerStore) {
-  let wh = &(*ts).wheel;
+  let wh = trust &(*ts).wheel;
   match wh.nextExpiry() {
-    case let Some(t) {(*ts).next.storeOrdered(t.nanos(), MemOrder.Relaxed);}
-    else {(*ts).next.storeOrdered(noDue, MemOrder.Relaxed);}
+    case let Some(t) {trust (*ts).next.storeOrdered(t.nanos(), MemOrder.Relaxed);}
+    else {trust (*ts).next.storeOrdered(noDue, MemOrder.Relaxed);}
   }
 }
 
@@ -337,17 +337,17 @@ fn nextSet(ts: *TimerStore) {
 // moved (the owner)
 fn cellFree(ts: *TimerStore, c: *TimerCell) {
   wheelLock(ts);
-  if !(*c).entry.isNone() {
-    let wh = &mut (*ts).wheel as *Wheel as &uni Wheel;
-    wh.cancel((*c).entry);
-    (*c).entry = TimerId.none();
+  if !trust (*c).entry.isNone() {
+    let wh = trust &mut (*ts).wheel as *Wheel as &uni Wheel;
+    wh.cancel(trust (*c).entry);
+    trust (*c).entry = TimerId.none();
   }
   wheelUnlock(ts);
   cellRecycle(ts, c);
 }
 
 // The same for a cell in no wheel (its entry none)
-fn cellRecycle(ts: *TimerStore, c: *TimerCell) {
+fn cellRecycle(ts: *TimerStore, c: *TimerCell) trust {
   let g = mem.readRaw[Option[CancelGroup]](&(*c).group as *Option[CancelGroup]);
   mem.writeRaw[Option[CancelGroup]](&(*c).group as *Option[CancelGroup], None[CancelGroup]);
   let w = (*c).word.load();
@@ -358,19 +358,19 @@ fn cellRecycle(ts: *TimerStore, c: *TimerCell) {
 
 // The await's Reply out of the cell, which keeps a blank (the CAS's winner)
 fn cellReply(c: *TimerCell) Reply {
-  let r = mem.readRaw[Reply](&(*c).reply as *Reply);
-  mem.writeRaw[Reply](&(*c).reply as *Reply, Reply());
+  let r = trust mem.readRaw[Reply](&(*c).reply as *Reply);
+  trust mem.writeRaw[Reply](&(*c).reply as *Reply, Reply());
   r
 }
 
 // A cell resolved or let go off its owner: on the retire stack, for the owner
 // to free. The caller has the cell to itself and does not touch it after
 fn cellRetire(c: *TimerCell) {
-  let ts = (*c).store;
+  let ts = trust (*c).store;
   while true {
-    let h = (*ts).retire.load();
-    (*c).retired = h as *TimerCell;
-    let seen, ok = (*ts).retire.compareSwap(h, c as usize);
+    let h = trust (*ts).retire.load();
+    trust (*c).retired = h as *TimerCell;
+    let seen, ok = trust (*ts).retire.compareSwap(h, c as usize);
     if ok {
       return;
     }
@@ -380,7 +380,7 @@ fn cellRetire(c: *TimerCell) {
 // Cell c is about to answer TimedOut on a deadline its wheel kept: its group
 // is marked first (cancelgroups, A TimedOut ANSWER MARKS FIRST)
 fn cellLapse(c: *TimerCell) {
-  match (*c).group {
+  match trust (*c).group {
     case let Some(g) {g.lapse();}
     else {}
   }
@@ -407,7 +407,7 @@ fn cancelOutcome(g: &Option[CancelGroup]) u32 {
 
 // Whether the cell's group is cancelled (an ancestor's included)
 fn cellCancelled(c: *TimerCell) bool {
-  match (*c).group {
+  match trust (*c).group {
     case let Some(g) {g.isCancelled()}
     else {false}
   }
@@ -428,16 +428,16 @@ struct CellWake is Sendable {
       return false;
     }
     let c = cell;
-    let seen, ok = (*c).word.compareSwap(word, (word & ~cellStateMask) | cellTaken);
+    let seen, ok = trust (*c).word.compareSwap(word, (word & ~cellStateMask) | cellTaken);
     if !ok {
       return false;
     }
-    let ts = (*c).store;
-    (*ts).armed.sub(1u64);
-    (*ts).cancels.addOrdered(1u64, MemOrder.Relaxed);
-    let o = cancelOutcome(&(*c).group);
+    let ts = trust (*c).store;
+    trust (*ts).armed.sub(1u64);
+    trust (*ts).cancels.addOrdered(1u64, MemOrder.Relaxed);
+    let o = cancelOutcome(trust &(*c).group);
     var r = cellReply(c);
-    let f = (*c).answer;
+    let f = trust (*c).answer;
     if o == timerTimedOut {cellLapse(c);}
     f(&uni r, o);
     cellRetire(c);
@@ -445,7 +445,7 @@ struct CellWake is Sendable {
   }
 
   /// Whether the timer no longer exists.
-  pub fn isGone(self: &) bool {(*cell).word.load() != word}
+  pub fn isGone(self: &) bool trust {(*cell).word.load() != word}
 }
 
 // A worker's Wakeup in the ancestors of its cells' groups (cancelgroups'
@@ -464,7 +464,7 @@ struct WorkerWake is Sendable {
     if ts as usize == 0usize {
       return false;
     }
-    (*ts).sweep.store(1u32);
+    trust (*ts).sweep.store(1u32);
     wakeWorkerAt(index);
     true
   }
@@ -483,7 +483,7 @@ fn wakeWorkerAt(i: u32) {
     return;
   }
   let s = running.load() as *Sched;
-  if s as usize != 0usize && i < (*s).nworkers {
+  if s as usize != 0usize && i < trust (*s).nworkers {
     wakeNamed(s, workerAt(s, i));
   }
   if plain {
@@ -492,10 +492,10 @@ fn wakeWorkerAt(i: u32) {
 }
 
 fn wakeNamed(s: *Sched, w: *Worker) {
-  let wp = parkedWord(s, (*w).index / 64u32);
+  let wp = parkedWord(s, trust (*w).index / 64u32);
   let bit = parkedBit(w);
-  if (mem.atomicAnd[u64](wp, ~bit, MemOrder.SeqCst) & bit) != 0u64 {
-    let seen, marked = (*w).park.compareSwap(parkParked, parkNotified);
+  if (trust mem.atomicAnd[u64](wp, ~bit, MemOrder.SeqCst) & bit) != 0u64 {
+    let seen, marked = trust (*w).park.compareSwap(parkParked, parkNotified);
     if marked {
       // Its futex word, or a break if it waits in the port (poller.cone)
       wakeMarked(w);
@@ -527,12 +527,12 @@ pub fn timerAwaitable[R](when: i64, relative: bool, group: &Option[CancelGroup],
     return None;
   }
   let c = cellTake(ts);
-  (*c).at = when;
-  (*c).limit = limit.nanos();
-  (*c).flags = if relative {cellRelative} else {0u32};
-  mem.writeRaw[Option[CancelGroup]](&(*c).group as *Option[CancelGroup], *group);
-  (*c).answer = answer;
-  Some[Awaitable[R]](Awaitable[R].of(c as *u8, &timerStart, &timerDrop))
+  trust (*c).at = when;
+  trust (*c).limit = limit.nanos();
+  trust (*c).flags = if relative {cellRelative} else {0u32};
+  trust mem.writeRaw[Option[CancelGroup]](&(*c).group as *Option[CancelGroup], *group);
+  trust (*c).answer = answer;
+  Some[Awaitable[R]](trust Awaitable[R].of(c as *u8, &timerStart, &timerDrop))
 }
 
 // An Awaitable's cell let go unawaited: freed by its owner, or retired to it
@@ -544,20 +544,20 @@ fn timerDrop(ctx: *u8) {
 // A Ready cell let go by its one holder: on the owner, freed; elsewhere its
 // group let go here and the cell retired Dead
 fn cellLetGo(c: *TimerCell) {
-  let ts = (*c).store;
+  let ts = trust (*c).store;
   if myTimers == ts as usize {
     cellFree(ts, c);
     return;
   }
-  let g = mem.readRaw[Option[CancelGroup]](&(*c).group as *Option[CancelGroup]);
-  mem.writeRaw[Option[CancelGroup]](&(*c).group as *Option[CancelGroup], None[CancelGroup]);
-  (*c).word.store(((*c).word.load() & ~cellStateMask) | cellDead);
+  let g = trust mem.readRaw[Option[CancelGroup]](&(*c).group as *Option[CancelGroup]);
+  trust mem.writeRaw[Option[CancelGroup]](&(*c).group as *Option[CancelGroup], None[CancelGroup]);
+  trust (*c).word.store(((*c).word.load() & ~cellStateMask) | cellDead);
   cellRetire(c);
 }
 
 // The await: the cell armed on this worker (a fresh one of its own if the
 // Awaitable was made on another), or answered at once
-fn timerStart(ctx: *u8, rp: Reply) {
+fn timerStart(ctx: *u8, rp: Reply) trust {
   var c = ctx as *TimerCell;
   var r = rp;
   let ts = timersHere();
@@ -654,17 +654,17 @@ fn timerStart(ctx: *u8, rp: Reply) {
 
 // The owner has taken an armed cell for its group's cancel: answered, freed
 fn cellCancelHere(ts: *TimerStore, c: *TimerCell) {
-  (*ts).armed.sub(1u64);
-  (*ts).cancels.addOrdered(1u64, MemOrder.Relaxed);
-  let o = cancelOutcome(&(*c).group);
+  trust (*ts).armed.sub(1u64);
+  trust (*ts).cancels.addOrdered(1u64, MemOrder.Relaxed);
+  let o = cancelOutcome(trust &(*c).group);
   var r = cellReply(c);
-  let f = (*c).answer;
+  let f = trust (*c).answer;
   cellFree(ts, c);
   f(&uni r, o);
 }
 
 // Whether the owner's step has anything to do (workerMain asks between turns)
-fn timersPending(ts: *TimerStore) bool {
+fn timersPending(ts: *TimerStore) bool trust {
   nextOf(ts) != noDue || (*ts).retire.loadOrdered(MemOrder.Relaxed) != 0usize
     || (*ts).cancelIn.loadOrdered(MemOrder.Relaxed) != 0usize
     || (*ts).sweep.loadOrdered(MemOrder.Relaxed) != 0u32
@@ -675,22 +675,22 @@ fn timersPending(ts: *TimerStore) bool {
 // freed; once the stop has begun, every armed cell dropped; a sweep if an
 // ancestor's cancel asked; the due cells fired. True if it answered anything
 fn timersStep(ts: *TimerStore) bool {
-  if (*ts).cancelIn.loadOrdered(MemOrder.Relaxed) != 0usize {
+  if trust (*ts).cancelIn.loadOrdered(MemOrder.Relaxed) != 0usize {
     heldCancelsTake(ts);
   }
-  if (*ts).retire.loadOrdered(MemOrder.Relaxed) != 0usize {
+  if trust (*ts).retire.loadOrdered(MemOrder.Relaxed) != 0usize {
     timersDrain(ts);
   }
   if timersStopped.load() != 0u32 {
     // A sweep asked for is not made once the stop has begun, and the ask is let go (idle looks at
     // 'sweep' too, and does not leave it standing: row 531)
-    (*ts).sweep.store(0u32);
+    trust (*ts).sweep.store(0u32);
     timersDropAll(ts);
     return false;
   }
   var any = false;
-  if (*ts).sweep.loadOrdered(MemOrder.Relaxed) != 0u32 {
-    (*ts).sweep.store(0u32);
+  if trust (*ts).sweep.loadOrdered(MemOrder.Relaxed) != 0u32 {
+    trust (*ts).sweep.store(0u32);
     any = timersSweep(ts);
   }
   if nextOf(ts) != noDue {
@@ -704,10 +704,10 @@ fn timersStep(ts: *TimerStore) bool {
 
 // The retire stack, taken whole and freed
 fn timersDrain(ts: *TimerStore) {
-  var c = (*ts).retire.swap(0usize) as *TimerCell;
+  var c = trust (*ts).retire.swap(0usize) as *TimerCell;
   while c as usize != 0usize {
-    let nx = (*c).retired;
-    (*c).retired = null;
+    let nx = trust (*c).retired;
+    trust (*c).retired = null;
     cellFree(ts, c);
     c = nx;
   }
@@ -716,7 +716,7 @@ fn timersDrain(ts: *TimerStore) {
 // The due cells: each taken by the CAS out of Armed and answered, Done or, for
 // a deadline before its time, TimedOut. One a cancel took first is left to the
 // retire stack
-fn timersFire(ts: *TimerStore, now: time.Instant) bool {
+fn timersFire(ts: *TimerStore, now: time.Instant) bool trust {
   let wh = &mut (*ts).wheel as *Wheel as &uni Wheel;
   wheelLock(ts);
   wh.expired(now, &mut (*ts).expiries as *List[Expiry] as &uni List[Expiry]);
@@ -771,7 +771,7 @@ fn timersFire(ts: *TimerStore, now: time.Instant) bool {
 // as work found. Not for a stopped runtime, a worker whose 'due' says the other
 // case, or a wheel the owner holds this instant (the owner is running and will
 // fire what is due; the deputy looks again at its next beat)
-fn timersDeputy(ts: *TimerStore, now: time.Instant, sc: &uni DeputyScratch, parked: bool) u64 {
+fn timersDeputy(ts: *TimerStore, now: time.Instant, sc: &uni DeputyScratch, parked: bool) u64 trust {
   if timersStopped.load() != 0u32 || ((*ts).due.load() != 0i64) != parked {
     return 0u64;
   }
@@ -857,24 +857,24 @@ fn deputyScratch() DeputyScratch {
 // Every armed cell whose group is cancelled (an ancestor's cancel), answered
 fn timersSweep(ts: *TimerStore) bool {
   var any = false;
-  var ch = (*ts).chunks;
+  var ch = trust (*ts).chunks;
   while ch as usize != 0usize {
     var i = 0usize;
     while i < cellsPerChunk {
-      let c = (*ch).cells + i;
+      let c = trust (*ch).cells + i;
       i = i + 1usize;
-      let w = (*c).word.load();
+      let w = trust (*c).word.load();
       if (w & cellStateMask) == cellArmed && cellCancelled(c) {
-        let seen, ok = (*c).word.compareSwap(w, (w & ~cellStateMask) | cellTaken);
+        let seen, ok = trust (*c).word.compareSwap(w, (w & ~cellStateMask) | cellTaken);
         if ok {
           cellCancelHere(ts, c);
           any = true;
         }
       } else if (w & cellStateMask) == cellHeld && cellCancelled(c) {
-        any = heldEnd(c, w, lifeOf((*c).hword.load()), true) || any;
+        any = heldEnd(c, w, lifeOf(trust (*c).hword.load()), true) || any;
       }
     }
-    ch = (*ch).next;
+    ch = trust (*ch).next;
   }
   any
 }
@@ -890,7 +890,7 @@ fn dropArmed(ts: *TimerStore, c: *TimerCell) {
   cellFree(ts, c);
 }
 
-fn timersDropAll(ts: *TimerStore) {
+fn timersDropAll(ts: *TimerStore) trust {
   if (*ts).armed.load() == 0u64 && (*ts).waiters.load() == 0u64 {
     return;
   }
@@ -927,10 +927,10 @@ fn timersDropAll(ts: *TimerStore) {
 fn timersStop(s: *Sched) {
   timersStopped.store(1u32);
   var i = 0u32;
-  while i < (*s).nworkers {
+  while i < trust (*s).nworkers {
     let ts = timerStoreOf(i);
     if ts as usize != 0usize {
-      while (*ts).armed.load() != 0u64 || (*ts).waiters.load() != 0u64 {
+      while trust (*ts).armed.load() != 0u64 || trust (*ts).waiters.load() != 0u64 {
         wakeNamed(s, workerAt(s, i));
         thread.sleep(time.Duration.fromMicros(50i64));
       }
@@ -954,9 +954,9 @@ fn timersNext() i64 {
 fn timersRunningNext(s: *Sched) i64 {
   var running = noDue;
   var i = 0u32;
-  while i < (*s).nworkers {
+  while i < trust (*s).nworkers {
     let ts = timerStoreOf(i);
-    if ts as usize != 0usize && (*ts).due.load() == 0i64 {
+    if ts as usize != 0usize && trust (*ts).due.load() == 0i64 {
       let nx = nextOf(ts);
       if nx < running {
         running = nx;
@@ -999,7 +999,7 @@ pub struct TimerStats {
 }
 
 /// The workers' timer counts so far, as a [`TimerStats`].
-pub fn timerStats() TimerStats {
+pub fn timerStats() TimerStats trust {
   var st = TimerStats(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
   var ins = 0u64;
   var outs = 0u64;
@@ -1150,22 +1150,22 @@ fn idWord(id: TimerId) u64 {
     die("actors: a TimerId is not one word");
   }
   var x = id;
-  mem.readRaw[u64](&uni x as *u64)
+  trust mem.readRaw[u64](&uni x as *u64)
 }
 
 fn idOfWord(w: u64) TimerId {
   var x = w;
-  mem.readRaw[TimerId](&uni x as *TimerId)
+  trust mem.readRaw[TimerId](&uni x as *TimerId)
 }
 
 // This worker's index for comparing with a filer, or none
 fn hereIndex(ts: *TimerStore) u64 {
-  if ts as usize == 0usize {0xFFFFFFFFu64} else {u64.from((*ts).index)}
+  if ts as usize == 0usize {0xFFFFFFFFu64} else {u64.from(trust (*ts).index)}
 }
 
 // A cell for a Timer, from this worker's store: its new life begun, its
 // group's Wakeup registered once for that life
-fn heldTake(xs: *TimerStore, g: &Option[CancelGroup], want: i64) *TimerCell {
+fn heldTake(xs: *TimerStore, g: &Option[CancelGroup], want: i64) *TimerCell trust {
   let c = cellTake(xs);
   let sw = ((*c).word.load() & ~cellStateMask) | cellHeld;
   (*c).word.store(sw);
@@ -1191,8 +1191,8 @@ fn heldTake(xs: *TimerStore, g: &Option[CancelGroup], want: i64) *TimerCell {
 
 // The cell freed at the end of its life: by its store's owner, or retired to it
 fn heldRelease(c: *TimerCell) {
-  let b = (*c).store;
-  (*b).held.sub(1u64);
+  let b = trust (*c).store;
+  trust (*b).held.sub(1u64);
   if myTimers == b as usize {
     cellFree(b, c);
   } else {
@@ -1206,31 +1206,31 @@ fn heldRelease(c: *TimerCell) {
 // uses the owner's scratch). Under THE WHEEL WORD: the deputy refiles here too
 fn heldInsert(ts: *TimerStore, c: *TimerCell, at: i64, gen: u64, fresh: bool) u64 {
   wheelLock(ts);
-  let wh = &mut (*ts).wheel as *Wheel as &uni Wheel;
+  let wh = trust &mut (*ts).wheel as *Wheel as &uni Wheel;
   if fresh && wh.isEmpty() {
-    wh.expired(time.Instant.now(), &mut (*ts).expiries as *List[Expiry] as &uni List[Expiry]);
-    (*ts).expiries.clear();
+    wh.expired(time.Instant.now(), trust &mut (*ts).expiries as *List[Expiry] as &uni List[Expiry]);
+    trust (*ts).expiries.clear();
   }
   let id = wh.insert(time.Instant.fromNanos(at), u64.from(c as usize) | (gen << 48u64) | heldBit);
   if at < nextOf(ts) {
     match wh.nextExpiry() {
-      case let Some(t) {(*ts).next.storeOrdered(t.nanos(), MemOrder.Relaxed);}
-      else {(*ts).next.storeOrdered(at, MemOrder.Relaxed);}
+      case let Some(t) {trust (*ts).next.storeOrdered(t.nanos(), MemOrder.Relaxed);}
+      else {trust (*ts).next.storeOrdered(at, MemOrder.Relaxed);}
     }
   }
   wheelUnlock(ts);
-  heldCount(&(*ts).heldIn);
+  heldCount(trust &(*ts).heldIn);
   idWord(id)
 }
 
 // A held entry cancelled in this wheel (under THE WHEEL WORD)
 fn heldCancelIn(ts: *TimerStore, idw: u64) {
   wheelLock(ts);
-  let wh = &mut (*ts).wheel as *Wheel as &uni Wheel;
+  let wh = trust &mut (*ts).wheel as *Wheel as &uni Wheel;
   let out = wh.cancel(idOfWord(idw));
   wheelUnlock(ts);
   if out {
-    heldCount(&(*ts).heldOut);
+    heldCount(trust &(*ts).heldOut);
   }
 }
 
@@ -1246,7 +1246,7 @@ fn heldCancelIn(ts: *TimerStore, idw: u64) {
 // store gone, or no memory for the note, leaves the entry to come up dead
 fn heldCancelAt(xs: *TimerStore, w: u64, idw: u64) {
   let fi = u32.from(filerOf(w));
-  if xs as usize != 0usize && fi == (*xs).index {
+  if xs as usize != 0usize && fi == trust (*xs).index {
     heldCancelIn(xs, idw);
     return;
   }
@@ -1254,15 +1254,15 @@ fn heldCancelAt(xs: *TimerStore, w: u64, idw: u64) {
   if s as usize == 0usize {
     return;
   }
-  let n = libc.malloc(mem.sizeof[CancelNote]()) as *CancelNote;
+  let n = trust libc.malloc(mem.sizeof[CancelNote]()) as *CancelNote;
   if n as usize == 0usize {
     return;
   }
-  (*n).idw = idw;
+  trust (*n).idw = idw;
   while true {
-    let h = (*s).cancelIn.load();
-    (*n).next = h as *CancelNote;
-    let seen, ok = (*s).cancelIn.compareSwap(h, n as usize);
+    let h = trust (*s).cancelIn.load();
+    trust (*n).next = h as *CancelNote;
+    let seen, ok = trust (*s).cancelIn.compareSwap(h, n as usize);
     if ok {
       // the first note on an empty stack wakes the owner if it is parked, to cancel
       // it at its step: a busy owner finds the stack at its next step without
@@ -1276,23 +1276,23 @@ fn heldCancelAt(xs: *TimerStore, w: u64, idw: u64) {
 
 // The owner's: the cancel stack taken whole, each entry cancelled in this wheel
 fn heldCancelsTake(ts: *TimerStore) {
-  var n = (*ts).cancelIn.swap(0usize) as *CancelNote;
+  var n = trust (*ts).cancelIn.swap(0usize) as *CancelNote;
   if n as usize == 0usize {
     return;
   }
   wheelLock(ts);
   var gone = 0u64;
-  let wh = &mut (*ts).wheel as *Wheel as &uni Wheel;
+  let wh = trust &mut (*ts).wheel as *Wheel as &uni Wheel;
   while n as usize != 0usize {
-    let nx = (*n).next;
-    if wh.cancel(idOfWord((*n).idw)) {
+    let nx = trust (*n).next;
+    if wh.cancel(idOfWord(trust (*n).idw)) {
       gone = gone + 1u64;
     }
-    libc.free(n as *u8);
+    trust libc.free(n as *u8);
     n = nx;
   }
   wheelUnlock(ts);
-  (*ts).heldOut.addOrdered(gone, MemOrder.Relaxed);
+  trust (*ts).heldOut.addOrdered(gone, MemOrder.Relaxed);
 }
 
 // One more on a held count that the owner and the deputy both add to (an
@@ -1306,25 +1306,25 @@ fn heldCount(n: &Atomic[u64]) {
 // earlier move that came meanwhile (hMoved) is looked at first
 fn heldInstall(ts: *TimerStore, c: *TimerCell, at0: i64, fresh: bool) {
   var at = at0;
-  let gen = genOf((*c).hword.load());
+  let gen = genOf(trust (*c).hword.load());
   var id = heldInsert(ts, c, at, gen, fresh);
-  (*c).hentry.store(id);
+  trust (*c).hentry.store(id);
   while true {
-    let w = (*c).hword.load();
+    let w = trust (*c).hword.load();
     if (w & hMoved) != 0u64 {
-      let seen, ok = (*c).hword.compareSwap(w, w & ~hMoved);
+      let seen, ok = trust (*c).hword.compareSwap(w, w & ~hMoved);
       if ok {
-        let nw = (*c).want.load();
+        let nw = trust (*c).want.load();
         if nw < at {
           heldCancelIn(ts, id);
           at = nw;
           id = heldInsert(ts, c, at, gen, fresh);
-          (*c).hentry.store(id);
+          trust (*c).hentry.store(id);
         }
       }
       continue;
     }
-    let seen, ok = (*c).hword.compareSwap(w, w & ~hBusy);
+    let seen, ok = trust (*c).hword.compareSwap(w, w & ~hBusy);
     if ok {
       return;
     }
@@ -1338,20 +1338,20 @@ fn heldFileHere(xs: *TimerStore, c: *TimerCell) {
     return;
   }
   while true {
-    let w = (*c).hword.load();
-    if (w & (hEnded | hInflight | hFiled)) != 0u64 || (*c).want.load() == noDue {
+    let w = trust (*c).hword.load();
+    if (w & (hEnded | hInflight | hFiled)) != 0u64 || trust (*c).want.load() == noDue {
       return;
     }
-    let seen, ok = (*c).hword.compareSwap(w, withFiler(genBumped(w), (*xs).index) | hFiled | hBusy);
+    let seen, ok = trust (*c).hword.compareSwap(w, withFiler(genBumped(w), (*xs).index) | hFiled | hBusy);
     if ok {
-      heldInstall(xs, c, (*c).want.load(), true);
+      heldInstall(xs, c, trust (*c).want.load(), true);
       return;
     }
   }
 }
 
 // set(at), the holder's
-fn heldSet(xs: *TimerStore, c: *TimerCell, at: i64) {
+fn heldSet(xs: *TimerStore, c: *TimerCell, at: i64) trust {
   let old = (*c).want.load();
   (*c).want.store(at);
   if xs as usize == 0usize {
@@ -1414,15 +1414,15 @@ fn heldSet(xs: *TimerStore, c: *TimerCell, at: i64) {
 // clear(), the holder's: no deadline; an entry in this wheel is cancelled in
 // place, one elsewhere is left to come up and find none
 fn heldClear(xs: *TimerStore, c: *TimerCell) {
-  (*c).want.store(noDue);
+  trust (*c).want.store(noDue);
   while true {
-    let w = (*c).hword.load();
+    let w = trust (*c).hword.load();
     if (w & hFiled) == 0u64 || (w & hBusy) != 0u64 {
       return;
     }
-    let seen, ok = (*c).hword.compareSwap(w, w & ~hFiled);
+    let seen, ok = trust (*c).hword.compareSwap(w, w & ~hFiled);
     if ok {
-      heldCancelAt(xs, w, (*c).hentry.load());
+      heldCancelAt(xs, w, trust (*c).hentry.load());
       return;
     }
   }
@@ -1431,9 +1431,9 @@ fn heldClear(xs: *TimerStore, c: *TimerCell) {
 // stop(), the holder's: ended; a parked next() answered false (to this very
 // actor, which is running, so nothing is woken)
 fn heldStop(xs: *TimerStore, c: *TimerCell) {
-  (*c).want.store(noDue);
+  trust (*c).want.store(noDue);
   while true {
-    let w = (*c).hword.load();
+    let w = trust (*c).hword.load();
     if (w & hEnded) != 0u64 {
       return;
     }
@@ -1442,16 +1442,16 @@ fn heldStop(xs: *TimerStore, c: *TimerCell) {
     if take {nw = nw & ~hWaiter;}
     let here = (w & hFiled) != 0u64 && (w & hBusy) == 0u64;
     if here {nw = nw & ~hFiled;}
-    let seen, ok = (*c).hword.compareSwap(w, nw);
+    let seen, ok = trust (*c).hword.compareSwap(w, nw);
     if ok {
       if here {
-        heldCancelAt(xs, w, (*c).hentry.load());
+        heldCancelAt(xs, w, trust (*c).hentry.load());
       }
       if take {
-        (*(*c).store).waiters.sub(1u64);
+        trust (*(*c).store).waiters.sub(1u64);
         heldDisown(c);
         var r = cellReply(c);
-        answerNowIn[bool](&uni r, false);
+        trust answerNowIn[bool](&uni r, false);
       }
       return;
     }
@@ -1464,10 +1464,10 @@ fn heldStop(xs: *TimerStore, c: *TimerCell) {
 // cancelling thread
 fn heldEnd(c: *TimerCell, sw: u64, life: u64, byGroup: bool) bool {
   while true {
-    if (*c).word.load() != sw {
+    if trust (*c).word.load() != sw {
       return false;
     }
-    let w = (*c).hword.load();
+    let w = trust (*c).hword.load();
     if lifeOf(w) != life || (w & hEnded) != 0u64 {
       return false;
     }
@@ -1475,15 +1475,15 @@ fn heldEnd(c: *TimerCell, sw: u64, life: u64, byGroup: bool) bool {
     if byGroup {nw = nw | hByGroup;}
     let take = (w & hWaiter) != 0u64 && (w & hInflight) == 0u64;
     if take {nw = (nw & ~hWaiter) | hTaking;}
-    let seen, ok = (*c).hword.compareSwap(w, nw);
+    let seen, ok = trust (*c).hword.compareSwap(w, nw);
     if ok {
       if take {
-        (*(*c).store).waiters.sub(1u64);
-        (*(*c).store).cancels.addOrdered(1u64, MemOrder.Relaxed);
+        trust (*(*c).store).waiters.sub(1u64);
+        trust (*(*c).store).cancels.addOrdered(1u64, MemOrder.Relaxed);
         // while hTaking still keeps the cell
         heldDisown(c);
         var r = heldTaken(c);
-        answerNowIn[bool](&uni r, false);
+        trust answerNowIn[bool](&uni r, false);
       }
       return true;
     }
@@ -1502,9 +1502,9 @@ fn heldTaken(c: *TimerCell) Reply {
     stallHere(4u32);
   }
   let r = cellReply(c);
-  var w = (*c).hword.load();
+  var w = trust (*c).hword.load();
   while true {
-    let seen, ok = (*c).hword.compareSwap(w, w & ~hTaking);
+    let seen, ok = trust (*c).hword.compareSwap(w, w & ~hTaking);
     if ok {
       break;
     }
@@ -1512,7 +1512,7 @@ fn heldTaken(c: *TimerCell) Reply {
   }
   if (w & hGone) != 0u64 {
     // retired, whichever thread this is: it may be under the group's lock, and freeing a cell drops its group
-    (*(*c).store).held.sub(1u64);
+    trust (*(*c).store).held.sub(1u64);
     cellRetire(c);
   }
   r
@@ -1534,25 +1534,25 @@ struct HeldWake is Sendable {
   }
 
   /// Whether the held timer no longer exists.
-  pub fn isGone(self: &) bool {(*cell).word.load() != word}
+  pub fn isGone(self: &) bool trust {(*cell).word.load() != word}
 }
 
 // THE STOP's walk, for a held cell of this store: a parked next() let go
 // unanswered (its count, its group note and its operation, as Reply.final does)
 fn heldDrop(c: *TimerCell) {
   while true {
-    let w = (*c).hword.load();
+    let w = trust (*c).hword.load();
     if (w & hWaiter) == 0u64 {
       return;
     }
-    let seen, ok = (*c).hword.compareSwap(w, (w & ~hWaiter) | hEnded | hTaking);
+    let seen, ok = trust (*c).hword.compareSwap(w, (w & ~hWaiter) | hEnded | hTaking);
     if ok {
-      (*(*c).store).dropped.addOrdered(1u64, MemOrder.Relaxed);
-      let st = (*c).store;
+      trust (*(*c).store).dropped.addOrdered(1u64, MemOrder.Relaxed);
+      let st = trust (*c).store;
       heldDisown(c);
       dropWaiter(c);
       // After the reply has gone, so that an actor it was the last count of has died (THE STOP WAITS FOR THE DEATHS)
-      (*st).waiters.sub(1u64);
+      trust (*st).waiters.sub(1u64);
       return;
     }
   }
@@ -1577,12 +1577,12 @@ fn heldKeep(c: *TimerCell, r: Reply) {
     own.to = h;
   }
   // written raw: after a publish 'own' names an actor whose count went with the slot
-  mem.writeRaw[Reply](&(*c).own as *Reply, own);
-  mem.writeRaw[Reply](&(*c).reply as *Reply, r);
+  trust mem.writeRaw[Reply](&(*c).own as *Reply, own);
+  trust mem.writeRaw[Reply](&(*c).reply as *Reply, r);
 }
 
 // The actor of the parked next(): where its arrive slot goes
-fn heldActor(c: *TimerCell) *Header {
+fn heldActor(c: *TimerCell) *Header trust {
   let h = (*c).reply.to;
   if h as usize != 0usize {h} else {(*c).own.to}
 }
@@ -1592,7 +1592,7 @@ fn heldActor(c: *TimerCell) *Header {
 // carries its own). Called while the cell is still the wait's, and before the
 // Reply is answered or dropped: whoever waits on the future holds a count of the
 // actor until then, so this one is not the last
-fn heldDisown(c: *TimerCell) {
+fn heldDisown(c: *TimerCell) trust {
   // moved out as cellReply moves the Reply, and dropped here, unsent
   let r = mem.readRaw[Reply](&(*c).own as *Reply);
   mem.writeRaw[Reply](&(*c).own as *Reply, Reply());
@@ -1604,7 +1604,7 @@ fn heldDisown(c: *TimerCell) {
 // filed. Moved later: filed again here. Due with a waiter: the arrive slot
 // published. Due with none: nothing filed, and the next next() answers at once.
 // True if it published
-fn heldFire(ts: *TimerStore, tok: u64, now: i64) bool {
+fn heldFire(ts: *TimerStore, tok: u64, now: i64) bool trust {
   heldCount(&(*ts).heldOut);
   let c = usize.from(tok & heldAddrMask) as *TimerCell;
   let tg = tok >> 48u64;
@@ -1675,17 +1675,17 @@ fn heldPublish(c: *TimerCell) {
   if traceLayerOn(traceLayerActors) {
     cause = traceSend(h, traceKindReply);
   }
-  mem.atomicStore[u64](ccause(cl.slot), cause, MemOrder.Relaxed);
+  trust mem.atomicStore[u64](ccause(cl.slot), cause, MemOrder.Relaxed);
   let p = payloadOf(cl.slot);
   var rf = &timerArrive;
-  *(p as **u8) = mem.readRaw[*u8](&uni rf as *(*u8));
-  *((p + 8usize) as *u64) = 0u64;
-  *((p + replyHead) as *usize) = c as usize;
+  trust *(p as **u8) = trust mem.readRaw[*u8](&uni rf as *(*u8));
+  trust *((p + 8usize) as *u64) = 0u64;
+  trust *((p + replyHead) as *usize) = c as usize;
   let waited = publish(cl, kindReply);
   if wakeAfter(h, cl, waited) {
     schedule(h);
   } else {
-    let release = (*h).release;
+    let release = trust (*h).release;
     release(h);
   }
   if plain {
@@ -1695,9 +1695,9 @@ fn heldPublish(c: *TimerCell) {
 
 // hSending cleared, if the fire set it
 fn heldSent(c: *TimerCell) {
-  var w = (*c).hword.load();
+  var w = trust (*c).hword.load();
   while (w & hSending) != 0u64 {
-    let seen, ok = (*c).hword.compareSwap(w, w & ~hSending);
+    let seen, ok = trust (*c).hword.compareSwap(w, w & ~hSending);
     if ok {
       break;
     }
@@ -1710,7 +1710,7 @@ fn heldSent(c: *TimerCell) {
 // the deadline cleared and true; otherwise the waiter put back (a count of the
 // actor taken for it again), the deadline filed here if one is set, and the
 // program sees nothing
-fn timerArrive(st: *u8, data: *u8) {
+fn timerArrive(st: *u8, data: *u8) trust {
   let c = *(data as *usize) as *TimerCell;
   while true {
     let w = (*c).hword.load();
@@ -1768,11 +1768,11 @@ fn heldSpend(c: *TimerCell) HeldRun {
 // seam's resume function called directly, the value on this stack, in the
 // group noted at its await
 fn heldResume(st: *u8, c: *TimerCell, v: bool) {
-  if (*c).reply.to as usize == 0usize {
+  if trust (*c).reply.to as usize == 0usize {
     // A future's (orCancelledOp): answered the ordinary way, and whoever waits on the future resumes. The count of
     // the actor went with the arrive slot, as a Reply's does
     var r = cellReply(c);
-    answerNowIn[bool](&uni r, v);
+    trust answerNowIn[bool](&uni r, v);
     return;
   }
   let hr = heldSpend(c);
@@ -1790,9 +1790,9 @@ fn heldResume(st: *u8, c: *TimerCell, v: bool) {
   }
   let node = usize.from(hr.id ^ groupBit) as *GNode;
   groupTake(node);
-  let w = (*node).w;
-  let g = mem.readRaw[CancelGroup](&(*node).g as *CancelGroup);
-  libc.free(node as *u8);
+  let w = trust (*node).w;
+  let g = trust mem.readRaw[CancelGroup](&(*node).g as *CancelGroup);
+  trust libc.free(node as *u8);
   if lateAnswer(hr.hasId, w) {
     lateDrops.addOrdered(1u64, MemOrder.Relaxed);
     return;
@@ -1805,10 +1805,10 @@ fn heldResume(st: *u8, c: *TimerCell, v: bool) {
 fn heldCall(run: *u8, st: *u8, hasId: bool, id: u64, data: *u8) {
   var f = run;
   if hasId {
-    let fp = mem.readRaw[&fn(s: *u8, id: u64, data: *u8)](&uni f as *(&fn(s: *u8, id: u64, data: *u8)));
+    let fp = trust mem.readRaw[&fn(s: *u8, id: u64, data: *u8)](&uni f as *(&fn(s: *u8, id: u64, data: *u8)));
     fp(st, plainId(id), data);
   } else {
-    let fp = mem.readRaw[&fn(s: *u8, data: *u8)](&uni f as *(&fn(s: *u8, data: *u8)));
+    let fp = trust mem.readRaw[&fn(s: *u8, data: *u8)](&uni f as *(&fn(s: *u8, data: *u8)));
     fp(st, data);
   }
 }
@@ -1820,21 +1820,21 @@ fn heldCall(run: *u8, st: *u8, hasId: bool, id: u64, data: *u8) {
 // still open may itself answer such a future: a wrapper inside another, whose
 // cancel is the outer one's
 fn heldWoken(c: *TimerCell) bool {
-  if (*c).reply.to as usize != 0usize {
+  if trust (*c).reply.to as usize != 0usize {
     return false;
   }
-  var at = (*c).reply.cell;
+  var at = trust (*c).reply.cell;
   while at as usize != 0usize {
     let f = at as *FutureCell[u8];
-    if (*f).owesActor != 0usize {
+    if trust (*f).owesActor != 0usize {
       break;
     }
-    let w = mem.atomicLoad[*Waiter](&(*f).waiters as **Waiter, MemOrder.Acquire);
+    let w = trust mem.atomicLoad[*Waiter](&(*f).waiters as **Waiter, MemOrder.Acquire);
     if w as usize == 0usize || w as usize == waitersClosed {
       break;
     }
     // the waiter's own count of the cell, borrowed and given back
-    let oc = orArcOf((*w).id);
+    let oc = orArcOf(trust (*w).id);
     let s = oc.state.load();
     at = oc.cell;
     mem.forget[Arc[imm, OrCell]](oc);
@@ -1863,12 +1863,12 @@ fn heldReplace(c: *TimerCell, r: Reply) {
   if h as usize == 0usize {
     own.to = curActor as *Header;
   } else {
-    let release = (*h).release;
+    let release = trust (*h).release;
     release(h);
   }
-  mem.writeRaw[Reply](&(*c).own as *Reply, own);
-  mem.writeRaw[Reply](&(*c).reply as *Reply, r);
-  answerNowIn[bool](&uni old, false);
+  trust mem.writeRaw[Reply](&(*c).own as *Reply, own);
+  trust mem.writeRaw[Reply](&(*c).reply as *Reply, r);
+  trust answerNowIn[bool](&uni old, false);
 }
 
 // next()'s start, at the seam (on the actor's worker): ended, false at once;
@@ -1877,7 +1877,7 @@ fn heldReplace(c: *TimerCell, r: Reply) {
 // already queued to the actor runs before it, and a resume of true then would
 // be stale); otherwise the Reply kept and the waiter set, and the deadline
 // filed here if it is set and nothing is filed
-fn heldStart(ctx: *u8, rp: Reply) {
+fn heldStart(ctx: *u8, rp: Reply) trust {
   let c = ctx as *TimerCell;
   var r = rp;
   let xs = timersHere();
@@ -1977,7 +1977,7 @@ fn heldFinal(c: *TimerCell) {
   var flying = false;
   var taking = false;
   while true {
-    let w = (*c).hword.load();
+    let w = trust (*c).hword.load();
     if (w & hBusy) != 0u64 {
       // another worker, or the deputy refiling in this wheel, is writing the
       // entry: a few instructions (the cell must not be freed under it)
@@ -1992,19 +1992,19 @@ fn heldFinal(c: *TimerCell) {
     var nw = genBumped(w | hEnded) & ~hWaiter;
     if here {nw = nw & ~hFiled;}
     if flying || taking {nw = nw | hGone;}
-    let seen, ok = (*c).hword.compareSwap(w, nw);
+    let seen, ok = trust (*c).hword.compareSwap(w, nw);
     if ok {
       break;
     }
   }
   if here {
-    heldCancelAt(myTimers as *TimerStore, fw, (*c).hentry.load());
+    heldCancelAt(myTimers as *TimerStore, fw, trust (*c).hentry.load());
   }
   if take {
-    (*(*c).store).waiters.sub(1u64);
+    trust (*(*c).store).waiters.sub(1u64);
     heldDisown(c);
     var r = cellReply(c);
-    answerNowIn[bool](&uni r, false);
+    trust answerNowIn[bool](&uni r, false);
   }
   if !flying && !taking {
     heldRelease(c);
@@ -2074,7 +2074,7 @@ pub struct Timer is Move {
 
   /// The deadline set, if any
   pub fn deadline(self: &) Option[time.Instant] {
-    let d = if self.cell as usize == 0usize {self.pend} else {(*self.cell).want.load()};
+    let d = if self.cell as usize == 0usize {self.pend} else {trust (*self.cell).want.load()};
     if d == noDue {None} else {Some[time.Instant](time.Instant.fromNanos(d))}
   }
 
@@ -2098,13 +2098,13 @@ pub struct Timer is Move {
         heldStop(xs, self.cell);
       }
     }
-    Awaitable[bool].of(self.cell as *u8, &heldStart, &heldNoDrop)
+    trust Awaitable[bool].of(self.cell as *u8, &heldStart, &heldNoDrop)
   }
 
   /// Why it ended by its group (Cancelled or TimedOut); None if it has not, or
   /// was stopped first
   pub fn cause(self: &) Option[Cause] {
-    if self.cell as usize == 0usize || ((*self.cell).hword.load() & hByGroup) == 0u64 {
+    if self.cell as usize == 0usize || (trust (*self.cell).hword.load() & hByGroup) == 0u64 {
       return None;
     }
     match self.group {
@@ -2126,6 +2126,6 @@ pub struct Timer is Move {
 pub fn askSweep(i: u32) {
   let ts = timerStoreOf(i);
   if ts as usize != 0usize {
-    (*ts).sweep.store(1u32);
+    trust (*ts).sweep.store(1u32);
   }
 }
