@@ -334,7 +334,7 @@ fn makeInfo(name: &str, target: &str, level: Level, n: u32, names: Array[&str, 4
 // Whether the kind's events are wanted: THE TEST EVERY MACRO MAKES. One relaxed
 // load and a compare when the kind is off; on its first use, it is registered
 fn on(k: &Info) bool inline {
-  let s = mem.atomicLoad[u8](&k.state as *u8, MemOrder.Relaxed);
+  let s = trust mem.atomicLoad[u8](&k.state as *u8, MemOrder.Relaxed);
   if s == stateOff {
     return false;
   }
@@ -718,12 +718,14 @@ fn @initpure init() {
   }
   var i = 0usize;
   while i < size {
-    *(p + i) = 0u8;
+    trust { *(p + i) = 0u8; }
     i = i + 1usize;
   }
   let st = p as *State;
-  (*st).program.defaultRank = noLevel;
-  (*st).operator.defaultRank = noLevel;
+  trust {
+    (*st).program.defaultRank = noLevel;
+    (*st).operator.defaultRank = noLevel;
+  }
   theState = Atomic[usize].of(p as usize);
 }
 
@@ -739,28 +741,30 @@ fn state() *State {
 // The lock over the list of kinds and the filter. Held only while a kind's
 // state is worked out or the filter changes, never while an event is recorded
 fn lock(st: *State) {
-  let w = &(*st).lock as *u32;
+  let w = trust &(*st).lock as *u32;
   while true {
     var seen = 0u32;
     var taken = false;
-    seen, taken = mem.atomicCompareSwap[u32](w, 0u32, 1u32, MemOrder.Acquire, MemOrder.Relaxed);
+    trust {
+      seen, taken = mem.atomicCompareSwap[u32](w, 0u32, 1u32, MemOrder.Acquire, MemOrder.Relaxed);
+    }
     if taken {
       return;
     }
   }
 }
 
-fn unlock(st: *State) {
+fn unlock(st: *State) trust {
   mem.atomicStore[u32](&(*st).lock as *u32, 0u32, MemOrder.Release);
 }
 
 // How many sinks are installed: 0 to 2
-fn sinkCount(st: *State) usize {
+fn sinkCount(st: *State) usize trust {
   usize.from(mem.atomicLoad[u32](&(*st).installed as *u32, MemOrder.Acquire))
 }
 
 // Sink i, installed
-fn sinkAt(st: *State, i: usize) &<Sink {
+fn sinkAt(st: *State, i: usize) &<Sink trust {
   mem.readRaw[&<Sink]((&(*st).sinks as *(&<Sink)) + i)
 }
 
@@ -770,11 +774,11 @@ fn sinkAt(st: *State, i: usize) &<Sink {
 pub fn install(sink: Uni[Sink]) bool {
   let st = state();
   lock(st);
-  if (*st).installed != 0u32 {
+  if trust ((*st).installed != 0u32) {
     unlock(st);
     return false;
   }
-  mem.writeRaw[Uni[Sink]](&(*st).sinks as *Uni[Sink], sink);
+  trust { mem.writeRaw[Uni[Sink]](&(*st).sinks as *Uni[Sink], sink); }
   installed(st, 1u32);
   unlock(st);
   true
@@ -786,12 +790,14 @@ pub fn install(sink: Uni[Sink]) bool {
 pub fn installPair(first: Uni[Sink], second: Uni[Sink]) bool {
   let st = state();
   lock(st);
-  if (*st).installed != 0u32 {
+  if trust ((*st).installed != 0u32) {
     unlock(st);
     return false;
   }
-  mem.writeRaw[Uni[Sink]](&(*st).sinks as *Uni[Sink], first);
-  mem.writeRaw[Uni[Sink]]((&(*st).sinks as *Uni[Sink]) + 1usize, second);
+  trust {
+    mem.writeRaw[Uni[Sink]](&(*st).sinks as *Uni[Sink], first);
+    mem.writeRaw[Uni[Sink]]((&(*st).sinks as *Uni[Sink]) + 1usize, second);
+  }
   installed(st, 2u32);
   unlock(st);
   true
@@ -800,11 +806,11 @@ pub fn installPair(first: Uni[Sink], second: Uni[Sink]) bool {
 // The sinks are in place (under the lock): they are published, CONE_TRACE
 // read, and every kind's state worked out
 fn installed(st: *State, n: u32) {
-  mem.atomicStore[u32](&(*st).installed as *u32, n, MemOrder.Release);
+  trust { mem.atomicStore[u32](&(*st).installed as *u32, n, MemOrder.Release); }
   var spec = Array[u8, 1024]() <- fill 0u8;
   let len = readEnv(&uni spec);
   if len != noEnv {
-    applyFilter(&mut (*st).operator, mem.sliceFromParts[u8](&spec as *u8, len));
+    trust { applyFilter(&mut (*st).operator, mem.sliceFromParts[u8](&spec as *u8, len)); }
   }
   refreshLocked(st);
 }
@@ -829,7 +835,7 @@ fn sameText(a: &Array[u8], p: *u8, n: usize) bool {
   }
   var i = 0usize;
   while i < n {
-    if a[i] != *(p + i) {
+    if trust (a[i] != *(p + i)) {
       return false;
     }
     i = i + 1usize;
@@ -840,9 +846,9 @@ fn sameText(a: &Array[u8], p: *u8, n: usize) bool {
 // The directive of a layer naming a target, or null
 fn findTarget(ly: *Layer, name: &Array[u8]) *Directive {
   var i = 0usize;
-  while i < usize.from((*ly).ntargets) {
-    let d = (&(*ly).targets as *Directive) + i;
-    if sameText(name, &(*d).name as *u8, usize.from((*d).len)) {
+  while trust (i < usize.from((*ly).ntargets)) {
+    let d = trust { (&(*ly).targets as *Directive) + i };
+    if trust (sameText(name, &(*d).name as *u8, usize.from((*d).len))) {
       return d;
     }
     i = i + 1usize;
@@ -853,7 +859,7 @@ fn findTarget(ly: *Layer, name: &Array[u8]) *Directive {
 // A target's level now (under the lock): CONE_TRACE's for a target it names,
 // else the program's; for a target neither names, CONE_TRACE's default level,
 // else the program's, else Warn
-fn targetRank(st: *State, target: &str) u8 {
+fn targetRank(st: *State, target: &str) u8 trust {
   var d = findTarget(&mut (*st).operator, target);
   if d != null {
     return (*d).rank;
@@ -893,7 +899,7 @@ fn stateOf(st: *State, k: &Info) u8 {
 
 // A kind's first use: it joins the list, is numbered, and its state is worked
 // out. Whether it is on
-fn register(k: &Info) bool {
+fn register(k: &Info) bool trust {
   let st = state();
   lock(st);
   if mem.atomicLoad[u8](&k.state as *u8, MemOrder.Relaxed) == stateNew {
@@ -907,7 +913,7 @@ fn register(k: &Info) bool {
   k.isOn()
 }
 
-fn refreshLocked(st: *State) {
+fn refreshLocked(st: *State) trust {
   var p = (*st).kinds;
   while p != 0usize {
     let k = p as *Info;
@@ -941,19 +947,21 @@ fn setTarget(ly: *Layer, name: &Array[u8], rank: u8) bool {
   }
   var d = findTarget(ly, name);
   if d == null {
-    if usize.from((*ly).ntargets) >= maxTargets {
+    if trust (usize.from((*ly).ntargets) >= maxTargets) {
       return false;
     }
-    d = (&(*ly).targets as *Directive) + usize.from((*ly).ntargets);
-    (*ly).ntargets = (*ly).ntargets + 1u32;
-    (*d).len = u32.from(name.len);
+    trust {
+      d = (&(*ly).targets as *Directive) + usize.from((*ly).ntargets);
+      (*ly).ntargets = (*ly).ntargets + 1u32;
+      (*d).len = u32.from(name.len);
+    }
     var i = 0usize;
     while i < name.len {
-      *((&(*d).name as *u8) + i) = name[i];
+      trust { *((&(*d).name as *u8) + i) = name[i]; }
       i = i + 1usize;
     }
   }
-  (*d).rank = rank;
+  trust { (*d).rank = rank; }
   true
 }
 
@@ -966,7 +974,7 @@ fn setTarget(ly: *Layer, name: &Array[u8], rank: u8) bool {
 pub fn setLevel(target: &str, level: Level) bool {
   let st = state();
   lock(st);
-  let ok = setTarget(&mut (*st).program, target, level.rank());
+  let ok = trust setTarget(&mut (*st).program, target, level.rank());
   refreshLocked(st);
   unlock(st);
   ok
@@ -977,7 +985,7 @@ pub fn setLevel(target: &str, level: Level) bool {
 pub fn setDefaultLevel(level: Level) {
   let st = state();
   lock(st);
-  (*st).program.defaultRank = level.rank();
+  trust { (*st).program.defaultRank = level.rank(); }
   refreshLocked(st);
   unlock(st);
 }
@@ -1037,7 +1045,7 @@ fn trimmed(s: &Array[u8], from: usize, to: usize) &Array[u8] {
   while b > a && isSpace(s[b - 1usize]) {
     b = b - 1usize;
   }
-  mem.sliceFromParts[u8]((s as *u8) + a, b - a)
+  trust mem.sliceFromParts[u8]((s as *u8) + a, b - a)
 }
 
 fn validTarget(t: &Array[u8]) bool {
@@ -1064,7 +1072,7 @@ fn applyDirective(ly: *Layer, d: &Array[u8]) bool {
     // a bare word: a level, else a target wanting everything
     let r = rankOfWord(d);
     if r != noLevel {
-      (*ly).defaultRank = r;
+      trust { (*ly).defaultRank = r; }
       return true;
     }
     if !validTarget(d) {
@@ -1083,8 +1091,10 @@ fn applyDirective(ly: *Layer, d: &Array[u8]) bool {
 
 // A whole layer from a spec (under the lock): how many directives were skipped
 fn applyFilter(ly: *Layer, spec: &Array[u8]) u32 {
-  (*ly).ntargets = 0u32;
-  (*ly).defaultRank = noLevel;
+  trust {
+    (*ly).ntargets = 0u32;
+    (*ly).defaultRank = noLevel;
+  }
   var bad = 0u32;
   var from = 0usize;
   while from <= spec.len {
@@ -1110,7 +1120,7 @@ fn applyFilter(ly: *Layer, spec: &Array[u8]) u32 {
 pub fn filter(spec: &str) u32 {
   let st = state();
   lock(st);
-  let bad = applyFilter(&mut (*st).program, spec);
+  let bad = trust applyFilter(&mut (*st).program, spec);
   refreshLocked(st);
   unlock(st);
   bad
@@ -1135,13 +1145,13 @@ fn readEnv(buf: &uni Array[u8, 1024]) usize {
 
 fn readEnvWindows(buf: &uni Array[u8, 1024]) usize {
   let name = [67u16, 79u16, 78u16, 69u16, 95u16, 84u16, 82u16, 65u16, 67u16, 69u16, 0u16];
-  let v = _wgetenv(&name as *u16);
+  let v = trust _wgetenv(&name as *u16);
   if v == null {
     return noEnv;
   }
   var n = 0usize;
-  while n < 1024usize && *(v + n) != 0u16 {
-    let c = *(v + n);
+  while trust (n < 1024usize && *(v + n) != 0u16) {
+    let c = trust *(v + n);
     buf[n] = if c < 128u16 {u8.from(c)} else {255u8};
     n = n + 1usize;
   }
@@ -1149,13 +1159,13 @@ fn readEnvWindows(buf: &uni Array[u8, 1024]) usize {
 }
 
 fn readEnvPosix(buf: &uni Array[u8, 1024]) usize {
-  let v = getenv("CONE_TRACE");
+  let v = trust getenv("CONE_TRACE");
   if v == null {
     return noEnv;
   }
   var n = 0usize;
-  while n < 1024usize && *(v + n) != 0u8 {
-    buf[n] = *(v + n);
+  while trust (n < 1024usize && *(v + n) != 0u8) {
+    trust { buf[n] = *(v + n); }
     n = n + 1usize;
   }
   n
@@ -1167,17 +1177,17 @@ fn readEnvPosix(buf: &uni Array[u8, 1024]) usize {
 
 /// The function that answers the context, registered by a runtime: who is
 /// running and why. Its events then carry what it answers
-pub fn setContextProvider(provider: &fn() Context) {
+pub fn setContextProvider(provider: &fn() Context) trust {
   var f = provider;
   mem.atomicStore[usize](&(*state()).provider as *usize, mem.readRaw[usize](&uni f as *usize), MemOrder.Release);
 }
 
 fn contextNow(st: *State) Context {
-  var p = mem.atomicLoad[usize](&(*st).provider as *usize, MemOrder.Acquire);
+  var p = trust mem.atomicLoad[usize](&(*st).provider as *usize, MemOrder.Acquire);
   if p == 0usize {
     return Context();
   }
-  let f = mem.readRaw[&fn() Context](&uni p as *(&fn() Context));
+  let f = trust mem.readRaw[&fn() Context](&uni p as *(&fn() Context));
   f()
 }
 
@@ -1199,7 +1209,7 @@ fn deliver(k: &Info, phase: Phase, span: u64, values: &Array[Value], msg: &str, 
 }
 
 // A fresh interval id: never 0
-fn newSpan() u64 {
+fn newSpan() u64 trust {
   mem.atomicAdd[u64](&(*state()).spans as *u64, 1u64, MemOrder.Relaxed) + 1u64
 }
 
@@ -1227,13 +1237,13 @@ pub fn ticks() u64 {
 
 fn ticksWindows() u64 {
   var count = 0i64;
-  QueryPerformanceCounter(&uni count as *i64);
+  trust { QueryPerformanceCounter(&uni count as *i64); }
   u64.from(count)
 }
 
 fn ticksPosix() u64 {
   var ts = PosixTimespec(0i64, 0i64);
-  clock_gettime(clockMonotonic, &uni ts as *PosixTimespec);
+  trust { clock_gettime(clockMonotonic, &uni ts as *PosixTimespec); }
   u64.from(ts.sec) * 1000000000u64 + u64.from(ts.nsec)
 }
 
@@ -1241,7 +1251,7 @@ fn ticksPosix() u64 {
 pub fn clockFrequency() u64 {
   #if #os == .windows {
     var f = 0i64;
-    QueryPerformanceFrequency(&uni f as *i64);
+    trust { QueryPerformanceFrequency(&uni f as *i64); }
     u64.from(f)
   } #else {
     1000000000u64
@@ -1271,7 +1281,7 @@ pub struct Message {
   pub fn init(self: &new) {*self = Message(0usize, Array[u8, 240]() <- fill 0u8);}
 
   /// The text so far
-  pub fn text(self: &) &str {
+  pub fn text(self: &) &str trust {
     mem.sliceFromParts[u8](&buf as *u8, len) as &str
   }
 
@@ -1319,9 +1329,9 @@ pub struct Message {
     if n < 0i64 {
       self <- "-";
       // the most negative i64's magnitude, as a u64, is its bits negated plus one
-      self <- (~(n as u64)) + 1u64;
+      trust { self <- (~(n as u64)) + 1u64; }
     } else {
-      self <- n as u64;
+      trust { self <- n as u64; }
     }
   }
 
@@ -1342,7 +1352,7 @@ pub struct Message {
   ///
   /// A fixed window: what does not fit in
   /// 240 bytes is cut. The length is the message's when the writer dies.
-  pub fn textOut(self: &mut) TextOut {
+  pub fn textOut(self: &mut) TextOut trust {
     TextOut.over(&mut buf as *u8, len, messageBytes, self as *u8, 0usize, &messageTextDone as usize)
   }
 
@@ -1353,7 +1363,7 @@ pub struct Message {
 }
 
 // A message's writer dies: what it wrote is the message's now
-fn messageTextDone(w: &uni TextOut) {
+fn messageTextDone(w: &uni TextOut) trust {
   let me = w.ownerOf() as &uni Message;
   me.len = w.used();
 }
@@ -1438,8 +1448,8 @@ pub struct Private[T] {
   /// Written into a log record, the value goes only to a sink that was allowed it
   pub fn toDebug(self: &, out: &uni TextOut) {
     // Only a log record's writer ends in logTextDone: any other writer's owner is not a record
-    if out.done == &logTextDone as usize {
-      let rec = out.ownerOf() as &uni LogRecord;
+    if trust (out.done == &logTextDone as usize) {
+      let rec = trust out.ownerOf() as &uni LogRecord;
       if rec.allow {
         var t = Message();
         debugInto(&uni t, self.v);
@@ -1465,12 +1475,12 @@ pub fn private[T](x: &T) Private[T] {
 }
 
 // A view of bytes at an address
-fn rawText(p: *u8, from: usize, to: usize) &str {
+fn rawText(p: *u8, from: usize, to: usize) &str trust {
   mem.sliceFromParts[u8](p + from, to - from) as &str
 }
 
 // The text of part of a message, a view of its bytes
-fn textSlice(m: &Message, from: usize, to: usize) &str {
+fn textSlice(m: &Message, from: usize, to: usize) &str trust {
   mem.sliceFromParts[u8](&m.buf as *u8 + from, to - from) as &str
 }
 
@@ -1585,7 +1595,7 @@ pub struct LogRecord is DebugText {
   }
 
   /// A writer onto the message for a value kept as its debug text
-  pub fn textOut(self: &mut) TextOut {
+  pub fn textOut(self: &mut) TextOut trust {
     tstart = msg.len;
     TextOut.over(&mut msg.buf as *u8, msg.len, messageBytes, self as *u8, 0usize, &logTextDone as usize)
   }
@@ -1608,10 +1618,10 @@ pub struct LogRecord is DebugText {
   /// The event is made: it goes to each sink that wants its kind
   pub fn finish(self: &mut) {
     let site = self.site;
-    if mem.atomicLoad[u32](&(*site).ready as *u32, MemOrder.Acquire) != 2u32 {
+    if trust (mem.atomicLoad[u32](&(*site).ready as *u32, MemOrder.Acquire) != 2u32) {
       self.makeKind();
     }
-    let k = (*site).info.loadOrdered(MemOrder.Relaxed) as *Info as &Info;
+    let k = trust (*site).info.loadOrdered(MemOrder.Relaxed) as *Info as &Info;
     let bits = k.state.loadOrdered(MemOrder.Acquire);
     if bits == stateOff || bits == stateNew {
       return;
@@ -1644,9 +1654,11 @@ pub struct LogRecord is DebugText {
     let site = self.site;
     var seen = 0u32;
     var taken = false;
-    seen, taken = mem.atomicCompareSwap[u32](&(*site).ready as *u32, 0u32, 1u32, MemOrder.Acquire, MemOrder.Relaxed);
+    trust {
+      seen, taken = mem.atomicCompareSwap[u32](&(*site).ready as *u32, 0u32, 1u32, MemOrder.Acquire, MemOrder.Relaxed);
+    }
     if !taken {
-      while mem.atomicLoad[u32](&(*site).ready as *u32, MemOrder.Acquire) != 2u32 {
+      while trust (mem.atomicLoad[u32](&(*site).ready as *u32, MemOrder.Acquire) != 2u32) {
       }
       return;
     }
@@ -1658,7 +1670,7 @@ pub struct LogRecord is DebugText {
     var at = 0usize;
     while at <= b.len {
       if at == b.len || b[at] == 1u8 {
-        let piece = if at > from {mem.sliceFromParts[u8](&b[from] as *u8, at - from) as &str} else {""};
+        let piece = trust { if at > from {mem.sliceFromParts[u8](&b[from] as *u8, at - from) as &str} else {""} };
         if part == 0usize {
           name = piece;
         } else if part <= 4usize {
@@ -1677,16 +1689,18 @@ pub struct LogRecord is DebugText {
     if ip == null {
       panic("trace: out of memory");
     }
-    *(ip as *Info) = makeInfo(name, (*self.log).info.target, (*self.log).info.level, u32.from(n), names, types);
-    (*site).info.storeOrdered(ip as usize, MemOrder.Relaxed);
-    register(ip as *Info as &Info);
-    mem.atomicStore[u32](&(*site).ready as *u32, 2u32, MemOrder.Release);
+    trust {
+      *(ip as *Info) = makeInfo(name, (*self.log).info.target, (*self.log).info.level, u32.from(n), names, types);
+      (*site).info.storeOrdered(ip as usize, MemOrder.Relaxed);
+      register(ip as *Info as &Info);
+      mem.atomicStore[u32](&(*site).ready as *u32, 2u32, MemOrder.Release);
+    }
   }
 }
 
 // A record's writer dies: what it wrote is the message's, and a field of it
 fn logTextDone(w: &uni TextOut) {
-  let me = w.ownerOf() as &uni LogRecord;
+  let me = trust w.ownerOf() as &uni LogRecord;
   me.msg.len = w.used();
   me.endText();
 }
