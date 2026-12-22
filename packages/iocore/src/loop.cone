@@ -270,16 +270,16 @@ pub struct Loop {
     #if #os == .windows {
       // The high-resolution timer (Windows 10 1803 on); an ordinary one, as
       // fine as the system's tick, before it
-      timer = CreateWaitableTimerExW(null, null, timerHighResolution, timerAllAccess);
+      timer = trust CreateWaitableTimerExW(null, null, timerHighResolution, timerAllAccess);
       if timer == 0usize {
-        timer = CreateWaitableTimerExW(null, null, 0u32, timerAllAccess);
+        timer = trust CreateWaitableTimerExW(null, null, 0u32, timerAllAccess);
       }
-      if NtCreateWaitCompletionPacket(&uni packet, genericAll, null) != 0i32 {
+      if trust NtCreateWaitCompletionPacket(&uni packet, genericAll, null) != 0i32 {
         packet = 0usize;
       }
-      entries = libc.malloc(usize.from(batch) * mem.sizeof[OverlappedEntry]()) as *OverlappedEntry;
+      entries = trust libc.malloc(usize.from(batch) * mem.sizeof[OverlappedEntry]()) as *OverlappedEntry;
     } #else {
-      events = libc.malloc(usize.from(batch) * mem.sizeof[EpollEvent]()) as *EpollEvent;
+      events = trust libc.malloc(usize.from(batch) * mem.sizeof[EpollEvent]()) as *EpollEvent;
     }
     let shared = Arc[imm, Port](Port(#if #os == .windows {port} #else {wake}, Atomic[bool].of(false),
       Atomic[u32].of(0u32), Mutex.make(), null, null, null, null, Atomic[u32].of(0u32), Atomic[u64].of(0u64),
@@ -388,9 +388,9 @@ pub struct Loop {
     #if #os != .windows {
       // A restarted server may bind its port again while old connections linger
       var one = 1i32;
-      setsockopt(s, solSocketLx, soReuseAddr, &mut one as *u8, 4i32);
+      trust setsockopt(s, solSocketLx, soReuseAddr, &mut one as *u8, 4i32);
     }
-    if bind(s, &mut a as *u8, a.size) != 0i32 || iocore.listen(s, backlog) != 0i32 {
+    if trust bind(s, &mut a as *u8, a.size) != 0i32 || iocore.listen(s, backlog) != 0i32 {
       let code = wsaError();
       closeRaw(hSocket, s);
       return Err[Handle, IoError](IoError(code));
@@ -431,7 +431,7 @@ pub struct Loop {
     let s = udpSocket(addr.family());
     if s == invalidHandle {return Err[Handle, IoError](IoError(wsaError()));}
     var a = addr;
-    if bind(s, &mut a as *u8, a.size) != 0i32 {
+    if trust bind(s, &mut a as *u8, a.size) != 0i32 {
       let code = wsaError();
       closeRaw(hDatagram, s);
       return Err[Handle, IoError](IoError(code));
@@ -441,7 +441,7 @@ pub struct Loop {
       // a later receive on this socket fail (Winsock's default)
       var off = 0i32;
       var got = 0u32;
-      WSAIoctl(s, sioUdpConnReset, &mut off as *u8, 4u32, null, 0u32, &uni got, null, null);
+      trust WSAIoctl(s, sioUdpConnReset, &mut off as *u8, 4u32, null, 0u32, &uni got, null, null);
       // With the worker port switched on, the socket's completions go there, if
       // it skips the port on success (as a worker-side socket must); else to this
       // Loop's port as ever
@@ -497,7 +497,7 @@ pub struct Loop {
   /// False, and h stays as it is, for any other handle. On the Loop's thread.
   pub fn release(self: &uni, h: Handle) bool {
     if !self.isWorker(h) || !shared.lock(h) {return false;}
-    (*shared.entry(h.index)).owner = ownMade;
+    trust (*shared.entry(h.index)).owner = ownMade;
     shared.unlock(h);
     handles.removeAt(h.index);
     true
@@ -515,7 +515,7 @@ pub struct Loop {
   fn unmarkWorker(self: &uni, h: Handle) {
     let e = match handles.borrowUni(HEntryId(h.index, h.gen)) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     e.worker = 0u32;
-    (*shared.entry(h.index)).worker = 0u8;
+    trust (*shared.entry(h.index)).worker = 0u8;
   }
 
   /// A bound UDP socket; a panic, at the caller's line, if there can be none.
@@ -587,8 +587,8 @@ pub struct Loop {
         case is Access.Create {want = genericRead | genericWrite; how = createAlways;}
         case is Access.Update {want = genericRead | genericWrite; how = openAlways;}
       }
-      let h = CreateFileW(w, want, shareAll, null, how, flagOverlapped, 0usize);
-      libc.free(w as *u8);
+      let h = trust CreateFileW(w, want, shareAll, null, how, flagOverlapped, 0usize);
+      trust libc.free(w as *u8);
       if h == invalidHandle {return Err[Handle, IoError](IoError(GetLastError()));}
       // A worker-side file joins the worker port ('joinPort'), not this Loop's; marked before it joins, as a
       // listener is (the port's first event, taken by another thread, then finds it worker-side)
@@ -623,8 +623,8 @@ pub struct Loop {
         case is Access.Create {flags = oRdwr | oCreat | oTrunc;}
         case is Access.Update {flags = oRdwr | oCreat;}
       }
-      let fd = sysOpen(p, flags | epollCloexec, 438u32);      // 0666, less the umask
-      libc.free(p);
+      let fd = trust sysOpen(p, flags | epollCloexec, 438u32);      // 0666, less the umask
+      trust libc.free(p);
       if fd < 0i32 {return Err[Handle, IoError](IoError(u32.from(lastErrno())));}
       let hf = self.register(usize.from(fd), hFile, 0u16);
       self.registered(hf)
@@ -743,14 +743,14 @@ pub struct Loop {
       if eKind == hChild {
         var w = eReads;
         while w as usize != 0usize {
-          let next = (*w).hnext;
-          if (*w).state == stFlight && (*w).asked == askedNone {self.askCancel(w, askedCancel);}
+          let next = trust (*w).hnext;
+          if trust (*w).state == stFlight && trust (*w).asked == askedNone {self.askCancel(w, askedCancel);}
           w = next;
         }
       }
     }
     self.unpublish(h);
-    #if #os == .windows {CancelIoEx(eRaw, null);}
+    #if #os == .windows {trust CancelIoEx(eRaw, null);}
     self.detachLists(i);
     // Linux: a worker-side socket leaves the worker port's epoll before it is closed. Closing alone can leave a
     // worker's in-flight epoll event holding the file, so the port is freed late and a bind straight after the
@@ -787,7 +787,7 @@ pub struct Loop {
     lxCancelAll(self, i);
     let eRaw = handles.borrowAt(i).unwrap().raw;
     self.unpublish(h);
-    #if #os == .windows {CancelIoEx(eRaw, null);}
+    #if #os == .windows {trust CancelIoEx(eRaw, null);}
     self.detachLists(i);
     resetSocket(eRaw);
     handles.removeAt(i);
@@ -874,8 +874,8 @@ pub struct Loop {
   fn unpublish(self: &uni, h: Handle) {
     var p = retireEntry(&shared, h);
     while p as usize != 0usize {
-      let next = (*p).hnext;
-      (*p).hnext = null;
+      let next = trust (*p).hnext;
+      trust (*p).hnext = null;
       #if #os != .windows {
         stats.submit();
         self.decide(p, diag.outcomeCancelled, 0usize, 0u32);
@@ -891,7 +891,7 @@ pub struct Loop {
   // if its completion came before it did. Linux: a send that moved part of its
   // bytes waits in its handle's queue and goes on from them
   fn linkIssued(self: &uni, p: *OpCore) {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     stats.submit();
     #if #os == .windows {
       let stashed = r.link == linkStashed;
@@ -940,30 +940,30 @@ pub struct Loop {
   // Record p joins the end of a list: its handle's reads or writes, or the
   // Loop's own (onLoop). Its handle names an entry
   fn linkSide(self: &uni, p: *OpCore, side: u32) {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     r.side = side;
     r.hnext = null;
     if side == onLoop {
       r.hprev = unboundTail;
-      if unboundTail as usize == 0usize {unbound = p;} else {(*unboundTail).hnext = p;}
+      if unboundTail as usize == 0usize {unbound = p;} else {trust (*unboundTail).hnext = p;}
       unboundTail = p;
       return;
     }
     let e = match handles.borrowUni(HEntryId(r.handle.index, r.handle.gen)) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if side == onReads {
       r.hprev = e.readsTail;
-      if e.readsTail as usize == 0usize {e.reads = p;} else {(*e.readsTail).hnext = p;}
+      if e.readsTail as usize == 0usize {e.reads = p;} else {trust (*e.readsTail).hnext = p;}
       e.readsTail = p;
     } else {
       r.hprev = e.writesTail;
-      if e.writesTail as usize == 0usize {e.writes = p;} else {(*e.writesTail).hnext = p;}
+      if e.writesTail as usize == 0usize {e.writes = p;} else {trust (*e.writesTail).hnext = p;}
       e.writesTail = p;
     }
   }
 
   // Record p leaves the list it is on, if it is on one
   fn unlinkSide(self: &uni, p: *OpCore) {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     let side = r.side;
     if side == onNone {return;}
     let prev = r.hprev;
@@ -972,8 +972,8 @@ pub struct Loop {
     r.hprev = null;
     r.hnext = null;
     if side == onLoop {
-      if prev as usize == 0usize {unbound = next;} else {(*prev).hnext = next;}
-      if next as usize == 0usize {unboundTail = prev;} else {(*next).hprev = prev;}
+      if prev as usize == 0usize {unbound = next;} else {trust (*prev).hnext = next;}
+      if next as usize == 0usize {unboundTail = prev;} else {trust (*next).hprev = prev;}
       return;
     }
     // A closed handle's lists were let go at its close (detachLists), which
@@ -983,11 +983,11 @@ pub struct Loop {
       case None {return;}
     };
     if side == onReads {
-      if prev as usize == 0usize {e.reads = next;} else {(*prev).hnext = next;}
-      if next as usize == 0usize {e.readsTail = prev;} else {(*next).hprev = prev;}
+      if prev as usize == 0usize {e.reads = next;} else {trust (*prev).hnext = next;}
+      if next as usize == 0usize {e.readsTail = prev;} else {trust (*next).hprev = prev;}
     } else {
-      if prev as usize == 0usize {e.writes = next;} else {(*prev).hnext = next;}
-      if next as usize == 0usize {e.writesTail = prev;} else {(*next).hprev = prev;}
+      if prev as usize == 0usize {e.writes = next;} else {trust (*prev).hnext = next;}
+      if next as usize == 0usize {e.writesTail = prev;} else {trust (*next).hprev = prev;}
     }
   }
 
@@ -997,18 +997,18 @@ pub struct Loop {
     let e = match handles.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     var p = e.reads;
     while p as usize != 0usize {
-      let next = (*p).hnext;
-      (*p).side = onNone;
-      (*p).hprev = null;
-      (*p).hnext = null;
+      let next = trust (*p).hnext;
+      trust (*p).side = onNone;
+      trust (*p).hprev = null;
+      trust (*p).hnext = null;
       p = next;
     }
     p = e.writes;
     while p as usize != 0usize {
-      let next = (*p).hnext;
-      (*p).side = onNone;
-      (*p).hprev = null;
-      (*p).hnext = null;
+      let next = trust (*p).hnext;
+      trust (*p).side = onNone;
+      trust (*p).hprev = null;
+      trust (*p).hnext = null;
       p = next;
     }
     e.reads = null;
@@ -1020,7 +1020,7 @@ pub struct Loop {
   // Record p, started and held, goes on the list it belongs on while in
   // flight (a Linux socket operation waiting is on its handle's queue already)
   fn place(self: &uni, p: *OpCore) {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     if r.side != onNone {return;}
     let k = r.kind;
     if (jobKind(k) && k != diag.kindReadAt && k != diag.kindWriteAt) || (#if #os == .windows {k == diag.kindConnect} #else {false}) {
@@ -1041,25 +1041,25 @@ pub struct Loop {
 
   // Record p joins the grouped list
   fn linkGroup(self: &uni, p: *OpCore) {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     if r.inGroup {return;}
     r.inGroup = true;
     r.gprev = null;
     r.gnext = groupHead;
-    if groupHead as usize != 0usize {(*groupHead).gprev = p;}
+    if groupHead as usize != 0usize {trust (*groupHead).gprev = p;}
     groupHead = p;
     grouped = grouped + 1u32;
   }
 
   // Record p leaves the grouped list, if it is on it
   fn unlinkGroup(self: &uni, p: *OpCore) {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     if !r.inGroup {return;}
     r.inGroup = false;
     let prev = r.gprev;
     let next = r.gnext;
-    if prev as usize == 0usize {groupHead = next;} else {(*prev).gnext = next;}
-    if next as usize != 0usize {(*next).gprev = prev;}
+    if prev as usize == 0usize {groupHead = next;} else {trust (*prev).gnext = next;}
+    if next as usize != 0usize {trust (*next).gprev = prev;}
     r.gprev = null;
     r.gnext = null;
     grouped = grouped - 1u32;
@@ -1077,7 +1077,7 @@ pub struct Loop {
   // yet answered -- a prompt TimedOut the kernel has now answered after
   // all -- takes the kernel's outcome instead, its buffer back with it
   fn decide(self: &uni, p: *OpCore, status: u32, n: usize, code: u32) {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     r.status = status;
     r.n = n;
     r.code = code;
@@ -1099,12 +1099,12 @@ pub struct Loop {
   fn abandonRec(self: &uni, p: *OpCore) {
     // Linux: nothing of a socket operation is the kernel's to give back, so
     // it is answered TimedOut with its buffer, never promptly without it
-    if (#if #os != .windows {socketKind((p as &OpCore).kind)} #else {false}) {
+    if trust (#if #os != .windows {socketKind((p as &OpCore).kind)} #else {false}) {
       lxCancel(self, p, diag.outcomeTimedOut);
       return;
     }
     self.decide(p, diag.outcomeTimedOut, 0usize, 0u32);
-    (p as &mut OpCore).early = true;
+    trust (p as &mut OpCore).early = true;
   }
 
   // Answer an old-API record and send the answer where its target says: how
@@ -1114,7 +1114,7 @@ pub struct Loop {
   // goes without the buffer, and the record waits (abandoned), its id naming
   // nothing from now on
   fn deliver(self: &uni, p: *OpCore, out: &uni List[Completion], at: Instant) usize {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     self.unlinkGroup(p);
     if r.early {stats.promptTimeouts = stats.promptTimeouts + 1u64;}
     stats.count(r.status);
@@ -1131,10 +1131,10 @@ pub struct Loop {
       publishWord(p, stAbandoned, nextGen(r.gen));
       // The target is used where it lies, in the record (no other reference
       // reaches it while the answer is sent)
-      let a = &mut (*(p as *OpRec[OldAsk])).ask as *OldAsk as &uni OldAsk;
+      let a = trust &mut (*(p as *OpRec[OldAsk])).ask as *OldAsk as &uni OldAsk;
       let c = Completion(loopId, id, a.token, kind, status, n, code, IoBuf(), None, made, peer,
         submitted, dequeued, at);
-      return self.send(c, &mut a.target as *Target as &uni Target, out);
+      return trust self.send(c, &mut a.target as *Target as &uni Target, out);
     }
     self.unlinkSide(p);
     let rec = pool.dissolveHere(p as *OpRec[OldAsk]);
@@ -1152,7 +1152,7 @@ pub struct Loop {
   // stays the kernel's: its asker answers its own and leaves it, and it is on
   // the done list again, late, when the kernel gives it back
   fn toDone(self: &uni, p: *OpCore, at: Instant) {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     self.unlinkGroup(p);
     if r.early {stats.promptTimeouts = stats.promptTimeouts + 1u64;}
     stats.count(r.status);
@@ -1178,7 +1178,7 @@ pub struct Loop {
   fn ended(self: &uni, p: *OpCore, late: bool) {
     if late {stats.lateReturns = stats.lateReturns + 1u64;}
     self.unlinkSide(p);
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     if r.own {
       // Read out whole, and let go: its buffer goes home, its target dies
       let gone = pool.dissolveHere(p as *OpRec[OldAsk]);
@@ -1286,7 +1286,7 @@ pub struct Loop {
     var k = 0usize;
     while k < decided.len() {
       let p = *decided[k];
-      if (p as &OpCore).own {
+      if trust (p as &OpCore).own {
         n = n + self.deliver(p, out, at);
       } else {
         self.toDone(p, at);
@@ -1357,7 +1357,7 @@ pub struct Loop {
   // A record of the Loop's own pool, holding the target and the token
   fn takeOwn(self: &uni, to: Target, token: u64) *OpCore {
     let p = pool.takeHere(OldAsk(to, token)) as *OpCore;
-    (*p).own = true;
+    trust (*p).own = true;
     p
   }
 
@@ -1366,7 +1366,7 @@ pub struct Loop {
     let token = to.token;
     let t = self.claim(to, file, line);
     let p = self.takeOwn(t, token);
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     r.kind = diag.kindExternal;
     r.deadline = deadline;
     r.group = group;
@@ -1423,7 +1423,7 @@ pub struct Loop {
   // group tells the loop when it is cancelled. True when it is cancelled
   // already
   fn join(self: &uni, p: *OpCore) bool {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     var cancelled = false;
     match r.group {
       case let Some(s) {
@@ -1445,7 +1445,7 @@ pub struct Loop {
     let token = to.token;
     let t = self.claim(to, file, line);
     let p = self.takeOwn(t, token);
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     r.kind = diag.kindTimer;
     r.deadline = at;
     r.group = group;
@@ -1459,7 +1459,7 @@ pub struct Loop {
     let token = to.token;
     let t = self.claim(to, file, line);
     let p = self.takeOwn(t, token);
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     // What it is, and what it owns, into the record
     match op {
       case let Connect(o) {
@@ -1571,7 +1571,7 @@ pub struct Loop {
   /// the caller's line, for a record in flight or abandoned, an external
   /// operation's, or one of the old API's.
   pub fn start(self: &uni, p: *OpCore, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     if r.link != linkNone {
       // Issued on another thread and in flight: linked, not started
       self.linkIssued(p);
@@ -1598,7 +1598,7 @@ pub struct Loop {
     var k = 0usize;
     while k < n {
       let p = *done[k];
-      (*p).listed = false;
+      trust (*p).listed = false;
       out.push(p);
       k = k + 1usize;
     }
@@ -1609,7 +1609,7 @@ pub struct Loop {
   // Record p is in flight from now: its promise reset and its submission
   // stamped (counted)
   fn stamp(self: &uni, p: *OpCore) {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     setState(p, stFlight);
     r.asked = askedNone;
     r.hit = false;
@@ -1636,7 +1636,7 @@ pub struct Loop {
   // started
   fn begin(self: &uni, p: *OpCore) {
     self.stamp(p);
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     // Taken past its pool's ceiling: refused, never started. (A record started
     // a second time was let in the first)
     if r.over {
@@ -1703,7 +1703,7 @@ pub struct Loop {
   // noSuchHandle, the Loop holds no entry for it): the file was closed under it. Never true on Windows
   fn closedUnder(self: &, p: *OpCore, code: u32) bool {
     #if #os == .windows {false} #else {
-      let r = p as &mut OpCore;
+      let r = trust p as &mut OpCore;
       code == noSuchHandle() && (r.kind == diag.kindReadAt || r.kind == diag.kindWriteAt)
         && !r.handle.isNone() && self.handleIndex(r.handle) == noEntry
     }
@@ -1712,7 +1712,7 @@ pub struct Loop {
   // A timer: Done at its time (its 'deadline'), or TimedOut at its group's
   // deadline when that comes first
   fn beginTimer(self: &uni, p: *OpCore) {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     let at = r.deadline;
     // A timer due after its group's deadline answers TimedOut at the
     // deadline instead; one due at or before it answers Done at its time
@@ -1744,7 +1744,7 @@ pub struct Loop {
   // (its completion will come to the port); or the error that stopped it
   // before it was taken
   fn launch(self: &uni, p: *OpCore) u32 {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     let k = r.kind;
     if k == diag.kindConnect {return self.startConnect(p);}
     if k == diag.kindAccept {return self.startAccept(p, r.handle);}
@@ -1777,14 +1777,14 @@ pub struct Loop {
   // before the kernel took it
 
   fn startConnect(self: &uni, p: *OpCore) u32 {
-    let r = p as &mut OpCore;
-    let addr = *r.sockAddr();
+    let r = trust p as &mut OpCore;
+    let addr = trust *r.sockAddr();
     #if #os == .windows {
       if connectExAddr == 0usize {return errorInvalidParameter;}
       let s = tcpSocket(addr.family());
       if s == invalidHandle {return wsaError();}
       var here = addr.wildcard();
-      if bind(s, &mut here as *u8, here.size) != 0i32 {
+      if trust bind(s, &mut here as *u8, here.size) != 0i32 {
         let code = wsaError();
         closesocket(s);
         return code;
@@ -1798,7 +1798,7 @@ pub struct Loop {
       r.newSock = s;
       r.raw = s;
       r.family = addr.family();
-      let connectEx = connectExAddr as *u8 as ConnectExFn;
+      let connectEx = trust connectExAddr as *u8 as ConnectExFn;
       if connectEx(s, &mut r.addr as *u8, addr.size, null, 0u32, null, p as *u8) == 0i32 {
         let code = wsaError();
         if code != errorIoPending {
@@ -1816,7 +1816,7 @@ pub struct Loop {
   }
 
   fn startAccept(self: &uni, p: *OpCore, listener: Handle) u32 {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     #if #os == .windows {
       if acceptExAddr == 0usize {return errorInvalidParameter;}
       let li = self.handleIndex(listener);
@@ -1828,7 +1828,7 @@ pub struct Loop {
       r.newSock = s;
       r.raw = e.raw;
       r.family = e.family;
-      let acceptEx = acceptExAddr as *u8 as AcceptExFn;
+      let acceptEx = trust acceptExAddr as *u8 as AcceptExFn;
       let skip = e.skip != 0u32;
       if acceptEx(e.raw, s, &mut r.addr as *u8, 0u32, acceptAddrLen, acceptAddrLen, null, p as *u8) == 0i32 {
         let code = wsaError();
@@ -1847,7 +1847,7 @@ pub struct Loop {
   }
 
   fn startRecv(self: &uni, p: *OpCore, sock: Handle, ready: bool) u32 {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     #if #os == .windows {
       let raw = self.rawOf(sock, hSocket);
       if raw == invalidHandle {return errorInvalidHandle;}
@@ -1863,7 +1863,7 @@ pub struct Loop {
       }
       r.flags = 0u32;
       var got = 0u32;
-      if WSARecv(raw, &mut r.wsa as *WsaBuf, 1u32, &mut got as *u32, &mut r.flags, p as *u8, null) != 0i32 {
+      if trust WSARecv(raw, &mut r.wsa as *WsaBuf, 1u32, &mut got as *u32, &mut r.flags, p as *u8, null) != 0i32 {
         let code = wsaError();
         if code != errorIoPending {return code;}
       } else if self.skips(sock) {
@@ -1876,7 +1876,7 @@ pub struct Loop {
   }
 
   fn startSend(self: &uni, p: *OpCore, sock: Handle, data: *u8, len: usize) u32 {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     #if #os == .windows {
       let raw = self.rawOf(sock, hSocket);
       if raw == invalidHandle {return errorInvalidHandle;}
@@ -1885,7 +1885,7 @@ pub struct Loop {
       r.wsa.len = u32.from(len);
       r.wsa.buf = data;
       var sent = 0u32;
-      if WSASend(raw, &mut r.wsa as *WsaBuf, 1u32, &mut sent as *u32, 0u32, p as *u8, null) != 0i32 {
+      if trust WSASend(raw, &mut r.wsa as *WsaBuf, 1u32, &mut sent as *u32, 0u32, p as *u8, null) != 0i32 {
         let code = wsaError();
         if code != errorIoPending {return code;}
       } else if self.skips(sock) {
@@ -1904,7 +1904,7 @@ pub struct Loop {
   // for the call: on the stack for up to 16 segments, else in a block freed
   // after it. The segments' bytes stay in the record's chain until the answer
   fn startGather(self: &uni, p: *OpCore, sock: Handle) u32 {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     #if #os != .windows {lxStartSend(self, p)} #else {
     let raw = self.rawOf(sock, hSocket);
     if raw == invalidHandle {return errorInvalidHandle;}
@@ -1916,7 +1916,7 @@ pub struct Loop {
       r.wsa.len = 0u32;
       r.wsa.buf = null;
       var none = 0u32;
-      if WSASend(raw, &mut r.wsa as *WsaBuf, 1u32, &mut none as *u32, 0u32, p as *u8, null) != 0i32 {
+      if trust WSASend(raw, &mut r.wsa as *WsaBuf, 1u32, &mut none as *u32, 0u32, p as *u8, null) != 0i32 {
         let code = wsaError();
         if code != errorIoPending {return code;}
       } else if self.skips(sock) {
@@ -1930,33 +1930,33 @@ pub struct Loop {
     var bufs = &mut wsaHere as *WsaBuf;
     let big = segs > 16usize;
     if big {
-      spans = libc.malloc(segs * mem.sizeof[Span]()) as *Span;
-      bufs = libc.malloc(segs * mem.sizeof[WsaBuf]()) as *WsaBuf;
+      spans = trust libc.malloc(segs * mem.sizeof[Span]()) as *Span;
+      bufs = trust libc.malloc(segs * mem.sizeof[WsaBuf]()) as *WsaBuf;
       if spans as usize == 0usize || bufs as usize == 0usize {
-        libc.free(spans as *u8);
-        libc.free(bufs as *u8);
+        trust libc.free(spans as *u8);
+        trust libc.free(bufs as *u8);
         return errorNotEnoughMemory;
       }
     }
     let n = r.gatherSpans(0usize, spans, segs);
     var k = 0usize;
     while k < n {
-      (*(bufs + k)).len = u32.from((*(spans + k)).len);
-      (*(bufs + k)).buf = (*(spans + k)).base;
+      trust (*(bufs + k)).len = trust u32.from((*(spans + k)).len);
+      trust (*(bufs + k)).buf = trust (*(spans + k)).base;
       k = k + 1usize;
     }
     var code = 0u32;
     var sent = 0u32;
     var now = false;
-    if WSASend(raw, bufs, u32.from(n), &mut sent as *u32, 0u32, p as *u8, null) != 0i32 {
+    if trust WSASend(raw, bufs, u32.from(n), &mut sent as *u32, 0u32, p as *u8, null) != 0i32 {
       code = wsaError();
       if code == errorIoPending {code = 0u32;}
     } else {
       now = self.skips(sock);
     }
     if big {
-      libc.free(spans as *u8);
-      libc.free(bufs as *u8);
+      trust libc.free(spans as *u8);
+      trust libc.free(bufs as *u8);
     }
     if now {self.finishNow(p, sent);}
     code
@@ -1967,7 +1967,7 @@ pub struct Loop {
   // address area. A RecvMany is this on Windows, into its first buffer (no
   // recvmmsg there: the answer holds one datagram); on Linux it is queued
   fn startRecvFrom(self: &uni, p: *OpCore, sock: Handle) u32 {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     #if #os == .windows {
       let raw = self.rawOf(sock, hDatagram);
       if raw == invalidHandle {return errorInvalidHandle;}
@@ -1978,9 +1978,9 @@ pub struct Loop {
       r.wsa.buf = r.bufBase() + r.bufLen();
       r.flags = 0u32;
       let from = r.sockAddr();
-      (*from).size = 28i32;
+      trust (*from).size = 28i32;
       var got = 0u32;
-      if WSARecvFrom(raw, &mut r.wsa as *WsaBuf, 1u32, &mut got as *u32, &mut r.flags, from as *u8,
+      if trust WSARecvFrom(raw, &mut r.wsa as *WsaBuf, 1u32, &mut got as *u32, &mut r.flags, from as *u8,
           &mut (*from).size, p as *u8, null) != 0i32 {
         let code = wsaError();
         if code != errorIoPending {return code;}
@@ -1995,7 +1995,7 @@ pub struct Loop {
 
   // The buffer as one datagram to the address in the record's address area
   fn startSendTo(self: &uni, p: *OpCore, sock: Handle) u32 {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     #if #os == .windows {
       let raw = self.rawOf(sock, hDatagram);
       if raw == invalidHandle {return errorInvalidHandle;}
@@ -2005,7 +2005,7 @@ pub struct Loop {
       r.wsa.buf = r.bufBase();
       let to = r.sockAddr();
       var sent = 0u32;
-      if WSASendTo(raw, &mut r.wsa as *WsaBuf, 1u32, &mut sent as *u32, 0u32, to as *u8, (*to).size,
+      if trust WSASendTo(raw, &mut r.wsa as *WsaBuf, 1u32, &mut sent as *u32, 0u32, to as *u8, (*to).size,
           p as *u8, null) != 0i32 {
         let code = wsaError();
         if code != errorIoPending {return code;}
@@ -2019,7 +2019,7 @@ pub struct Loop {
   }
 
   fn startFile(self: &uni, p: *OpCore, file: Handle, at: u64, write: bool) u32 {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     #if #os == .windows {
       let raw = self.rawOf(file, hFile);
       if raw == invalidHandle {return errorInvalidHandle;}
@@ -2030,12 +2030,12 @@ pub struct Loop {
       if write {
         let len = r.bufLen();
         if len > 0xFFFFFFFFusize {return errorInvalidParameter;}
-        ok = WriteFile(raw, r.bufBase(), u32.from(len), null, p as *u8);
+        ok = trust WriteFile(raw, r.bufBase(), u32.from(len), null, p as *u8);
       } else {
         let room = r.bufRoom();
         if room == 0usize {return errorInsufficientBuffer;}
         let want = if room > 0xFFFFFFFFusize {0xFFFFFFFFu32} else {u32.from(room)};
-        ok = ReadFile(raw, r.bufBase() + r.bufLen(), want, null, p as *u8);
+        ok = trust ReadFile(raw, r.bufBase() + r.bufLen(), want, null, p as *u8);
       }
       if ok == 0i32 {
         let code = GetLastError();
@@ -2053,18 +2053,18 @@ pub struct Loop {
   // the process ends; no thread waits. A process already ended posts at once.
   // Linux: the handle's queue, tried when the pidfd is readable (lxStartWait)
   fn startWait(self: &uni, p: *OpCore, child: Handle) u32 {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     #if #os == .windows {
       let proc = self.rawOf(child, hChild);
       if proc == invalidHandle {return errorInvalidHandle;}
       var packet = 0usize;
-      if NtCreateWaitCompletionPacket(&uni packet, genericAll, null) != 0i32 {return GetLastError();}
+      if trust NtCreateWaitCompletionPacket(&uni packet, genericAll, null) != 0i32 {return GetLastError();}
       var already = 0u8;
-      let st = NtAssociateWaitCompletionPacket(packet, portHandle, proc, keyIo as *u8, p as *u8, 0i32, 0usize,
+      let st = trust NtAssociateWaitCompletionPacket(packet, portHandle, proc, keyIo as *u8, p as *u8, 0i32, 0usize,
         &mut already as *u8);
       if st != 0i32 {
         CloseHandle(packet);
-        return RtlNtStatusToDosError(st as u32);
+        return RtlNtStatusToDosError(trust st as u32);
       }
       r.raw = packet;
       0u32
@@ -2079,7 +2079,7 @@ pub struct Loop {
   // at once, or STATUS_PIPE_BROKEN with the completion (finish). Linux: the
   // handle's queues, as a socket's (lxStartPipe)
   fn startPipe(self: &uni, p: *OpCore, pipe: Handle, write: bool) u32 {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     #if #os == .windows {
       let raw = self.rawOf(pipe, hPipe);
       if raw == invalidHandle {return errorInvalidHandle;}
@@ -2090,12 +2090,12 @@ pub struct Loop {
       if write {
         let len = r.bufLen();
         if len > 0xFFFFFFFFusize {return errorInvalidParameter;}
-        ok = WriteFile(raw, r.bufBase(), u32.from(len), null, p as *u8);
+        ok = trust WriteFile(raw, r.bufBase(), u32.from(len), null, p as *u8);
       } else {
         let room = r.bufRoom();
         if room == 0usize {return errorInsufficientBuffer;}
         let want = if room > 0xFFFFFFFFusize {0xFFFFFFFFu32} else {u32.from(room)};
-        ok = ReadFile(raw, r.bufBase() + r.bufLen(), want, null, p as *u8);
+        ok = trust ReadFile(raw, r.bufBase() + r.bufLen(), want, null, p as *u8);
       }
       if ok == 0i32 {
         let code = GetLastError();
@@ -2114,7 +2114,7 @@ pub struct Loop {
   // loop, queued on its lane; the lane's thread works on it, its buffer and
   // all, where it is (pool.cone)
   fn startCall(self: &uni, p: *OpCore) u32 {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     let l = laneAt(r.lane.id);
     if l as usize == 0usize {return badParameter();}
     sendAway(p, Waker(port), jobQueued);
@@ -2142,7 +2142,7 @@ pub struct Loop {
     let rp = pool.at(id.index);
     if rp as usize == 0usize {return false;}
     let p = rp as *OpCore;
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     if !inFlightAt(p, id.gen) {return false;}
     if r.asked == askedNone {
       stats.cancelsAsked = stats.cancelsAsked + 1u64;
@@ -2185,8 +2185,8 @@ pub struct Loop {
     var p = if write {e.writes} else {e.reads};
     var n = 0usize;
     while p as usize != 0usize {
-      let next = (*p).hnext;
-      if (*p).state == stFlight && (*p).asked == askedNone {
+      let next = trust (*p).hnext;
+      if trust (*p).state == stFlight && trust (*p).asked == askedNone {
         stats.cancelsAsked = stats.cancelsAsked + 1u64;
         self.askCancel(p, askedCancel);
         n = n + 1usize;
@@ -2206,9 +2206,9 @@ pub struct Loop {
     var n = 0usize;
     let want = if write {diag.kindWriteAt} else {diag.kindReadAt};
     while p as usize != 0usize {
-      let next = (*p).hnext;
-      if (*p).kind == want && (*p).handle.index == h.index && (*p).handle.gen == h.gen
-          && (*p).state == stFlight && (*p).asked == askedNone {
+      let next = trust (*p).hnext;
+      if trust (*p).kind == want && trust (*p).handle.index == h.index && trust (*p).handle.gen == h.gen
+          && trust (*p).state == stFlight && trust (*p).asked == askedNone {
         stats.cancelsAsked = stats.cancelsAsked + 1u64;
         self.askCancel(p, askedCancel);
         n = n + 1usize;
@@ -2227,8 +2227,8 @@ pub struct Loop {
     var n = 0usize;
     var p = askWaiting(&shared, h, write, &uni n, epoch, asked);
     while p as usize != 0usize {
-      let next = (*p).hnext;
-      (*p).hnext = null;
+      let next = trust (*p).hnext;
+      trust (*p).hnext = null;
       stats.cancelsAsked = stats.cancelsAsked + 1u64;
       stats.submit();
       self.decide(p, diag.outcomeCancelled, 0usize, 0u32);
@@ -2241,7 +2241,7 @@ pub struct Loop {
   // decided at once (a job with its buffer back); the kernel is asked
   // (CancelIoEx); a running job answers when it returns
   fn askCancel(self: &uni, p: *OpCore, why: u32) {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     let outcome = if why == askedDeadline {diag.outcomeTimedOut} else {diag.outcomeCancelled};
     if r.kind == diag.kindTimer {
       self.decide(p, outcome, 0usize, 0u32);
@@ -2285,7 +2285,7 @@ pub struct Loop {
     // The kernel is asked, and answers at the next wait: on Linux the loop
     // answers it then itself (settleCancels), after the events that came with
     // the wait, so an operation that finished first is Done, as on Windows
-    #if #os == .windows {CancelIoEx(r.raw, p as *u8);} #else {lxAskCancel(self, p);}
+    #if #os == .windows {trust CancelIoEx(r.raw, p as *u8);} #else {lxAskCancel(self, p);}
   }
 
   // A cancel group has been cancelled: every operation in flight in a
@@ -2294,10 +2294,10 @@ pub struct Loop {
     groupsDirty = false;
     var p = groupHead;
     while p as usize != 0usize {
-      let next = (*p).gnext;
-      if (*p).state == stFlight && (*p).asked == askedNone {
+      let next = trust (*p).gnext;
+      if trust (*p).state == stFlight && trust (*p).asked == askedNone {
         var hit = false;
-        match (*p).group {
+        match trust (*p).group {
           case let Some(s) {hit = s.isCancelled() && !timedOut(&s);}
           else {}
         }
@@ -2318,7 +2318,7 @@ pub struct Loop {
   // (Windows only: Linux's operations are tried by linux.cone, not completed)
   fn complete(self: &uni, p: *OpCore, bytes: u32, at: Instant) {
     #if #os == .windows {
-      let r = p as &mut OpCore;
+      let r = trust p as &mut OpCore;
       if r.link == linkTransit {
         // Issued on a worker, and done before its 'link me' has come: kept,
         // and completed when the record is linked (linkIssued). Only this
@@ -2375,7 +2375,7 @@ pub struct Loop {
   // (Windows only)
   fn finish(self: &uni, p: *OpCore, status: usize, bytes: u32, at: Instant) {
     #if #os == .windows {
-      let r = p as &mut OpCore;
+      let r = trust p as &mut OpCore;
       r.dequeued = at;
       if r.kind == diag.kindWaitChild {
         // The process has ended: its exit code is the count
@@ -2454,7 +2454,7 @@ pub struct Loop {
   // already (a prompt TimedOut) ends, its buffer going home. In the loop's
   // death its answer is abandoned, and it is dissolved
   fn completeJob(self: &uni, p: *OpCore, at: Instant) {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     if dying {
       // Off the loop's lists while every record on them still lives (no
       // record away is dissolved by its thread before the port is closed)
@@ -2485,20 +2485,20 @@ pub struct Loop {
   // (Windows only: Linux adopts a socket where it makes or accepts it)
   fn adopt(self: &uni, p: *OpCore) u32 {
     #if #os == .windows {
-      let r = p as &mut OpCore;
+      let r = trust p as &mut OpCore;
       let s = r.newSock;
       r.newSock = invalidHandle;
       var rc = 0i32;
       if r.kind == diag.kindAccept {
         var listener = r.raw;
-        rc = setsockopt(s, solSocket, soUpdateAcceptContext, &mut listener as *u8, 8i32);
+        rc = trust setsockopt(s, solSocket, soUpdateAcceptContext, &mut listener as *u8, 8i32);
         if rc == 0i32 && CreateIoCompletionPort(s, portHandle, keyIo, 0u32) == 0usize {
           let code = GetLastError();
           closesocket(s);
           return code;
         }
       } else {
-        rc = setsockopt(s, solSocket, soUpdateConnectContext, null, 0i32);
+        rc = trust setsockopt(s, solSocket, soUpdateConnectContext, null, 0i32);
       }
       if rc != 0i32 {
         let code = wsaError();
@@ -2529,7 +2529,7 @@ pub struct Loop {
       let id = expiries[k].id;
       k = k + 1usize;
       let p = usize.from(token) as *OpCore;
-      let r = p as &mut OpCore;
+      let r = trust p as &mut OpCore;
       // A record's entry is cancelled whenever it is decided: one firing is
       // its current one
       if r.state != stFlight || r.timer != id {continue;}
@@ -2629,11 +2629,11 @@ pub struct Loop {
       if packet != 0usize && (!associated || armedFor != wakeAt) {
         // Relative, in 100 ns units: negative
         var due = 0i64 - (left + 99i64) / 100i64;
-        SetWaitableTimer(timer, &due, 0i32, null, null, 0i32);
+        trust SetWaitableTimer(timer, &due, 0i32, null, null, 0i32);
         armedFor = wakeAt;
         if !associated {
           var already = 0u8;
-          if NtAssociateWaitCompletionPacket(packet, portHandle, timer, keyTimer as *u8, null,
+          if trust NtAssociateWaitCompletionPacket(packet, portHandle, timer, keyTimer as *u8, null,
               0i32, 0usize, &mut already as *u8) == 0i32 {
             associated = true;
           }
@@ -2651,7 +2651,7 @@ pub struct Loop {
   fn dequeue(self: &uni, ms: u32, out: &uni List[Completion]) usize {
     #if #os == .windows {
       var got = 0u32;
-      let ok = GetQueuedCompletionStatusEx(portHandle, entries, batch, &uni got, ms, 0i32);
+      let ok = trust GetQueuedCompletionStatusEx(portHandle, entries, batch, &uni got, ms, 0i32);
       stats.passes = stats.passes + 1u64;
       if ms != 0u32 {stats.waits = stats.waits + 1u64;}
       if ok == 0i32 || got == 0u32 {
@@ -2665,9 +2665,9 @@ pub struct Loop {
       var k = 0usize;
       while k < usize.from(got) {
         let e = entries + k;
-        let key = (*e).key;
+        let key = trust (*e).key;
         if key == keyIo {
-          self.complete((*e).ov as *OpCore, (*e).bytes, at);
+          trust self.complete((*e).ov as *OpCore, (*e).bytes, at);
         } else if key == keyTimer {
           associated = false;
           stats.timerExpiries = stats.timerExpiries + 1u64;
@@ -2680,7 +2680,7 @@ pub struct Loop {
           // posted nothing. The swap is a full read-modify-write and acquires
           // the poster's release
           if key == keyWake {port.wakes.swap(0u32);}
-          n = n + self.handlePacket(key, (*e).ov, at, out);
+          n = n + trust self.handlePacket(key, (*e).ov, at, out);
         }
         k = k + 1usize;
       }
@@ -2709,8 +2709,8 @@ pub struct Loop {
       groupsDirty = true;
     } else if key == keyPost {
       let block = ov as *Completion;
-      var c = mem.readRaw[Completion](block);
-      libc.free(block as *u8);
+      var c = trust mem.readRaw[Completion](block);
+      trust libc.free(block as *u8);
       c.delivered = at;
       stats.postsReceived = stats.postsReceived + 1u64;
       if subscribed {
@@ -2735,7 +2735,7 @@ pub struct Loop {
   // is dissolved when it comes home, by its thread once the loop has let go of
   // it. A connection being made (Windows) holds a socket of its own, cancelled
   fn endAtDeath(self: &uni, p: *OpCore) {
-    let r = p as &mut OpCore;
+    let r = trust p as &mut OpCore;
     if r.state != stFlight && r.state != stAbandoned {return;}
     if r.kind == diag.kindTimer {
       self.decide(p, diag.outcomeCancelled, 0usize, 0u32);
@@ -2754,7 +2754,7 @@ pub struct Loop {
       return;
     }
     if (#if #os == .windows {r.kind == diag.kindConnect && r.newSock != invalidHandle} #else {false}) {
-      CancelIoEx(r.newSock, null);
+      trust CancelIoEx(r.newSock, null);
     }
   }
 
@@ -2769,7 +2769,7 @@ pub struct Loop {
         // Unpublished first: nothing is issued on it from another thread after
         self.unpublish(handles.handleAt(h));
         #if #os == .windows {
-          CancelIoEx((handles.borrowAt(h).unwrap()).raw, null);
+          trust CancelIoEx((handles.borrowAt(h).unwrap()).raw, null);
         } #else {
           lxCancelAll(self, h);
           // Linux: the file jobs on it
@@ -2778,13 +2778,13 @@ pub struct Loop {
           let wr = e.writes;
           var p = e.reads;
           while p as usize != 0usize {
-            let next = (*p).hnext;
+            let next = trust (*p).hnext;
             self.endAtDeath(p);
             p = next;
           }
           p = wr;
           while p as usize != 0usize {
-            let next = (*p).hnext;
+            let next = trust (*p).hnext;
             self.endAtDeath(p);
             p = next;
           }
@@ -2807,7 +2807,7 @@ pub struct Loop {
     // being made
     var p = unbound;
     while p as usize != 0usize {
-      let next = (*p).hnext;
+      let next = trust (*p).hnext;
       self.endAtDeath(p);
       p = next;
     }
@@ -2843,8 +2843,8 @@ pub struct Loop {
     k = 0usize;
     while k < done.len() {
       let d = *done[k];
-      let home = (*d).home;
-      let f = (*home).dropper;
+      let home = trust (*d).home;
+      let f = trust (*home).dropper;
       f(d);
       k = k + 1usize;
     }
@@ -2869,8 +2869,8 @@ pub struct Loop {
       sysClose(fdOf(timer));
       sysClose(fdOf(portHandle));
     }
-    libc.free(entries as *u8);
-    libc.free(events as *u8);
+    trust libc.free(entries as *u8);
+    trust libc.free(events as *u8);
     // The shared table: every handle was unpublished above, so nothing is
     // issued from now on. Another thread may still hold the table and look at
     // it (workers are not joined before a loop dies), so it is not freed here:
@@ -2896,7 +2896,7 @@ fn rawShutdownSend(raw: usize) u32 {
 fn rawLocalAddr(raw: usize) Result[SocketAddr, IoError] {
   var a = SocketAddr(Array[u8, 28]() <- fill 0u8, 28i32);
   var len = 28i32;
-  if getsockname(raw, &mut a as *u8, &uni len) != 0i32 {
+  if trust getsockname(raw, &mut a as *u8, &uni len) != 0i32 {
     return Err[SocketAddr, IoError](IoError(wsaError()));
   }
   a.size = len;
@@ -2907,7 +2907,7 @@ fn rawLocalAddr(raw: usize) Result[SocketAddr, IoError] {
 fn rawPeerAddr(raw: usize) Result[SocketAddr, IoError] {
   var a = SocketAddr(Array[u8, 28]() <- fill 0u8, 28i32);
   var len = 28i32;
-  if getpeername(raw, &mut a as *u8, &uni len) != 0i32 {
+  if trust getpeername(raw, &mut a as *u8, &uni len) != 0i32 {
     return Err[SocketAddr, IoError](IoError(wsaError()));
   }
   a.size = len;
@@ -2921,7 +2921,7 @@ fn rawSetKeepAlive(raw: usize, ka: KeepAlive) u32 {
   var flag = if on {1i32} else {0i32};
   let sol = #if #os == .windows {solSocket} #else {solSocketLx};
   let opt = #if #os == .windows {soKeepAlive} #else {soKeepAliveLx};
-  if setsockopt(raw, sol, opt, &mut flag as *u8, 4i32) != 0i32 {return wsaError();}
+  if trust setsockopt(raw, sol, opt, &mut flag as *u8, 4i32) != 0i32 {return wsaError();}
   if !on {return 0u32;}
   var idle = keepSeconds(ka.idle);
   var every = keepSeconds(ka.interval);
@@ -2929,13 +2929,13 @@ fn rawSetKeepAlive(raw: usize, ka: KeepAlive) u32 {
   let idleOpt = #if #os == .windows {tcpKeepIdle} #else {tcpKeepIdleLx};
   let everyOpt = #if #os == .windows {tcpKeepIntvl} #else {tcpKeepIntvlLx};
   let countOpt = #if #os == .windows {tcpKeepCnt} #else {tcpKeepCntLx};
-  if setsockopt(raw, ipprotoTcp, idleOpt, &mut idle as *u8, 4i32) != 0i32 {return wsaError();}
-  if setsockopt(raw, ipprotoTcp, everyOpt, &mut every as *u8, 4i32) != 0i32 {return wsaError();}
-  if setsockopt(raw, ipprotoTcp, countOpt, &mut count as *u8, 4i32) != 0i32 {return wsaError();}
+  if trust setsockopt(raw, ipprotoTcp, idleOpt, &mut idle as *u8, 4i32) != 0i32 {return wsaError();}
+  if trust setsockopt(raw, ipprotoTcp, everyOpt, &mut every as *u8, 4i32) != 0i32 {return wsaError();}
+  if trust setsockopt(raw, ipprotoTcp, countOpt, &mut count as *u8, 4i32) != 0i32 {return wsaError();}
   // A userTimeout of 0 is set too (TCP_USER_TIMEOUT 0 is the system's default), so it clears an earlier one
   #if #os != .windows {
     var ms = i32.from(ka.userTimeout.millis());
-    if setsockopt(raw, ipprotoTcp, tcpUserTimeoutLx, &mut ms as *u8, 4i32) != 0i32 {return wsaError();}
+    if trust setsockopt(raw, ipprotoTcp, tcpUserTimeoutLx, &mut ms as *u8, 4i32) != 0i32 {return wsaError();}
   }
   0u32
 }
@@ -2946,7 +2946,7 @@ fn rawKeepAlive(raw: usize) Result[KeepAlive, IoError] {
   let opt = #if #os == .windows {soKeepAlive} #else {soKeepAliveLx};
   var flag = 0i32;
   var len = 4i32;
-  if getsockopt(raw, sol, opt, &mut flag as *u8, &uni len) != 0i32 {return Err[KeepAlive, IoError](IoError(wsaError()));}
+  if trust getsockopt(raw, sol, opt, &mut flag as *u8, &uni len) != 0i32 {return Err[KeepAlive, IoError](IoError(wsaError()));}
   if flag == 0i32 {return Ok[KeepAlive, IoError](KeepAlive.off());}
   var idle = 0i32;
   var every = 0i32;
@@ -2956,14 +2956,14 @@ fn rawKeepAlive(raw: usize) Result[KeepAlive, IoError] {
   let everyOpt = #if #os == .windows {tcpKeepIntvl} #else {tcpKeepIntvlLx};
   let countOpt = #if #os == .windows {tcpKeepCnt} #else {tcpKeepCntLx};
   len = 4i32;
-  if getsockopt(raw, ipprotoTcp, idleOpt, &mut idle as *u8, &uni len) != 0i32 {return Err[KeepAlive, IoError](IoError(wsaError()));}
+  if trust getsockopt(raw, ipprotoTcp, idleOpt, &mut idle as *u8, &uni len) != 0i32 {return Err[KeepAlive, IoError](IoError(wsaError()));}
   len = 4i32;
-  if getsockopt(raw, ipprotoTcp, everyOpt, &mut every as *u8, &uni len) != 0i32 {return Err[KeepAlive, IoError](IoError(wsaError()));}
+  if trust getsockopt(raw, ipprotoTcp, everyOpt, &mut every as *u8, &uni len) != 0i32 {return Err[KeepAlive, IoError](IoError(wsaError()));}
   len = 4i32;
-  if getsockopt(raw, ipprotoTcp, countOpt, &mut count as *u8, &uni len) != 0i32 {return Err[KeepAlive, IoError](IoError(wsaError()));}
+  if trust getsockopt(raw, ipprotoTcp, countOpt, &mut count as *u8, &uni len) != 0i32 {return Err[KeepAlive, IoError](IoError(wsaError()));}
   #if #os != .windows {
     len = 4i32;
-    if getsockopt(raw, ipprotoTcp, tcpUserTimeoutLx, &mut ms as *u8, &uni len) != 0i32 {return Err[KeepAlive, IoError](IoError(wsaError()));}
+    if trust getsockopt(raw, ipprotoTcp, tcpUserTimeoutLx, &mut ms as *u8, &uni len) != 0i32 {return Err[KeepAlive, IoError](IoError(wsaError()));}
   }
   Ok[KeepAlive, IoError](KeepAlive(Duration.fromSeconds(i64.from(idle)), Duration.fromSeconds(i64.from(every)),
     u32.from(count), Duration.fromMillis(i64.from(ms))))

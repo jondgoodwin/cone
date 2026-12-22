@@ -141,7 +141,7 @@ let envOnce: sync.Once;
 fn envSettled() {}
 
 fn readEnvOnce() {
-  let val = libc.getenv("CONE_ACTORGC_STRESS");
+  let val = trust libc.getenv("CONE_ACTORGC_STRESS");
   if val as usize != 0usize {
     stressOn.store(true);
   }
@@ -189,7 +189,7 @@ pub struct ActorGc is RegionRef, Traced, ActorLocal {
 
   // 'ActorGc[mut, T](v)', made through the actor's region ('alloc' of
   // ActorRegion), which names the actor's region first
-  fn alloc(size: usize, ty: *TypeRecord) *u8 {
+  fn alloc(size: usize, ty: *TypeRecord) *u8 trust {
     let sp = target;
     target = null;
     if sp == null {
@@ -207,7 +207,7 @@ pub struct ActorGc is RegionRef, Traced, ActorLocal {
     if ring == null {
       return;
     }
-    (*(ring + pfRegionAt) as &mut ActorRegion).queueMark(ring, self as *ActorGc, slot);
+    trust (*(ring + pfRegionAt) as &mut ActorRegion).queueMark(ring, self as *ActorGc, slot);
   }
 }
 
@@ -312,12 +312,12 @@ pub struct ActorRegion {
   // A region holding nothing, made where it will stay: its three functions set
   // and its 'region' pointed at them
   fn create() *ActorRegion {
-    let g = libc.malloc(mem.sizeof[ActorRegion]()) as *ActorRegion;
+    let g = trust libc.malloc(mem.sizeof[ActorRegion]()) as *ActorRegion;
     if g == null {
       panic("ActorGc: out of memory for an actor's region");
     }
-    mem.writeRaw(g, ActorRegion(null, MemRegion(&blockAlloc, &blockResize, &blockRelease, &blockSize)));
-    (*g).region = (&mut (*g).vt) as *MemRegion;
+    trust mem.writeRaw(g, ActorRegion(null, MemRegion(&blockAlloc, &blockResize, &blockRelease, &blockSize)));
+    trust (*g).region = (trust &mut (*g).vt) as *MemRegion;
     g
   }
 
@@ -380,7 +380,7 @@ pub struct ActorRegion {
       n = 1usize;
     }
     #if #defined("MEMSTATS") { msAsk(19u32, n); }
-    let p = RawBlocks.resize(block, oldBytes, n, align);
+    let p = trust RawBlocks.resize(block, oldBytes, n, align);
     #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
     if p == null {
       return null;
@@ -399,7 +399,7 @@ pub struct ActorRegion {
     if block == null {
       return;
     }
-    RawBlocks.release(block);
+    trust RawBlocks.release(block);
     if self.blocks >= bytes {
       self.blocks = self.blocks - bytes;
     } else {
@@ -420,7 +420,7 @@ pub struct ActorRegion {
 
   // Room for an object of 'bytes' bytes (a multiple of 16): the newest chunk's
   // next bytes, or a chunk made for it
-  fn bump(self: &mut, bytes: usize) *u8 {
+  fn bump(self: &mut, bytes: usize) *u8 trust {
     var c = self.last;
     if c == null || (c as &Chunk).bytes - (c as &Chunk).used < bytes {
       c = self.newChunk(bytes);
@@ -436,7 +436,7 @@ pub struct ActorRegion {
 
   // A new newest chunk with room for 'bytes': the first is small, each next
   // twice the last, to a most, unless the object needs more
-  fn newChunk(self: &mut, bytes: usize) *Chunk {
+  fn newChunk(self: &mut, bytes: usize) *Chunk trust {
     var size = firstChunkBytes;
     if self.last != null {
       size = (self.last as &Chunk).bytes * 2usize;
@@ -474,7 +474,7 @@ pub struct ActorRegion {
 
   // The spare chunk that fits 'want' bytes best (the smallest at least that
   // large), off the list, or null
-  fn takeSpare(self: &mut, want: usize) *Chunk {
+  fn takeSpare(self: &mut, want: usize) *Chunk trust {
     var best: *Chunk = null;
     var bestPrev: *Chunk = null;
     var prev: *Chunk = null;
@@ -504,7 +504,7 @@ pub struct ActorRegion {
   // The old chunks of a collection, 'oldChunks' and the next ones linked after
   // it, join the spare list; then the list is cut to 'keep' bytes (the rest is
   // given back to the raw blocks layer), so a region that shrank gives memory back
-  fn spareOld(self: &mut, oldChunks: *Chunk, keep: usize) {
+  fn spareOld(self: &mut, oldChunks: *Chunk, keep: usize) trust {
     var c = oldChunks;
     while c != null {
       let next = (c as &Chunk).next;
@@ -537,7 +537,7 @@ pub struct ActorRegion {
 
   // A new object: 'size' is the compiler's, the header and the value. Null if
   // memory is out, or the value wants an alignment past 16
-  fn allocate(self: &mut, size: usize, ty: *TypeRecord) *u8 {
+  fn allocate(self: &mut, size: usize, ty: *TypeRecord) *u8 trust {
     let rec = ty as &TypeRecord;
     if rec.align > 16usize {
       return null;
@@ -581,14 +581,14 @@ pub struct ActorRegion {
       if self.capfinals != 0usize {
         cap = self.capfinals * 2usize;
       }
-      let grown = libc.realloc(self.finals as *u8, cap * mem.sizeof[usize]()) as *usize;
+      let grown = trust libc.realloc(self.finals as *u8, cap * mem.sizeof[usize]()) as *usize;
       if grown == null {
         panic("ActorGc: out of memory for the final list");
       }
       self.finals = grown;
       self.capfinals = cap;
     }
-    *(self.finals + self.nfinals) = header;
+    trust *(self.finals + self.nfinals) = header;
     self.nfinals = self.nfinals + 1usize;
   }
 
@@ -599,14 +599,14 @@ pub struct ActorRegion {
       if self.capgray != 0usize {
         cap = self.capgray * 2usize;
       }
-      let grown = libc.realloc(self.gray as *u8, cap * mem.sizeof[usize]()) as *usize;
+      let grown = trust libc.realloc(self.gray as *u8, cap * mem.sizeof[usize]()) as *usize;
       if grown == null {
         panic("ActorGc: out of memory for a collection");
       }
       self.gray = grown;
       self.capgray = cap;
     }
-    *(self.gray + self.ngray) = header;
+    trust *(self.gray + self.ngray) = header;
     self.ngray = self.ngray + 1usize;
   }
 
@@ -616,7 +616,7 @@ pub struct ActorRegion {
   // object is a cache miss, which was most of a collection's time: its lines are prefetched
   // here and the reference is marked 'pfRing' references later, by which time they have arrived.
   // 'drain' marks what is left when it runs out of objects to scan
-  fn queueMark(self: &mut, ring: *usize, header: *ActorGc, slot: *usize) {
+  fn queueMark(self: &mut, ring: *usize, header: *ActorGc, slot: *usize) trust {
     mem.prefetch[u8](header as *u8);
     mem.prefetch[u8]((header as *u8) + 64usize);
     let head = *(ring + pfHeadAt);
@@ -637,7 +637,7 @@ pub struct ActorRegion {
   }
 
   // Mark every queued reference
-  fn flushMarks(self: &mut, ring: *usize) {
+  fn flushMarks(self: &mut, ring: *usize) trust {
     while *(ring + pfCountAt) > 0usize {
       let at = *(ring + pfHeadAt);
       *(ring + pfHeadAt) = (at + 1usize) & (pfRing - 1usize);
@@ -646,7 +646,7 @@ pub struct ActorRegion {
     }
   }
 
-  fn markObject(self: &mut, header: *ActorGc, slot: *usize) {
+  fn markObject(self: &mut, header: *ActorGc, slot: *usize) trust {
     let h = header as &mut ActorGc;
     if h.flags & flagLarge != 0u32 {
       if h.flags & flagMarked == 0u32 {
@@ -670,7 +670,7 @@ pub struct ActorRegion {
     if dst == null {
       panic("ActorGc: out of memory for a collection");
     }
-    libc.memcpy(dst, h as *ActorGc as *u8, bytes);
+    trust libc.memcpy(dst, h as *ActorGc as *u8, bytes);
     h.flags = h.flags | flagForwarded;
     h.link = dst as usize;
     self.liveNow = self.liveNow + bytes;
@@ -679,7 +679,7 @@ pub struct ActorRegion {
   }
 
   // Hand the references the object at 'header' holds to the region's 'mark'
-  fn scanObject(self: &mut, header: usize) {
+  fn scanObject(self: &mut, header: usize) trust {
     let h = header as &ActorGc;
     let rec = h.ty as &TypeRecord;
     if rec.flags & 2u32 != 0u32 {
@@ -690,7 +690,7 @@ pub struct ActorRegion {
 
   // Scan the new chunks in order, and the large objects reached, until nothing
   // is left to scan (Cheney's scan: copying appends to the chunks being scanned)
-  fn drain(self: &mut) {
+  fn drain(self: &mut) trust {
     let ring = curGcRing;
     var going = true;
     while going {
@@ -725,12 +725,12 @@ pub struct ActorRegion {
   }
 
   // Has a collection found the object at 'header'?
-  fn reached(header: usize) bool {
+  fn reached(header: usize) bool trust {
     ((header as &ActorGc).flags & (flagForwarded | flagMarked)) != 0u32
   }
 
   // The object's header now: where it was copied, or where it stayed
-  fn moved(header: usize) usize {
+  fn moved(header: usize) usize trust {
     if (header as &ActorGc).flags & flagLarge != 0u32 {
       return header;
     }
@@ -741,7 +741,7 @@ pub struct ActorRegion {
   // cycle, copied with all it reaches, and its death run on the copy, newest
   // first, once. Those that were reached stay on the list, at their new
   // addresses.
-  fn finalizeDead(self: &mut) {
+  fn finalizeDead(self: &mut) trust {
     if self.nfinals == 0usize {
       return;
     }
@@ -796,7 +796,7 @@ pub struct ActorRegion {
 
   // A collection: the state at 'st', whose type record is 'rec', and what the
   // pending table parks with it, are the roots
-  fn collect(self: &mut, st: *u8, rec: *TypeRecord) {
+  fn collect(self: &mut, st: *u8, rec: *TypeRecord) trust {
     self.epoch = self.epoch + 1u32;
     if self.epoch == 0u32 {
       self.epoch = 1u32;
@@ -863,7 +863,7 @@ pub struct ActorRegion {
 
   // The actor has died, its state finalized: every object on the final list
   // finalized, newest first, and the region freed
-  fn die(self: &mut) {
+  fn die(self: &mut) trust {
     var i = self.nfinals;
     while i > 0usize {
       i = i - 1usize;
@@ -905,7 +905,7 @@ pub struct ActorRegion {
 // The region functions a collection made in the region calls, each handed the
 // MemRegion it holds, which is the 'vt' field of the actor's ActorRegion: one
 // pointer past its start
-fn blockRegion(r: *MemRegion) &uni ActorRegion {
+fn blockRegion(r: *MemRegion) &uni ActorRegion trust {
   ((r as usize - mem.sizeof[usize]()) as *ActorRegion) as &uni ActorRegion
 }
 
@@ -945,8 +945,8 @@ fn collectIfDue(g: &mut ActorRegion, st: *u8, rec: *TypeRecord) {
 /// first time it is asked for, and kept by the actor's Header until its death
 pub fn regionOf[S, M: Sendable](st: &mut S) &'static mut ActorRegion {
   let h = headerOf[S, M](st);
-  if (*h).gc as usize == 0usize {
-    (*h).gc = ActorRegion.create();
+  if trust (*h).gc as usize == 0usize {
+    trust (*h).gc = ActorRegion.create();
   }
-  (*h).gc as &mut ActorRegion
+  trust (*h).gc as &mut ActorRegion
 }

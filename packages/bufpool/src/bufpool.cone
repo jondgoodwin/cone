@@ -278,8 +278,8 @@ fn cacheHeld(tc: *ThreadCache) u64 {
   let g = glob();
   var total = 0u64;
   var c = 0usize;
-  while c < (*g).nClasses {
-    total = total + u64.from((*lineAt(tc, c)).count) * u64.from((*classAt(g, c)).blockSize);
+  while c < trust (*g).nClasses {
+    total = total + trust u64.from((*lineAt(tc, c)).count) * trust u64.from((*classAt(g, c)).blockSize);
     c = c + 1usize;
   }
   total
@@ -299,8 +299,8 @@ extern {
   fn @c mprotect(addr: *u8, size: usize, protect: i32) i32;
   fn @c madvise(addr: *u8, size: usize, advice: i32) i32;
   // conestd's threadexit.c: the process's one thread-exit slot (THREADS)
-  fn @c cone_threadExitAdd(callback: &fn @c ()) u32;
-  fn @c cone_threadExitArm(id: u32);
+  fn @c cone_threadExitAdd(callback: &fn @c ()) u32 trust;
+  fn @c cone_threadExitArm(id: u32) trust;
 }
 
 const memCommit = 0x1000u32;
@@ -345,12 +345,12 @@ const maxCache = 32u32;
 fn osAllocSlab(first: usize) *u8, *u8 {
   let total = slabBytes + slabBytes + page;
   #if #os == .windows {
-    let r = VirtualAlloc(null, total, memReserve, pageNoAccess);
+    let r = trust VirtualAlloc(null, total, memReserve, pageNoAccess);
     if r as usize == 0usize {return null, null;}
     let aligned = (r as usize + page + slabBytes - 1usize) & (0usize - slabBytes);
-    let c = VirtualAlloc((aligned - page) as *u8, first + page, memCommit, pageReadWrite);
+    let c = trust VirtualAlloc((aligned - page) as *u8, first + page, memCommit, pageReadWrite);
     if c as usize == 0usize {
-      VirtualFree(r, 0usize, memRelease);
+      trust VirtualFree(r, 0usize, memRelease);
       return null, null;
     }
     liveBlocks.addOrdered(1u64, MemOrder.Relaxed);
@@ -359,13 +359,13 @@ fn osAllocSlab(first: usize) *u8, *u8 {
     bufCommit.emit(u64.from(slabBytes), u64.from(first + page), 0u64, 0u64);
     return aligned as *u8, r;
   } #else {
-    let p = mmap(null, total, protReadWrite, mapPrivateAnonymous, 0i32 - 1i32, 0i64);
+    let p = trust mmap(null, total, protReadWrite, mapPrivateAnonymous, 0i32 - 1i32, 0i64);
     if p as usize == mapFailed {return null, null;}
     let aligned = (p as usize + page + slabBytes - 1usize) & (0usize - slabBytes);
     let head = aligned - page - p as usize;
-    if head > 0usize {munmap(p, head);}
+    if head > 0usize {trust munmap(p, head);}
     let tail = p as usize + total - (aligned + slabBytes);
-    if tail > 0usize {munmap((aligned + slabBytes) as *u8, tail);}
+    if tail > 0usize {trust munmap((aligned + slabBytes) as *u8, tail);}
     liveBlocks.addOrdered(1u64, MemOrder.Relaxed);
     liveBytes.addOrdered(u64.from(first), MemOrder.Relaxed);
     bufReserve.emit(u64.from(slabBytes), u64.from(total), 0u64, 0u64);
@@ -377,7 +377,7 @@ fn osAllocSlab(first: usize) *u8, *u8 {
 // A slab's whole reservation back to the OS: 'osBase' is what osAllocSlab
 // answered second, 'committed' the bytes of its blocks that are committed now
 fn osFreeSlab(osBase: *u8, committed: usize) {
-  #if #os == .windows {VirtualFree(osBase, 0usize, memRelease);} #else {munmap(osBase, slabBytes + page);}
+  #if #os == .windows {trust VirtualFree(osBase, 0usize, memRelease);} #else {trust munmap(osBase, slabBytes + page);}
   liveBlocks.subOrdered(1u64, MemOrder.Relaxed);
   liveBytes.subOrdered(u64.from(committed), MemOrder.Relaxed);
   bufRelease.emit(u64.from(slabBytes), u64.from(committed + page), 0u64, u64.from(slabBytes + slabBytes + page));
@@ -389,7 +389,7 @@ fn osFreeSlab(osBase: *u8, committed: usize) {
 fn osExtend(addr: *u8, bytes: usize) bool {
   var ok = true;
   #if #os == .windows {
-    ok = VirtualAlloc(addr, bytes, memCommit, pageReadWrite) as usize != 0usize;
+    ok = trust VirtualAlloc(addr, bytes, memCommit, pageReadWrite) as usize != 0usize;
   } #else {
     ok = true;
   }
@@ -405,10 +405,10 @@ fn osExtend(addr: *u8, bytes: usize) bool {
 // address range stays. Only at the bound, with the class's lock held; osRecommit is its inverse
 fn osDecommit(addr: *u8, bytes: usize) {
   #if #os == .windows {
-    VirtualFree(addr, bytes, memDecommit);
+    trust VirtualFree(addr, bytes, memDecommit);
   } #else {
-    madvise(addr, bytes, madvDontNeed);
-    mprotect(addr, bytes, protNone);
+    trust madvise(addr, bytes, madvDontNeed);
+    trust mprotect(addr, bytes, protNone);
   }
   liveBytes.subOrdered(u64.from(bytes), MemOrder.Relaxed);
   bufRelease.emit(u64.from(slabBytes), u64.from(bytes), 0u64, 0u64);
@@ -418,9 +418,9 @@ fn osDecommit(addr: *u8, bytes: usize) {
 fn osRecommit(addr: *u8, bytes: usize) bool {
   var ok = true;
   #if #os == .windows {
-    ok = VirtualAlloc(addr, bytes, memCommit, pageReadWrite) as usize != 0usize;
+    ok = trust VirtualAlloc(addr, bytes, memCommit, pageReadWrite) as usize != 0usize;
   } #else {
-    ok = mprotect(addr, bytes, protReadWrite) == 0i32;
+    ok = trust mprotect(addr, bytes, protReadWrite) == 0i32;
   }
   if ok {
     liveBytes.addOrdered(u64.from(bytes), MemOrder.Relaxed);
@@ -433,9 +433,9 @@ fn osRecommit(addr: *u8, bytes: usize) bool {
 fn osAlloc(size: usize) *u8 {
   var b = null as *u8;
   #if #os == .windows {
-    b = VirtualAlloc(null, size, memCommit | memReserve, pageReadWrite);
+    b = trust VirtualAlloc(null, size, memCommit | memReserve, pageReadWrite);
   } #else {
-    b = mmap(null, size, protReadWrite, mapPrivateAnonymous, 0i32 - 1i32, 0i64);
+    b = trust mmap(null, size, protReadWrite, mapPrivateAnonymous, 0i32 - 1i32, 0i64);
     if b as usize == mapFailed {b = null;}
   }
   if b as usize != 0usize {
@@ -448,7 +448,7 @@ fn osAlloc(size: usize) *u8 {
 }
 
 fn osFree(block: *u8, size: usize) {
-  #if #os == .windows {VirtualFree(block, 0usize, memRelease);} #else {munmap(block, size);}
+  #if #os == .windows {trust VirtualFree(block, 0usize, memRelease);} #else {trust munmap(block, size);}
   liveBlocks.subOrdered(1u64, MemOrder.Relaxed);
   liveBytes.subOrdered(u64.from(size), MemOrder.Relaxed);
   bufRelease.emit(0u64, u64.from(size), 0u64, u64.from(size));
@@ -489,31 +489,31 @@ struct SlabRec {
   fresh: Array[u64, 8]; // while decommitSlab runs: the bits it has just set (so a run is decommitted once); else 0
 }
 
-fn freshOf(s: *SlabRec) *u64 {(&(*s).fresh) as *u64}
+fn freshOf(s: *SlabRec) *u64 {trust (&(*s).fresh) as *u64}
 fn freshTest(s: *SlabRec, i: usize) bool {
-  ((*(freshOf(s) + (i >> 6usize)) >> u64.from(i & 63usize)) & 1u64) != 0u64
+  trust ((*(freshOf(s) + (i >> 6usize)) >> u64.from(i & 63usize)) & 1u64) != 0u64
 }
 fn freshSet(s: *SlabRec, i: usize) {
   let w = freshOf(s) + (i >> 6usize);
-  *w = *w | (1u64 << u64.from(i & 63usize));
+  trust *w = trust *w | (1u64 << u64.from(i & 63usize));
 }
 fn freshClear(s: *SlabRec, i: usize) {
   let w = freshOf(s) + (i >> 6usize);
-  *w = *w & ((1u64 << u64.from(i & 63usize)) ^ 0xFFFFFFFFFFFFFFFFu64);
+  trust *w = trust *w & ((1u64 << u64.from(i & 63usize)) ^ 0xFFFFFFFFFFFFFFFFu64);
 }
 
 // Under the class lock: a slab's decommit bitmap
-fn bitsOf(s: *SlabRec) *u64 {(&(*s).bits) as *u64}
+fn bitsOf(s: *SlabRec) *u64 {trust (&(*s).bits) as *u64}
 fn bitTest(s: *SlabRec, i: usize) bool {
-  ((*(bitsOf(s) + (i >> 6usize)) >> u64.from(i & 63usize)) & 1u64) != 0u64
+  trust ((*(bitsOf(s) + (i >> 6usize)) >> u64.from(i & 63usize)) & 1u64) != 0u64
 }
 fn bitSet(s: *SlabRec, i: usize) {
   let w = bitsOf(s) + (i >> 6usize);
-  *w = *w | (1u64 << u64.from(i & 63usize));
+  trust *w = trust *w | (1u64 << u64.from(i & 63usize));
 }
 fn bitClear(s: *SlabRec, i: usize) {
   let w = bitsOf(s) + (i >> 6usize);
-  *w = *w & ((1u64 << u64.from(i & 63usize)) ^ 0xFFFFFFFFFFFFFFFFu64);
+  trust *w = trust *w & ((1u64 << u64.from(i & 63usize)) ^ 0xFFFFFFFFFFFFFFFFu64);
 }
 
 // What one stockTake carries through takeLocked: bytes it has already counted into 'held' (CREDIT, spent
@@ -613,7 +613,7 @@ fn slabOf(b: *u8) *SlabRec {
 }
 
 // Called by the module's init, after it has made 'gAddr'
-fn blocksInit() {
+fn blocksInit() trust {
   let g = libc.calloc(1usize, mem.sizeof[Globals]()) as *Globals;
   if g as usize == 0usize {
     panic("bufpool: out of memory for the block stock");
@@ -650,58 +650,58 @@ fn blocksInit() {
 fn glob() *Globals {gAddr.loadOrdered(MemOrder.Relaxed) as *Globals}
 
 fn classAt(g: *Globals, c: usize) *ClassState {
-  ((&(*g).classes) as *ClassState) + c
+  trust ((&(*g).classes) as *ClassState) + c
 }
 
 fn lineAt(tc: *ThreadCache, c: usize) *CacheLine {
-  ((&(*tc).lines) as *CacheLine) + c
+  trust ((&(*tc).lines) as *CacheLine) + c
 }
 
 fn slotsOf(ln: *CacheLine) **u8 {
-  (&(*ln).slots) as **u8
+  trust (&(*ln).slots) as **u8
 }
 
 fn takesAt(tc: *ThreadCache, c: usize) *u64 {
-  ((&(*tc).takes) as *u64) + c
+  trust ((&(*tc).takes) as *u64) + c
 }
 
 fn returnsAt(tc: *ThreadCache, c: usize) *u64 {
-  ((&(*tc).returns) as *u64) + c
+  trust ((&(*tc).returns) as *u64) + c
 }
 
 // An idle block in the stock: its first word links it to the next
-fn linkNext(b: *u8) *u8 {*(b as **u8)}
-fn setNext(b: *u8, next: *u8) {*(b as **u8) = next;}
+fn linkNext(b: *u8) *u8 {trust *(b as **u8)}
+fn setNext(b: *u8, next: *u8) {trust *(b as **u8) = next;}
 
 /// Register a class of blocks of blockSize bytes (at least 8, a multiple of 8, at
 /// most a slab) carved from slabs of 2 MiB, each thread keeping up to cacheBlocks
 /// (at most 32) of them. Answers its number. During module initialisation only.
 pub fn registerClass(blockSize: usize, cacheBlocks: u32) usize {
   let g = glob();
-  (*g).regLock.lock();
-  if (*g).regHead as usize != 0usize {    // a record exists (live or retired): its lines hold the caps copied at its making
-    (*g).regLock.unlock();
+  trust (*g).regLock.lock();
+  if trust (*g).regHead as usize != 0usize {    // a record exists (live or retired): its lines hold the caps copied at its making
+    trust (*g).regLock.unlock();
     panic("bufpool: registerClass after the pool is in use; register classes in module initialisation");
   }
-  let c = (*g).nClasses;
+  let c = trust (*g).nClasses;
   if c >= maxClasses {
-    (*g).regLock.unlock();
+    trust (*g).regLock.unlock();
     panic("bufpool: too many block classes");
   }
   if blockSize < 8usize || blockSize > slabBytes || blockSize % 8usize != 0usize || cacheBlocks > maxCache {
-    (*g).regLock.unlock();
+    trust (*g).regLock.unlock();
     panic("bufpool: a block class needs blocks of 8 bytes or more (a multiple of 8) in a slab of 2 MiB, and a cache of 32 at most");
   }
   let cs = classAt(g, c);
-  (*cs).index = u32.from(c);
-  (*cs).blockSize = blockSize;
-  (*cs).perSlab = u32.from(slabBytes / blockSize);
-  (*cs).cacheCap = cacheBlocks;
+  trust (*cs).index = u32.from(c);
+  trust (*cs).blockSize = blockSize;
+  trust (*cs).perSlab = u32.from(slabBytes / blockSize);
+  trust (*cs).cacheCap = cacheBlocks;
   let half = cacheBlocks / 2u32;
-  (*cs).batch = if half == 0u32 {1u32} else {half};
-  (*cs).active = 1u32;
-  (*g).nClasses = c + 1usize;
-  (*g).regLock.unlock();
+  trust (*cs).batch = if half == 0u32 {1u32} else {half};
+  trust (*cs).active = 1u32;
+  trust (*g).nClasses = c + 1usize;
+  trust (*g).regLock.unlock();
   c
 }
 
@@ -709,8 +709,8 @@ pub fn registerClass(blockSize: usize, cacheBlocks: u32) usize {
 /// zero leaves the bound as it is.
 pub fn setLimits(maxBytes: usize, keepBytes: usize) {
   let g = glob();
-  if maxBytes != 0usize {(*g).maxBytes.store(u64.from(maxBytes));}
-  if keepBytes != 0usize {(*g).keepBytes.store(u64.from(keepBytes));}
+  if maxBytes != 0usize {trust (*g).maxBytes.store(u64.from(maxBytes));}
+  if keepBytes != 0usize {trust (*g).keepBytes.store(u64.from(keepBytes));}
 }
 
 // ---------------------------------------------------------------------------
@@ -733,20 +733,20 @@ const maxRoomWakes = 4u32;
 /// block, nor call back into the pool, and it must not block.
 pub fn addRoomWake(f: &fn @c ()) {
   let g = glob();
-  (*g).regLock.lock();
-  if (*g).regHead as usize != 0usize {
-    (*g).regLock.unlock();
+  trust (*g).regLock.lock();
+  if trust (*g).regHead as usize != 0usize {
+    trust (*g).regLock.unlock();
     panic("bufpool: addRoomWake after the pool is in use; register wakes in module initialisation");
   }
-  let n = (*g).roomWakeCount;
+  let n = trust (*g).roomWakeCount;
   if n >= maxRoomWakes {
-    (*g).regLock.unlock();
+    trust (*g).regLock.unlock();
     panic("bufpool: too many room wakes");
   }
   var held = f;    // kept as an address, as setFlushHook does
-  *(((&(*g).roomWakes) as *usize) + usize.from(n)) = mem.readRaw[usize](&uni held as *usize);
-  (*g).roomWakeCount = n + 1u32;
-  (*g).regLock.unlock();
+  trust *(((&(*g).roomWakes) as *usize) + usize.from(n)) = trust mem.readRaw[usize](&uni held as *usize);
+  trust (*g).roomWakeCount = n + 1u32;
+  trust (*g).regLock.unlock();
 }
 
 /// A caller the pool refused (tryAllocate or IoBuf.tryMake answered null) arms the
@@ -760,13 +760,13 @@ pub fn addRoomWake(f: &fn @c ()) {
 /// retry that finds room leaves the wake armed). Sequentially consistent, as the
 /// room events' reads are.
 pub fn armRoomWake() {
-  (*glob()).roomState.bitOr(roomArmedBit);
+  trust (*glob()).roomState.bitOr(roomArmedBit);
 }
 
 // A room event: room has just been made, outside every lock of the pool. When no
 // waiter has armed the wake this is one atomic load
 fn roomEvent(g: *Globals) inline {
-  let s = (*g).roomState.load();
+  let s = trust (*g).roomState.load();
   if s != 0u32 {
     roomEventArmed(g, s);
   }
@@ -791,15 +791,15 @@ fn roomEventArmed(g: *Globals, s: u32) {
   if s & roomHookBit != 0u32 {
     runRoomHook(g);       // test-only park point: after the room is made, before the flag is read
   }
-  let was = (*g).roomState.bitAnd(0xFFFFFFFFu32 - roomArmedBit);   // the one that sees it armed disarms it, and calls
+  let was = trust (*g).roomState.bitAnd(0xFFFFFFFFu32 - roomArmedBit);   // the one that sees it armed disarms it, and calls
   if was & roomArmedBit == 0u32 {
     return;
   }
   var i = 0usize;
-  let n = usize.from((*g).roomWakeCount);
+  let n = trust usize.from((*g).roomWakeCount);
   while i < n {
-    var p = *(((&(*g).roomWakes) as *usize) + i);
-    let w = mem.readRaw[&fn @c ()](&uni p as *(&fn @c ()));
+    var p = trust *(((&(*g).roomWakes) as *usize) + i);
+    let w = trust mem.readRaw[&fn @c ()](&uni p as *(&fn @c ()));
     w();
     i = i + 1usize;
   }
@@ -814,14 +814,14 @@ fn roomEventArmed(g: *Globals, s: u32) {
 /// word the event loads anyway.
 pub fn setRoomHook(f: &fn()) {
   var held = f;
-  (*glob()).roomHook = mem.readRaw[usize](&uni held as *usize);
-  (*glob()).roomState.bitOr(roomHookBit);
+  trust (*glob()).roomHook = trust mem.readRaw[usize](&uni held as *usize);
+  trust (*glob()).roomState.bitOr(roomHookBit);
 }
 
 fn runRoomHook(g: *Globals) {
-  var p = (*g).roomHook;
+  var p = trust (*g).roomHook;
   if p != 0usize {
-    let hook = mem.readRaw[&fn()](&uni p as *(&fn()));
+    let hook = trust mem.readRaw[&fn()](&uni p as *(&fn()));
     hook();
   }
 }
@@ -841,29 +841,29 @@ fn threadCache() *ThreadCache {
 // The calling thread's record: a retired one, or a new one on the registry
 fn makeCache() *ThreadCache {
   let g = glob();
-  (*g).regLock.lock();
-  var tc = (*g).freeRecs;
+  trust (*g).regLock.lock();
+  var tc = trust (*g).freeRecs;
   if tc as usize != 0usize {
-    (*g).freeRecs = (*tc).nextFree;
-    (*tc).nextFree = null;
+    trust (*g).freeRecs = trust (*tc).nextFree;
+    trust (*tc).nextFree = null;
   } else {
-    tc = libc.calloc(1usize, mem.sizeof[ThreadCache]()) as *ThreadCache;
+    tc = trust libc.calloc(1usize, mem.sizeof[ThreadCache]()) as *ThreadCache;
     if tc as usize == 0usize {
-      (*g).regLock.unlock();
+      trust (*g).regLock.unlock();
       panic("bufpool: out of memory for a thread's cache");
     }
-    (*tc).nextReg = (*g).regHead;
-    (*g).regHead = tc;
+    trust (*tc).nextReg = trust (*g).regHead;
+    trust (*g).regHead = tc;
   }
-  (*tc).live = 1u32;
+  trust (*tc).live = 1u32;
   var c = 0usize;
   while c < maxClasses {
-    (*lineAt(tc, c)).cap = (*classAt(g, c)).cacheCap;
+    trust (*lineAt(tc, c)).cap = trust (*classAt(g, c)).cacheCap;
     c = c + 1usize;
   }
-  (*g).regLock.unlock();
+  trust (*g).regLock.unlock();
   myCache = tc;
-  cone_threadExitArm((*g).exitId);    // so bufpoolThreadEnded runs when this thread ends
+  trust cone_threadExitArm((*g).exitId);    // so bufpoolThreadEnded runs when this thread ends
   tc
 }
 
@@ -880,22 +880,22 @@ fn makeCache() *ThreadCache {
 fn @c bufpoolThreadEnded() {
   let g = glob();
   let tc = myCache;
-  myCache = (*g).lateRec;
-  if tc as usize == 0usize || tc == (*g).lateRec {
+  myCache = trust (*g).lateRec;
+  if tc as usize == 0usize || tc == trust (*g).lateRec {
     return;
   }
-  (*g).regLock.lock();
+  trust (*g).regLock.lock();
   var gave = false;
-  if (*g).stopping.load() == 0u32 {   // the final has not begun (the lock orders this against it)
+  if trust (*g).stopping.load() == 0u32 {   // the final has not begun (the lock orders this against it)
     flushCache(tc, false);            // under the registry's lock: the room event is made after it
-    (*tc).live = 0u32;
-    (*tc).nextFree = (*g).freeRecs;
-    (*g).freeRecs = tc;
+    trust (*tc).live = 0u32;
+    trust (*tc).nextFree = trust (*g).freeRecs;
+    trust (*g).freeRecs = tc;
     gave = true;
   } else {
-    (*tc).live = 0u32;                // ended: the final flushes it if it has not yet walked past it; nothing is given back here
+    trust (*tc).live = 0u32;                // ended: the final flushes it if it has not yet walked past it; nothing is given back here
   }
-  (*g).regLock.unlock();
+  trust (*g).regLock.unlock();
   if gave {roomAnnounce(g);}      // 'myCache' is the late record: a wake that takes or returns goes straight to the stock
 }
 
@@ -908,7 +908,7 @@ fn lateTake(g: *Globals, c: usize) *u8 {
   if stockTake(g, cs, 1u32, &one, true) == 0u32 {
     return null;
   }
-  (*cs).lateTakes.add(1u64);
+  trust (*cs).lateTakes.add(1u64);
   one
 }
 
@@ -917,7 +917,7 @@ fn lateReturn(g: *Globals, c: usize, b: *u8) {
   let cs = classAt(g, c);
   var one = b;
   stockPut(g, cs, &one, 1u32, true);
-  (*cs).lateReturns.add(1u64);
+  trust (*cs).lateReturns.add(1u64);
 }
 
 // ---------------------------------------------------------------------------
@@ -928,12 +928,12 @@ fn lateReturn(g: *Globals, c: usize, b: *u8) {
 fn blockTake(c: usize) *u8 {
   let tc = threadCache();
   let t = takesAt(tc, c);
-  *t = *t + 1u64;
+  trust *t = trust *t + 1u64;
   let ln = lineAt(tc, c);
-  let n = (*ln).count;
+  let n = trust (*ln).count;
   if n != 0u32 {
-    (*ln).count = n - 1u32;
-    return *(slotsOf(ln) + usize.from(n - 1u32));
+    trust (*ln).count = n - 1u32;
+    return trust *(slotsOf(ln) + usize.from(n - 1u32));
   }
   refill(tc, c, ln)
 }
@@ -941,24 +941,24 @@ fn blockTake(c: usize) *u8 {
 // The cache is empty: a batch from the stock, one block of it answered
 fn refill(tc: *ThreadCache, c: usize, ln: *CacheLine) *u8 {
   let g = glob();
-  if tc == (*g).lateRec {
+  if tc == trust (*g).lateRec {
     return lateTake(g, c);
   }
-  (*tc).misses = (*tc).misses + 1u64;
+  trust (*tc).misses = trust (*tc).misses + 1u64;
   let cs = classAt(g, c);
-  let want = if (*ln).cap == 0u32 {1u32} else {(*cs).batch};
+  let want = if trust (*ln).cap == 0u32 {1u32} else {trust (*cs).batch};
   // The batch lands in the line's own slots, so room made on the way (a slab given back to make
   // room for this one) is announced after the line is whole, and the block read before it
   let got = stockTake(g, cs, want, slotsOf(ln), false);
   if got == 0u32 {
     let t = takesAt(tc, c);
-    *t = *t - 1u64;
+    trust *t = trust *t - 1u64;
     roomAnnounce(g);
     return null;
   }
-  (*ln).count = got - 1u32;
-  bufCache.emit(0u64, (*tc).misses, u64.from(tc as usize), cacheHeld(tc));
-  let b = *(slotsOf(ln) + usize.from(got - 1u32));
+  trust (*ln).count = got - 1u32;
+  trust bufCache.emit(0u64, (*tc).misses, u64.from(tc as usize), cacheHeld(tc));
+  let b = trust *(slotsOf(ln) + usize.from(got - 1u32));
   roomAnnounce(g);
   b
 }
@@ -967,45 +967,45 @@ fn refill(tc: *ThreadCache, c: usize, ln: *CacheLine) *u8 {
 fn blockPut(c: usize, b: *u8) {
   let tc = threadCache();
   let r = returnsAt(tc, c);
-  *r = *r + 1u64;
+  trust *r = trust *r + 1u64;
   let ln = lineAt(tc, c);
-  if (*ln).count >= (*ln).cap {
-    if tc == (*glob()).lateRec {
+  if trust (*ln).count >= trust (*ln).cap {
+    if tc == trust (*glob()).lateRec {
       lateReturn(glob(), c, b);
       return;
     }
     spill(tc, c, ln);
-    if (*ln).cap == 0u32 {
+    if trust (*ln).cap == 0u32 {
       // no cache: the block goes straight to the stock
       let e = slotsOf(ln);
-      *e = b;
+      trust *e = b;
       stockPut(glob(), classAt(glob(), c), e, 1u32, true);
       return;
     }
     // the spill's room is announced once the block is in the line: a wake that returns blocks
     // must find the line whole
-    *(slotsOf(ln) + usize.from((*ln).count)) = b;
-    (*ln).count = (*ln).count + 1u32;
+    trust *(slotsOf(ln) + usize.from((*ln).count)) = b;
+    trust (*ln).count = trust (*ln).count + 1u32;
     roomAnnounce(glob());
     return;
   }
-  *(slotsOf(ln) + usize.from((*ln).count)) = b;
-  (*ln).count = (*ln).count + 1u32;
+  trust *(slotsOf(ln) + usize.from((*ln).count)) = b;
+  trust (*ln).count = trust (*ln).count + 1u32;
 }
 
 // The cache is full: its oldest batch back to the stock, the rest moved down
 fn spill(tc: *ThreadCache, c: usize, ln: *CacheLine) {
-  let n = (*ln).count;
+  let n = trust (*ln).count;
   if n == 0u32 {
     return;
   }
   let g = glob();
   let cs = classAt(g, c);
-  let k = if (*cs).batch < n {(*cs).batch} else {n};
+  let k = if trust (*cs).batch < n {trust (*cs).batch} else {n};
   stockPut(g, cs, slotsOf(ln), k, false);     // announced by blockPut, after the line is whole
-  mem.moveRaw[*u8](slotsOf(ln), slotsOf(ln) + usize.from(k), usize.from(n - k));
-  (*ln).count = n - k;
-  bufCache.emit(0u64, (*tc).misses, u64.from(tc as usize), cacheHeld(tc));
+  trust mem.moveRaw[*u8](slotsOf(ln), slotsOf(ln) + usize.from(k), usize.from(n - k));
+  trust (*ln).count = n - k;
+  trust bufCache.emit(0u64, (*tc).misses, u64.from(tc as usize), cacheHeld(tc));
 }
 
 /// All of this thread's cache back to the stock, and its record retired for
@@ -1013,16 +1013,16 @@ fn spill(tc: *ThreadCache, c: usize, ln: *CacheLine) {
 /// (THREADS)
 pub fn flushThread() {
   let tc = myCache;
-  if tc as usize == 0usize || tc == (*glob()).lateRec {
+  if tc as usize == 0usize || tc == trust (*glob()).lateRec {
     return;
   }
   let g = glob();
-  (*g).regLock.lock();       // under the lock, as a thread's end is, so that the final's flush cannot empty these lines too
+  trust (*g).regLock.lock();       // under the lock, as a thread's end is, so that the final's flush cannot empty these lines too
   flushCache(tc, false);
-  (*tc).live = 0u32;
-  (*tc).nextFree = (*g).freeRecs;
-  (*g).freeRecs = tc;
-  (*g).regLock.unlock();
+  trust (*tc).live = 0u32;
+  trust (*tc).nextFree = trust (*g).freeRecs;
+  trust (*g).freeRecs = tc;
+  trust (*g).regLock.unlock();
   myCache = null;
   roomAnnounce(g);
 }
@@ -1034,13 +1034,13 @@ pub fn flushThread() {
 /// No program sets it.
 pub fn setDecommitHook(f: &fn()) {
   var held = f;
-  (*glob()).decommitHook = mem.readRaw[usize](&uni held as *usize);
+  trust (*glob()).decommitHook = trust mem.readRaw[usize](&uni held as *usize);
 }
 
 fn runDecommitHook(g: *Globals) {
-  var p = (*g).decommitHook;
+  var p = trust (*g).decommitHook;
   if p != 0usize {
-    let hook = mem.readRaw[&fn()](&uni p as *(&fn()));
+    let hook = trust mem.readRaw[&fn()](&uni p as *(&fn()));
     hook();
   }
 }
@@ -1058,19 +1058,19 @@ pub fn checkSlabs() u64 {
   var faults = 0u64;
   var bytes = 0u64;
   var c = 0usize;
-  while c < (*g).nClasses {
+  while c < trust (*g).nClasses {
     let cs = classAt(g, c);
-    let bs = (*cs).blockSize;
-    (*cs).lock.lock();
+    let bs = trust (*cs).blockSize;
+    trust (*cs).lock.lock();
     var idle = 0usize;
-    var s = (*cs).all;
+    var s = trust (*cs).all;
     while s as usize != 0usize {
-      let carved = usize.from((*s).carved);
+      let carved = trust usize.from((*s).carved);
       var free = 0usize;
-      var b = (*s).freeHead;
+      var b = trust (*s).freeHead;
       while b as usize != 0usize && free <= carved {
         free = free + 1usize;
-        let i = ((b as usize) - ((*s).base as usize)) / bs;
+        let i = trust ((b as usize) - ((*s).base as usize)) / bs;
         if slabOf(b) != s || i >= carved || (bs >= page && bitTest(s, i)) {faults = faults + 1u64;}
         b = linkNext(b);
       }
@@ -1083,21 +1083,21 @@ pub fn checkSlabs() u64 {
         }
         i = i + 1usize;
       }
-      if marked != usize.from((*s).decommitted) {faults = faults + 1u64;}
-      if free + marked + usize.from((*s).used) != carved {faults = faults + 1u64;}
-      let ce = usize.from((*s).commitEnd);
+      if marked != trust usize.from((*s).decommitted) {faults = faults + 1u64;}
+      if free + marked + trust usize.from((*s).used) != carved {faults = faults + 1u64;}
+      let ce = trust usize.from((*s).commitEnd);
       if ce < carved * bs || ce > slabBytes || ce % commitChunk != 0usize {faults = faults + 1u64;}
-      if ((*s).listed != 0u32) != ((*s).used < (*s).total) {faults = faults + 1u64;}
+      if trust ((*s).listed != 0u32) != trust ((*s).used < (*s).total) {faults = faults + 1u64;}
       idle = idle + free;
       bytes = bytes + u64.from(ce - marked * bs);
-      s = (*s).nextA;
+      s = trust (*s).nextA;
     }
-    if idle != (*cs).idleBlocks.loadOrdered(MemOrder.Relaxed) {faults = faults + 1u64;}
-    (*cs).lock.unlock();
+    if idle != trust (*cs).idleBlocks.loadOrdered(MemOrder.Relaxed) {faults = faults + 1u64;}
+    trust (*cs).lock.unlock();
     c = c + 1usize;
   }
-  bytes = bytes + (*g).bigBytes.load();
-  if bytes != (*g).held.load() || bytes != liveBytes.load() {faults = faults + 1u64;}
+  bytes = bytes + trust (*g).bigBytes.load();
+  if bytes != trust (*g).held.load() || bytes != liveBytes.load() {faults = faults + 1u64;}
   faults
 }
 
@@ -1111,14 +1111,14 @@ pub fn checkSlabs() u64 {
 /// test marks its own thread). No program sets it.
 pub fn setFlushHook(f: &fn()) {
   var held = f;    // kept as an address: a borrowed reference cannot be stored in a global's field
-  (*glob()).flushHook = mem.readRaw[usize](&uni held as *usize);
+  trust (*glob()).flushHook = trust mem.readRaw[usize](&uni held as *usize);
 }
 
 // The test-only park point, called with the line's count read and not yet emptied
 fn runFlushHook(g: *Globals) {
-  var p = (*g).flushHook;
+  var p = trust (*g).flushHook;
   if p != 0usize {
-    let hook = mem.readRaw[&fn()](&uni p as *(&fn()));
+    let hook = trust mem.readRaw[&fn()](&uni p as *(&fn()));
     hook();
   }
 }
@@ -1131,10 +1131,10 @@ fn flushCache(tc: *ThreadCache, fire: bool) {
   var c = 0usize;
   while c < maxClasses {
     let ln = lineAt(tc, c);
-    let n = (*ln).count;
+    let n = trust (*ln).count;
     if n != 0u32 {
       runFlushHook(g);    // test-only park point: n is read, the line is not yet emptied
-      (*ln).count = 0u32;
+      trust (*ln).count = 0u32;
       stockPut(g, classAt(g, c), slotsOf(ln), n, fire);
     }
     c = c + 1usize;
@@ -1152,29 +1152,29 @@ fn stockTake(g: *Globals, cs: *ClassState, want: u32, dest: **u8, fire: bool) u3
   let cx = &uni ctx as *TakeCtx;
   var got = 0u32;
   while true {
-    (*cx).need = 0u64;
-    (*cs).lock.lock();
+    trust (*cx).need = 0u64;
+    trust (*cs).lock.lock();
     got = takeLocked(g, cs, want, dest, cx);
-    (*cs).lock.unlock();
-    if got > 0u32 || (*cx).failed != 0u32 {
+    trust (*cs).lock.unlock();
+    if got > 0u32 || trust (*cx).failed != 0u32 {
       break;
     }
-    if (*cx).need != 0u64 {
+    if trust (*cx).need != 0u64 {
       // A slab of the class has blocks to give but the bound would not count the bytes they need (a
       // commit chunk to carve, a decommitted block to bring back): make room for them, outside the
       // lock, as a new slab would, and take again with the bytes counted
-      if (*cx).need > (*cx).credit {
-        if !reserveRoom(g, usize.from((*cx).need - (*cx).credit), limitOf(g, cs), fire) {
+      if trust (*cx).need > trust (*cx).credit {
+        if !trust reserveRoom(g, usize.from((*cx).need - (*cx).credit), limitOf(g, cs), fire) {
           break;
         }
-        (*cx).credit = (*cx).need;
+        trust (*cx).credit = trust (*cx).need;
       }
     } else if !newSlab(g, cs, fire) {
       break;
     }
   }
-  if (*cx).credit != 0u64 {         // counted and not spent: given back
-    (*g).held.sub((*cx).credit);
+  if trust (*cx).credit != 0u64 {         // counted and not spent: given back
+    trust (*g).held.sub((*cx).credit);
     if fire {roomEvent(g);} else {noteRoom();}
   }
   got
@@ -1186,11 +1186,11 @@ fn stockTake(g: *Globals, cs: *ClassState, want: u32, dest: **u8, fire: bool) u3
 // because the bound or the OS refuses the bytes it needs is passed over to the next
 fn takeLocked(g: *Globals, cs: *ClassState, want: u32, dest: **u8, cx: *TakeCtx) u32 {
   var got = 0u32;
-  var s = (*cs).partial;
+  var s = trust (*cs).partial;
   while got < want && s as usize != 0usize {
-    let nextS = (*s).nextP;
+    let nextS = trust (*s).nextP;
     got = takeFrom(g, cs, s, want, dest, got, cx);
-    if (*s).used == (*s).total {
+    if trust (*s).used == trust (*s).total {
       unlistPartial(cs, s);
     }
     s = nextS;
@@ -1202,8 +1202,8 @@ fn takeLocked(g: *Globals, cs: *ClassState, want: u32, dest: **u8, cx: *TakeCtx)
 // (never reserveRoom: no making room under a class lock). False when the bound refuses
 fn payFor(g: *Globals, cs: *ClassState, bytes: usize, cx: *TakeCtx) bool {
   let n = u64.from(bytes);
-  if (*cx).credit >= n {
-    (*cx).credit = (*cx).credit - n;
+  if trust (*cx).credit >= n {
+    trust (*cx).credit = trust (*cx).credit - n;
     return true;
   }
   reserve(g, bytes, limitOf(g, cs))
@@ -1211,13 +1211,13 @@ fn payFor(g: *Globals, cs: *ClassState, bytes: usize, cx: *TakeCtx) bool {
 
 fn noteNeed(cx: *TakeCtx, bytes: usize) {
   let n = u64.from(bytes);
-  if (*cx).need == 0u64 || n < (*cx).need {(*cx).need = n;}
+  if trust (*cx).need == 0u64 || n < trust (*cx).need {trust (*cx).need = n;}
 }
 
 // Bytes paid for a commit the OS then refused: kept as credit, which the take gives back at its end
 fn refundTo(cx: *TakeCtx, bytes: usize) {
-  (*cx).credit = (*cx).credit + u64.from(bytes);
-  (*cx).failed = 1u32;
+  trust (*cx).credit = trust (*cx).credit + u64.from(bytes);
+  trust (*cx).failed = 1u32;
 }
 
 // Under the lock: from slab s, blocks into dest[start..want]; the count then in dest
@@ -1225,23 +1225,23 @@ fn takeFrom(g: *Globals, cs: *ClassState, s: *SlabRec, want: u32, dest: **u8, st
   var got = start;
   var more = true;
   while got < want && more {
-    let h = (*s).freeHead;
+    let h = trust (*s).freeHead;
     if h as usize != 0usize {
-      (*s).freeHead = linkNext(h);
-      (*cs).idleBlocks.storeOrdered((*cs).idleBlocks.loadOrdered(MemOrder.Relaxed) - 1usize, MemOrder.Relaxed);
-      *(dest + usize.from(got)) = h;
-      (*s).used = (*s).used + 1u32;
+      trust (*s).freeHead = linkNext(h);
+      trust (*cs).idleBlocks.storeOrdered((*cs).idleBlocks.loadOrdered(MemOrder.Relaxed) - 1usize, MemOrder.Relaxed);
+      trust *(dest + usize.from(got)) = h;
+      trust (*s).used = trust (*s).used + 1u32;
       got = got + 1u32;
     } else {
       var c = null as *u8;
-      if (*s).carved < (*s).total {c = carveOne(g, cs, s, cx);}
+      if trust (*s).carved < trust (*s).total {c = carveOne(g, cs, s, cx);}
       if c as usize != 0usize {
-        *(dest + usize.from(got)) = c;
-        (*s).used = (*s).used + 1u32;
+        trust *(dest + usize.from(got)) = c;
+        trust (*s).used = trust (*s).used + 1u32;
         got = got + 1u32;
-      } else if (*s).decommitted > 0u32 {
+      } else if trust (*s).decommitted > 0u32 {
         let n = recommitRun(g, cs, s, want - got, dest + usize.from(got), cx);
-        (*s).used = (*s).used + n;
+        trust (*s).used = trust (*s).used + n;
         got = got + n;
         if n == 0u32 {more = false;}
       } else {
@@ -1255,30 +1255,30 @@ fn takeFrom(g: *Globals, cs: *ClassState, s: *SlabRec, want: u32, dest: **u8, st
 // Under the lock: the slab's next never-carved block, its bytes committed (and counted) if the mark
 // leaves the committed part, one commit chunk at a time; null when the bound or the OS refuses them
 fn carveOne(g: *Globals, cs: *ClassState, s: *SlabRec, cx: *TakeCtx) *u8 {
-  let at = usize.from((*s).carved) * (*cs).blockSize;
-  let end = at + (*cs).blockSize;
-  let have = usize.from((*s).commitEnd);
+  let at = trust usize.from((*s).carved) * trust (*cs).blockSize;
+  let end = at + trust (*cs).blockSize;
+  let have = trust usize.from((*s).commitEnd);
   if end > have {
     let ext = chunkCeil(end) - have;
     if !payFor(g, cs, ext, cx) {
       noteNeed(cx, ext);
       return null;
     }
-    if !osExtend((*s).base + have, ext) {
+    if !trust osExtend((*s).base + have, ext) {
       refundTo(cx, ext);
       return null;
     }
-    (*s).commitEnd = u32.from(have + ext);
+    trust (*s).commitEnd = u32.from(have + ext);
   }
-  (*s).carved = (*s).carved + 1u32;
-  (*s).base + at
+  trust (*s).carved = trust (*s).carved + 1u32;
+  trust (*s).base + at
 }
 
 // Under the lock: up to maxN decommitted blocks of the slab, adjacent ones in one call, brought back and
 // written to dest; the bytes are counted first, a refusal of the run falls back to one block. Answers the count
 fn recommitRun(g: *Globals, cs: *ClassState, s: *SlabRec, maxN: u32, dest: **u8, cx: *TakeCtx) u32 {
-  let bs = (*cs).blockSize;
-  let carved = usize.from((*s).carved);
+  let bs = trust (*cs).blockSize;
+  let carved = trust usize.from((*s).carved);
   var i = 0usize;
   while i < carved && !bitTest(s, i) {i = i + 1usize;}
   if i >= carved {return 0u32;}
@@ -1291,17 +1291,17 @@ fn recommitRun(g: *Globals, cs: *ClassState, s: *SlabRec, maxN: u32, dest: **u8,
       return 0u32;
     }
   }
-  if !osRecommit((*s).base + i * bs, r * bs) {
+  if !trust osRecommit((*s).base + i * bs, r * bs) {
     refundTo(cx, r * bs);
     return 0u32;
   }
   var k = 0usize;
   while k < r {
     bitClear(s, i + k);
-    *(dest + k) = (*s).base + (i + k) * bs;
+    trust *(dest + k) = trust (*s).base + (i + k) * bs;
     k = k + 1usize;
   }
-  (*s).decommitted = (*s).decommitted - u32.from(r);
+  trust (*s).decommitted = trust (*s).decommitted - u32.from(r);
   u32.from(r)
 }
 
@@ -1312,7 +1312,7 @@ fn chunkCeil(n: usize) usize {
   (n + commitChunk - 1usize) & (0usize - commitChunk)
 }
 
-fn unlistPartial(cs: *ClassState, s: *SlabRec) {
+fn unlistPartial(cs: *ClassState, s: *SlabRec) trust {
   let p = (*s).prevP;
   let n = (*s).nextP;
   if p as usize != 0usize {(*p).nextP = n;} else {(*cs).partial = n;}
@@ -1322,7 +1322,7 @@ fn unlistPartial(cs: *ClassState, s: *SlabRec) {
   (*s).listed = 0u32;
 }
 
-fn listPartial(cs: *ClassState, s: *SlabRec) {
+fn listPartial(cs: *ClassState, s: *SlabRec) trust {
   (*s).nextP = null;
   (*s).prevP = (*cs).partialTail;
   if (*cs).partialTail as usize != 0usize {
@@ -1346,30 +1346,30 @@ fn listPartial(cs: *ClassState, s: *SlabRec) {
 // Room is made, so the room event is made after the lock is released ('fire'; a caller that holds
 // the registry's lock passes false)
 fn stockPut(g: *Globals, cs: *ClassState, src: **u8, n: u32, fire: bool) {
-  (*cs).lock.lock();
+  trust (*cs).lock.lock();
   var i = 0usize;
   let count = usize.from(n);
   while i < count {
-    let b = *(src + i);
+    let b = trust *(src + i);
     let s = slabOf(b);
-    if (*s).cls != (*cs).index {
+    if trust (*s).cls != trust (*cs).index {
       panic("bufpool: a block was returned to a class it did not come from, or is not the pool's");
     }
-    setNext(b, (*s).freeHead);
-    (*s).freeHead = b;
-    (*s).used = (*s).used - 1u32;
-    if (*s).listed == 0u32 {
+    trust setNext(b, (*s).freeHead);
+    trust (*s).freeHead = b;
+    trust (*s).used = trust (*s).used - 1u32;
+    if trust (*s).listed == 0u32 {
       listPartial(cs, s);
     }
     i = i + 1usize;
   }
-  (*cs).idleBlocks.storeOrdered((*cs).idleBlocks.loadOrdered(MemOrder.Relaxed) + count, MemOrder.Relaxed);
+  trust (*cs).idleBlocks.storeOrdered((*cs).idleBlocks.loadOrdered(MemOrder.Relaxed) + count, MemOrder.Relaxed);
   var doomed = null as *SlabRec;
-  let keep = (*g).keepBytes.load();
+  let keep = trust (*g).keepBytes.load();
   if idleBytes(g) > keep {
     doomed = reclaim(g, cs, keep);
   }
-  (*cs).lock.unlock();
+  trust (*cs).lock.unlock();
   if fire {roomEvent(g);} else {noteRoom();}
   freeSlabs(g, doomed, fire);
 }
@@ -1379,10 +1379,10 @@ fn stockPut(g: *Globals, cs: *ClassState, src: **u8, n: u32, fire: bool) {
 fn idleBytes(g: *Globals) u64 {
   var total = 0u64;
   var c = 0usize;
-  let n = (*g).nClasses;
+  let n = trust (*g).nClasses;
   while c < n {
     let cs = classAt(g, c);
-    total = total + u64.from((*cs).idleBlocks.loadOrdered(MemOrder.Relaxed) * (*cs).blockSize);
+    total = total + trust u64.from((*cs).idleBlocks.loadOrdered(MemOrder.Relaxed) * (*cs).blockSize);
     c = c + 1usize;
   }
   total
@@ -1394,22 +1394,22 @@ fn idleBytes(g: *Globals) u64 {
 fn reclaim(g: *Globals, cs: *ClassState, keep: u64) *SlabRec {
   var doomed = null as *SlabRec;
   var idle = idleBytes(g);
-  var s = (*cs).all;
+  var s = trust (*cs).all;
   while s as usize != 0usize {
-    let next = (*s).nextA;
-    if (*s).used == 0u32 {
-      let idleHere = usize.from((*s).carved - (*s).decommitted);    // its free list: the decommitted blocks hold no bytes
-      let own = u64.from(idleHere * (*cs).blockSize);
+    let next = trust (*s).nextA;
+    if trust (*s).used == 0u32 {
+      let idleHere = trust usize.from((*s).carved - (*s).decommitted);    // its free list: the decommitted blocks hold no bytes
+      let own = trust u64.from(idleHere * (*cs).blockSize);
       if idle >= keep + own {
-        if (*s).listed != 0u32 {unlistPartial(cs, s);}
-        let p = (*s).prevA;
-        if p as usize != 0usize {(*p).nextA = next;} else {(*cs).all = next;}
-        if next as usize != 0usize {(*next).prevA = p;}
-        (*cs).slabs.storeOrdered((*cs).slabs.loadOrdered(MemOrder.Relaxed) - 1usize, MemOrder.Relaxed);
-        (*cs).idleBlocks.storeOrdered((*cs).idleBlocks.loadOrdered(MemOrder.Relaxed) - idleHere, MemOrder.Relaxed);
+        if trust (*s).listed != 0u32 {unlistPartial(cs, s);}
+        let p = trust (*s).prevA;
+        if p as usize != 0usize {trust (*p).nextA = next;} else {trust (*cs).all = next;}
+        if next as usize != 0usize {trust (*next).prevA = p;}
+        trust (*cs).slabs.storeOrdered((*cs).slabs.loadOrdered(MemOrder.Relaxed) - 1usize, MemOrder.Relaxed);
+        trust (*cs).idleBlocks.storeOrdered((*cs).idleBlocks.loadOrdered(MemOrder.Relaxed) - idleHere, MemOrder.Relaxed);
         idle = idle - own;
-        (*s).nextA = doomed;
-        (*s).prevA = null;
+        trust (*s).nextA = doomed;
+        trust (*s).prevA = null;
         doomed = s;
       }
     }
@@ -1424,13 +1424,13 @@ fn freeSlabs(g: *Globals, head: *SlabRec, fire: bool) {
   if head as usize == 0usize {return;}
   var s = head;
   while s as usize != 0usize {
-    let next = (*s).nextA;
-    let osBase = (*s).osBase;
+    let next = trust (*s).nextA;
+    let osBase = trust (*s).osBase;
     // the bytes it holds: its committed part less its decommitted blocks
-    let committed = usize.from((*s).commitEnd) - usize.from((*s).decommitted) * (*classAt(g, usize.from((*s).cls))).blockSize;
+    let committed = trust usize.from((*s).commitEnd) - trust usize.from((*s).decommitted) * trust (*classAt(g, usize.from((*s).cls))).blockSize;
     osFreeSlab(osBase, committed);
-    (*g).held.sub(u64.from(committed));
-    (*g).osFrees.add(1u64);
+    trust (*g).held.sub(u64.from(committed));
+    trust (*g).osFrees.add(1u64);
     s = next;
   }
   if fire {roomEvent(g);} else {noteRoom();}     // 'held' is lower
@@ -1447,12 +1447,12 @@ fn freeSlabs(g: *Globals, head: *SlabRec, fire: bool) {
 // away a moment later would be refused with room in hand and no event to wake it (ROOM WAKE)
 fn reserve(g: *Globals, size: usize, limit: u64) bool {
   let n = u64.from(size);
-  var cur = (*g).held.load();
+  var cur = trust (*g).held.load();
   while true {
     if cur + n > limit {
       return false;
     }
-    let seen, ok = (*g).held.compareSwap(cur, cur + n);
+    let seen, ok = trust (*g).held.compareSwap(cur, cur + n);
     if ok {
       return true;
     }
@@ -1482,7 +1482,7 @@ fn reserveRoom(g: *Globals, size: usize, limit: u64, fire: bool) bool {
 // refusal does not strip every class. Nothing is kept: at the limit the keep bound does not apply.
 // Either bank's idle blocks serve: the plain bank's lowers 'held' for the try bank's mark too
 fn decommitForRoom(g: *Globals, size: usize, limit: u64, fire: bool) bool {
-  let n = (*g).nClasses;
+  let n = trust (*g).nClasses;
   var visited = 0u32;
   var freed = 0usize;
   var ok = false;
@@ -1492,8 +1492,8 @@ fn decommitForRoom(g: *Globals, size: usize, limit: u64, fire: bool) bool {
     var c = 0usize;
     while c < n {
       let cs = classAt(g, c);
-      let bytes = (*cs).idleBlocks.loadOrdered(MemOrder.Relaxed) * (*cs).blockSize;    // a hint, read without the lock
-      if (visited & (1u32 << u32.from(c))) == 0u32 && (*cs).blockSize >= page && bytes > bestBytes {
+      let bytes = trust (*cs).idleBlocks.loadOrdered(MemOrder.Relaxed) * trust (*cs).blockSize;    // a hint, read without the lock
+      if (visited & (1u32 << u32.from(c))) == 0u32 && trust (*cs).blockSize >= page && bytes > bestBytes {
         best = c;
         bestBytes = bytes;
       }
@@ -1502,13 +1502,13 @@ fn decommitForRoom(g: *Globals, size: usize, limit: u64, fire: bool) bool {
     if best == n {break;}
     visited = visited | (1u32 << u32.from(best));
     let cs = classAt(g, best);
-    (*cs).lock.lock();
-    var s = (*cs).partial;
+    trust (*cs).lock.lock();
+    var s = trust (*cs).partial;
     while s as usize != 0usize && !fits(g, size, limit) {
-      if (*s).freeHead as usize != 0usize {freed = freed + decommitSlab(g, cs, s);}
-      s = (*s).nextP;
+      if trust (*s).freeHead as usize != 0usize {freed = freed + decommitSlab(g, cs, s);}
+      s = trust (*s).nextP;
     }
-    (*cs).lock.unlock();
+    trust (*cs).lock.unlock();
     ok = reserve(g, size, limit);
   }
   if freed != 0usize {
@@ -1519,7 +1519,7 @@ fn decommitForRoom(g: *Globals, size: usize, limit: u64, fire: bool) bool {
 
 // Whether size more bytes would fit now (a read, not a reservation)
 fn fits(g: *Globals, size: usize, limit: u64) bool {
-  (*g).held.load() + u64.from(size) <= limit
+  trust (*g).held.load() + u64.from(size) <= limit
 }
 
 // Under the class lock: every block on slab s's free list decommitted. Each is unlinked (a free block's
@@ -1530,10 +1530,10 @@ fn fits(g: *Globals, size: usize, limit: u64) bool {
 // memory from under its new holder. The path is the bound's only, so a system call under the lock costs
 // nothing that matters. Answers the bytes given back
 fn decommitSlab(g: *Globals, cs: *ClassState, s: *SlabRec) usize {
-  let bs = (*cs).blockSize;
-  let base = (*s).base;
+  let bs = trust (*cs).blockSize;
+  let base = trust (*s).base;
   var n = 0usize;
-  var b = (*s).freeHead;
+  var b = trust (*s).freeHead;
   while b as usize != 0usize {
     let next = linkNext(b);
     let i = ((b as usize) - (base as usize)) / bs;
@@ -1542,10 +1542,10 @@ fn decommitSlab(g: *Globals, cs: *ClassState, s: *SlabRec) usize {
     n = n + 1usize;
     b = next;
   }
-  (*s).freeHead = null;
-  (*cs).idleBlocks.storeOrdered((*cs).idleBlocks.loadOrdered(MemOrder.Relaxed) - n, MemOrder.Relaxed);
-  (*s).decommitted = (*s).decommitted + u32.from(n);
-  let carved = usize.from((*s).carved);
+  trust (*s).freeHead = null;
+  trust (*cs).idleBlocks.storeOrdered((*cs).idleBlocks.loadOrdered(MemOrder.Relaxed) - n, MemOrder.Relaxed);
+  trust (*s).decommitted = trust (*s).decommitted + u32.from(n);
+  let carved = trust usize.from((*s).carved);
   var i = 0usize;
   while i < carved {
     if bitTest(s, i) {
@@ -1564,7 +1564,7 @@ fn decommitSlab(g: *Globals, cs: *ClassState, s: *SlabRec) usize {
       i = i + 1usize;
     }
   }
-  (*g).held.sub(u64.from(n * bs));
+  trust (*g).held.sub(u64.from(n * bs));
   n * bs
 }
 
@@ -1572,7 +1572,7 @@ fn decommitSlab(g: *Globals, cs: *ClassState, s: *SlabRec) usize {
 // the reserve, a quarter of maxBytes, at least five slabs (one for each of the
 // five size classes the program's own constructions may need), at most half
 fn tryMark(g: *Globals) u64 {
-  let max = usize.from((*g).maxBytes.load());
+  let max = trust usize.from((*g).maxBytes.load());
   var r = max / 4usize;
   if r < 5usize * slabBytes {r = 5usize * slabBytes;}
   if r > max / 2usize {r = max / 2usize;}
@@ -1581,7 +1581,7 @@ fn tryMark(g: *Globals) u64 {
 
 // The bound a class's new slab is counted against: its bank's
 fn limitOf(g: *Globals, cs: *ClassState) u64 {
-  if (*cs).index >= classCount {tryMark(g)} else {(*g).maxBytes.load()}
+  if trust (*cs).index >= classCount {tryMark(g)} else {trust (*g).maxBytes.load()}
 }
 
 // A new slab for class cs, got from the OS and listed; false when the bound or
@@ -1589,7 +1589,7 @@ fn limitOf(g: *Globals, cs: *ClassState) u64 {
 fn newSlab(g: *Globals, cs: *ClassState, fire: bool) bool {
   // Only what the first take can carve is counted and committed: one commit chunk (a block larger than
   // a chunk is its own first chunk); carving commits and counts the rest as it goes
-  let first = chunkCeil((*cs).blockSize);
+  let first = trust chunkCeil((*cs).blockSize);
   if !reserveRoom(g, first, limitOf(g, cs), fire) {
     return false;
   }
@@ -1597,36 +1597,36 @@ fn newSlab(g: *Globals, cs: *ClassState, fire: bool) bool {
   var osBase = null as *u8;
   base, osBase = osAllocSlab(first);
   if base as usize == 0usize {
-    (*g).held.sub(u64.from(first));
+    trust (*g).held.sub(u64.from(first));
     return false;
   }
-  (*g).osAllocs.add(1u64);
+  trust (*g).osAllocs.add(1u64);
   let s = (base - page) as *SlabRec;     // its header, committed and zeroed by the OS
-  (*s).commitEnd = u32.from(first);
-  (*s).base = base;
-  (*s).osBase = osBase;
-  (*s).cls = (*cs).index;
-  (*s).home = (*cs).index;
-  (*s).total = (*cs).perSlab;
-  (*cs).lock.lock();
-  (*s).nextA = (*cs).all;
-  if (*cs).all as usize != 0usize {(*(*cs).all).prevA = s;}
-  (*cs).all = s;
-  (*cs).slabs.storeOrdered((*cs).slabs.loadOrdered(MemOrder.Relaxed) + 1usize, MemOrder.Relaxed);
+  trust (*s).commitEnd = u32.from(first);
+  trust (*s).base = base;
+  trust (*s).osBase = osBase;
+  trust (*s).cls = trust (*cs).index;
+  trust (*s).home = trust (*cs).index;
+  trust (*s).total = trust (*cs).perSlab;
+  trust (*cs).lock.lock();
+  trust (*s).nextA = trust (*cs).all;
+  if trust (*cs).all as usize != 0usize {trust (*(*cs).all).prevA = s;}
+  trust (*cs).all = s;
+  trust (*cs).slabs.storeOrdered((*cs).slabs.loadOrdered(MemOrder.Relaxed) + 1usize, MemOrder.Relaxed);
   listPartial(cs, s);
-  (*cs).lock.unlock();
+  trust (*cs).lock.unlock();
   true
 }
 
 // Every wholly idle slab of every class back to the OS
 fn trimStockOf(g: *Globals, fire: bool) {
   var c = 0usize;
-  let n = (*g).nClasses;
+  let n = trust (*g).nClasses;
   while c < n {
     let cs = classAt(g, c);
-    (*cs).lock.lock();
+    trust (*cs).lock.lock();
     let doomed = reclaim(g, cs, 0u64);
-    (*cs).lock.unlock();
+    trust (*cs).lock.unlock();
     freeSlabs(g, doomed, fire);
     c = c + 1usize;
   }
@@ -1652,27 +1652,27 @@ pub fn trimStock() {
 pub fn trimEverything() {
   let g = glob();
   let me = myCache;
-  (*g).regLock.lock();
-  var tc = (*g).regHead;
+  trust (*g).regLock.lock();
+  var tc = trust (*g).regHead;
   while tc as usize != 0usize {
-    if tc != me && (*tc).live != 0u32 {
-      (*g).regLock.unlock();
+    if tc != me && trust (*tc).live != 0u32 {
+      trust (*g).regLock.unlock();
       panic("bufpool: trimEverything while another thread holds a cache; use trimStock, or end the thread first (or have it call flushThread)");
     }
-    tc = (*tc).nextReg;
+    tc = trust (*tc).nextReg;
   }
   flushRegistry(g);
-  (*g).regLock.unlock();
+  trust (*g).regLock.unlock();
   roomAnnounce(g);
   trimStockOf(g, true);
 }
 
 // Every record on the registry flushed, with the registry's lock held
 fn flushRegistry(g: *Globals) {
-  var tc = (*g).regHead;
+  var tc = trust (*g).regHead;
   while tc as usize != 0usize {
     flushCache(tc, false);
-    tc = (*tc).nextReg;
+    tc = trust (*tc).nextReg;
   }
 }
 
@@ -1684,15 +1684,15 @@ fn flushRegistry(g: *Globals) {
 fn trimAllCachesFinal() {
   let g = glob();
   let me = myCache;
-  (*g).regLock.lock();
-  var tc = (*g).regHead;
+  trust (*g).regLock.lock();
+  var tc = trust (*g).regHead;
   while tc as usize != 0usize {
-    if tc == me || (*tc).live == 0u32 {
+    if tc == me || trust (*tc).live == 0u32 {
       flushCache(tc, false);
     }
-    tc = (*tc).nextReg;
+    tc = trust (*tc).nextReg;
   }
-  (*g).regLock.unlock();
+  trust (*g).regLock.unlock();
   trimStockOf(g, true);
 }
 
@@ -1700,7 +1700,7 @@ fn trimAllCachesFinal() {
 // counted against the bound, or null when the bound or the OS refuses it
 fn holdOversize(size: usize) *u8 {
   let g = glob();
-  holdOversizeWithin(g, size, (*g).maxBytes.load())
+  trust holdOversizeWithin(g, size, (*g).maxBytes.load())
 }
 
 // The same, counted against 'limit' bytes held
@@ -1710,23 +1710,23 @@ fn holdOversizeWithin(g: *Globals, size: usize, limit: u64) *u8 {
   }
   let b = osAlloc(size);
   if b as usize == 0usize {
-    (*g).held.sub(u64.from(size));
+    trust (*g).held.sub(u64.from(size));
     return null;
   }
-  (*g).osAllocs.add(1u64);
-  (*g).bigLent.add(1u64);
-  (*g).bigBytes.add(u64.from(size));
-  (*g).bigTakes.add(1u64);
+  trust (*g).osAllocs.add(1u64);
+  trust (*g).bigLent.add(1u64);
+  trust (*g).bigBytes.add(u64.from(size));
+  trust (*g).bigTakes.add(1u64);
   b
 }
 
 fn releaseOversize(b: *u8, size: usize) {
   let g = glob();
   osFree(b, size);
-  (*g).held.sub(u64.from(size));
-  (*g).osFrees.add(1u64);
-  (*g).bigLent.sub(1u64);
-  (*g).bigBytes.sub(u64.from(size));
+  trust (*g).held.sub(u64.from(size));
+  trust (*g).osFrees.add(1u64);
+  trust (*g).bigLent.sub(1u64);
+  trust (*g).bigBytes.sub(u64.from(size));
   roomEvent(g);
 }
 
@@ -1781,49 +1781,49 @@ pub fn blockStats() BlockStats {
   var stockBytes = 0usize;
   var slabs = 0usize;
   var threads = 0usize;
-  (*g).regLock.lock();
+  trust (*g).regLock.lock();
   var c = 0usize;
-  let n = (*g).nClasses;
+  let n = trust (*g).nClasses;
   while c < n {
     let cs = classAt(g, c);
     var t = 0u64;
     var r = 0u64;
     var cached = 0usize;
-    var tc = (*g).regHead;
+    var tc = trust (*g).regHead;
     while tc as usize != 0usize {
-      t = t + *takesAt(tc, c);
-      r = r + *returnsAt(tc, c);
-      cached = cached + usize.from((*lineAt(tc, c)).count);
-      tc = (*tc).nextReg;
+      t = t + trust *takesAt(tc, c);
+      r = r + trust *returnsAt(tc, c);
+      cached = cached + trust usize.from((*lineAt(tc, c)).count);
+      tc = trust (*tc).nextReg;
     }
-    t = t + (*cs).lateTakes.load();
-    r = r + (*cs).lateReturns.load();
+    t = t + trust (*cs).lateTakes.load();
+    r = r + trust (*cs).lateReturns.load();
     takes = takes + t;
     let out = if t > r {t - r} else {0u64};
     lent = lent + out;
-    lentBytes = lentBytes + usize.from(out) * (*cs).blockSize;
-    cachedBytes = cachedBytes + cached * (*cs).blockSize;
-    stockBytes = stockBytes + (*cs).idleBlocks.loadOrdered(MemOrder.Relaxed) * (*cs).blockSize;
-    slabs = slabs + (*cs).slabs.loadOrdered(MemOrder.Relaxed);
+    lentBytes = lentBytes + usize.from(out) * trust (*cs).blockSize;
+    cachedBytes = cachedBytes + cached * trust (*cs).blockSize;
+    stockBytes = stockBytes + trust (*cs).idleBlocks.loadOrdered(MemOrder.Relaxed) * trust (*cs).blockSize;
+    slabs = slabs + trust (*cs).slabs.loadOrdered(MemOrder.Relaxed);
     c = c + 1usize;
   }
-  var tc = (*g).regHead;
+  var tc = trust (*g).regHead;
   while tc as usize != 0usize {
-    misses = misses + (*tc).misses;
+    misses = misses + trust (*tc).misses;
     threads = threads + 1usize;
-    tc = (*tc).nextReg;
+    tc = trust (*tc).nextReg;
   }
-  (*g).regLock.unlock();
-  let held = usize.from((*g).held.load());
-  let bigBytes = usize.from((*g).bigBytes.load());
-  let bigLent = (*g).bigLent.load();
-  let bigTakes = (*g).bigTakes.load();
+  trust (*g).regLock.unlock();
+  let held = trust usize.from((*g).held.load());
+  let bigBytes = trust usize.from((*g).bigBytes.load());
+  let bigLent = trust (*g).bigLent.load();
+  let bigTakes = trust (*g).bigTakes.load();
   misses = misses + bigTakes;     // each took the OS
   lent = lent + bigLent;
   lentBytes = lentBytes + bigBytes;
   takes = takes + bigTakes;
-  let maxNow = usize.from((*g).maxBytes.load());
-  BlockStats(maxNow, maxNow - usize.from(tryMark(g)), usize.from((*g).keepBytes.load()), held, lentBytes,
+  let maxNow = trust usize.from((*g).maxBytes.load());
+  trust BlockStats(maxNow, maxNow - usize.from(tryMark(g)), usize.from((*g).keepBytes.load()), held, lentBytes,
     cachedBytes, if held > lentBytes {held - lentBytes} else {0usize}, stockBytes, lent, takes,
     if takes > misses {takes - misses} else {0u64}, (*g).osAllocs.load(), (*g).osFrees.load(),
     slabs, threads, (*g).refused.load())
@@ -1909,7 +1909,7 @@ pub fn tryAllocate(bytes: usize) *u8 {
   } else {
     b = blockTake(c + usize.from(classCount));
   }
-  if b as usize == 0usize {(*g).refused.add(1u64);}
+  if b as usize == 0usize {trust (*g).refused.add(1u64);}
   b
 }
 
@@ -1921,7 +1921,7 @@ fn poolRelease(r: *MemRegion, block: *u8, bytes: usize) {
   if c == usize.from(classCount) {
     releaseOversize(block, pageCeil(bytes));
   } else {
-    let home = usize.from((*slabOf(block)).home);
+    let home = trust usize.from((*slabOf(block)).home);
     if home % usize.from(classCount) != c {
       panic("bufpool: a block was released with a size of another class than it came from");
     }
@@ -1944,7 +1944,7 @@ fn poolResize(r: *MemRegion, block: *u8, oldBytes: usize, newBytes: usize, align
   }
   let fresh = poolAlloc(r, newBytes, align);
   if fresh as usize == 0usize {return null;}
-  libc.memcpy(fresh, block, if oldBytes < newBytes {oldBytes} else {newBytes});
+  trust libc.memcpy(fresh, block, if oldBytes < newBytes {oldBytes} else {newBytes});
   poolRelease(r, block, oldBytes);
   fresh
 }
@@ -1973,7 +1973,7 @@ fn @initpure init() {
     bank = bank + 1u32;
   }
   poolRegion = MemRegion(&poolAlloc, &poolResize, &poolRelease, &poolSize);
-  (*glob()).exitId = cone_threadExitAdd(&bufpoolThreadEnded);
+  trust (*glob()).exitId = cone_threadExitAdd(&bufpoolThreadEnded);
 }
 
 // The pool's end: every cache flushed and every slab with all its blocks home
@@ -1983,8 +1983,8 @@ fn @initpure init() {
 // stock itself is never freed, so a block returned later still has a home
 fn final() {
   let g = glob();
-  (*g).regLock.lock();
-  (*g).stopping.store(1u32);
-  (*g).regLock.unlock();
+  trust (*g).regLock.lock();
+  trust (*g).stopping.store(1u32);
+  trust (*g).regLock.unlock();
   trimAllCachesFinal();
 }
