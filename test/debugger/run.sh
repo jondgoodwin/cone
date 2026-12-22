@@ -52,7 +52,7 @@ normType() { # debugger type
 # stop location of a run's first stop: "FUNC FILE:LINE"
 stopOf() { # debugger file
   if [ "$1" = gdb ]; then
-    sed -n 's/^Breakpoint [0-9]*, \(.*\) (.*) at \([^ :]*\):\([0-9]*\)$/\1 \2:\3/p' "$2" | head -1
+    sed -n 's/^Breakpoint [0-9.]*,\(.*\) (.*) at \([^ :]*\):\([0-9]*\)$/\1 \2:\3/p' "$2" | head -1
   else
     sed -n 's/.*frame #0: 0x[0-9a-f]* [^`]*`\([^ (]*\).* at \([^ :]*\):\([0-9]*\).*/\1 \2:\3/p' "$2" | head -1
   fi
