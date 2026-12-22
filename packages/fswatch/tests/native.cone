@@ -1,0 +1,224 @@
+// The system's own change events (Windows: ReadDirectoryChangesW; Linux: inotify), the same lines on both. Each scenario
+// is an actor that makes changes in a folder of its own and awaits the watcher's batches; the line each batch makes is
+// compared with what is expected: C created, M modified, R removed, N renamed (from>to), S rescanned; paths relative to
+// the scenario's folder ("." is the folder itself).
+//
+// A wait that never ends is the failure to fear, so a watchdog ends the process after 60 s.
+
+mod nativetest;
+
+import testing use *;
+import collections use List, String;
+import path use Path;
+import fs;
+import libc;
+import time use Instant, Duration;
+import sync use Channel, Sender, Receiver;
+import actors;
+import aio;
+import fswatch use *;
+import stdio use printStr;
+
+fn expectText(got: &Array[u8], want: &Array[u8], label: &Array[u8]) { _ = expectStr(got, want, label); }
+
+fn opts(debounceMs: i64, recursive: bool) WatchOptions {
+  var o = WatchOptions.defaults();
+  o.recursive = recursive;
+  o.debounce = Duration.fromMillis(debounceMs);
+  o.backend = WatchBackend.Native;
+  o
+}
+
+fn rel(p: &Path, root: &Path) String {
+  if p.view() == root.view() { return String.from("."); }
+  String.from(p.view().slice(root.view().len() + 1usize, p.view().len()))
+}
+
+// One line for a batch (or the error)
+fn show(r: Result[List[Change], WatchError], root: &Path) String {
+  var s = String.from("");
+  match &r {
+    case let &Ok(batch) {
+      each c in &*batch {
+        match c {
+          case let Created(p) { s.append("C "); s.append(rel(p, root).view()); s.append(" "); }
+          case let Modified(p) { s.append("M "); s.append(rel(p, root).view()); s.append(" "); }
+          case let Removed(p) { s.append("R "); s.append(rel(p, root).view()); s.append(" "); }
+          case let Renamed(x) { s.append("N "); s.append(rel(&x.from, root).view()); s.append(">"); s.append(rel(&x.to, root).view()); s.append(" "); }
+          case let Rescanned(p) { s.append("S "); s.append(rel(p, root).view()); s.append(" "); }
+        }
+      }
+    }
+    case let &Err(e) { s.append("error "); s.append(if e.kind == WatchErrorKind.Closed {"closed"} else {"other"}); }
+  }
+  s
+}
+
+fn one(p: &Path) List[Path] { var l = List[Path](); l.push(p.clone()); l }
+
+fn write(root: &Path, name: &str, text: &Array[u8]) { _ = fs.writeFile(&root.join(name), text); }
+
+actor Watchdog {
+  pub async fn guard(self) {
+    let z = await aio.sleep(Duration.fromSeconds(60i64));
+    printStr("WATCHDOG: a wait never ended\n");
+    libc.exit(2i32);
+  }
+}
+
+actor Scenarios {
+  // Create, modify, rename, delete; three writes within the debounce are one event
+  pub async fn basic(self, root: Path, out: Sender[String]) {
+    match await Watcher.over(&one(&root), &opts(150i64, false)) {
+      case let Ok(w) {
+        write(&root, "f.txt", "a");
+        out.send(show(await w.next(), &root));
+        _ = fs.appendFile(&root.join("f.txt"), "b");
+        out.send(show(await w.next(), &root));
+        _ = fs.rename(&root.join("f.txt"), &root.join("g.txt"));
+        out.send(show(await w.next(), &root));
+        _ = fs.removeFile(&root.join("g.txt"));
+        out.send(show(await w.next(), &root));
+        write(&root, "h.txt", "1");
+        let z1 = await aio.sleep(Duration.fromMillis(40i64));
+        _ = fs.appendFile(&root.join("h.txt"), "2");
+        let z2 = await aio.sleep(Duration.fromMillis(40i64));
+        _ = fs.appendFile(&root.join("h.txt"), "3");
+        out.send(show(await w.next(), &root));
+        w.close();
+        out.send(show(await w.next(), &root));
+      }
+      case let Err(e) { out.send(String.from("over failed")); }
+    }
+  }
+
+  // Recursive and not; a folder that appears is watched
+  pub async fn tree(self, root: Path, out: Sender[String]) {
+    _ = fs.makeDir(&root.join("sub"));
+    match await Watcher.over(&one(&root), &opts(300i64, false)) {
+      case let Ok(flat) {
+        match await Watcher.over(&one(&root), &opts(300i64, true)) {
+          case let Ok(deep) {
+            write(&root, "sub/y.txt", "a");
+            write(&root, "top.txt", "a");
+            out.send(show(await flat.next(), &root));
+            out.send(show(await deep.next(), &root));
+            _ = fs.makeDir(&root.join("sub2"));
+            write(&root, "sub2/z.txt", "a");
+            out.send(show(await deep.next(), &root));
+            write(&root, "sub2/w.txt", "a");
+            out.send(show(await deep.next(), &root));
+          }
+          case let Err(e) { out.send(String.from("over failed")); }
+        }
+      }
+      case let Err(e) { out.send(String.from("over failed")); }
+    }
+  }
+
+  // An exclude pattern, and a name filter
+  pub async fn filtered(self, root: Path, out: Sender[String]) {
+    var o = opts(150i64, false);
+    o.exclude.push(String.from("*.tmp"));
+    match await Watcher.over(&one(&root), &o) {
+      case let Ok(w) {
+        write(&root, "a.tmp", "a");
+        write(&root, "b.txt", "a");
+        out.send(show(await w.next(), &root));
+      }
+      case let Err(e) { out.send(String.from("over failed")); }
+    }
+  }
+
+  // The root removed and made again; a folder replaced by a file; a forced rescan
+  pub async fn edges(self, root: Path, out: Sender[String]) {
+    let gone = root.join("gone");
+    _ = fs.makeDir(&gone);
+    match await Watcher.over(&one(&gone), &opts(100i64, false)) {
+      case let Ok(w) {
+        _ = fs.removeDir(&gone);
+        out.send(show(await w.next(), &gone));
+        var made = false;
+        var tries = 0u32;
+        while !made && tries < 40u32 {
+          match fs.makeDir(&gone) {
+            case is Ok { made = true; }
+            case is Err { let z = await aio.sleep(Duration.fromMillis(50i64)); }
+          }
+          tries = tries + 1u32;
+        }
+        out.send(show(await w.next(), &gone));
+        write(&gone, "back.txt", "a");
+        out.send(show(await w.next(), &gone));
+      }
+      case let Err(e) { out.send(String.from("over failed")); }
+    }
+    _ = fs.makeDir(&root.join("d"));
+    match await Watcher.over(&one(&root), &opts(150i64, false)) {
+      case let Ok(w) {
+        _ = fs.removeDir(&root.join("d"));
+        write(&root, "d", "now a file");
+        out.send(show(await w.next(), &root));
+        w.rescan();
+        out.send(show(await w.next(), &root));
+      }
+      case let Err(e) { out.send(String.from("over failed")); }
+    }
+    match await Watcher.over(&one(&root.join("nothere")), &opts(150i64, false)) {
+      case is Ok { out.send(String.from("over of a missing folder: ok")); }
+      case let Err(e) { out.send(String.from(if e.kind == WatchErrorKind.NotFound {"missing: NotFound"} else {"missing: other"})); }
+    }
+  }
+}
+
+fn take(rx: &uni Receiver[String]) String { rx.recv() || String.from("(no line)") }
+
+fn main() i32 {
+  initAll();
+  var tx: Sender[String];
+  var rx: Receiver[String];
+  tx, rx = Channel[String].make();
+  var temp: Option[fs.TempDir] = None;
+  var root = Path.from("");
+  match fs.tempDir() {
+    case var Ok(t) { root = t.path().clone(); temp = Some[fs.TempDir](t); }
+    case is Err { require(false, "tempDir"); }
+  }
+  let dog = Watchdog();
+  dog.guard();
+  let s = Scenarios();
+
+  let r1 = root.join("r1");
+  _ = fs.makeDir(&r1);
+  s.basic(r1.clone(), tx.clone());
+  expectText(take(&uni rx).view(), "C f.txt ", "create");
+  expectText(take(&uni rx).view(), "M f.txt ", "modify");
+  expectText(take(&uni rx).view(), "N f.txt>g.txt ", "rename");
+  expectText(take(&uni rx).view(), "R g.txt ", "delete");
+  expectText(take(&uni rx).view(), "C h.txt ", "three writes within the debounce are one");
+  expectText(take(&uni rx).view(), "error closed", "after close");
+
+  let r2 = root.join("r2");
+  _ = fs.makeDir(&r2);
+  s.tree(r2.clone(), tx.clone());
+  expectText(take(&uni rx).view(), "C top.txt ", "not recursive: only the folder's own entries");
+  expectText(take(&uni rx).view(), "C sub/y.txt C top.txt ", "recursive: the folder below too");
+  expectText(take(&uni rx).view(), "C sub2 C sub2/z.txt ", "recursive: a folder that appears is watched");
+  expectText(take(&uni rx).view(), "C sub2/w.txt ", "recursive: a file in the new folder");
+
+  let r3 = root.join("r3");
+  _ = fs.makeDir(&r3);
+  s.filtered(r3.clone(), tx.clone());
+  expectText(take(&uni rx).view(), "C b.txt ", "exclude *.tmp");
+
+  let r4 = root.join("r4");
+  _ = fs.makeDir(&r4);
+  s.edges(r4.clone(), tx.clone());
+  expectText(take(&uni rx).view(), "R . ", "the root removed");
+  expectText(take(&uni rx).view(), "S . ", "the root made again: rescanned");
+  expectText(take(&uni rx).view(), "C back.txt ", "the root watched again");
+  expectText(take(&uni rx).view(), "M d ", "a folder replaced by a file");
+  expectText(take(&uni rx).view(), "S . ", "a forced rescan");
+  expectText(take(&uni rx).view(), "missing: NotFound", "a folder that is not there");
+  done()
+}

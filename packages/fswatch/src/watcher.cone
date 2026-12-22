@@ -11,6 +11,7 @@ alias SkipReply = actors.ReplyOf[usize];
 /// `Watcher` (or `close`) ends the watch.
 pub struct Watcher is Move, Sendable {
   core: WatchCore;
+  pump: Pump;
   group: CancelGroup;
 
   /// Start watching `paths` (folders, or files whose folder's entry is of interest) as `opts` says, and answer the
@@ -37,6 +38,13 @@ pub struct Watcher is Move, Sendable {
   pub fn skipped(self: &) actors.Awaitable[usize] {
     let core = self.core.clone();
     actors.Awaitable[usize].make(fn(rp: SkipReply) [core] { core.askSkipped(rp); })
+  }
+
+  /// Looks at the watched folders again: what the watcher does when the system tells it that changes were lost. Every root is
+  /// reported as `Rescanned`, and a program that has reason to think it missed changes (a machine that slept, a network
+  /// drive that came back) calls it, then looks at the tree.
+  pub fn rescan(self: &) {
+    pump.rescan();
   }
 
   /// Ends the watch: a wait on `next` answers `Closed`, and the system's handles are given back.
@@ -120,7 +128,7 @@ actor WatchCore {
         group.cancel();
         rp.answer(Err[Watcher, WatchError](e.dup()));
       }
-      else { rp.answer(Ok[Watcher, WatchError](Watcher(selfactor.clone(), group.clone()))); }
+      else { rp.answer(Ok[Watcher, WatchError](Watcher(selfactor.clone(), pump, group.clone()))); }
     }
   }
 
@@ -461,6 +469,13 @@ actor Pump {
         return;
       }
     }
+  }
+
+  async fn rescan(self) {
+    if fd >= 0i32 { self.rescanLx(); return; }
+    var rs = List[Path]();
+    each r in &roots { rs.push(r.clone()); }
+    each r in &rs { self.note(kRescanned, r.view()); }
   }
 
   // The watched folder's name given a rename of a folder: every watch below it follows
