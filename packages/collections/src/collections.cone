@@ -2354,14 +2354,40 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
   // the in-room path above stays small enough to inline into the caller's loop
   fn appendBytesLong(self: &mut, b: &Array[u8]) {
     let n = b.len;
-    strOn(); buf.reserve(n + 1usize); strOff();
-    if n > 0usize {
-      // One block copy, as List.appendSliceCopy does; the reserve has room
-      // for the bytes and the NUL, so seal() finds the NUL's room
-      trust mem.moveRawInto(buf.ptr + buf.used, b as *u8, n);
-      buf.used = buf.used + n;
+    #if #defined("MEMSTATS") {
+      strOn(); buf.reserve(n + 1usize); strOff();
+      if n > 0usize {
+        trust mem.moveRawInto(buf.ptr + buf.used, b as *u8, n);
+        buf.used = buf.used + n;
+      }
+      self.seal();
+    } #else {
+      if buf.cap == 0usize && n > 0usize {
+        // The first bytes, whose length is known: one block of exactly the bytes and the NUL, allocated
+        // (not resized from nothing), and filled by one copy. The region is not asked how much room
+        // it gives: 'cap' is the bytes asked for, which any block of that many bytes holds, and is the
+        // count a later 'resize' or 'release' is handed (see MemRegion, "The size a region gives"), so
+        // a region that rounds up keeps its extra room unused until the block grows. Nothing needs
+        // sealing: the NUL is the last byte of the block, written here. The block is the
+        // region's own, so no 'reserve' (whose first-block rule would make 8 bytes or more)
+        buf.ptr = blockNew[u8](buf.region, n + 1usize);
+        buf.cap = n + 1usize;
+        trust mem.moveRawInto(buf.ptr, b as *u8, n);
+        trust mem.writeRaw(buf.ptr + n, 0u8);
+        buf.used = n;
+        return;
+      }
+      buf.reserve(n + 1usize);
+      if n > 0usize {
+        // One block copy, as List.appendSliceCopy does; the reserve has room
+        // for the bytes and the NUL, which is therefore written without the
+        // room check 'seal' makes. 'n == 0' on a String with no block gets a block here
+        // (one of the reserve's first size) and its NUL, as it always did
+        trust mem.moveRawInto(buf.ptr + buf.used, b as *u8, n);
+        buf.used = buf.used + n;
+      }
+      trust mem.writeRaw(buf.ptr + buf.used, 0u8);
     }
-    self.seal();
   }
 
   /// Add the byte `b` at the end
