@@ -461,7 +461,7 @@ def version_at_least(found: str, wanted: str) -> bool:
 
 def read_fetch(path: Path, label: str, table: object, wanted: str) -> Fetch:
     """A [native.<name>.<system>.fetch] table: url, version, and a sha256 (an
-    archive) or a files table of name = sha256; root, paths and signer are
+    archive) or a files list of "<sha256>  <name>"; root, paths and signer are
     optional."""
     if not isinstance(table, dict):
         raise CongoError(f"{path}: {label} must be a table, with url, version and sha256 or files")
