@@ -7435,13 +7435,13 @@ static PathSet *pwCall(FnCallNode *call) {
             }
         }
     }
-    // What the result's borrows point at may be anything its arguments reach
-    // ('h.r' returned from '&h'): every loan both near and far, and of no
-    // struct's slot
     // A generic's instance whose slots the signature tells apart keeps the tags the arguments
     // were given (pwArgCarriesResult): a loan with none may be in any slot
     if (sig && rettype && lifeTpSlotted(rettype))
         return pathSetUnsure(result);
+    // What the result's borrows point at may be anything its arguments reach
+    // ('h.r' returned from '&h'): every loan both near and far, and of no
+    // struct's slot
     return pathSetUntagged(pathSetUnsure(result));
 }
 
