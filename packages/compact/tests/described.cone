@@ -1,0 +1,83 @@
+// What only the self-describing mode does: fields are found by name, so they may come in any order; a field the type does
+// not have is skipped (whatever it holds, nested or not); an Option field that is missing reads as None; a value of the wrong
+// kind is a type error, not a wrong number. The bytes here are written by hand from the encoding in the README.
+
+mod described;
+
+import testing use *;
+import collections use *;
+import compact use toDescribed, fromDescribed, fromCompact;
+
+struct Pt is Serialize, Deserialize[Pt] { pub x: i32; pub y: i32; }
+struct Opt is Serialize, Deserialize[Opt] { pub a: u8; pub b: Option[u8]; }
+enum Pick is Serialize, Deserialize[Pick] { Off; On(u8); }
+
+fn isOk[T](r: &Result[T, DataError]) bool {
+  match r { case is Ok { true } case is Err { false } }
+}
+
+fn why[T](r: Result[T, DataError]) String {
+  match r {
+    case is Ok { String.from("ok") }
+    case let Err(e) { var p = e; p.offset = 0usize; String() <- p }
+  }
+}
+
+fn main() i32 {
+  // Tags: 1 false, 2 true, 3 uint, 4 int (zigzag), 7 text, 9 seq, 10 map, 11 record(count), 0 none.
+  // Pt written by us: record of 2, "x" = int 3 (zigzag 6), "y" = int -4 (zigzag 7)
+  let ours = toDescribed(&Pt(3i32, -4i32));
+  expect(ours.len() == 12usize && ours[0usize] == 11u8 && ours[1usize] == 2u8 && ours[2usize] == 7u8 && ours[4usize] == 120u8 && ours[6usize] == 6u8, "a described record: tag, count, then name and value for each field");
+
+  // Fields in the other order
+  let swapped = [11u8, 2u8, 7u8, 1u8, 121u8, 4u8, 7u8, 7u8, 1u8, 120u8, 4u8, 6u8];
+  match fromDescribed[Pt](&swapped) {
+    case let Ok(p) { expectInt(i64.from(p.x), 3i64, "x found by name"); expectInt(i64.from(p.y), -4i64, "y found by name"); }
+    case is Err { expect(false, "fields in any order"); }
+  }
+
+  // A field the type lacks is skipped: "z" holds a list of [true, {q: false}], then a map and a text
+  let extra = [11u8, 5u8,
+               7u8, 1u8, 120u8, 4u8, 6u8,
+               7u8, 1u8, 122u8, 9u8, 2u8, 2u8, 11u8, 1u8, 7u8, 1u8, 113u8, 1u8,
+               7u8, 1u8, 121u8, 4u8, 7u8,
+               7u8, 1u8, 109u8, 10u8, 1u8, 7u8, 1u8, 107u8, 9u8, 0u8,
+               7u8, 1u8, 116u8, 7u8, 2u8, 104u8, 105u8];
+  match fromDescribed[Pt](&extra) {
+    case let Ok(p) { expect(p.x == 3i32 && p.y == -4i32, "unknown fields skipped, known ones read"); }
+    case is Err { expect(false, "unknown fields skipped"); }
+  }
+
+  // An Option field that is not there reads as None; present, Some
+  let noB = [11u8, 1u8, 7u8, 1u8, 97u8, 3u8, 5u8];
+  match fromDescribed[Opt](&noB) {
+    case let Ok(o) { expect(o.a == 5u8 && !o.b.isTrue(), "a missing Option field is None"); }
+    case is Err { expect(false, "missing Option field"); }
+  }
+  let withB = toDescribed(&Opt(5u8, Some[u8](0u8)));
+  match fromDescribed[Opt](withB.view()) {
+    case let Ok(o) { expect(o.b.isTrue() && o.b.unwrap() == 0u8, "Some(0) is not None, described"); }
+    case is Err { expect(false, "Some(0) described"); }
+  }
+  // A field that is not an Option and is missing is an error
+  expect(!isOk(&fromDescribed[Pt](&[11u8, 1u8, 7u8, 1u8, 120u8, 4u8, 6u8])), "a missing field is refused");
+
+  // A value of the wrong kind: x is text
+  let wrong = [11u8, 2u8, 7u8, 1u8, 120u8, 7u8, 1u8, 97u8, 7u8, 1u8, 121u8, 4u8, 0u8];
+  expect(!isOk(&fromDescribed[Pt](&wrong)), "text where a number belongs is refused");
+  expectStr(why(fromDescribed[Pt](&wrong)).view(), "x: expected a whole number", "the refusal names the field");
+
+  // A number that does not fit is a range error, either integer tag
+  expect(!isOk(&fromDescribed[Opt](&[11u8, 1u8, 7u8, 1u8, 97u8, 3u8, 172u8, 2u8])), "300 does not fit a u8");
+
+  // Variants are found by name too
+  match fromDescribed[Pick](toDescribed(&Pick.On(9u8)).view()) {
+    case let Ok(p) { match &p { case let On(n) { expect(*n == 9u8, "a variant with a payload"); } else { expect(false, "On"); } } }
+    case is Err { expect(false, "variant read"); }
+  }
+  expect(!isOk(&fromDescribed[Pick](&[12u8, 5u8, 1u8, 120u8])), "a variant the enum lacks is refused");
+
+  // The two modes do not read each other's bytes by accident
+  expect(!isOk(&fromCompact[Pt](ours.view())), "described bytes are not positional bytes");
+  done()
+}
