@@ -609,7 +609,10 @@ not happen today):
   bound ties it to the trait's arguments, and whether an item borrows its cursor is
   asked once per instance. Still open: a closure's result borrowing from the
   closure itself (Questions 61), and an instance is one per type argument, never
-  per lifetime.
+  per lifetime. Row 1410 (R3) makes a generic struct's or enum's type parameters
+  implicit slots of its loans (literals, field stores, reads, `case let Err(e)`);
+  a type mixing a declared lifetime with a type parameter (`Cursor['a, T]`) is still
+  not tagged by slot, and a call's result is not yet tagged by slot (R4).
 
 ## The kinds of reference, and what each is for
 

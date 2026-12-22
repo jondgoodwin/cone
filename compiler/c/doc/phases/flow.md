@@ -1257,6 +1257,21 @@ names them as one, or orders them beyond the struct's own order
 (`lifeSlotsApart`); after such a call what the struct holds is no longer known
 by slot, and its holder's tags are dropped (`pwCallMoves`).
 
+A generic struct or enum that declares no lifetimes has its *type parameters* as
+implicit slots (row 1410, `lifeTpSlotted`): the parameters, numbered by their place
+in the generic's list, are the slots, and a field the generic writes as exactly one
+of them (`Ok(T)`, `a: A`) is held in that slot (`lifeTpFieldSlots`, read from the
+generic's own field, not the instance's). A literal of the instance, or of one of
+an enum's variants, tags each such field's loans with its slot; a read of that
+field, or `case let Err(e)` of the enum, carries only that slot's loans and the
+untagged. A field the generic writes as a borrow of its own, or as something it
+cannot tell, holds every slot. A conversion between an enum and its own variants
+keeps the tags; every other conversion, a call's result and a value built of
+others drop them, and so does a call handed the value as `&mut` (`pwCallMoves`).
+The lifetimes stay in signatures and loan tags and not in the instance's key;
+a type parameter that also carries a declared lifetime (`Cursor['a, T]`) is not
+slotted this way.
+
 **Stores through a reference** (`pwStoreInto`). A value stored into part of a
 holder (`h.r = &x`) adds its loans to what the holder holds. Stored through a
 borrowed reference (`*r = v`, `r.f = v`), its loans go where the reference
