@@ -2257,6 +2257,11 @@ would drop the inlined code's lines), a type's drop, a parallel `each`'s body, a
 method, a kernel, and a counted reference's `cone.dropslow.N` (release only). A new
 generated function needs the same.
 
+A function is described by its name alone, with no linkage name (gdb shows the linkage name instead
+of the name when there is one, so `break run` found nothing); a closure's function is named `closure`;
+a match binding on the matched value's slot (`flowMatchInPlace`) is a variable of its own
+(`test/cases/module/module_debug_names.cone`, `test/debugger/`).
+
 **Variables (`genlDiVar`, `genlDiType`, `genlDiSubroutine`).** A `--debug` build (not a release
 build, not a GPU's) gives each parameter (`genlParmVar`) and each `let`/`var` local
 (`genlLocalVar`) a `DILocalVariable` and a declare record bound to the stack slot that holds it, in
