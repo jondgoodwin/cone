@@ -1,0 +1,55 @@
+// What one call costs: 10,000 `db.call`s of an empty work, one after another, each awaited. Prints the microseconds per call
+// (one hop to the database's thread and back). Run: congo run --example hopcost --release
+
+mod hopcost;
+
+import stdio use *;
+import collections use String;
+import actors;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import time use Instant;
+import sqlite use *;
+
+actor Timer {
+  pub async fn run(self, done: OneshotSender[u64]) {
+    var db = match await Database.openMemory() {
+      case let Ok(d) { d }
+      case let Err(e) { var dn = done; dn.send(0u64); return; }
+    };
+    // warm up: the lane's thread and the first job
+    var w = 0i64;
+    while w < 200i64 {
+      let r = await db.call[bool](Work[bool](fn(c: &Conn) Result[bool, SqliteError] { Ok[bool, SqliteError](true) }));
+      w = w + 1i64;
+    }
+    let t0 = Instant.now();
+    var i = 0i64;
+    while i < 10000i64 {
+      let r = await db.call[bool](Work[bool](fn(c: &Conn) Result[bool, SqliteError] { Ok[bool, SqliteError](true) }));
+      i = i + 1i64;
+    }
+    let ns = (Instant.now() - t0).nanos();
+    let c = await db.close();
+    var dn = done;
+    dn.send(u64.from(ns));
+  }
+}
+
+fn main() i32 {
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  {
+    let t = Timer();
+    t.run(tx);
+  }
+  let ns = rx.recv() || 0u64;
+  var line = String();
+  line.append("10000 calls: ");
+  line.appendUInt(ns / 1000000u64);
+  line.append(" ms in all, ");
+  line.appendUInt(ns / 10000u64);
+  line.append(" ns per call\n");
+  printStr(line.view());
+  0
+}

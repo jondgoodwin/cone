@@ -1,0 +1,90 @@
+// What a program holds: a limiter behind a lock with its clock, for actors and threads to share.
+
+/// A request that was refused outright, because it can never be granted: more permits than the limiter's burst or limit, a
+/// rate of zero with too few left, or a key the limiter has no room for.
+pub struct Refused {
+  /// The number of permits asked for.
+  pub n: u32;
+}
+
+struct SharedState[L: Limiter] {
+  lim: L;
+  clock: Clock;
+}
+
+/// One limiter shared by actors and threads. Copies are other owners of the same limiter.
+///
+/// The limiter and its [`Clock`] sit behind one `sync.Mutex` (an `Arc[Mutex, ...]`): every call takes the lock for a few
+/// integer operations and gives it back before anything waits, so a limiter shared by many actors never holds a worker. One
+/// lock for the whole limiter, [`all`] and [`PauseUntil`] included, keeps a request atomic across its parts. The clock is a
+/// parameter: `Clock.real()` in production, `Clock.synth()` in a test, moved with `advance`.
+pub struct Shared[L: Limiter] {
+  state: Arc[Mutex, SharedState[L]];
+
+  /// A shared limiter reading `clock`.
+  pub fn withClock(lim: L, clock: Clock) Shared[L] {
+    Shared[L](Arc[Mutex, SharedState[L]](SharedState[L](lim, clock)))
+  }
+
+  /// A shared limiter on the real steady clock.
+  pub fn real(lim: L) Shared[L] {
+    Shared[L].withClock(lim, Clock.real())
+  }
+
+  /// Takes `n` permits if they are available now: `Granted`. Otherwise takes nothing and says how long until they would be
+  /// (`After`), or that they never would (`Never`).
+  pub fn check(self: &, n: u32) Grant {
+    let s = &uni *state;
+    s.lim.check(s.clock.now(), n)
+  }
+
+  /// How many permits could be granted now.
+  pub fn available(self: &) u32 {
+    let s = &uni *state;
+    s.lim.available(s.clock.now())
+  }
+
+  /// Takes `n` permits now, and returns the wait for them: an `Awaitable` that completes when they may be used. An actor
+  /// `await`s it in a behaviour; the wait is a timer, never a sleeping thread or a spin, so the worker runs other actors
+  /// meanwhile. `Err(Refused)` when `n` can never be granted: it never waits forever.
+  ///
+  /// The permits are taken when `acquire` is called, in the order of the calls, not when the wait ends: an `Awaitable`
+  /// dropped unawaited has still used them. The wait is on the real steady clock whatever clock the limiter reads.
+  pub fn acquire(self: &, n: u32) Result[actors.Awaitable[Result[void, IoError]], Refused] {
+    var g = Grant.Never;
+    {
+      let s = &uni *state;
+      g = s.lim.reserve(s.clock.now(), n);
+    }
+    awaitGrant(g, n)
+  }
+
+  /// Moves a synthetic clock on by `d` (for tests). A real clock is never moved by hand.
+  pub fn advance(self: &, d: Duration) {
+    let s = &uni *state;
+    s.clock.advance(d);
+  }
+
+  /// The clock's time now.
+  pub fn now(self: &) Instant {
+    let s = &uni *state;
+    s.clock.now()
+  }
+
+  /// Another owner of the same limiter.
+  pub fn share(self: &) Shared[L] {
+    Shared[L](state)
+  }
+
+  /// Grants nothing before `at` (for a limiter that is [`Pausable`], such as a [`PauseUntil`]).
+  pub fn pauseUntil(self: &, at: Instant) where L is Pausable {
+    let s = &uni *state;
+    s.lim.pauseUntil(at);
+  }
+
+  /// Grants nothing until `d` from now: the time a partner's `Retry-After` gave, as [`parseRetryAfter`] reads it.
+  pub fn pauseFor(self: &, d: Duration) where L is Pausable {
+    let s = &uni *state;
+    s.lim.pauseUntil(s.clock.now() + d);
+  }
+}

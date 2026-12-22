@@ -1,0 +1,157 @@
+// One limiter per key.
+
+/// The most keys a [`Keyed`] holds unless told otherwise.
+pub const defaultMaxKeys = 100000usize;
+
+struct KeySlot[L: Limiter] {
+  lim: L;
+  seen: i64;     // the instant of the last request (ns)
+}
+
+struct KeyedState[K: Hash, L: Limiter] {
+  proto: L;                   // the settings every new key's limiter is made from
+  map: Dict[K, KeySlot[L]];
+  clock: Clock;
+  maxKeys: usize;
+  refused: u64;
+}
+
+/// One limiter for each key (a client id, an address), each made from a template on its first use and shared by actors and
+/// threads like [`Shared`], behind one lock.
+///
+/// A key never seen takes a slot, and there are at most `maxKeys` (100,000 unless set): a request for a new key past that
+/// is refused (`Never`, `Refused` from `acquire`) and counted in `refusedKeys`, so a flood of made-up keys cannot grow
+/// memory without bound. Free slots with `evictIdle`, from a timer, to let new keys in.
+pub struct Keyed[K: Hash + Clone, L: Limiter] {
+  state: Arc[Mutex, KeyedState[K, L]];
+
+  /// A keyed limiter making each key's limiter like `proto`, reading `clock`, with the default cap on keys.
+  pub fn withClock(proto: L, clock: Clock) Keyed[K, L] {
+    Keyed[K, L](Arc[Mutex, KeyedState[K, L]](KeyedState[K, L](proto, Dict[K, KeySlot[L]](), clock, defaultMaxKeys, 0u64)))
+  }
+
+  /// The same on the real steady clock.
+  pub fn real(proto: L) Keyed[K, L] {
+    Keyed[K, L].withClock(proto, Clock.real())
+  }
+
+  /// Sets the most keys held. Keys already held stay, even above the new cap.
+  pub fn maxKeys(self: &, n: usize) {
+    let s = &uni *state;
+    s.maxKeys = n;
+  }
+
+  // The key's slot, made if there is room; None when there is none
+  fn slot(s: &uni KeyedState[K, L], key: &K) Option[&uni KeySlot[L]] {
+    if !s.map.contains(key) {
+      if s.map.len() >= s.maxKeys {
+        s.refused = s.refused + 1u64;
+        return None[&uni KeySlot[L]];
+      }
+      let fresh = KeySlot[L](s.proto.fresh(), s.clock.now().nanos());
+      s.map.insert(key.clone(), fresh);
+    }
+    s.map.getUni(key)
+  }
+
+  /// Takes `n` permits for `key` if available now (see [`Shared.check`]). `Never` also when the key has no room.
+  pub fn check(self: &, key: &K, n: u32) Grant {
+    let s = &uni *state;
+    let now = s.clock.now();
+    match Keyed[K, L].slot(s, key) {
+      case let Some(e) {
+        e.seen = now.nanos();
+        e.lim.check(now, n)
+      }
+      else {Grant.Never}
+    }
+  }
+
+  /// How many permits `key` could be granted now (a key not yet seen has all of them).
+  pub fn available(self: &, key: &K) u32 {
+    let s = &uni *state;
+    let now = s.clock.now();
+    match s.map.getUni(key) {
+      case let Some(e) {e.lim.available(now)}
+      else {
+        var f = s.proto.fresh();
+        f.available(now)
+      }
+    }
+  }
+
+  /// Takes `n` permits for `key` and returns the wait (see [`Shared.acquire`]). `Err(Refused)` when `n` can never be
+  /// granted or the key has no room.
+  pub fn acquire(self: &, key: &K, n: u32) Result[actors.Awaitable[Result[void, IoError]], Refused] {
+    var g = Grant.Never;
+    {
+      let s = &uni *state;
+      let now = s.clock.now();
+      match Keyed[K, L].slot(s, key) {
+        case let Some(e) {
+          e.seen = now.nanos();
+          g = e.lim.reserve(now, n);
+        }
+        else {}
+      }
+    }
+    awaitGrant(g, n)
+  }
+
+  /// Forgets the keys not asked about for `olderThan`, and returns how many. A forgotten key starts again with a full
+  /// limiter, which is what an idle one would have been, unless the limiter is paused: keep a paused key until its pause ends.
+  pub fn evictIdle(self: &, olderThan: Duration) usize {
+    let s = &uni *state;
+    let cutoff = s.clock.now().nanos() - olderThan.nanos();
+    var old = Dict[K, KeySlot[L]]();
+    old <-> s.map;
+    var gone = 0usize;
+    each e in old.drain() {
+      var k: K;
+      var slot: KeySlot[L];
+      k, slot = e;
+      if slot.seen < cutoff {
+        gone = gone + 1usize;
+      } else {
+        s.map.insert(k, slot);
+      }
+    }
+    gone
+  }
+
+  /// How many keys are held.
+  pub fn len(self: &) usize {
+    let s = &uni *state;
+    s.map.len()
+  }
+
+  /// How many requests were refused for want of room for a new key.
+  pub fn refusedKeys(self: &) u64 {
+    let s = &uni *state;
+    s.refused
+  }
+
+  /// Moves a synthetic clock on by `d` (for tests).
+  pub fn advance(self: &, d: Duration) {
+    let s = &uni *state;
+    s.clock.advance(d);
+  }
+
+  /// Another owner of the same keyed limiter.
+  pub fn share(self: &) Keyed[K, L] {
+    Keyed[K, L](state)
+  }
+
+  /// Grants nothing to `key` before `d` from now (for a limiter that is [`Pausable`]). A key with no room is not paused.
+  pub fn pauseFor(self: &, key: &K, d: Duration) where L is Pausable {
+    let s = &uni *state;
+    let now = s.clock.now();
+    match Keyed[K, L].slot(s, key) {
+      case let Some(e) {
+        e.seen = now.nanos();
+        e.lim.pauseUntil(now + d);
+      }
+      else {}
+    }
+  }
+}
