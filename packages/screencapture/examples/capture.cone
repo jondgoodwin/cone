@@ -1,0 +1,227 @@
+// capture <window title | desktop> <width> <height> <out.bmp> [seconds] [shared]: captures a window
+// (the frontmost whose title contains the text, either case) or the primary monitor ("desktop")
+// at width x height pixels, saves the newest frame as a 24-bit BMP, and prints the path a frame
+// takes and the milliseconds each took, so the package can be shown working without Pegasus:
+//
+//   congo run examples/capture.cone -- Notepad 1600 1000 notepad.bmp
+//   congo run examples/capture.cone -- desktop 1280 720 desktop.bmp 3
+//   congo run examples/capture.cone -- desktop 1280 720 desktop.bmp 3 shared
+//
+// With `shared` the frames go to Vulkan through shared GPU memory (on a headless gpu device) rather than
+// through the CPU, and the picture is read back from the texture they were blitted into.
+//
+// It reads a window's pixels (it opens no window of its own, and sends no keys). A frame is
+// delivered only when the thing changes, so after the first frame it keeps taking frames for
+// `seconds` (default 1) and the cost it reports is the average of every frame it took.
+// It is an example and never a test: 'congo test' builds it and does not run it.
+
+mod capture;
+
+import stdio use *;
+import process;
+import collections use String, List;
+import gpu use *;
+import thread;
+import time use Instant, Duration;
+import path use Path;
+import renderdata use Image;
+import screencapture use *;
+
+fn number(text: &String, fallback: i32) i32 {
+  match i32.parse(text.view()) {
+    case let Ok(n) { n }
+    case is Err { fallback }
+  }
+}
+
+fn tenths(nanos: i64) {
+  let t = nanos / 100000i64;
+  printInt(t / 10i64);
+  printStr(".");
+  printInt(t % 10i64);
+}
+
+// The shared path: the frames go to Vulkan through shared GPU memory, are blitted (scaled) into a texture of a
+// headless gpu device, and the picture saved is read back from that texture. Each frame's cost is the poll, the
+// blit's recording, its submission, and the wait until the GPU has finished it.
+fn runShared(target: &Target, width: i32, height: i32, seconds: i32, out: &String) i32 {
+  var instance = Instance.create("capture");
+  if !instance.isValid() { printStr("capture: no Vulkan 1.3 instance\n"); return 1i32; }
+  var none = Surface.none();
+  var adapter = instance.requestAdapter(&none, POWER_PREFERENCE_HIGH_PERFORMANCE);
+  if !adapter.isValid() { printStr("capture: no Vulkan adapter\n"); return 1i32; }
+  var device = adapter.requestDevice();
+  if !device.isValid() { printStr("capture: no Vulkan device\n"); return 1i32; }
+  match Capture.startShared(&uni device, target, u32.from(width), u32.from(height)) {
+    case var Err(why) {
+      printStr(why.view());
+      printStr("\n");
+      return 1i32;
+    }
+    case var Ok(cap) {
+      var texture = cap.createTexture(&uni device);
+      let count = usize.from(width) * usize.from(height) * 4usize;
+      var readback = device.createBuffer(u64.from(count), BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
+      let p = readback.mappedRange();
+      if (p as usize) == 0usize { printStr("capture: the readback buffer is not mapped\n"); return 1i32; }
+      let began = Instant.now();
+      if !cap.waitFrame(5000u32) {
+        printStr("capture: no frame arrived within 5 seconds\n");
+        return 1i32;
+      }
+      var first = device.createCommandEncoder();
+      if !cap.blitTo(&uni device, &uni first, &texture) {
+        printStr("capture: the first frame was not blitted\n");
+        return 1i32;
+      }
+      device.queue.submit(first.finish());
+      device.endFrame();
+      device.waitIdle();
+      printStr("first frame after ");
+      tenths((Instant.now() - began).nanos());
+      printStr(" ms (the pool and the shared textures are made by it)\n");
+      printFlush();
+      var taken = 1i64;
+      var spent = 0i64;
+      let until = Instant.now() + Duration.fromSeconds(i64.from(seconds));
+      while Instant.now() < until {
+        let t0 = Instant.now();
+        if cap.poll() {
+          var encoder = device.createCommandEncoder();
+          if cap.blitTo(&uni device, &uni encoder, &texture) {
+            device.queue.submit(encoder.finish());
+            device.endFrame();
+            device.waitIdle();
+            spent = spent + (Instant.now() - t0).nanos();
+            taken = taken + 1i64;
+          }
+        }
+        thread.sleep(Duration.fromMillis(1i64));
+      }
+      printStr("path: shared GPU memory (Direct3D 11 texture imported by Vulkan, blitted on the GPU)\n");
+      printInt(taken);
+      printStr(" frames; the frames after the first took ");
+      if taken > 1i64 { tenths(spent / (taken - 1i64)); } else { printStr("-"); }
+      printStr(" ms each (poll, copy, blit, submit, wait for the GPU); source ");
+      printInt(i64.from(cap.sourceWidth));
+      printStr(" x ");
+      printInt(i64.from(cap.sourceHeight));
+      printStr("\n");
+      // The picture, read back from the texture (this read is not in the cost above)
+      var last = device.createCommandEncoder();
+      last.copyTextureToBuffer(&texture, &readback);
+      device.queue.submit(last.finish());
+      device.endFrame();
+      device.waitIdle();
+      var bytes = List[u8].withCapacity(count);
+      var i = 0usize;
+      while i < count { bytes.push(*(p + i)); i = i + 1usize; }
+      let img = Image.fromTexels(bytes.view(), width, height, true);
+      if !img.save(&Path.from(out.view())) {
+        printStr("capture: could not write the picture\n");
+        return 1i32;
+      }
+      printStr("saved ");
+      printStr(out.view());
+      printStr("\n");
+      cap.stop();
+    }
+  }
+  0i32
+}
+
+fn main() i32 {
+  let args = process.args();
+  if args.len() < 5usize {
+    printStr("usage: capture <window title | desktop> <width> <height> <out.bmp> [seconds] [shared]\n");
+    return 2i32;
+  }
+  let width = number(&args[2usize], 0i32);
+  let height = number(&args[3usize], 0i32);
+  if width <= 0i32 || height <= 0i32 {
+    printStr("capture: the width and height must be positive numbers\n");
+    return 2i32;
+  }
+  let seconds = if args.len() > 5usize { number(&args[5usize], 1i32) } else { 1i32 };
+  var target: Target;
+  if args[1usize].view() == "desktop" {
+    var monitors = listMonitors();
+    if monitors.len() == 0usize {
+      printStr("capture: no monitor to capture\n");
+      return 1i32;
+    }
+    target = monitors.remove(0usize);
+  } else {
+    match findWindow(args[1usize].view()) {
+      case let Some(t) { target = t; }
+      case is None {
+        printStr("capture: no window whose title contains '");
+        printStr(args[1usize].view());
+        printStr("'\n");
+        return 1i32;
+      }
+    }
+  }
+  printStr("capturing ");
+  printStr(target.title.view());
+  printStr(", ");
+  printInt(i64.from(target.width));
+  printStr(" x ");
+  printInt(i64.from(target.height));
+  printStr(" on the desktop, as ");
+  printInt(i64.from(width));
+  printStr(" x ");
+  printInt(i64.from(height));
+  printStr("\n");
+  if args.len() > 6usize && args[6usize].view() == "shared" {
+    return runShared(&target, width, height, seconds, &args[4usize]);
+  }
+  match Capture.start(&target, u32.from(width), u32.from(height)) {
+    case var Err(why) {
+      printStr(why.view());
+      printStr("\n");
+      return 1i32;
+    }
+    case var Ok(cap) {
+      let began = Instant.now();
+      if !cap.waitFrame(5000u32) {
+        printStr("capture: no frame arrived within 5 seconds\n");
+        return 1i32;
+      }
+      printStr("first frame after ");
+      tenths((Instant.now() - began).nanos());
+      printStr(" ms (the pool and the staging texture are made by it)\n");
+      printFlush();   // so a program watching the output knows capturing has begun
+      // Every frame the system delivers for a while; each poll that took one is timed
+      var taken = 1i64;
+      var spent = 0i64;
+      let until = Instant.now() + Duration.fromSeconds(i64.from(seconds));
+      while Instant.now() < until {
+        let t0 = Instant.now();
+        if cap.poll() {
+          spent = spent + (Instant.now() - t0).nanos();
+          taken = taken + 1i64;
+        }
+        thread.sleep(Duration.fromMillis(1i64));
+      }
+      printStr("path: CPU copy (Direct3D 11 staging texture, read back, scaled on the CPU)\n");
+      printInt(taken);
+      printStr(" frames; the frames after the first took ");
+      if taken > 1i64 { tenths(spent / (taken - 1i64)); } else { printStr("-"); }
+      printStr(" ms each (poll: copy, read back, scale); source ");
+      printInt(i64.from(cap.sourceWidth));
+      printStr(" x ");
+      printInt(i64.from(cap.sourceHeight));
+      printStr("\n");
+      let img = Image.fromTexels(cap.pixels(), width, height, true);
+      if !img.save(&Path.from(args[4usize].view())) {
+        printStr("capture: could not write the picture\n");
+        return 1i32;
+      }
+      printStr("saved ");
+      printStr(args[4usize].view());
+      printStr("\n");
+    }
+  }
+  0i32
+}

@@ -564,8 +564,9 @@ pub struct Adapter {
     let f13 = vulkan.PhysicalDeviceVulkan13Features(
       pNext: if useRate { &mut ratef as *u8 } else if useRay { &mut addressf as *u8 } else if chained { &mut f11 as *u8 } else { null },
       synchronization2: vulkan.TRUE, dynamicRendering: vulkan.TRUE, shaderIntegerDotProduct: vkBool(on.integerDotProduct));
-    var exts: Array[*u8, 5] = [&"VK_KHR_swapchain" as *u8, &"VK_KHR_acceleration_structure" as *u8,
-      &"VK_KHR_ray_query" as *u8, &"VK_KHR_deferred_host_operations" as *u8, &"VK_KHR_fragment_shading_rate" as *u8];
+    var exts: Array[*u8, 6] = [&"VK_KHR_swapchain" as *u8, &"VK_KHR_acceleration_structure" as *u8,
+      &"VK_KHR_ray_query" as *u8, &"VK_KHR_deferred_host_operations" as *u8, &"VK_KHR_fragment_shading_rate" as *u8,
+      &"VK_KHR_external_memory_win32" as *u8];
     var extCount = if useRay { 4u32 } else if swapchain { 1u32 } else { 0u32 };
     if useRay && !swapchain {
       // (a runtime's device without a window: no swapchain extension, the three ray ones in its place)
@@ -577,6 +578,13 @@ pub struct Adapter {
     if useRate {
       // (the extension takes the place after the ones in use)
       exts[usize.from(extCount)] = &"VK_KHR_fragment_shading_rate" as *u8;
+      extCount = extCount + 1u32;
+    }
+    // Importing a Direct3D 11 texture (VK_KHR_external_memory_win32): on a device the layer makes itself, when
+    // the GPU offers it (Windows drivers do); a runtime's device has its own extensions
+    let useWin32 = !external && hasDeviceExtension(&backend.fns, backend.physical, "VK_KHR_external_memory_win32");
+    if useWin32 {
+      exts[usize.from(extCount)] = &"VK_KHR_external_memory_win32" as *u8;
       extCount = extCount + 1u32;
     }
     // Anisotropic filtering, the one optional core feature asked for: on
@@ -633,6 +641,20 @@ pub struct Adapter {
     if useRay {
       result.backend.ray = vulkan.RayFns.load(&*backend.fns, device);
       result.rayTracing = result.backend.ray.found;
+    }
+    if useWin32 && fns.hasWin32Memory() {
+      // The adapter's LUID, which tells Direct3D 11 which of the machine's GPUs to make its device on
+      var p11 = zeroed[vulkan.PhysicalDeviceVulkan11Properties]();
+      p11.sType = vulkan.STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES;
+      var p2 = vulkan.PhysicalDeviceProperties2(pNext: &mut p11 as *u8, properties: zeroed[vulkan.PhysicalDeviceProperties]());
+      backend.fns.getPhysicalDeviceProperties2(backend.physical, &uni p2);
+      if p11.deviceLUIDValid != 0u32 {
+        var luid = 0u64;
+        var b = 0usize;
+        while b < 8usize { luid = luid | (u64.from(p11.deviceLUID[b]) << u64.from(b * 8usize)); b = b + 1usize; }
+        result.adapterLuid = luid;
+        result.win32Sharing = true;
+      }
     }
     var queue = 0usize as vulkan.Queue;
     fns.getDeviceQueue(device, backend.queueFamily, 0u32, &uni queue);

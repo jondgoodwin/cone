@@ -188,7 +188,7 @@ var @threadlocal quietDrop = 0usize;   // the block a String's death has already
 // 4 Dict/Set, 5 OrderedDict). MEMSTATS builds only: the call that obtains or grows a block is bracketed by
 // msAsk(kind, element bytes) and msAsk(0, 0). A String's buffer is a List, told apart by 'inString'.
 #if #defined("MEMSTATS") {
-  extern fn @c("memstats_asking") msAsk(kind: u32, elem: usize);
+  extern fn @c("memstats_asking") msAsk(kind: u32, elem: usize) trust;
   fn msListKind() u32 inline { if inString {2u32} else {1u32} }
 }
 
@@ -247,16 +247,18 @@ alias CStr = cstr;
 // Every block a collection holds comes from its region and goes back to it:
 // these are the three calls, for a block of n values of T (or, for the tables
 // that keep their parts in one block, of bytes)
+// Its callers pass the region their collection was made in, which is live as long as the collection is.
 fn blockNew[T](r: *MemRegion, n: usize) *T inline {
   let bytes = blockBytes[T](n);
-  let p = (r as &MemRegion).allocate(bytes, mem.alignof[T]()) as *T;
+  let p = trust (r as &MemRegion).allocate(bytes, mem.alignof[T]()) as *T;
   if p == null && bytes != 0usize { blockFailed(); }
   p
 }
 
+// Its callers pass the collection's region and the block it holds, which came from that region with room for 'old' values.
 fn blockGrow[T](r: *MemRegion, block: *T, old: usize, want: usize) *T inline {
   let bytes = blockBytes[T](want);
-  let p = (r as &MemRegion).resize(block as *u8, old * mem.sizeof[T](), bytes, mem.alignof[T]()) as *T;
+  let p = trust (r as &MemRegion).resize(block as *u8, old * mem.sizeof[T](), bytes, mem.alignof[T]()) as *T;
   if p == null && bytes != 0usize { blockFailed(); }
   p
 }
@@ -289,8 +291,9 @@ fn blockBytes[T](n: usize) usize inline {
   bytes
 }
 
+// Its callers pass the collection's region and the block it holds, which came from that region with room for n values.
 fn blockFree[T](r: *MemRegion, block: *T, n: usize) inline {
-  (r as &MemRegion).release(block as *u8, n * mem.sizeof[T]());
+  trust (r as &MemRegion).release(block as *u8, n * mem.sizeof[T]());
 }
 
 // How many values of T a block asked for n of them really holds: the region's
@@ -304,7 +307,7 @@ fn blockFree[T](r: *MemRegion, block: *T, n: usize) inline {
 // and control bytes share one block, so the room beyond it is not theirs to use.)
 fn blockRoom[T](r: *MemRegion, n: usize) usize inline {
   let size = mem.sizeof[T]();
-  if size == 0usize {n} else {(r as &MemRegion).sizeFor(n * size, mem.alignof[T]()) / size}
+  if size == 0usize {n} else {trust (r as &MemRegion).sizeFor(n * size, mem.alignof[T]()) / size}
 }
 
 // Whether a region is the heap's, whose blocks the raw blocks layer gives back
@@ -354,7 +357,7 @@ fn isHeap(r: *MemRegion) bool inline { r as usize == heapRegion() as usize }
 /// Every method that changes the length (`push`, `insert`, `remove` and the rest) is refused by the compiler while a
 /// view of the list, or a borrow of an element, is live. The ones that move values after a place do so by one block
 /// move.
-pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is Hash, CarriesRegion, GcTraceElements, Serialize if T is Serialize, Deserialize[List[T]] if T is Deserialize[T] {
+pub struct List[T] is trust Default, ShapeChanging, Sendable, Hash if T is Eq && T is Hash, CarriesRegion, GcTraceElements, Serialize if T is Serialize, Deserialize[List[T]] if T is Deserialize[T] {
   ptr: *T;
   used: usize;
   cap: usize;
@@ -452,7 +455,7 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
     l.exact(used);
     var i = 0usize;
     while i < used {
-      mem.writeRaw(l.ptr + i, ((ptr + i) as &T).clone());
+      trust mem.writeRaw(l.ptr + i, ((ptr + i) as &T).clone());
       i = i + 1usize;
     }
     l.used = used;
@@ -506,7 +509,7 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
   /// Move a value in at the end
   pub fn push(self: &mut, value: T) {
     self.reserve(1usize);
-    mem.writeRaw(ptr + used, value);
+    trust mem.writeRaw(ptr + used, value);
     used = used + 1usize;
   }
 
@@ -535,7 +538,7 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
     self.reserve(n);
     var i = 0usize;
     while i < n {
-      mem.writeRaw(ptr + used + i, (&src[i]).clone());
+      trust mem.writeRaw(ptr + used + i, (&src[i]).clone());
       i = i + 1usize;
     }
     used = used + n;
@@ -553,11 +556,12 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
       let from = src as *T;
       var i = 0usize;
       while i < n {
-        mem.writeRaw(ptr + (at + i), *(from + i));
+        trust mem.writeRaw(ptr + (at + i), *(from + i));
         i = i + 1usize;
       }
     }
-    else if n > 0usize { mem.moveRawInto(ptr + at, src as *T, n); }
+    // A source that already is the room (bytes written in place, then taken in) needs no move.
+    else if n > 0usize && (src as *T) != (ptr + at) { trust mem.moveRawInto(ptr + at, src as *T, n); }
   }
 
   /// Move every value of another list to the end of this one, in order, with one reserve and one block move; the other list is consumed, its block given back, and no value is copied or finalized, so a move type (a list of Strings) is appended this way.
@@ -568,7 +572,7 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
     let n = from.used;
     if n == 0usize { return; }
     self.reserve(n);
-    mem.moveRawInto(ptr + used, from.ptr, n);
+    trust mem.moveRawInto(ptr + used, from.ptr, n);
     used = used + n;
     from.used = 0usize;
   }
@@ -581,8 +585,8 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
   pub fn insertOne overload insert(self: &mut, index: usize, value: T, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if index > used { outOfRange(index, used, file, line); }
     self.reserve(1usize);
-    mem.moveRaw(ptr + (index + 1usize), ptr + index, used - index);
-    mem.writeRaw(ptr + index, value);
+    trust mem.moveRaw(ptr + (index + 1usize), ptr + index, used - index);
+    trust mem.writeRaw(ptr + index, value);
     used = used + 1usize;
   }
 
@@ -594,7 +598,7 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
     let n = src.len;
     if n == 0usize { return; }
     self.reserve(n);
-    mem.moveRaw(ptr + (index + n), ptr + index, used - index);
+    trust mem.moveRaw(ptr + (index + n), ptr + index, used - index);
     self.placeCopies(index, src);
     used = used + n;
   }
@@ -604,10 +608,10 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
     let n = src.len;
     if n == 0usize { return; }
     self.reserve(n);
-    mem.moveRaw(ptr + (index + n), ptr + index, used - index);
+    trust mem.moveRaw(ptr + (index + n), ptr + index, used - index);
     var i = 0usize;
     while i < n {
-      mem.writeRaw(ptr + (index + i), (&src[i]).clone());
+      trust mem.writeRaw(ptr + (index + i), (&src[i]).clone());
       i = i + 1usize;
     }
     used = used + n;
@@ -618,8 +622,8 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
   /// A program error if index is not below the length, reported at the line of the caller. One block move.
   pub fn removeOne overload remove(self: &mut, index: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) T {
     if index >= used { outOfRange(index, used, file, line); }
-    let value = mem.readRaw(ptr + index);
-    mem.moveRaw(ptr + index, ptr + (index + 1usize), used - index - 1usize);
+    let value = trust mem.readRaw(ptr + index);
+    trust mem.moveRaw(ptr + index, ptr + (index + 1usize), used - index - 1usize);
     used = used - 1usize;
     value
   }
@@ -638,9 +642,9 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
     used = start;
     if mem.needsFinal[T]() {
       var i = start;
-      while i < end { mem.finalize(ptr + i); i = i + 1usize; }
+      while i < end { trust mem.finalize(ptr + i); i = i + 1usize; }
     }
-    mem.moveRaw(ptr + start, ptr + end, tail);
+    trust mem.moveRaw(ptr + start, ptr + end, tail);
     used = start + tail;
   }
 
@@ -654,11 +658,11 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
     var w = 0usize;
     var r = 0usize;
     while r < n {
-      if pred((ptr + r) as &T) {
-        if mem.needsFinal[T]() { mem.finalize(ptr + r); }
+      if pred(trust (ptr + r) as &T) {
+        if mem.needsFinal[T]() { trust mem.finalize(ptr + r); }
       }
       else {
-        if w != r { mem.moveRaw(ptr + w, ptr + r, 1usize); }
+        if w != r { trust mem.moveRaw(ptr + w, ptr + r, 1usize); }
         w = w + 1usize;
       }
       r = r + 1usize;
@@ -671,9 +675,9 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
   /// The order of the rest is not kept. A program error if index is not below the length.
   pub fn swapRemove(self: &mut, index: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) T {
     if index >= used { outOfRange(index, used, file, line); }
-    let value = mem.readRaw(ptr + index);
+    let value = trust mem.readRaw(ptr + index);
     let last = used - 1usize;
-    if index != last { mem.moveRaw(ptr + index, ptr + last, 1usize); }
+    if index != last { trust mem.moveRaw(ptr + index, ptr + last, 1usize); }
     used = last;
     value
   }
@@ -694,9 +698,9 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
     used = start;
     if mem.needsFinal[T]() {
       var i = start;
-      while i < end { mem.finalize(ptr + i); i = i + 1usize; }
+      while i < end { trust mem.finalize(ptr + i); i = i + 1usize; }
     }
-    mem.moveRaw(ptr + (start + n), ptr + end, tail);
+    trust mem.moveRaw(ptr + (start + n), ptr + end, tail);
     self.placeCopies(start, src);
     used = start + n + tail;
   }
@@ -712,12 +716,12 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
     used = start;
     if mem.needsFinal[T]() {
       var i = start;
-      while i < end { mem.finalize(ptr + i); i = i + 1usize; }
+      while i < end { trust mem.finalize(ptr + i); i = i + 1usize; }
     }
-    mem.moveRaw(ptr + (start + n), ptr + end, tail);
+    trust mem.moveRaw(ptr + (start + n), ptr + end, tail);
     var k = 0usize;
     while k < n {
-      mem.writeRaw(ptr + (start + k), (&src[k]).clone());
+      trust mem.writeRaw(ptr + (start + k), (&src[k]).clone());
       k = k + 1usize;
     }
     used = start + n + tail;
@@ -733,7 +737,7 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
     let n = used - index;
     if n > 0usize {
       l.exact(n);
-      mem.moveRawInto(l.ptr, ptr + index, n);
+      trust mem.moveRawInto(l.ptr, ptr + index, n);
       l.used = n;
       used = index;
     }
@@ -757,28 +761,28 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
   pub fn pop(self: &mut) Option[T] {
     if used == 0usize { return None; }
     used = used - 1usize;
-    Some[T](mem.readRaw(ptr + used))
+    Some[T](trust mem.readRaw(ptr + used))
   }
 
   /// A borrow of the last value, for reading it now, or None when it is empty:
   /// what `pop` would move out, left where it is (the Stack trait's `peek`)
   pub fn peek(self: &) Option[&T] {
     if used == 0usize { return None; }
-    Some[&T]((ptr + (used - 1usize)) as &T)
+    Some[&T](trust (ptr + (used - 1usize)) as &T)
   }
 
   /// A borrow of the value at index, or None when index is out of range: the
   /// lookup that does not panic (the Indexed trait's `get`)
   pub fn get(self: &, index: usize) Option[&T] {
     if index >= used { return None; }
-    Some[&T]((ptr + index) as &T)
+    Some[&T](trust (ptr + index) as &T)
   }
 
   /// A copy of the value at index, or None: the read that holds no borrow into the
   /// block, so it works through a shared path. Only where T is Clone
   pub fn getCopy(self: &, index: usize) Option[T] where T is Clone {
     if index >= used { return None; }
-    Some[T](((ptr + index) as &T).clone())
+    Some[T]((trust (ptr + index) as &T).clone())
   }
 
   /// A borrow of the value at index, for reading it now.
@@ -787,21 +791,21 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
   /// default to
   pub fn `[]`(self: &, index: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &T {
     if index >= used { outOfRange(index, used, file, line); }
-    (ptr + index) as &T
+    trust (ptr + index) as &T
   }
 
   /// A mutable borrow of the value at index, for changing it in place:
   /// `&mut list[i]`
   pub fn `&[]`(self: &mut, index: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &mut T {
     if index >= used { outOfRange(index, used, file, line); }
-    (ptr + index) as &mut T
+    trust (ptr + index) as &mut T
   }
 
   /// Put value at index, finalizing the value it replaces
   pub fn set(self: &mut, index: usize, value: T, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if index >= used { outOfRange(index, used, file, line); }
-    mem.finalize(ptr + index);
-    mem.writeRaw(ptr + index, value);
+    trust mem.finalize(ptr + index);
+    trust mem.writeRaw(ptr + index, value);
   }
 
   /// Exchange the values at two indexes
@@ -809,9 +813,9 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
     if a >= used { outOfRange(a, used, file, line); }
     if b >= used { outOfRange(b, used, file, line); }
     if a == b { return; }
-    let held = mem.readRaw(ptr + a);
-    mem.moveRaw(ptr + a, ptr + b, 1usize);
-    mem.writeRaw(ptr + b, held);
+    let held = trust mem.readRaw(ptr + a);
+    trust mem.moveRaw(ptr + a, ptr + b, 1usize);
+    trust mem.writeRaw(ptr + b, held);
   }
 
   /// Finalize every value, first to last, and keep the block for reuse
@@ -829,7 +833,7 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
     used = n;
     if mem.needsFinal[T]() {
       var i = n;
-      while i < old { mem.finalize(ptr + i); i = i + 1usize; }
+      while i < old { trust mem.finalize(ptr + i); i = i + 1usize; }
     }
   }
 
@@ -846,7 +850,7 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
     h.writeU64(u64.from(used));
     var i = 0usize;
     while i < used {
-      ((ptr + i) as &T).hash(h);
+      (trust (ptr + i) as &T).hash(h);
       i = i + 1usize;
     }
   }
@@ -855,7 +859,7 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
   pub fn contains(self: &, x: &T) bool where T is Eq {
     var i = 0usize;
     while i < used {
-      if ((ptr + i) as &T) == x { return true; }
+      if (trust (ptr + i) as &T) == x { return true; }
       i = i + 1usize;
     }
     false
@@ -865,7 +869,7 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
   pub fn indexOf(self: &, x: &T) Option[usize] where T is Eq {
     var i = 0usize;
     while i < used {
-      if ((ptr + i) as &T) == x { return Some[usize](i); }
+      if (trust (ptr + i) as &T) == x { return Some[usize](i); }
       i = i + 1usize;
     }
     None
@@ -887,11 +891,11 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
     var w = 1usize;
     var r = 1usize;
     while r < used {
-      if same((ptr + (w - 1usize)) as &T, (ptr + r) as &T) {
-        if mem.needsFinal[T]() { mem.finalize(ptr + r); }
+      if same(trust (ptr + (w - 1usize)) as &T, trust (ptr + r) as &T) {
+        if mem.needsFinal[T]() { trust mem.finalize(ptr + r); }
       }
       else {
-        if w != r { mem.moveRaw(ptr + w, ptr + r, 1usize); }
+        if w != r { trust mem.moveRaw(ptr + w, ptr + r, 1usize); }
         w = w + 1usize;
       }
       r = r + 1usize;
@@ -919,7 +923,7 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
     let p = ptr;
     var i = used;
     while i < n {
-      mem.writeRaw(p + i, (&value).clone());
+      trust mem.writeRaw(p + i, (&value).clone());
       i = i + 1usize;
     }
     used = i;
@@ -935,7 +939,7 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
     let p = ptr;
     var i = used;
     while i < n {
-      mem.writeRaw(p + i, T());
+      trust mem.writeRaw(p + i, T());
       i = i + 1usize;
     }
     used = i;
@@ -968,7 +972,7 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
 
   /// A slice of every value it holds, for reading them now: a borrow of the
   /// body `Array[T]`, whose methods the list folds in
-  pub fn view(self: &) &Array[T] { mem.sliceFromParts(ptr, used) }
+  pub fn view(self: &) &Array[T] { trust mem.sliceFromParts(ptr, used) }
 
   /// A cursor over its values, front to back, which `each x in list` walks: `next` gives a borrow of each in turn until it answers None.
   ///
@@ -979,27 +983,27 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
   ///
   /// The list stays borrowed mutably while the slice is used, so nothing else may read or change it until the
   /// slice's last use
-  pub fn viewMut(self: &mut) &mut Array[T] { mem.sliceFromPartsMut(ptr, used) }
+  pub fn viewMut(self: &mut) &mut Array[T] { trust mem.sliceFromPartsMut(ptr, used) }
 
   /// A uni slice of every value it holds, for a parallel loop that changes them: a list reached only by a `&uni` lends its values the same way `viewMut` does for a `&mut` one, so the slice can be the exclusive source such a loop needs (`parallel each p in (&uni list).viewUni().mutItems()`).
   ///
   /// Nothing else may read or change the list until the slice's last use
-  pub fn viewUni(self: &uni) &uni Array[T] { mem.sliceFromPartsUni(ptr, used) }
+  pub fn viewUni(self: &uni) &uni Array[T] { trust mem.sliceFromPartsUni(ptr, used) }
 
   /// A `&uni` of the value at index, or None when index is out of range, from a list
   /// held `&uni` (an owner, or a `&uni`): the list stays borrowed while it is used
   pub fn getUni(self: &uni, index: usize) Option[&uni T] {
     if index >= used { return None; }
-    Some[&uni T]((ptr + index) as &uni T)
+    Some[&uni T](trust (ptr + index) as &uni T)
   }
 
   /// The values lent `&uni` one at a time, `each x in list.uniItems()`, as
   /// `mutItems` lends `&mut` (see Array's `uniItems`)
-  pub fn uniItems(self: &uni) ArrayUniItems[T] { mem.sliceFromPartsUni(ptr, used).uniItems() }
+  pub fn uniItems(self: &uni) ArrayUniItems[T] { trust mem.sliceFromPartsUni(ptr, used).uniItems() }
 
   /// The values in runs of `n`, each a `&uni` slice (see Array's `uniChunks`)
   pub fn uniChunks(self: &uni, n: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) ArrayUniChunks[T] {
-    mem.sliceFromPartsUni(ptr, used).uniChunks(n, file, line)
+    trust mem.sliceFromPartsUni(ptr, used).uniChunks(n, file, line)
   }
 
   /// The values as rows of `N`, a `&uni` slice of `Array[T, N]` over the list's own
@@ -1007,32 +1011,32 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
   pub fn uniArrays[N: usize](self: &uni, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &uni Array[Array[T, N]] {
     if N == 0usize { panic("uniArrays: the row length is 0", file, line); }
     if used % N != 0usize { panic("uniArrays: the count is not a multiple of the row length", file, line); }
-    mem.sliceFromPartsUni[Array[T, N]](ptr as *Array[T, N], used / N)
+    trust mem.sliceFromPartsUni[Array[T, N]](ptr as *Array[T, N], used / N)
   }
 
   /// The values for changing in place, which `each x in list.mutItems()` walks: `x` is a `&mut` of each.
   ///
   /// It is a cursor over the mutable slice `viewMut` lends (so the loop is a counted one, as for any slice), and
   /// the list may not be read or changed otherwise while the loop runs
-  pub fn mutItems(self: &mut) ArrayMutItems[T] { ArrayMutItems[T](mem.sliceFromPartsMut(ptr, used), 0usize) }
+  pub fn mutItems(self: &mut) ArrayMutItems[T] { ArrayMutItems[T](trust mem.sliceFromPartsMut(ptr, used), 0usize) }
 
   /// How a collector reaches what the list holds, in its block: a writable reference to each value, which it traces as the value is traced (and, where it moves what a value refers to, rewrites in place).
   ///
   /// A list of numbers holds nothing a collector need find, and this costs it nothing.
-  pub fn gcTraceElements(self: &mut) ArrayMutItems[T] { ArrayMutItems[T](mem.sliceFromPartsMut(ptr, used), 0usize) }
+  pub fn gcTraceElements(self: &mut) ArrayMutItems[T] { ArrayMutItems[T](trust mem.sliceFromPartsMut(ptr, used), 0usize) }
 
   /// The values in runs of `n` for changing in place, each run a `&mut` slice (the last may be shorter): the mutable slice's `mutChunks`.
   ///
   /// The list may not be read or changed otherwise while they are used
   pub fn mutChunks(self: &mut, n: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) ArrayMutChunks[T] {
-    mem.sliceFromPartsMut(ptr, used).mutChunks(n, file, line)
+    trust mem.sliceFromPartsMut(ptr, used).mutChunks(n, file, line)
   }
 
   /// The values as rows of `N` for changing in place, `list.mutArrays[3]()`: the mutable slice's `mutArrays`, a `&mut` slice of `Array[T, N]` over the list's own block (its `asArrays` is the slice's, folded in).
   ///
   /// The list may not be read or changed otherwise while the rows are used
   pub fn mutArrays[N: usize](self: &mut, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &mut Array[Array[T, N]] {
-    mem.sliceFromPartsMut(ptr, used).mutArrays[N](file, line)
+    trust mem.sliceFromPartsMut(ptr, used).mutArrays[N](file, line)
   }
 
   /// The values moved out one at a time, which `each x in list.drain()` walks: `x` is the value itself, not a borrow of it.
@@ -1074,7 +1078,7 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
     var p = null as *T;
     if isHeap(me.region) {
       #if #defined("MEMSTATS") { msAsk(1u32, mem.sizeof[T]()); }
-      p = RawBlocks.resize(me.ptr as *u8, me.cap * mem.sizeof[T](), keep, mem.alignof[T]()) as *T;
+      p = trust RawBlocks.resize(me.ptr as *u8, me.cap * mem.sizeof[T](), keep, mem.alignof[T]()) as *T;
       #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
     }
     else {
@@ -1083,13 +1087,13 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
       #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
       // Into a fresh block this same container owns, so the elements were reachable from its state when it
       // was scanned; the stores that matter for the new owner are covered by Bug 29's fix (#860, the frozen-array owner walk).
-      if n > 0usize { mem.moveRaw(p, me.ptr, n); }
+      if n > 0usize { trust mem.moveRaw(p, me.ptr, n); }
       blockFree[T](me.region, me.ptr, me.cap);
     }
     me.ptr = null;
     me.used = 0usize;
     me.cap = 0usize;
-    mem.uniArrayFromParts(p, n)
+    trust mem.uniArrayFromParts(p, n)
   }
 
   /// An empty bag for the pieces of `List[T]() <- parallel each x in src yield v`, made first.
@@ -1110,23 +1114,23 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
   pub fn depositPiece(self: &, bag: &mut PieceBag, lo: usize, piece: List[T]) {
     if piece.used == 0usize { return; }
     #if #defined("MEMSTATS") { msAsk(1u32, mem.sizeof[PieceNode[T]]()); }
-    let node = libc.malloc(mem.sizeof[PieceNode[T]]()) as *PieceNode[T];
+    let node = trust libc.malloc(mem.sizeof[PieceNode[T]]()) as *PieceNode[T];
     #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
-    mem.writeRaw(node, PieceNode[T](0usize, lo, piece));
+    trust mem.writeRaw(node, PieceNode[T](0usize, lo, piece));
     let headp = &mut bag.head as *usize;
     var seen = 0usize;
     var pushed = false;
     while !pushed {
-      let head = mem.atomicLoad[usize](headp, MemOrder.Acquire);
-      (*node).next = head;
-      seen, pushed = mem.atomicCompareSwap[usize](headp, head, node as usize,
+      let head = trust mem.atomicLoad[usize](headp, MemOrder.Acquire);
+      trust (*node).next = head;
+      seen, pushed = trust mem.atomicCompareSwap[usize](headp, head, node as usize,
         MemOrder.AcqRel, MemOrder.Relaxed);
     }
   }
 
   /// After the loop: the values of the bag's pieces, first piece first, appended to
   /// this list; the bag is left empty
-  pub fn joinPieces(self: &mut, bag: &mut PieceBag) {
+  pub fn joinPieces(self: &mut, bag: &mut PieceBag) trust {
     var pending = bag.head;
     bag.head = 0usize;
     // The stack comes in no order: insert each piece by where it began
@@ -1191,14 +1195,14 @@ pub struct List[T] is Default, ShapeChanging, Sendable, Hash if T is Eq && T is 
   // values the list still holds, and it counts them again. (ListDrain's death calls it,
   // since a raw move may be made only by a type declaring GcTraceElements.)
   fn closeGap(self: &mut, at: usize, n: usize) {
-    mem.moveRaw(ptr + used, ptr + at, n);
+    trust mem.moveRaw(ptr + used, ptr + at, n);
     used = used + n;
   }
 
   fn finalizeAll(self: &mut) {
     if mem.needsFinal[T]() {
       var i = 0usize;
-      while i < used { mem.finalize(ptr + i); i = i + 1usize; }
+      while i < used { trust mem.finalize(ptr + i); i = i + 1usize; }
     }
   }
 
@@ -1240,7 +1244,7 @@ pub struct ListIter['a, T] is Iterator[&T] {
     if pos >= end { return None; }
     let i = pos;
     pos = i + 1usize;
-    Some[&T]((ptr + i) as &T)
+    Some[&T](trust (ptr + i) as &T)
   }
 
   /// How many values are left, the one at k of them, and the cursors over those
@@ -1253,7 +1257,7 @@ pub struct ListIter['a, T] is Iterator[&T] {
     if k >= end - pos {
       panic("ListIter.at: the value is past the end");
     }
-    (ptr + pos + k) as &T
+    trust (ptr + pos + k) as &T
   }
 
   /// The cursors over the values before the place `at` and over those from it on. A program error if `at` is past the values left.
@@ -1282,7 +1286,7 @@ pub struct ListDrain['a, T] is Iterator[T] {
     if pos >= end { return None; }
     let i = pos;
     pos = i + 1usize;
-    Some[T](mem.readRaw(ptr + i))
+    Some[T](trust mem.readRaw(ptr + i))
   }
 
   // Its death: the values not moved out are finalized, then the values after the
@@ -1290,7 +1294,7 @@ pub struct ListDrain['a, T] is Iterator[T] {
   fn final(self: &uni) {
     if mem.needsFinal[T]() {
       var i = pos;
-      while i < end { mem.finalize(ptr + i); i = i + 1usize; }
+      while i < end { trust mem.finalize(ptr + i); i = i + 1usize; }
     }
     if tailLen > 0usize { list.closeGap(tailAt, tailLen); }
   }
@@ -1414,9 +1418,9 @@ pub struct SoaList[T] is Default, Sendable, CarriesRegion, SoaLayout {
   pub fn remove(self: &mut, index: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) T {
     let n = self.len();
     if index >= n { outOfRange(index, n, file, line); }
-    let row = T(#each #f in #fields(T) { #f: mem.readRaw(self.#f.ptr + index) });
+    let row = T(#each #f in #fields(T) { #f: trust mem.readRaw(self.#f.ptr + index) });
     #each #f in #fields(T) {
-      mem.moveRaw(self.#f.ptr + index, self.#f.ptr + (index + 1usize), self.#f.used - index - 1usize);
+      trust mem.moveRaw(self.#f.ptr + index, self.#f.ptr + (index + 1usize), self.#f.used - index - 1usize);
       self.#f.used = self.#f.used - 1usize;
     }
     row
@@ -1428,10 +1432,10 @@ pub struct SoaList[T] is Default, Sendable, CarriesRegion, SoaLayout {
   pub fn swapRemove(self: &mut, index: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) T {
     let n = self.len();
     if index >= n { outOfRange(index, n, file, line); }
-    let row = T(#each #f in #fields(T) { #f: mem.readRaw(self.#f.ptr + index) });
+    let row = T(#each #f in #fields(T) { #f: trust mem.readRaw(self.#f.ptr + index) });
     let last = n - 1usize;
     #each #f in #fields(T) {
-      if index != last { mem.moveRaw(self.#f.ptr + index, self.#f.ptr + last, 1usize); }
+      if index != last { trust mem.moveRaw(self.#f.ptr + index, self.#f.ptr + last, 1usize); }
       self.#f.used = last;
     }
     row
@@ -1451,11 +1455,11 @@ pub struct SoaList[T] is Default, Sendable, CarriesRegion, SoaLayout {
       }
       var i = 0usize;
       while i < rows {
-        let rowRebuiltToRunItsFinal = T(#each #f in #fields(T) { #f: mem.readRaw(self.#f.ptr + i) });
+        let rowRebuiltToRunItsFinal = T(#each #f in #fields(T) { #f: trust mem.readRaw(self.#f.ptr + i) });
         i = i + 1usize;
       }
       #each #f in #fields(T) {
-        mem.moveRaw(self.#f.ptr, self.#f.ptr + rows, self.#f.used - rows);
+        trust mem.moveRaw(self.#f.ptr, self.#f.ptr + rows, self.#f.used - rows);
         self.#f.used = self.#f.used - rows;
       }
     }
@@ -1560,17 +1564,17 @@ pub struct PriorityQueue[P, T] is Default, ShapeChanging, Sendable, CarriesRegio
     let pp = prios.ptr;
     let ip = items.ptr;
     var i = prios.used - 1usize;
-    let hp = mem.readRaw(pp + i);
-    let ht = mem.readRaw(ip + i);
+    let hp = trust mem.readRaw(pp + i);
+    let ht = trust mem.readRaw(ip + i);
     while i > 0usize {
       let parent = (i - 1usize) / 2usize;
-      if !beforePriority(&hp, (pp + parent) as &P) { break; }
-      mem.writeRaw(pp + i, mem.readRaw(pp + parent));
-      mem.writeRaw(ip + i, mem.readRaw(ip + parent));
+      if !beforePriority(&hp, trust (pp + parent) as &P) { break; }
+      trust mem.writeRaw(pp + i, mem.readRaw(pp + parent));
+      trust mem.writeRaw(ip + i, mem.readRaw(ip + parent));
       i = parent;
     }
-    mem.writeRaw(pp + i, hp);
-    mem.writeRaw(ip + i, ht);
+    trust mem.writeRaw(pp + i, hp);
+    trust mem.writeRaw(ip + i, ht);
   }
 
   /// Remove the pair of least priority and move it out, or None when empty
@@ -1579,8 +1583,8 @@ pub struct PriorityQueue[P, T] is Default, ShapeChanging, Sendable, CarriesRegio
     if n == 0usize { return None; }
     let pp = prios.ptr;
     let ip = items.ptr;
-    let topP = mem.readRaw(pp);
-    let topT = mem.readRaw(ip);
+    let topP = trust mem.readRaw(pp);
+    let topT = trust mem.readRaw(ip);
     let last = n - 1usize;
     prios.used = last;
     items.used = last;
@@ -1588,21 +1592,21 @@ pub struct PriorityQueue[P, T] is Default, ShapeChanging, Sendable, CarriesRegio
       // Sift down: the last pair is lifted out, the lesser child of the hole
       // moves up into it while that child goes before the pair, and the pair is
       // put where the hole ends
-      let hp = mem.readRaw(pp + last);
-      let ht = mem.readRaw(ip + last);
+      let hp = trust mem.readRaw(pp + last);
+      let ht = trust mem.readRaw(ip + last);
       var i = 0usize;
       while true {
         let l = 2usize * i + 1usize;
         if l >= last { break; }
         var c = l;
-        if l + 1usize < last && beforePriority((pp + (l + 1usize)) as &P, (pp + l) as &P) { c = l + 1usize; }
-        if !beforePriority((pp + c) as &P, &hp) { break; }
-        mem.writeRaw(pp + i, mem.readRaw(pp + c));
-        mem.writeRaw(ip + i, mem.readRaw(ip + c));
+        if l + 1usize < last && beforePriority(trust (pp + (l + 1usize)) as &P, trust (pp + l) as &P) { c = l + 1usize; }
+        if !beforePriority(trust (pp + c) as &P, &hp) { break; }
+        trust mem.writeRaw(pp + i, mem.readRaw(pp + c));
+        trust mem.writeRaw(ip + i, mem.readRaw(ip + c));
         i = c;
       }
-      mem.writeRaw(pp + i, hp);
-      mem.writeRaw(ip + i, ht);
+      trust mem.writeRaw(pp + i, hp);
+      trust mem.writeRaw(ip + i, ht);
     }
     Some[(P, T)]((topP, topT))
   }
@@ -1611,7 +1615,7 @@ pub struct PriorityQueue[P, T] is Default, ShapeChanging, Sendable, CarriesRegio
   /// empty. The borrows are good until the queue next changes.
   pub fn peek(self: &) Option[(&P, &T)] {
     if prios.used == 0usize { return None; }
-    Some[(&P, &T)]((prios.ptr as &P, items.ptr as &T))
+    Some[(&P, &T)]((trust prios.ptr as &P, trust items.ptr as &T))
   }
 }
 
@@ -1654,7 +1658,7 @@ pub struct PriorityQueue[P, T] is Default, ShapeChanging, Sendable, CarriesRegio
 /// }
 /// print <- *line[1usize];             // 2, counted from the front
 /// ```
-pub struct Deque[T] is Default, ShapeChanging, Sendable, CarriesRegion, GcTraceElements, Serialize if T is Serialize, Deserialize[Deque[T]] if T is Deserialize[T] {
+pub struct Deque[T] is trust Default, ShapeChanging, Sendable, CarriesRegion, GcTraceElements, Serialize if T is Serialize, Deserialize[Deque[T]] if T is Deserialize[T] {
   /// A sequence from front to back, serializable wherever the element is (core's Serialize)
   pub fn serialize(self: &, s: &<uni Serializer + ShapeKeeping) where T is Serialize {
     s.beginSeq(self.len());
@@ -1739,7 +1743,7 @@ pub struct Deque[T] is Default, ShapeChanging, Sendable, CarriesRegion, GcTraceE
   /// Move a value in at the back
   pub fn push(self: &mut, value: T) {
     self.reserve(1usize);
-    mem.writeRaw(ptr + self.slot(used), value);
+    trust mem.writeRaw(ptr + self.slot(used), value);
     used = used + 1usize;
   }
 
@@ -1750,7 +1754,7 @@ pub struct Deque[T] is Default, ShapeChanging, Sendable, CarriesRegion, GcTraceE
   pub fn pushFront(self: &mut, value: T) {
     self.reserve(1usize);
     head = if head == 0usize {cap - 1usize} else {head - 1usize};
-    mem.writeRaw(ptr + head, value);
+    trust mem.writeRaw(ptr + head, value);
     used = used + 1usize;
   }
 
@@ -1758,7 +1762,7 @@ pub struct Deque[T] is Default, ShapeChanging, Sendable, CarriesRegion, GcTraceE
   pub fn pop(self: &mut) Option[T] {
     if used == 0usize { return None; }
     used = used - 1usize;
-    Some[T](mem.readRaw(ptr + self.slot(used)))
+    Some[T](trust mem.readRaw(ptr + self.slot(used)))
   }
 
   /// Move the first value out, or None when it is empty
@@ -1767,14 +1771,14 @@ pub struct Deque[T] is Default, ShapeChanging, Sendable, CarriesRegion, GcTraceE
     let slot = head;
     head = if head + 1usize == cap {0usize} else {head + 1usize};
     used = used - 1usize;
-    Some[T](mem.readRaw(ptr + slot))
+    Some[T](trust mem.readRaw(ptr + slot))
   }
 
   /// Finalize the first value where it stands, with no copy of it out. False when
   /// it is empty. Work on it first through '&mut deque[0]'
   pub fn dropFront(self: &mut) bool {
     if used == 0usize { return false; }
-    mem.finalize(ptr + head);
+    trust mem.finalize(ptr + head);
     head = if head + 1usize == cap {0usize} else {head + 1usize};
     used = used - 1usize;
     true
@@ -1784,71 +1788,71 @@ pub struct Deque[T] is Default, ShapeChanging, Sendable, CarriesRegion, GcTraceE
   /// happens when it holds fewer than two values
   pub fn rotateFront(self: &mut) {
     if used < 2usize { return; }
-    let v = mem.readRaw(ptr + head);
+    let v = trust mem.readRaw(ptr + head);
     head = if head + 1usize == cap {0usize} else {head + 1usize};
     used = used - 1usize;
-    mem.writeRaw(ptr + self.slot(used), v);
+    trust mem.writeRaw(ptr + self.slot(used), v);
     used = used + 1usize;
   }
 
   /// A borrow of the last value, for reading it now, or None when it is empty
   pub fn peek(self: &) Option[&T] {
     if used == 0usize { return None; }
-    Some[&T]((ptr + self.slot(used - 1usize)) as &T)
+    Some[&T](trust (ptr + self.slot(used - 1usize)) as &T)
   }
 
   /// A borrow of the first value, or None when it is empty
   pub fn peekFront(self: &) Option[&T] {
     if used == 0usize { return None; }
-    Some[&T]((ptr + head) as &T)
+    Some[&T](trust (ptr + head) as &T)
   }
 
   /// A borrow of the value at position index from the front, or None when index
   /// is out of range
   pub fn get(self: &, index: usize) Option[&T] {
     if index >= used { return None; }
-    Some[&T]((ptr + self.slot(index)) as &T)
+    Some[&T](trust (ptr + self.slot(index)) as &T)
   }
 
   /// A copy of the value at position index, or None (see List.getCopy)
   pub fn getCopy(self: &, index: usize) Option[T] where T is Clone {
     if index >= used { return None; }
-    Some[T](((ptr + self.slot(index)) as &T).clone())
+    Some[T]((trust (ptr + self.slot(index)) as &T).clone())
   }
 
   /// A `&uni` of the value at position index, or None, from a deque held `&uni`
   pub fn getUni(self: &uni, index: usize) Option[&uni T] {
     if index >= used { return None; }
-    Some[&uni T]((ptr + self.slot(index)) as &uni T)
+    Some[&uni T](trust (ptr + self.slot(index)) as &uni T)
   }
 
   /// Put value at position index, finalizing the value it replaces
   pub fn set(self: &uni, index: usize, value: T, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
     if index >= used { outOfRange(index, used, file, line); }
     let p = ptr + self.slot(index);
-    mem.finalize(p);
-    mem.writeRaw(p, value);
+    trust mem.finalize(p);
+    trust mem.writeRaw(p, value);
   }
 
   /// A borrow of the value at position index from the front, for reading it
   /// now. An index out of range is a panic at the line of the caller
   pub fn `[]`(self: &, index: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &T {
     if index >= used { outOfRange(index, used, file, line); }
-    (ptr + self.slot(index)) as &T
+    trust (ptr + self.slot(index)) as &T
   }
 
   /// A mutable borrow of the value at position index, for changing it in place:
   /// `&mut deque[i]`
   pub fn `&[]`(self: &mut, index: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &mut T {
     if index >= used { outOfRange(index, used, file, line); }
-    (ptr + self.slot(index)) as &mut T
+    trust (ptr + self.slot(index)) as &mut T
   }
 
   /// Whether some value is `==` to x. Only where T is Eq
   pub fn contains(self: &, x: &T) bool where T is Eq {
     var i = 0usize;
     while i < used {
-      if ((ptr + self.slot(i)) as &T) == x { return true; }
+      if (trust (ptr + self.slot(i)) as &T) == x { return true; }
       i = i + 1usize;
     }
     false
@@ -1858,7 +1862,7 @@ pub struct Deque[T] is Default, ShapeChanging, Sendable, CarriesRegion, GcTraceE
   pub fn indexOf(self: &, x: &T) Option[usize] where T is Eq {
     var i = 0usize;
     while i < used {
-      if ((ptr + self.slot(i)) as &T) == x { return Some[usize](i); }
+      if (trust (ptr + self.slot(i)) as &T) == x { return Some[usize](i); }
       i = i + 1usize;
     }
     None
@@ -1876,12 +1880,12 @@ pub struct Deque[T] is Default, ShapeChanging, Sendable, CarriesRegion, GcTraceE
   /// length, reported at the line of the caller. Every borrow into the deque is then stale.
   pub fn removeOne overload remove(self: &mut, index: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) T {
     if index >= used { outOfRange(index, used, file, line); }
-    let value = mem.readRaw(ptr + self.slot(index));
+    let value = trust mem.readRaw(ptr + self.slot(index));
     if index < used - index - 1usize {
       // Fewer values before it: they move one place toward the back, and the front moves on
       var k = index;
       while k > 0usize {
-        mem.moveRaw(ptr + self.slot(k), ptr + self.slot(k - 1usize), 1usize);
+        trust mem.moveRaw(ptr + self.slot(k), ptr + self.slot(k - 1usize), 1usize);
         k = k - 1usize;
       }
       head = if head + 1usize == cap {0usize} else {head + 1usize};
@@ -1890,7 +1894,7 @@ pub struct Deque[T] is Default, ShapeChanging, Sendable, CarriesRegion, GcTraceE
       // Fewer values after it: they move one place toward the front
       var k = index;
       while k + 1usize < used {
-        mem.moveRaw(ptr + self.slot(k), ptr + self.slot(k + 1usize), 1usize);
+        trust mem.moveRaw(ptr + self.slot(k), ptr + self.slot(k + 1usize), 1usize);
         k = k + 1usize;
       }
     }
@@ -1908,11 +1912,11 @@ pub struct Deque[T] is Default, ShapeChanging, Sendable, CarriesRegion, GcTraceE
     var w = 0usize;
     var r = 0usize;
     while r < n {
-      if pred((ptr + self.slot(r)) as &T) {
-        if mem.needsFinal[T]() { mem.finalize(ptr + self.slot(r)); }
+      if pred(trust (ptr + self.slot(r)) as &T) {
+        if mem.needsFinal[T]() { trust mem.finalize(ptr + self.slot(r)); }
       }
       else {
-        if w != r { mem.moveRaw(ptr + self.slot(w), ptr + self.slot(r), 1usize); }
+        if w != r { trust mem.moveRaw(ptr + self.slot(w), ptr + self.slot(r), 1usize); }
         w = w + 1usize;
       }
       r = r + 1usize;
@@ -1963,8 +1967,8 @@ pub struct Deque[T] is Default, ShapeChanging, Sendable, CarriesRegion, GcTraceE
       let firstRun = if head + used <= cap {used} else {cap - head};
       // Into a fresh block owned by this same container: the elements were reachable from its state when it
       // was scanned; the stores that matter for the new owner are covered by Bug 29's fix (#860, the frozen-array owner walk).
-      mem.moveRaw(fresh, ptr + head, firstRun);
-      mem.moveRaw(fresh + firstRun, ptr, used - firstRun);
+      trust mem.moveRaw(fresh, ptr + head, firstRun);
+      trust mem.moveRaw(fresh + firstRun, ptr, used - firstRun);
     }
     let was = cap;
     let oldAt = ptr as usize;
@@ -1985,7 +1989,7 @@ pub struct Deque[T] is Default, ShapeChanging, Sendable, CarriesRegion, GcTraceE
     if mem.needsFinal[T]() {
       var i = 0usize;
       while i < used {
-        mem.finalize(ptr + self.slot(i));
+        trust mem.finalize(ptr + self.slot(i));
         i = i + 1usize;
       }
     }
@@ -2014,7 +2018,7 @@ pub struct DequeItems['a, T] is Iterator[&T] {
     if pos >= deque.used { return None; }
     let i = pos;
     pos = i + 1usize;
-    Some[&T]((deque.ptr + deque.slot(i)) as &T)
+    Some[&T](trust (deque.ptr + deque.slot(i)) as &T)
   }
 }
 
@@ -2030,7 +2034,7 @@ pub struct DequeMutItems['a, T] is Iterator[&mut T] {
     if pos >= deque.used { return None; }
     let i = pos;
     pos = i + 1usize;
-    Some[&mut T]((deque.ptr + deque.slot(i)) as &mut T)
+    Some[&mut T](trust (deque.ptr + deque.slot(i)) as &mut T)
   }
 }
 
@@ -2045,7 +2049,7 @@ pub struct DequeUniItems['a, T] {
     if pos >= deque.used { return None; }
     let i = pos;
     pos = i + 1usize;
-    Some[&uni T]((deque.ptr + deque.slot(i)) as &uni T)
+    Some[&uni T](trust (deque.ptr + deque.slot(i)) as &uni T)
   }
 }
 
@@ -2063,13 +2067,13 @@ pub struct DequeDrain['a, T] is Iterator[T] {
     if pos >= end { return None; }
     let i = pos;
     pos = i + 1usize;
-    Some[T](mem.readRaw(deque.ptr + deque.slot(i)))
+    Some[T](trust mem.readRaw(deque.ptr + deque.slot(i)))
   }
 
   fn final(self: &uni) {
     if mem.needsFinal[T]() {
       var i = pos;
-      while i < end { mem.finalize(deque.ptr + deque.slot(i)); i = i + 1usize; }
+      while i < end { trust mem.finalize(deque.ptr + deque.slot(i)); i = i + 1usize; }
     }
     deque.head = 0usize;
   }
@@ -2087,7 +2091,7 @@ pub struct DequeGcTraceItems['a, T] is Iterator[&mut T] {
     if pos >= deque.used { return None; }
     let i = pos;
     pos = i + 1usize;
-    Some[&mut T]((deque.ptr + deque.slot(i)) as &mut T)
+    Some[&mut T](trust (deque.ptr + deque.slot(i)) as &mut T)
   }
 }
 
@@ -2205,14 +2209,14 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
 
   // The bytes it holds, for the methods here that work on bytes, and the NUL
   // kept after them. The block is nothing until the first byte arrives.
-  fn raw(self: &) &Array[u8] inline { mem.sliceFromParts(buf.ptr, buf.used) }
+  fn raw(self: &) &Array[u8] inline { trust mem.sliceFromParts(buf.ptr, buf.used) }
 
   // Write the NUL after the bytes, making room for it first. A String with no
   // block has nothing to terminate: its view is the static empty literal.
   fn seal(self: &mut) {
     if buf.ptr == null { return; }
     if buf.used >= buf.cap { strOn(); buf.reserve(1usize); strOff(); }
-    mem.writeRaw(buf.ptr + buf.used, 0u8);
+    trust mem.writeRaw(buf.ptr + buf.used, 0u8);
   }
 
   /// A String holding a copy of the bytes of a C string, up to its NUL: what a C function answers, or one of main's `argv`.
@@ -2220,7 +2224,9 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
   /// It takes a `cstr`, which promises the zero that ends it and is never null. A raw pointer does not promise that
   /// (and a `&u8` converts to one), so none is taken: where C may leave one null, the caller asks first, and
   /// `cstr.fromPtr(p)` vouches for the rest.
-  pub fn fromCStr(c: CStr) String { String.from(c.view()) }
+  ///
+  /// The caller promises that `c` points at live bytes that a NUL ends, and that they are not changed during the call.
+  pub fn @needstrust fromCStr(c: CStr) String { String.from(trust c.view()) }
 
   /// The views of `parts` one after another, with `sep` between each two:
   /// `String.join(names.view(), ", ")`. No parts make an empty String.
@@ -2247,7 +2253,7 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
   /// nothing, else its bytes. While the borrow is used the String may not change.
   pub fn view(self: &) &str {
     if buf.used == 0usize { return ""; }
-    self.raw() as &str
+    trust self.raw() as &str
   }
 
   /// Its bytes, for changing them in place (nothing checks they stay UTF-8)
@@ -2268,7 +2274,7 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
     var p = null as *u8;
     if isHeap(me.buf.region) {
       #if #defined("MEMSTATS") { msAsk(2u32, 1usize); }
-      p = RawBlocks.resize(me.buf.ptr as *u8, me.buf.cap, n + 1usize, 1usize);
+      p = trust RawBlocks.resize(me.buf.ptr as *u8, me.buf.cap, n + 1usize, 1usize);
       #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
     }
     else {
@@ -2277,14 +2283,14 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
       #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
       // Into a fresh block owned by the same container (bytes here, holding no reference); the stores that
       // matter for the new owner are covered by Bug 29's fix (#860, the frozen-array owner walk).
-      if n > 0usize { mem.moveRaw(p, me.buf.ptr, n); }
+      if n > 0usize { trust mem.moveRaw(p, me.buf.ptr, n); }
       blockFree[u8](me.buf.region, me.buf.ptr, me.buf.cap);
     }
-    p[n] = 0u8;
+    trust p[n] = 0u8;
     me.buf.ptr = null;
     me.buf.used = 0usize;
     me.buf.cap = 0usize;
-    mem.uniArrayFromParts(p, n) as Uni[str]
+    trust mem.uniArrayFromParts(p, n) as Uni[str]
   }
 
   /// The byte at index
@@ -2303,7 +2309,7 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
   /// needs room, and the String's length and NUL set when the writer dies, at the end of the statement. The String
   /// is not read in between, so it is lent for the one send only.
   pub fn textOut(self: &mut) TextOut inline {
-    TextOut.over(buf.ptr, buf.used, buf.cap, self as *u8, &stringTextSpill as usize, &stringTextDone as usize)
+    trust TextOut.over(buf.ptr, buf.used, buf.cap, self as *u8, &stringTextSpill as usize, &stringTextDone as usize)
   }
 
   /// Add these bytes at the end, for bytes that are text; nothing checks they
@@ -2317,7 +2323,7 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
       let src = b as *u8;
       let dst = buf.ptr + buf.used;
       if n > 8usize {
-        mem.moveRawInto(dst, src, n);
+        trust mem.moveRawInto(dst, src, n);
       }
       // A short one: two stores that overlap, each of the widest width that fits in n, in
       // place of one per byte: 4 to 8 bytes go as two words, 2 to 3 as two halves, 1 as a
@@ -2335,9 +2341,9 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
         storeWord2(dst + (n - 2usize), hi);
       }
       else if n == 1usize {
-        mem.writeRaw(dst, mem.readRaw(src));
+        trust mem.writeRaw(dst, mem.readRaw(src));
       }
-      mem.writeRaw(dst + n, 0u8);
+      trust mem.writeRaw(dst + n, 0u8);
       buf.used = buf.used + n;
       return;
     }
@@ -2352,7 +2358,7 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
     if n > 0usize {
       // One block copy, as List.appendSliceCopy does; the reserve has room
       // for the bytes and the NUL, so seal() finds the NUL's room
-      mem.moveRawInto(buf.ptr + buf.used, b as *u8, n);
+      trust mem.moveRawInto(buf.ptr + buf.used, b as *u8, n);
       buf.used = buf.used + n;
     }
     self.seal();
@@ -2364,8 +2370,8 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
     // (A String with no block has cap 0 and takes the growing path.)
     if 1usize < buf.cap - buf.used {
       let dst = buf.ptr + buf.used;
-      mem.writeRaw(dst, b);
-      mem.writeRaw(dst + 1usize, 0u8);
+      trust mem.writeRaw(dst, b);
+      trust mem.writeRaw(dst + 1usize, 0u8);
       buf.used = buf.used + 1usize;
       return;
     }
@@ -2413,17 +2419,17 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
       rest = rest / 100u64;
       let tens = pair / 10u8;
       at = at - 2usize;
-      mem.writeRaw(at, tens + '0');
-      mem.writeRaw(at + 1usize, pair - tens * 10u8 + '0');
+      trust mem.writeRaw(at, tens + '0');
+      trust mem.writeRaw(at + 1usize, pair - tens * 10u8 + '0');
     }
     if rest >= 10u64 {
       let pair = u8.from(rest);
       let tens = pair / 10u8;
-      mem.writeRaw(at - 2usize, tens + '0');
-      mem.writeRaw(at - 1usize, pair - tens * 10u8 + '0');
+      trust mem.writeRaw(at - 2usize, tens + '0');
+      trust mem.writeRaw(at - 1usize, pair - tens * 10u8 + '0');
     }
     else {
-      mem.writeRaw(at - 1usize, u8.from(rest) + '0');
+      trust mem.writeRaw(at - 1usize, u8.from(rest) + '0');
     }
     buf.used = buf.used + count;
     self.seal();
@@ -2463,9 +2469,9 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
     if text.len == 0usize { return; }
     let old = buf.used;
     strOn(); buf.reserve(text.len + 1usize); strOff();
-    mem.moveRaw(buf.ptr + index + text.len, buf.ptr + index, old - index);
+    trust mem.moveRaw(buf.ptr + index + text.len, buf.ptr + index, old - index);
     var i = 0usize;
-    while i < text.len { mem.writeRaw(buf.ptr + index + i, text[i]); i = i + 1usize; }
+    while i < text.len { trust mem.writeRaw(buf.ptr + index + i, text[i]); i = i + 1usize; }
     buf.used = old + text.len;
     self.seal();
   }
@@ -2479,7 +2485,7 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
     if start > end || end > buf.used || !(v.isCharBoundary(start) && v.isCharBoundary(end)) {
       panic("collections: String.remove of a range that is not between characters", file, line);
     }
-    mem.moveRaw(buf.ptr + start, buf.ptr + end, buf.used - end);
+    trust mem.moveRaw(buf.ptr + start, buf.ptr + end, buf.used - end);
     buf.used = buf.used - (end - start);
     self.seal();
   }
@@ -2638,7 +2644,7 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
   /// its C string is the static empty literal.
   pub fn cstr(self: &, file: &Array[u8] = srcFile(), line: u32 = srcLine()) CStr {
     if buf.ptr == null { return ""; }
-    if libc.memchr(buf.ptr, 0i32, buf.used) != null {
+    if (trust libc.memchr(buf.ptr, 0i32, buf.used)) != null {
       panic("collections: String.cstr of text holding a NUL byte, which would end the C string early", file, line);
     }
     CStr.fromPtr(buf.ptr)
@@ -2648,15 +2654,15 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
 // The String's writer (String.textOut) needs room: the bytes written so far
 // are the String's, then its block grows and the writer is told where it is
 fn stringTextSpill(w: &uni TextOut, need: usize) {
-  let me = w.ownerOf() as &uni String;
+  let me = trust w.ownerOf() as &uni String;
   me.buf.used = w.used();
   strOn(); me.buf.reserve(need + 1usize); strOff();
-  w.setBuffer(me.buf.ptr, me.buf.cap);
+  trust w.setBuffer(me.buf.ptr, me.buf.cap);
 }
 
 // The String's writer dies: what it wrote is the String's now
 fn stringTextDone(w: &uni TextOut) {
-  let me = w.ownerOf() as &uni String;
+  let me = trust w.ownerOf() as &uni String;
   me.buf.used = w.used();
   me.seal();
 }
@@ -2720,38 +2726,41 @@ const noBucket = 0xFFFFFFFFFFFFFFFFusize;
 // read however pos is aligned. The last 8 control bytes copy the first 8, so a
 // group that begins near the end wraps around. Moved as bytes, because
 // 'mem.readRaw[u64]' takes its pointer to be aligned for a u64; the optimiser
-// makes the move one unaligned load
+// makes the move one unaligned load.
+// Its callers pass a table's control bytes (mask + 9 of them) and a position inside the table.
 fn ctrlGroup(ctrl: *u8, pos: usize) u64 inline {
   var g = 0u64;
-  mem.moveRaw[u8]((&uni g) as *u8, ctrl + pos, 8usize);
+  trust mem.moveRaw[u8]((&uni g) as *u8, ctrl + pos, 8usize);
   g
 }
 
 // Words at any byte address, for String's short append: moved as bytes through a local, which the
-// optimiser makes one access of alignment 1 ('readRaw'/'writeRaw' promise the word's alignment)
+// optimiser makes one access of alignment 1 ('readRaw'/'writeRaw' promise the word's alignment).
+// Their callers pass an address with room for the whole word inside a String's block.
 fn loadWord4(p: *u8) u32 inline {
   var g = 0u32;
-  mem.moveRaw[u8]((&uni g) as *u8, p, 4usize);
+  trust mem.moveRaw[u8]((&uni g) as *u8, p, 4usize);
   g
 }
 fn storeWord4(p: *u8, v: u32) inline {
   var g = v;
-  mem.moveRaw[u8](p, (&uni g) as *u8, 4usize);
+  trust mem.moveRaw[u8](p, (&uni g) as *u8, 4usize);
 }
 fn loadWord2(p: *u8) u16 inline {
   var g = 0u16;
-  mem.moveRaw[u8]((&uni g) as *u8, p, 2usize);
+  trust mem.moveRaw[u8]((&uni g) as *u8, p, 2usize);
   g
 }
 fn storeWord2(p: *u8, v: u16) inline {
   var g = v;
-  mem.moveRaw[u8](p, (&uni g) as *u8, 2usize);
+  trust mem.moveRaw[u8](p, (&uni g) as *u8, 2usize);
 }
 
-// Set bucket i's control byte, and its copy past the end if it is among the first 8
+// Set bucket i's control byte, and its copy past the end if it is among the first 8.
+// Its callers pass a table's control bytes, its mask, and a bucket i no larger than the mask.
 fn ctrlSet(ctrl: *u8, mask: usize, i: usize, v: u8) inline {
-  mem.writeRaw[u8](ctrl + i, v);
-  mem.writeRaw[u8](ctrl + (((i + mask + 1usize - 8usize) & mask) + 8usize), v);
+  trust mem.writeRaw[u8](ctrl + i, v);
+  trust mem.writeRaw[u8](ctrl + (((i + mask + 1usize - 8usize) & mask) + 8usize), v);
 }
 
 // Make bucket i's control byte empty if no search can have gone past it (a
@@ -2845,7 +2854,7 @@ fn capacityBuckets(n: usize) usize {
 /// a `&K` does not. A `&Array[u8]` is not text until it says so: `bytes as &str`. `Dict[K, V].deterministic()` fixes
 /// the seed and `Dict[K, V].withSeed(n)` takes one of your own. When the order matters to the output, use an
 /// [`OrderedDict`], which has the same methods under the same names.
-pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, GcTraceElements, Serialize if K is Serialize && V is Serialize, Deserialize[Dict[K, V]] if K is Deserialize[K] && V is Deserialize[V] {
+pub struct Dict[K: Hash, V] is trust Default, ShapeChanging, Sendable, CarriesRegion, GcTraceElements, Serialize if K is Serialize && V is Serialize, Deserialize[Dict[K, V]] if K is Deserialize[K] && V is Deserialize[V] {
   /// A map, each key then its value in the table's order, serializable wherever both are (core's Serialize)
   pub fn serialize(self: &, s: &<uni Serializer + ShapeKeeping) where K is Serialize && V is Serialize {
     s.beginMap(self.len());
@@ -2932,11 +2941,11 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
     let hash = self.hashOf(&key);
     let found = self.freeOrFound(hash, &key);
     if self.isFull(found) {
-      let slot = (slots + found) as &uni DictEntry[K, V];
-      mem.finalize(&slot.key as *K);
-      let old = mem.readRaw(&slot.value as *V);
-      mem.writeRaw(&slot.key as *K, key);
-      mem.writeRaw(&slot.value as *V, value);
+      let slot = trust (slots + found) as &uni DictEntry[K, V];
+      trust mem.finalize(&slot.key as *K);
+      let old = trust mem.readRaw(&slot.value as *V);
+      trust mem.writeRaw(&slot.key as *K, key);
+      trust mem.writeRaw(&slot.value as *V, value);
       return Some[V](old);
     }
     self.fill(self.roomFor(hash, found), hash, key, value);
@@ -2955,10 +2964,10 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   pub fn getOrInsert(self: &mut, key: K, value: V) &mut V {
     let hash = self.hashOf(&key);
     let found = self.freeOrFound(hash, &key);
-    if self.isFull(found) { return &mut slots[found].value; }
+    if self.isFull(found) { return trust &mut slots[found].value; }
     let i = self.roomFor(hash, found);
     self.fill(i, hash, key, value);
-    &mut slots[i].value
+    trust &mut slots[i].value
   }
 
   /// `getOrInsert` lending `&uni`, from a dictionary held `&uni`
@@ -2969,7 +2978,7 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
       i = self.roomFor(hash, i);
       self.fill(i, hash, key, value);
     }
-    ((&slots[i].value) as *V) as &uni V
+    trust ((&slots[i].value) as *V) as &uni V
   }
 
   // The lookups. Each takes a '&K', the key itself (which is all an id key
@@ -2994,26 +3003,26 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   pub fn getKey overload get(self: &, key: &K) Option[&V] {
     let i = self.find(self.hashOf(key), key);
     if i == noBucket { return None; }
-    Some[&V](&slots[i].value)
+    Some[&V](trust &slots[i].value)
   }
   /// `get` for a `String`, `Uni[str]` or `Rc[str]` key given as a `&str`
   pub fn getText overload get(self: &, key: &str) Option[&V] where K is String || K is Uni[str] || K is Rc[str] {
     let i = self.find(self.hashOf(key), key);
     if i == noBucket { return None; }
-    Some[&V](&slots[i].value)
+    Some[&V](trust &slots[i].value)
   }
 
   /// A borrow of key's value for changing it in place, or None
   pub fn getMutKey overload getMut(self: &mut, key: &K) Option[&mut V] {
     let i = self.find(self.hashOf(key), key);
     if i == noBucket { return None; }
-    Some[&mut V](&mut slots[i].value)
+    Some[&mut V](trust &mut slots[i].value)
   }
   /// `getMut` for a `String`, `Uni[str]` or `Rc[str]` key given as a `&str`
   pub fn getMutText overload getMut(self: &mut, key: &str) Option[&mut V] where K is String || K is Uni[str] || K is Rc[str] {
     let i = self.find(self.hashOf(key), key);
     if i == noBucket { return None; }
-    Some[&mut V](&mut slots[i].value)
+    Some[&mut V](trust &mut slots[i].value)
   }
 
   /// A `&uni` of key's value, or None, from a dictionary held `&uni`. The result borrows
@@ -3021,13 +3030,13 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   pub fn getUniKey overload getUni(self: &'a uni, key: &K) Option[&'a uni V] {
     let i = self.find(self.hashOf(key), key);
     if i == noBucket { return None; }
-    Some[&uni V](((&slots[i].value) as *V) as &uni V)
+    Some[&uni V](trust ((&slots[i].value) as *V) as &uni V)
   }
   /// `getUni` for a `String`, `Uni[str]` or `Rc[str]` key given as a `&str`
   pub fn getUniText overload getUni(self: &'a uni, key: &str) Option[&'a uni V] where K is String || K is Uni[str] || K is Rc[str] {
     let i = self.find(self.hashOf(key), key);
     if i == noBucket { return None; }
-    Some[&uni V](((&slots[i].value) as *V) as &uni V)
+    Some[&uni V](trust ((&slots[i].value) as *V) as &uni V)
   }
 
   /// A copy of key's value, or None.
@@ -3037,13 +3046,13 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   pub fn getCopyKey overload getCopy(self: &, key: &K) Option[V] where V is Clone {
     let i = self.find(self.hashOf(key), key);
     if i == noBucket { return None; }
-    Some[V]((&slots[i].value).clone())
+    Some[V]((trust &slots[i].value).clone())
   }
   /// `getCopy` for a `String`, `Uni[str]` or `Rc[str]` key given as a `&str`
   pub fn getCopyText overload getCopy(self: &, key: &str) Option[V] where (K is String || K is Uni[str] || K is Rc[str]) && V is Clone {
     let i = self.find(self.hashOf(key), key);
     if i == noBucket { return None; }
-    Some[V]((&slots[i].value).clone())
+    Some[V]((trust &slots[i].value).clone())
   }
 
   /// `dict[&key]`: a borrow of key's value.
@@ -3053,26 +3062,26 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   pub fn indexKey overload `[]`(self: &, key: &K, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &V {
     let i = self.find(self.hashOf(key), key);
     if i == noBucket { panic("collections: Dict has no entry for the key", file, line); }
-    &slots[i].value
+    trust &slots[i].value
   }
   /// `dict[key]` for a `String`, `Uni[str]` or `Rc[str]` key given as a `&str`; a key it does not hold is a panic at the line of the caller
   pub fn indexText overload `[]`(self: &, key: &str, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &V where K is String || K is Uni[str] || K is Rc[str] {
     let i = self.find(self.hashOf(key), key);
     if i == noBucket { missingKey(key, file, line); }
-    &slots[i].value
+    trust &slots[i].value
   }
 
   /// `&mut dict[&key]`: a borrow of key's value for changing it, a panic as above
   pub fn indexMutKey overload `&[]`(self: &mut, key: &K, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &mut V {
     let i = self.find(self.hashOf(key), key);
     if i == noBucket { panic("collections: Dict has no entry for the key", file, line); }
-    &mut slots[i].value
+    trust &mut slots[i].value
   }
   /// `&mut dict[key]` for a `String`, `Uni[str]` or `Rc[str]` key given as a `&str`; a key it does not hold is a panic at the line of the caller
   pub fn indexMutText overload `&[]`(self: &mut, key: &str, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &mut V where K is String || K is Uni[str] || K is Rc[str] {
     let i = self.find(self.hashOf(key), key);
     if i == noBucket { missingKey(key, file, line); }
-    &mut slots[i].value
+    trust &mut slots[i].value
   }
 
   /// Move key's value out and finalize the key it was held under, or None when it
@@ -3096,11 +3105,11 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
     if mem.needsFinal[DictEntry[K, V]]() {
       var i = 0usize;
       while i <= mask {
-        if self.isFull(i) { mem.finalize(slots + i); }
+        if self.isFull(i) { trust mem.finalize(slots + i); }
         i = i + 1usize;
       }
     }
-    libc.memset(ctrl, 255i32, mask + 1usize + 8usize);
+    trust libc.memset(ctrl, 255i32, mask + 1usize + 8usize);
     items = 0usize;
     left = bucketsCapacity(mask + 1usize);
   }
@@ -3147,7 +3156,7 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   }
 
   // Whether the bucket holds an entry (its control byte's top bit is clear)
-  fn isFull(self: &, i: usize) bool { mem.readRaw[u8](ctrl + i) < ctrlRemoved }
+  fn isFull(self: &, i: usize) bool { (trust mem.readRaw[u8](ctrl + i)) < ctrlRemoved }
 
   // The bucket holding key, or noBucket
   fn find[B](self: &, hash: u64, key: &B) usize {
@@ -3160,7 +3169,7 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
       var m = matchTag(g, t);
       while m != 0u64 {
         let i = (pos + flagByte(m)) & mask;
-        if &slots[i].key == key { return i; }
+        if (trust &slots[i].key) == key { return i; }
         m = m & (m - 1u64);
       }
       if matchEmpty(g) != 0u64 { return noBucket; }
@@ -3184,7 +3193,7 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
       var m = matchTag(g, t);
       while m != 0u64 {
         let i = (pos + flagByte(m)) & mask;
-        if &slots[i].key == key { return i; }
+        if (trust &slots[i].key) == key { return i; }
         m = m & (m - 1u64);
       }
       if spare == noBucket {
@@ -3202,7 +3211,7 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   // table grows first (or is rebuilt at its size, when removed buckets are most
   // of what fills it) if the bucket is an empty one and none are left to fill
   fn roomFor(self: &mut, hash: u64, spare: usize) usize {
-    if left > 0usize || mem.readRaw[u8](ctrl + spare) != ctrlEmpty { return spare; }
+    if left > 0usize || (trust mem.readRaw[u8](ctrl + spare)) != ctrlEmpty { return spare; }
     let wanted = items + 1usize;
     let buckets = mask + 1usize;
     self.resize(if wanted <= bucketsCapacity(buckets) / 2usize {buckets} else {capacityBuckets(wanted)});
@@ -3211,13 +3220,13 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
 
   // Move an entry into bucket i, which is free
   fn fill(self: &mut, i: usize, hash: u64, key: K, value: V) {
-    if mem.readRaw[u8](ctrl + i) == ctrlEmpty { left = left - 1usize; }
+    if (trust mem.readRaw[u8](ctrl + i)) == ctrlEmpty { left = left - 1usize; }
     ctrlSet(ctrl, mask, i, hashTag(hash));
     items = items + 1usize;
     // key and value go straight into the bucket's fields: no DictEntry temporary, so a large value is not copied through one
-    let slot = (slots + i) as &mut DictEntry[K, V];
-    mem.writeRaw(&slot.key as *K, key);
-    mem.writeRaw(&slot.value as *V, value);
+    let slot = trust (slots + i) as &mut DictEntry[K, V];
+    trust mem.writeRaw(&slot.key as *K, key);
+    trust mem.writeRaw(&slot.value as *V, value);
   }
 
   // Remove the entry in bucket i: its key is finalized, its value moved out.
@@ -3228,9 +3237,9 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
     items = items - 1usize;
     // The value is read out of its bucket raw, since nothing moves out of a
     // field, and the key is finalized where it sits
-    let slot = (slots + i) as &uni DictEntry[K, V];
-    mem.finalize(&slot.key as *K);
-    Some[V](mem.readRaw(&slot.value as *V))
+    let slot = trust (slots + i) as &uni DictEntry[K, V];
+    trust mem.finalize(&slot.key as *K);
+    Some[V](trust mem.readRaw(&slot.value as *V))
   }
 
   // The bytes of the block of this many buckets: the entries, then the control
@@ -3243,27 +3252,27 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
   fn resize(self: &mut, buckets: usize) {
     let entrySize = mem.sizeof[DictEntry[K, V]]();
     #if #defined("MEMSTATS") { msAsk(4u32, entrySize); }
-    let base = (region as &MemRegion).allocate(self.tableBytes(buckets), mem.alignof[DictEntry[K, V]]());
+    let base = trust (region as &MemRegion).allocate(self.tableBytes(buckets), mem.alignof[DictEntry[K, V]]());
     #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
     if base == null { tableFailed(); }
     let fresh = base + buckets * entrySize;
-    libc.memset(fresh, 255i32, buckets + 8usize);
+    trust libc.memset(fresh, 255i32, buckets + 8usize);
     let freshSlots = base as *DictEntry[K, V];
     let freshMask = buckets - 1usize;
     if ctrl != null {
       var i = 0usize;
       while i <= mask {
         if self.isFull(i) {
-          let hash = self.hashOf(&slots[i].key);
+          let hash = self.hashOf(trust &slots[i].key);
           let j = freeBucket(fresh, freshMask, hash);
           ctrlSet(fresh, freshMask, j, hashTag(hash));
           // Into a fresh table owned by this same container: the entries were reachable from its state when it
           // was scanned; the stores that matter for the new owner are covered by Bug 29's fix (#860, the frozen-array owner walk).
-          mem.moveRaw(freshSlots + j, slots + i, 1usize);
+          trust mem.moveRaw(freshSlots + j, slots + i, 1usize);
         }
         i = i + 1usize;
       }
-      (region as &MemRegion).release(slots as *u8, self.tableBytes(mask + 1usize));
+      trust (region as &MemRegion).release(slots as *u8, self.tableBytes(mask + 1usize));
     }
     let wasBuckets = if ctrl == null {0usize} else {mask + 1usize};
     let oldAt = slots as usize;
@@ -3288,11 +3297,11 @@ pub struct Dict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, 
       if mem.needsFinal[DictEntry[K, V]]() {
         var i = 0usize;
         while i <= mask {
-          if mem.readRaw[u8](ctrl + i) < ctrlRemoved { mem.finalize(slots + i); }
+          if (trust mem.readRaw[u8](ctrl + i)) < ctrlRemoved { trust mem.finalize(slots + i); }
           i = i + 1usize;
         }
       }
-      (region as &MemRegion).release(slots as *u8, self.tableBytes(mask + 1usize));
+      trust (region as &MemRegion).release(slots as *u8, self.tableBytes(mask + 1usize));
     }
   }
 }
@@ -3322,7 +3331,7 @@ pub struct DictKeys['a, K: Hash, V] is Iterator[&K] {
     let i = pos - 8usize + flagByte(bits);
     bits = bits & (bits - 1u64);
     if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
-    Some[&K](&dict.slots[i].key)
+    Some[&K](trust &dict.slots[i].key)
   }
 }
 
@@ -3342,7 +3351,7 @@ pub struct DictValues['a, K: Hash, V] is Iterator[&V] {
     let i = pos - 8usize + flagByte(bits);
     bits = bits & (bits - 1u64);
     if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
-    Some[&V](&dict.slots[i].value)
+    Some[&V](trust &dict.slots[i].value)
   }
 }
 
@@ -3365,7 +3374,7 @@ pub struct DictGcTraceItems['a, K: Hash, V] is Iterator[&mut V] {
     let i = pos - 8usize + flagByte(bits);
     bits = bits & (bits - 1u64);
     if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
-    Some[&mut V](&mut dict.slots[i].value)
+    Some[&mut V](trust &mut dict.slots[i].value)
   }
 }
 
@@ -3385,7 +3394,7 @@ pub struct DictEntries['a, K: Hash, V] is Iterator[&DictEntry[K, V]] {
     let i = pos - 8usize + flagByte(bits);
     bits = bits & (bits - 1u64);
     if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
-    Some[&DictEntry[K, V]]((dict.slots + i) as &DictEntry[K, V])
+    Some[&DictEntry[K, V]](trust (dict.slots + i) as &DictEntry[K, V])
   }
 }
 
@@ -3406,7 +3415,7 @@ pub struct DictPairs['a, K: Hash, V] is Iterator[(&K, &V)] {
     let i = pos - 8usize + flagByte(bits);
     bits = bits & (bits - 1u64);
     if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
-    Some[(&K, &V)]((&dict.slots[i].key, &dict.slots[i].value))
+    Some[(&K, &V)]((trust &dict.slots[i].key, trust &dict.slots[i].value))
   }
 }
 
@@ -3427,9 +3436,9 @@ pub struct DictDrain['a, K: Hash, V] is Iterator[(K, V)] {
     let i = pos - 8usize + flagByte(bits);
     bits = bits & (bits - 1u64);
     if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
-    let slot = (dict.slots + i) as &uni DictEntry[K, V];
-    let k = mem.readRaw(&slot.key as *K);
-    let v = mem.readRaw(&slot.value as *V);
+    let slot = trust (dict.slots + i) as &uni DictEntry[K, V];
+    let k = trust mem.readRaw(&slot.key as *K);
+    let v = trust mem.readRaw(&slot.value as *V);
     if ctrlErase(dict.ctrl, dict.mask, i) { dict.left = dict.left + 1usize; }
     dict.items = dict.items - 1usize;
     Some[(K, V)]((k, v))
@@ -3453,7 +3462,7 @@ pub struct DictMutPairs['a, K: Hash, V] is Iterator[(&K, &mut V)] {
     let i = pos - 8usize + flagByte(bits);
     bits = bits & (bits - 1u64);
     if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
-    Some[(&K, &mut V)]((&dict.slots[i].key, &mut dict.slots[i].value))
+    Some[(&K, &mut V)]((trust &dict.slots[i].key, trust &mut dict.slots[i].value))
   }
 }
 
@@ -3475,7 +3484,7 @@ pub struct DictUniPairs['a, K: Hash, V] {
     bits = bits & (bits - 1u64);
     if i > dict.mask { bits = 0u64; pos = dict.mask + 1usize; return None; }
     let slot = dict.slots + i;
-    Some[(&K, &uni V)]((((&(*slot).key) as *K) as &K, ((&(*slot).value) as *V) as &uni V))
+    Some[(&K, &uni V)]((trust ((&(*slot).key) as *K) as &K, trust ((&(*slot).value) as *V) as &uni V))
   }
 }
 
@@ -3544,7 +3553,7 @@ pub struct OrderedEntry[K, V] {
 ///
 /// This prints `Host: cone.dev` and `Accept: text/html`; after the remove and the insert the keys come as `Accept`,
 /// then `Host`.
-pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesRegion, GcTraceElements {
+pub struct OrderedDict[K: Hash, V] is trust Default, ShapeChanging, Sendable, CarriesRegion, GcTraceElements {
   ctrl: *u8;                        // the control bytes, past the index in its block
   index: *u32;                      // per bucket, its entry's position; live only where ctrl is full
   dense: *OrderedEntry[K, V];       // the entries in order, 'count' live, room for 7/8 of the buckets
@@ -3601,10 +3610,10 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
     let found = self.freeOrFound(hash, &key);
     if self.isFull(found) {
       let at = dense +self.posOf(found);
-      let slot = at as &mut OrderedEntry[K, V];
-      mem.finalize(&slot.key as *K);
-      let old = mem.readRaw(&slot.value as *V);
-      mem.writeRaw(at, OrderedEntry[K, V](hash, key, value));
+      let slot = trust at as &mut OrderedEntry[K, V];
+      trust mem.finalize(&slot.key as *K);
+      let old = trust mem.readRaw(&slot.value as *V);
+      trust mem.writeRaw(at, OrderedEntry[K, V](hash, key, value));
       return Some[V](old);
     }
     self.fill(self.roomFor(hash, found), hash, key, value);
@@ -3619,9 +3628,9 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   pub fn getOrInsert(self: &mut, key: K, value: V) &mut V {
     let hash = self.hashOf(&key);
     let found = self.freeOrFound(hash, &key);
-    if self.isFull(found) { return &mut dense[self.posOf(found)].value; }
+    if self.isFull(found) { return trust &mut dense[self.posOf(found)].value; }
     let p = self.fill(self.roomFor(hash, found), hash, key, value);
-    &mut dense[p].value
+    trust &mut dense[p].value
   }
 
   /// `getOrInsert` lending `&uni`, from a dictionary held `&uni`
@@ -3631,7 +3640,7 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
     var p = 0usize;
     if self.isFull(found) { p = self.posOf(found); }
     else { p = self.fill(self.roomFor(hash, found), hash, key, value); }
-    ((&dense[p].value) as *V) as &uni V
+    trust ((&dense[p].value) as *V) as &uni V
   }
 
   // The lookups, as Dict's are: each takes a '&K', the key itself, and, for a
@@ -3649,39 +3658,39 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   pub fn getKey overload get(self: &, key: &K) Option[&V] {
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { return None; }
-    Some[&V](&dense[self.posOf(b)].value)
+    Some[&V](trust &dense[self.posOf(b)].value)
   }
   /// `get` for a `String`, `Uni[str]` or `Rc[str]` key given as a `&str`
   pub fn getText overload get(self: &, key: &str) Option[&V] where K is String || K is Uni[str] || K is Rc[str] {
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { return None; }
-    Some[&V](&dense[self.posOf(b)].value)
+    Some[&V](trust &dense[self.posOf(b)].value)
   }
 
   /// A borrow of key's value for changing it in place, or None
   pub fn getMutKey overload getMut(self: &mut, key: &K) Option[&mut V] {
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { return None; }
-    Some[&mut V](&mut dense[self.posOf(b)].value)
+    Some[&mut V](trust &mut dense[self.posOf(b)].value)
   }
   /// `getMut` for a `String`, `Uni[str]` or `Rc[str]` key given as a `&str`
   pub fn getMutText overload getMut(self: &mut, key: &str) Option[&mut V] where K is String || K is Uni[str] || K is Rc[str] {
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { return None; }
-    Some[&mut V](&mut dense[self.posOf(b)].value)
+    Some[&mut V](trust &mut dense[self.posOf(b)].value)
   }
 
   /// A `&uni` of key's value, or None (see Dict.getUni)
   pub fn getUniKey overload getUni(self: &'a uni, key: &K) Option[&'a uni V] {
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { return None; }
-    Some[&uni V](((&dense[self.posOf(b)].value) as *V) as &uni V)
+    Some[&uni V](trust ((&dense[self.posOf(b)].value) as *V) as &uni V)
   }
   /// `getUni` for a `String`, `Uni[str]` or `Rc[str]` key given as a `&str`
   pub fn getUniText overload getUni(self: &'a uni, key: &str) Option[&'a uni V] where K is String || K is Uni[str] || K is Rc[str] {
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { return None; }
-    Some[&uni V](((&dense[self.posOf(b)].value) as *V) as &uni V)
+    Some[&uni V](trust ((&dense[self.posOf(b)].value) as *V) as &uni V)
   }
 
   /// A copy of key's value, or None: the lookup that holds no borrow into the
@@ -3689,13 +3698,13 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   pub fn getCopyKey overload getCopy(self: &, key: &K) Option[V] where V is Clone {
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { return None; }
-    Some[V]((&dense[self.posOf(b)].value).clone())
+    Some[V]((trust &dense[self.posOf(b)].value).clone())
   }
   /// `getCopy` for a `String`, `Uni[str]` or `Rc[str]` key given as a `&str`
   pub fn getCopyText overload getCopy(self: &, key: &str) Option[V] where (K is String || K is Uni[str] || K is Rc[str]) && V is Clone {
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { return None; }
-    Some[V]((&dense[self.posOf(b)].value).clone())
+    Some[V]((trust &dense[self.posOf(b)].value).clone())
   }
 
   /// `dict[&key]`: a borrow of key's value; a key it does not hold is a panic
@@ -3703,26 +3712,26 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   pub fn indexKey overload `[]`(self: &, key: &K, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &V {
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { panic("collections: OrderedDict has no entry for the key", file, line); }
-    &dense[self.posOf(b)].value
+    trust &dense[self.posOf(b)].value
   }
   /// `dict[key]` for a `String`, `Uni[str]` or `Rc[str]` key given as a `&str`; a key it does not hold is a panic at the line of the caller
   pub fn indexText overload `[]`(self: &, key: &str, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &V where K is String || K is Uni[str] || K is Rc[str] {
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { missingKey(key, file, line); }
-    &dense[self.posOf(b)].value
+    trust &dense[self.posOf(b)].value
   }
 
   /// `&mut dict[&key]`: a borrow of key's value for changing it, a panic as above
   pub fn indexMutKey overload `&[]`(self: &mut, key: &K, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &mut V {
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { panic("collections: OrderedDict has no entry for the key", file, line); }
-    &mut dense[self.posOf(b)].value
+    trust &mut dense[self.posOf(b)].value
   }
   /// `&mut dict[key]` for a `String`, `Uni[str]` or `Rc[str]` key given as a `&str`; a key it does not hold is a panic at the line of the caller
   pub fn indexMutText overload `&[]`(self: &mut, key: &str, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &mut V where K is String || K is Uni[str] || K is Rc[str] {
     let b = self.find(self.hashOf(key), key);
     if b == noBucket { missingKey(key, file, line); }
-    &mut dense[self.posOf(b)].value
+    trust &mut dense[self.posOf(b)].value
   }
 
   /// Move key's value out and finalize the key it was held under, or None when it holds no such key.
@@ -3762,11 +3771,11 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
     if mem.needsFinal[OrderedEntry[K, V]]() {
       var i = 0usize;
       while i < count {
-        mem.finalize(dense +i);
+        trust mem.finalize(dense +i);
         i = i + 1usize;
       }
     }
-    libc.memset(ctrl, 255i32, mask + 1usize + 8usize);
+    trust libc.memset(ctrl, 255i32, mask + 1usize + 8usize);
     count = 0usize;
     left = bucketsCapacity(mask + 1usize);
   }
@@ -3800,7 +3809,7 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   pub fn drain(self: &mut) OrderedDrain[K, V] {
     let n = count;
     if ctrl != null {
-      libc.memset(ctrl, 255i32, mask + 1usize + 8usize);
+      trust libc.memset(ctrl, 255i32, mask + 1usize + 8usize);
       left = bucketsCapacity(mask + 1usize);
     }
     count = 0usize;
@@ -3815,10 +3824,10 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   }
 
   // Whether the bucket holds an entry (its control byte's top bit is clear)
-  fn isFull(self: &, b: usize) bool { mem.readRaw[u8](ctrl + b) < ctrlRemoved }
+  fn isFull(self: &, b: usize) bool { (trust mem.readRaw[u8](ctrl + b)) < ctrlRemoved }
 
   // The position in 'dense' of the entry the full bucket b names
-  fn posOf(self: &, b: usize) usize { usize.from(mem.readRaw[u32](index + b)) }
+  fn posOf(self: &, b: usize) usize { usize.from(trust mem.readRaw[u32](index + b)) }
 
   // The bucket naming the entry that holds key, or noBucket
   fn find[B](self: &, hash: u64, key: &B) usize {
@@ -3831,7 +3840,7 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
       var m = matchTag(g, t);
       while m != 0u64 {
         let b = (pos + flagByte(m)) & mask;
-        if &dense[self.posOf(b)].key == key { return b; }
+        if (trust &dense[self.posOf(b)].key) == key { return b; }
         m = m & (m - 1u64);
       }
       if matchEmpty(g) != 0u64 { return noBucket; }
@@ -3876,7 +3885,7 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
       var m = matchTag(g, t);
       while m != 0u64 {
         let b = (pos + flagByte(m)) & mask;
-        if &dense[self.posOf(b)].key == key { return b; }
+        if (trust &dense[self.posOf(b)].key) == key { return b; }
         m = m & (m - 1u64);
       }
       if spare == noBucket {
@@ -3895,7 +3904,7 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   // most of what fills it) if the bucket is an empty one and none are left
   // to fill. The entries array has room whenever the index does
   fn roomFor(self: &mut, hash: u64, spare: usize) usize {
-    if left > 0usize || mem.readRaw[u8](ctrl + spare) != ctrlEmpty { return spare; }
+    if left > 0usize || (trust mem.readRaw[u8](ctrl + spare)) != ctrlEmpty { return spare; }
     let wanted = count + 1usize;
     let buckets = mask + 1usize;
     self.resize(if wanted <= bucketsCapacity(buckets) / 2usize {buckets} else {capacityBuckets(wanted)});
@@ -3904,11 +3913,11 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
 
   // Append an entry, named by the free bucket b. It answers its position
   fn fill(self: &mut, b: usize, hash: u64, key: K, value: V) usize {
-    if mem.readRaw[u8](ctrl + b) == ctrlEmpty { left = left - 1usize; }
+    if (trust mem.readRaw[u8](ctrl + b)) == ctrlEmpty { left = left - 1usize; }
     ctrlSet(ctrl, mask, b, hashTag(hash));
     let p = count;
-    mem.writeRaw[u32](index + b, u32.from(p));
-    mem.writeRaw(dense +p, OrderedEntry[K, V](hash, key, value));
+    trust mem.writeRaw[u32](index + b, u32.from(p));
+    trust mem.writeRaw(dense +p, OrderedEntry[K, V](hash, key, value));
     count = p + 1usize;
     p
   }
@@ -3925,17 +3934,17 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   fn takeShift(self: &mut, b: usize) V {
     let p = self.posOf(b);
     self.release(b);
-    let slot = (dense +p) as &uni OrderedEntry[K, V];
-    mem.finalize(&slot.key as *K);
-    let value = mem.readRaw(&slot.value as *V);
+    let slot = trust (dense +p) as &uni OrderedEntry[K, V];
+    trust mem.finalize(&slot.key as *K);
+    let value = trust mem.readRaw(&slot.value as *V);
     count = count - 1usize;
     let moved = count - p;
     if moved > 0usize {
-      mem.moveRaw(dense +p, dense +p + 1usize, moved);
+      trust mem.moveRaw(dense +p, dense +p + 1usize, moved);
       if moved * 8usize < mask + 1usize {
         var q = p;
         while q < count {
-          mem.writeRaw[u32](index + self.bucketAt(dense[q].hash, q + 1usize), u32.from(q));
+          trust mem.writeRaw[u32](index + self.bucketAt(dense[q].hash, q + 1usize), u32.from(q));
           q = q + 1usize;
         }
       }
@@ -3943,7 +3952,7 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
         var i = 0usize;
         while i <= mask {
           if self.isFull(i) && self.posOf(i) > p {
-            mem.writeRaw[u32](index + i, u32.from(self.posOf(i) - 1usize));
+            trust mem.writeRaw[u32](index + i, u32.from(self.posOf(i) - 1usize));
           }
           i = i + 1usize;
         }
@@ -3956,14 +3965,14 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   fn takeSwap(self: &mut, b: usize) V {
     let p = self.posOf(b);
     self.release(b);
-    let slot = (dense +p) as &uni OrderedEntry[K, V];
-    mem.finalize(&slot.key as *K);
-    let value = mem.readRaw(&slot.value as *V);
+    let slot = trust (dense +p) as &uni OrderedEntry[K, V];
+    trust mem.finalize(&slot.key as *K);
+    let value = trust mem.readRaw(&slot.value as *V);
     count = count - 1usize;
     if p != count {
-      let lastBucket = self.bucketAt(dense[count].hash, count);
-      mem.moveRaw(dense +p, dense +count, 1usize);
-      mem.writeRaw[u32](index + lastBucket, u32.from(p));
+      let lastBucket = self.bucketAt(trust dense[count].hash, count);
+      trust mem.moveRaw(dense +p, dense +count, 1usize);
+      trust mem.writeRaw[u32](index + lastBucket, u32.from(p));
     }
     value
   }
@@ -3973,19 +3982,19 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
   fn resize(self: &mut, buckets: usize) {
     if buckets > 4294967296usize { panic("collections: OrderedDict is past 2^32 buckets", srcFile(), srcLine()); }
     #if #defined("MEMSTATS") { msAsk(5u32, mem.sizeof[OrderedEntry[K, V]]()); }
-    let base = (region as &MemRegion).allocate(buckets * 5usize + 8usize, mem.alignof[u32]());
+    let base = trust (region as &MemRegion).allocate(buckets * 5usize + 8usize, mem.alignof[u32]());
     #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
     if base == null { tableFailed(); }
     let fresh = base + buckets * 4usize;
-    libc.memset(fresh, 255i32, buckets + 8usize);
+    trust libc.memset(fresh, 255i32, buckets + 8usize);
     let freshIndex = base as *u32;
     let freshMask = buckets - 1usize;
     var i = 0usize;
     while i < count {
-      let hash = dense[i].hash;
+      let hash = trust dense[i].hash;
       let j = freeBucket(fresh, freshMask, hash);
       ctrlSet(fresh, freshMask, j, hashTag(hash));
-      mem.writeRaw[u32](freshIndex + j, u32.from(i));
+      trust mem.writeRaw[u32](freshIndex + j, u32.from(i));
       i = i + 1usize;
     }
     let oldCap = if ctrl == null {0usize} else {bucketsCapacity(mask + 1usize)};
@@ -3995,7 +4004,7 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
       dense = blockGrow[OrderedEntry[K, V]](region, dense, oldCap, newCap);
       #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
     }
-    if ctrl != null { (region as &MemRegion).release(index as *u8, (mask + 1usize) * 5usize + 8usize); }
+    if ctrl != null { trust (region as &MemRegion).release(index as *u8, (mask + 1usize) * 5usize + 8usize); }
     ctrl = fresh;
     index = freshIndex;
     mask = freshMask;
@@ -4009,12 +4018,12 @@ pub struct OrderedDict[K: Hash, V] is Default, ShapeChanging, Sendable, CarriesR
       if mem.needsFinal[OrderedEntry[K, V]]() {
         var i = 0usize;
         while i < count {
-          mem.finalize(dense +i);
+          trust mem.finalize(dense +i);
           i = i + 1usize;
         }
       }
       blockFree[OrderedEntry[K, V]](region, dense, bucketsCapacity(mask + 1usize));
-      (region as &MemRegion).release(index as *u8, (mask + 1usize) * 5usize + 8usize);
+      trust (region as &MemRegion).release(index as *u8, (mask + 1usize) * 5usize + 8usize);
     }
   }
 }
@@ -4031,7 +4040,7 @@ pub struct OrderedKeys['a, K: Hash, V] is Iterator[&K] {
     if pos >= dict.count { return None; }
     let i = pos;
     pos = i + 1usize;
-    Some[&K](&dict.dense[i].key)
+    Some[&K](trust &dict.dense[i].key)
   }
 }
 
@@ -4045,7 +4054,7 @@ pub struct OrderedValues['a, K: Hash, V] is Iterator[&V] {
     if pos >= dict.count { return None; }
     let i = pos;
     pos = i + 1usize;
-    Some[&V](&dict.dense[i].value)
+    Some[&V](trust &dict.dense[i].value)
   }
 }
 
@@ -4060,7 +4069,7 @@ pub struct OrderedDictGcTraceItems['a, K: Hash, V] is Iterator[&mut V] {
     if pos >= dict.count { return None; }
     let i = pos;
     pos = i + 1usize;
-    Some[&mut V](&mut dict.dense[i].value)
+    Some[&mut V](trust &mut dict.dense[i].value)
   }
 }
 
@@ -4075,7 +4084,7 @@ pub struct OrderedEntries['a, K: Hash, V] is Iterator[&OrderedEntry[K, V]] {
     if pos >= dict.count { return None; }
     let i = pos;
     pos = i + 1usize;
-    Some[&OrderedEntry[K, V]]((dict.dense +i) as &OrderedEntry[K, V])
+    Some[&OrderedEntry[K, V]](trust (dict.dense +i) as &OrderedEntry[K, V])
   }
 }
 
@@ -4090,7 +4099,7 @@ pub struct OrderedPairs['a, K: Hash, V] is Iterator[(&K, &V)] {
     if pos >= dict.count { return None; }
     let i = pos;
     pos = i + 1usize;
-    Some[(&K, &V)]((&dict.dense[i].key, &dict.dense[i].value))
+    Some[(&K, &V)]((trust &dict.dense[i].key, trust &dict.dense[i].value))
   }
 }
 
@@ -4107,16 +4116,16 @@ pub struct OrderedDrain['a, K: Hash, V] is Iterator[(K, V)] {
     if pos >= end { return None; }
     let i = pos;
     pos = i + 1usize;
-    let e = (ptr + i) as &uni OrderedEntry[K, V];
-    let k = mem.readRaw(&e.key as *K);
-    let v = mem.readRaw(&e.value as *V);
+    let e = trust (ptr + i) as &uni OrderedEntry[K, V];
+    let k = trust mem.readRaw(&e.key as *K);
+    let v = trust mem.readRaw(&e.value as *V);
     Some[(K, V)]((k, v))
   }
 
   fn final(self: &uni) {
     if mem.needsFinal[OrderedEntry[K, V]]() {
       var i = pos;
-      while i < end { mem.finalize(ptr + i); i = i + 1usize; }
+      while i < end { trust mem.finalize(ptr + i); i = i + 1usize; }
     }
   }
 }
@@ -4132,7 +4141,7 @@ pub struct OrderedMutPairs['a, K: Hash, V] is Iterator[(&K, &mut V)] {
     if pos >= dict.count { return None; }
     let i = pos;
     pos = i + 1usize;
-    Some[(&K, &mut V)]((&dict.dense[i].key, &mut dict.dense[i].value))
+    Some[(&K, &mut V)]((trust &dict.dense[i].key, trust &mut dict.dense[i].value))
   }
 }
 
@@ -4147,7 +4156,7 @@ pub struct OrderedUniPairs['a, K: Hash, V] {
     let i = pos;
     pos = i + 1usize;
     let slot = dict.dense + i;
-    Some[(&K, &uni V)]((((&(*slot).key) as *K) as &K, ((&(*slot).value) as *V) as &uni V))
+    Some[(&K, &uni V)]((trust ((&(*slot).key) as *K) as &K, trust ((&(*slot).value) as *V) as &uni V))
   }
 }
 
