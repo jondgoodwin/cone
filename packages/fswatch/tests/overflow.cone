@@ -1,0 +1,93 @@
+// A real overflow of the system's queue gives a rescan, not a silent loss (row 1529). On a runtime of ONE worker, an actor
+// makes more changes in one turn than the system keeps for the watcher (the watcher's actors cannot run meanwhile): Windows'
+// buffer of the pending read is 64 KiB (about 400 files with long names), Linux's inotify queue 16384 events (the files with
+// short names). The batches that come then must hold a `Rescanned` of the root.
+
+mod overflowtest;
+
+import testing use *;
+import collections use List, String;
+import path use Path;
+import fs;
+import time use Duration;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import actors;
+import aio;
+import fswatch use *;
+import libc;
+import stdio use printStr;
+
+actor Watchdog {
+  pub async fn guard(self) {
+    let z = await aio.sleep(Duration.fromSeconds(60i64));
+    printStr("WATCHDOG: a wait never ended\n");
+    libc.exit(2i32);
+  }
+}
+
+fn count() u32 { #if #os == .windows { 600u32 } #else { 20000u32 } }
+
+actor Flooder {
+  pub async fn run(self, root: Path, out: OneshotSender[u64]) {
+    var o = WatchOptions.defaults();
+    o.backend = WatchBackend.Native;
+    o.debounce = Duration.fromMillis(100i64);
+    var l = List[Path]();
+    l.push(root.clone());
+    var seen = 0u64;
+    match await Watcher.over(&l, &o) {
+      case let Ok(w) {
+        var name = String.from("");
+        var pad = 0u32;
+        #if #os == .windows { pad = 200u32; }
+        var i = 0u32;
+        while i < count() {
+          name = String.from("");
+          var k = 0u32;
+          while k < pad { name.appendByte(120u8); k = k + 1u32; }
+          name.appendUInt(u64.from(i));
+          _ = fs.writeFile(&root.join(name.view()), "a");
+          i = i + 1u32;
+        }
+        var rounds = 0u32;
+        while seen == 0u64 && rounds < 30u32 {
+          match await w.next() {
+            case let Ok(batch) {
+              each c in batch {
+                match c {
+                  case is Rescanned { seen = 1u64; }
+                  else {}
+                }
+              }
+            }
+            case is Err { rounds = 99u32; }
+          }
+          rounds = rounds + 1u32;
+        }
+        w.close();
+      }
+      case is Err { seen = 777u64; }
+    }
+    var d = out;
+    d.send(seen);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: 1u32));
+  var root = Path.from("");
+  var temp: Option[fs.TempDir] = None;
+  match fs.tempDir() {
+    case var Ok(t) { root = t.path().clone(); temp = Some[fs.TempDir](t); }
+    case is Err { require(false, "tempDir"); }
+  }
+  let dog = Watchdog();
+  dog.guard();
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  Flooder().run(root.clone(), tx);
+  expectUInt(rx.recv() || 0u64, 1u64, "an overflow of the system's queue is reported as Rescanned");
+  done()
+}
