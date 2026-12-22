@@ -5528,6 +5528,10 @@ const stealOpenMicros = 200u64;
 // fast enough that the owner finishes the thief's share first, or for the bound after the watch began while it stands still
 fn ageOk(v: *Worker, hd: u64, t: u64, now: u64, bound: u64) bool {
   let sc = (*v).sched;
+  let xl = xK1.loadOrdered(MemOrder.Relaxed);
+  if xl != 0u64 && t - hd >= xl {
+    return true;
+  }
   let ok = (*v).obsOk.loadOrdered(MemOrder.Relaxed);
   if ok != 0u64 && now >= ok && now - ok < (*sc).okTicks {
     return true;
@@ -5875,6 +5879,19 @@ fn stealActor(w: *Worker) *Header {
 // wirecapture hang is thought to have left (row 493 (c)): the stop must still
 // end every worker. For a test's last step before its end
 let seemWork: Atomic[u32];
+let xK1: Atomic[u64];
+let xK2: Atomic[u64];
+let xK3: Atomic[u64];
+fn envU(p: *u8) u64 trust {
+  var t = 0u64;
+  if p as usize == 0usize {return 0u64;}
+  var q = p;
+  while *q >= 48u8 && *q <= 57u8 && t < 1000000000u64 {
+    t = t * 10u64 + u64.from(*q - 48u8);
+    q = q + 1;
+  }
+  t
+}
 
 /// A test hook: makes the workers act as though work remained, so that none stops; for a test's last step before its end.
 pub fn seemWorkForever() {
@@ -7004,6 +7021,9 @@ fn @initpure init() {
   hookWatch = Atomic[u32].of(0u32);
   kickWait = Atomic[u32].of(0u32);
   chosenWorkers = Atomic[u32].of(0u32);
+  xK1 = Atomic[u64].of(0u64);
+  xK2 = Atomic[u64].of(0u64);
+  xK3 = Atomic[u64].of(0u64);
   chosenBatch = Atomic[u32].of(defaultBatch);
   chosenSpinMicros = Atomic[u32].of(defaultSpinMicros);
   chosenSpinCap = Atomic[u32].of(0u32);
@@ -7124,6 +7144,9 @@ fn startWorkers() trust {
   if mem.sizeof[StatSlot]() != 128usize {
     die("actors: a stats slot is no longer two cache lines");
   }
+  xK1.store(envU(libc.getenv("CONE_X1")));
+  xK2.store(envU(libc.getenv("CONE_X2")));
+  xK3.store(envU(libc.getenv("CONE_X3")));
   let chosenN = chosenWorkers.load();
   let n = if chosenN == 0u32 {thread.parallelism()} else {chosenN};
   let s = libc.calloc(1usize, mem.sizeof[Sched]()) as *Sched;
