@@ -65,26 +65,26 @@ var @threadlocal isAnswerer = false;
 
 // The record let go: finalized whole (the spent Reply's drop counts the
 // operation spent) and its block freed
-fn letGo(p: *u8) {
+fn letGo(p: *u8) trust {
   mem.finalize[Rec](p as *Rec);
   libc.free(p);
   freed.add(1u64);
 }
 
-fn takeSmall(p: *u8, to: *u8) {
+fn takeSmall(p: *u8, to: *u8) trust {
   mem.writeRaw[u64](to as *u64, (*(p as *Rec)).small);
   letGo(p);
   // The window: the record and its Reply are gone, the answer not yet pushed
   thread.sleep(time.Duration.fromMillis(200i64));
 }
 
-fn takeBig(p: *u8, to: *u8) {
+fn takeBig(p: *u8, to: *u8) trust {
   mem.writeRaw[Big](to as *Big, (*(p as *Rec)).big);
   if !isAnswerer {tookOn.store(1u64);}
   letGo(p);
 }
 
-fn takeMortal(p: *u8, to: *u8) {
+fn takeMortal(p: *u8, to: *u8) trust {
   mem.writeRaw[Mortal](to as *Mortal, Mortal(5u64));
   letGo(p);
 }
@@ -92,13 +92,13 @@ fn takeMortal(p: *u8, to: *u8) {
 fn noBig() Big {Big(0u64, 0u64, 0u64, 0u64, 0u64)}
 
 // The operation's start: its record made, the Reply put in, handed to the answerer
-fn runSmall(ctx: *u8, rp: actors.Reply) {
+fn runSmall(ctx: *u8, rp: actors.Reply) trust {
   let r = libc.malloc(mem.sizeof[Rec]()) as *Rec;
   mem.writeRaw[Rec](r, Rec(rp, noBig(), 77u64));
   posted.store(r as usize);
 }
 
-fn runBig(ctx: *u8, rp: actors.Reply) {
+fn runBig(ctx: *u8, rp: actors.Reply) trust {
   let r = libc.malloc(mem.sizeof[Rec]()) as *Rec;
   mem.writeRaw[Rec](r, Rec(rp, Big(7u64, 14u64, 21u64, 28u64, 35u64), 0u64));
   posted.store(r as usize);
@@ -106,8 +106,8 @@ fn runBig(ctx: *u8, rp: actors.Reply) {
 
 fn dropIt(ctx: *u8) {}
 
-fn smallOp() actors.Awaitable[u64] {actors.Awaitable[u64].of(1usize as *u8, &runSmall, &dropIt)}
-fn bigOp() actors.Awaitable[Big] {actors.Awaitable[Big].of(1usize as *u8, &runBig, &dropIt)}
+fn smallOp() actors.Awaitable[u64] trust {actors.Awaitable[u64].of(1usize as *u8, &runSmall, &dropIt)}
+fn bigOp() actors.Awaitable[Big] trust {actors.Awaitable[Big].of(1usize as *u8, &runBig, &dropIt)}
 
 actor Prober {
   pub async fn small(self) {
@@ -125,7 +125,7 @@ struct AnsArg is Sendable {
   pub big: bool;
 }
 
-fn answer(a: AnsArg) u32 {
+fn answer(a: AnsArg) u32 trust {
   isAnswerer = true;
   while posted.load() == 0usize {
     thread.yieldNow();
@@ -140,7 +140,7 @@ fn answer(a: AnsArg) u32 {
   0u32
 }
 
-fn main() i32 {
+fn main() i32 trust {
   initAll();
   {
     let t = thread.startWith(thread.Options(name: "answerer"), AnsArg(false), &answer);
