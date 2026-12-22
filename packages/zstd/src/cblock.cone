@@ -180,7 +180,7 @@ fn writeLiterals(lits: &Array[u8], huf: &uni HufEnc, out: &uni List[u8]) {
 // 'small' holds the codes of the values below n, 'delta' is the code of 1
 // less its highest bit
 fn lengthCode(small: *u8, n: usize, v: u32, delta: u32) u8 inline {
-  if usize.from(v) < n { return mem.readRaw[u8](small + usize.from(v)); }
+  if usize.from(v) < n { return trust mem.readRaw[u8](small + usize.from(v)); }
   u8.from(highBit(v) + delta)
 }
 
@@ -216,18 +216,18 @@ fn deriveCodes(seqs: &Seqs, enc: &uni BlockEnc) {
   let mlC = enc.cntMl.viewMut() as *u32 as *u8;
   var i = 0usize;
   while i < nb {
-    let lc = lengthCode(llS, 64usize, mem.readRaw[u32]((llIn + 4usize * i) as *u32), 19u32);
-    let mc = lengthCode(mlS, 128usize, mem.readRaw[u32]((mlIn + 4usize * i) as *u32) - 3u32, 36u32);
-    let oc = u8.from(highBit(mem.readRaw[u32]((ofIn + 4usize * i) as *u32)));
-    mem.writeRaw[u8](llOut + i, lc);
-    mem.writeRaw[u8](mlOut + i, mc);
-    mem.writeRaw[u8](ofOut + i, oc);
+    let lc = lengthCode(llS, 64usize, trust mem.readRaw[u32]((llIn + 4usize * i) as *u32), 19u32);
+    let mc = lengthCode(mlS, 128usize, trust mem.readRaw[u32]((mlIn + 4usize * i) as *u32) - 3u32, 36u32);
+    let oc = u8.from(highBit(trust mem.readRaw[u32]((ofIn + 4usize * i) as *u32)));
+    trust mem.writeRaw[u8](llOut + i, lc);
+    trust mem.writeRaw[u8](mlOut + i, mc);
+    trust mem.writeRaw[u8](ofOut + i, oc);
     let pl = (llC + 4usize * (usize.from(lc) & 127usize)) as *u32;
-    mem.writeRaw[u32](pl, mem.readRaw[u32](pl) + 1u32);
+    trust mem.writeRaw[u32](pl, mem.readRaw[u32](pl) + 1u32);
     let pm = (mlC + 4usize * (usize.from(mc) & 127usize)) as *u32;
-    mem.writeRaw[u32](pm, mem.readRaw[u32](pm) + 1u32);
+    trust mem.writeRaw[u32](pm, mem.readRaw[u32](pm) + 1u32);
     let po = (ofC + 4usize * (usize.from(oc) & 127usize)) as *u32;
-    mem.writeRaw[u32](po, mem.readRaw[u32](po) + 1u32);
+    trust mem.writeRaw[u32](po, mem.readRaw[u32](po) + 1u32);
     i += 1usize;
   }
   // A code at or past its alphabet would have counted into a slot no table reads
@@ -397,33 +397,33 @@ fn writeSequences(seqs: &Seqs, enc: &uni BlockEnc, out: &uni List[u8]) {
   var n = last;
   while n > 0usize {
     n -= 1usize;
-    llc = usize.from(mem.readRaw[u8](llcp + n));
-    ofc = usize.from(mem.readRaw[u8](ofcp + n));
-    mlc = usize.from(mem.readRaw[u8](mlcp + n));
+    llc = usize.from(trust mem.readRaw[u8](llcp + n));
+    ofc = usize.from(trust mem.readRaw[u8](ofcp + n));
+    mlc = usize.from(trust mem.readRaw[u8](mlcp + n));
     // offset code
-    let oc = mem.readRaw[u64](ofCell + (ofc & 63usize));
+    let oc = trust mem.readRaw[u64](ofCell + (ofc & 63usize));
     let onb = (ofState + u32.from(oc & 0xFFFFFFFFu64)) >> 16u32;
     acc = acc | ((u64.from(ofState) & ((1u64 << (u64.from(onb) & 63u64)) - 1u64)) << (u64.from(bn) & 63u64));
     bn = bn + onb;
     let oi = (usize.from(u64.from(ofState >> (onb & 31u32)) + (oc >> 32u64)) - bias) & ofMask;
-    ofState = u32.from(mem.readRaw[u16](ofSt + oi));
+    ofState = u32.from(trust mem.readRaw[u16](ofSt + oi));
     // match length code
-    let mc = mem.readRaw[u64](mlCell + (mlc & 63usize));
+    let mc = trust mem.readRaw[u64](mlCell + (mlc & 63usize));
     let mnb = (mlState + u32.from(mc & 0xFFFFFFFFu64)) >> 16u32;
     acc = acc | ((u64.from(mlState) & ((1u64 << (u64.from(mnb) & 63u64)) - 1u64)) << (u64.from(bn) & 63u64));
     bn = bn + mnb;
     let mi = (usize.from(u64.from(mlState >> (mnb & 31u32)) + (mc >> 32u64)) - bias) & mlMask;
-    mlState = u32.from(mem.readRaw[u16](mlSt + mi));
+    mlState = u32.from(trust mem.readRaw[u16](mlSt + mi));
     // literal length code
-    let lc = mem.readRaw[u64](llCell + (llc & 63usize));
+    let lc = trust mem.readRaw[u64](llCell + (llc & 63usize));
     let lnb = (llState + u32.from(lc & 0xFFFFFFFFu64)) >> 16u32;
     acc = acc | ((u64.from(llState) & ((1u64 << (u64.from(lnb) & 63u64)) - 1u64)) << (u64.from(bn) & 63u64));
     bn = bn + lnb;
     let li = (usize.from(u64.from(llState >> (lnb & 31u32)) + (lc >> 32u64)) - bias) & llMask;
-    llState = u32.from(mem.readRaw[u16](llSt + li));
+    llState = u32.from(trust mem.readRaw[u16](llSt + li));
     // the literal length's extra bits, then flush
     let lbits = llBits[llc];
-    acc = acc | ((u64.from(mem.readRaw[u32](llp + n) - llBase[llc]) & ((1u64 << (u64.from(lbits) & 63u64)) - 1u64)) << (u64.from(bn) & 63u64));
+    acc = acc | ((u64.from(trust mem.readRaw[u32](llp + n) - llBase[llc]) & ((1u64 << (u64.from(lbits) & 63u64)) - 1u64)) << (u64.from(bn) & 63u64));
     bn = bn + lbits;
     storeU64(w, acc);
     w = w + usize.from(bn >> 3u32);
@@ -431,9 +431,9 @@ fn writeSequences(seqs: &Seqs, enc: &uni BlockEnc, out: &uni List[u8]) {
     bn = bn & 7u32;
     // the match length's and the offset's extra bits, then flush
     let mbits = mlBits[mlc];
-    acc = acc | ((u64.from(mem.readRaw[u32](mlp + n) - mlBase[mlc]) & ((1u64 << (u64.from(mbits) & 63u64)) - 1u64)) << (u64.from(bn) & 63u64));
+    acc = acc | ((u64.from(trust mem.readRaw[u32](mlp + n) - mlBase[mlc]) & ((1u64 << (u64.from(mbits) & 63u64)) - 1u64)) << (u64.from(bn) & 63u64));
     bn = bn + mbits;
-    acc = acc | ((u64.from(mem.readRaw[u32](offp + n)) & ((1u64 << (ofc & 63usize)) - 1u64)) << (u64.from(bn) & 63u64));
+    acc = acc | ((u64.from(trust mem.readRaw[u32](offp + n)) & ((1u64 << (ofc & 63usize)) - 1u64)) << (u64.from(bn) & 63u64));
     bn = bn + u32.from(ofc);
     storeU64(w, acc);
     w = w + usize.from(bn >> 3u32);
