@@ -12,6 +12,9 @@
  * packages bind: 'cone_futexWait', 'cone_futexWake', 'cone_threadId',
  * 'cone_processors' and 'cone_flushProcessWriteBuffers', and the process
  * package's 'cone_environ' (the variable 'environ', which Cone cannot name).
+ * 'cone_open' is the fs package's, on macOS alone: 'open' is variadic there too,
+ * and Apple's arm64 passes a variadic argument on the stack, where Cone's call
+ * of a function with three parameters passes the third in a register.
  * Everything else the
  * packages need on Linux and macOS (pthread_create and pthread_join,
  * sched_yield, nanosleep) is POSIX, and the packages bind it by name.
@@ -149,6 +152,7 @@ void cone_flushProcessWriteBuffers(void) {
 #elif defined(__APPLE__)
 
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -232,6 +236,11 @@ void cone_flushProcessWriteBuffers(void) {
     }
     vm_deallocate(task, (vm_address_t)threads, count * sizeof threads[0]);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
+}
+
+// open(2) with the mode a file it creates is given
+int cone_open(const char *path, int flags, uint32_t mode) {
+    return open(path, flags, (mode_t)mode);
 }
 
 #endif
