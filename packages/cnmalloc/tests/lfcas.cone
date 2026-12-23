@@ -67,8 +67,8 @@ var @threadlocal fctl: usize = 0usize;
 
 fn at(p: *u8, i: usize) *u8 { ((p as usize) + i) as *u8 }
 fn word(base: usize, i: usize) *usize { (base + i * 8usize) as *usize }
-fn ld(base: usize, i: usize) usize trust { mem.atomicLoad[usize](word(base, i), MemOrder.SeqCst) }
-fn st(base: usize, i: usize, v: usize) trust { mem.atomicStore[usize](word(base, i), v, MemOrder.SeqCst); }
+fn ld(base: usize, i: usize) usize { trust mem.atomicLoad[usize](word(base, i), MemOrder.SeqCst) }
+fn st(base: usize, i: usize, v: usize) { trust mem.atomicStore[usize](word(base, i), v, MemOrder.SeqCst); }
 
 // the shim's park point: before every swap of a take, on the taker only, while armed
 fn @c hookPre(cl: usize, old: u64) {
@@ -119,7 +119,7 @@ fn watchdog(c: usize) u64 {
   0u64
 }
 
-fn nowMs() i64 trust { cnmalloc.cnm_hostMonoMs() as i64 }
+fn nowMs() i64 { trust cnmalloc.cnm_hostMonoMs() as i64 }
 
 // until word i is at least `want`, or about 5 s have passed
 fn waitAtLeast(c: usize, i: usize, want: usize) bool {
@@ -138,13 +138,13 @@ fn waitParkOrDone(c: usize, n: usize) {
 
 fn cleanup(coll: Collect) { coll(1i32); coll(1i32); }
 
-fn stamp(p: usize, size: usize, v: usize) trust {
-  *word(p, 0usize) = size;
-  *word(p, size / 8usize - 1usize) = v;
+fn stamp(p: usize, size: usize, v: usize) {
+  trust *word(p, 0usize) = size;
+  trust *word(p, size / 8usize - 1usize) = v;
 }
 
-fn stampOk(p: usize, size: usize, v: usize) bool trust {
-  *word(p, 0usize) == size && *word(p, size / 8usize - 1usize) == v
+fn stampOk(p: usize, size: usize, v: usize) bool {
+  trust *word(p, 0usize) == size && trust *word(p, size / 8usize - 1usize) == v
 }
 
 // the bit of a 1024-class cell in its page's one word
@@ -176,7 +176,7 @@ const kGStamp = 14usize;    // round 4: stamps of the new life overwritten
 const kGColl = 15usize;     // round 4: no collision, one free-only retry
 const kTook = 16usize;      // allocations taken from the page by the taker, summed over the rounds of kinds 1 to 3 (info)
 
-fn bump(k: usize, i: usize) trust { *word(k, i) = *word(k, i) + 1usize; }
+fn bump(k: usize, i: usize) { trust *word(k, i) = trust *word(k, i) + 1usize; }
 
 fn startTaker(t: usize) {
   st(t, cDone, 0usize);
@@ -194,30 +194,30 @@ fn abandon(t: usize) {
   waitDone(t);
 }
 
-fn freeCell(cells: usize, i: usize) trust {
-  libc.free(*word(cells, i) as *u8);
-  *word(cells, i) = 0usize;
+fn freeCell(cells: usize, i: usize) {
+  trust libc.free(trust *word(cells, i) as *u8);
+  trust *word(cells, i) = 0usize;
 }
 
 // the round's end: the taker's cache back to the heap (a worker), then every cell still held, and the taker's cell
-fn endRound(t: usize, cells: usize, fillv: bool, extra: usize) trust {
+fn endRound(t: usize, cells: usize, fillv: bool, extra: usize) {
   if fillv { st(t, cDone, 0usize); st(t, cCmd, 3usize); waitDone(t); }
   var n = 0usize;
-  while n < 64usize { if *word(cells, n) != 0usize { freeCell(cells, n); } n = n + 1usize; }
+  while n < 64usize { if trust *word(cells, n) != 0usize { freeCell(cells, n); } n = n + 1usize; }
   let p = ld(t, cOut);
-  if p != 0usize { libc.free(p as *u8); st(t, cOut, 0usize); }
-  if extra != 0usize { libc.free(extra as *u8); }
+  if p != 0usize { trust libc.free(p as *u8); st(t, cOut, 0usize); }
+  if extra != 0usize { trust libc.free(extra as *u8); }
 }
 
 // the page: all 64 cells of the 1024 class taken by the main thread (one page, cell n is bit n); 0 when they are not on one page
-fn setup(cells: usize, coll: Collect) usize trust {
+fn setup(cells: usize, coll: Collect) usize {
   cleanup(coll);
   var n = 0usize;
-  while n < 64usize { *word(cells, n) = libc.malloc(1024usize) as usize; n = n + 1usize; }
-  let x0 = *word(cells, 0usize);
+  while n < 64usize { trust *word(cells, n) = libc.malloc(1024usize) as usize; n = n + 1usize; }
+  let x0 = trust *word(cells, 0usize);
   var onPage = 0usize;
   n = 0usize;
-  while n < 64usize { if *word(cells, n) >> 16usize == x0 >> 16usize { onPage = onPage + 1usize; } n = n + 1usize; }
+  while n < 64usize { if trust *word(cells, n) >> 16usize == x0 >> 16usize { onPage = onPage + 1usize; } n = n + 1usize; }
   if onPage != 64usize {
     n = 0usize;
     while n < 64usize { freeCell(cells, n); n = n + 1usize; }
@@ -371,13 +371,13 @@ fn ruleGRound(t: usize, k: usize, cells: usize, coll: Collect, tot: Total, pk: P
   endRound(t, cells, fillv, 0usize);
 }
 
-fn envNum(name: cstr, dflt: usize) usize trust {
-  let p = libc.getenv(name);
+fn envNum(name: cstr, dflt: usize) usize {
+  let p = trust libc.getenv(name);
   if p as usize == 0usize { return dflt; }
   var v = 0usize;
   var i = 0usize;
   while true {
-    let c = usize.from(*at(p, i));
+    let c = usize.from(trust *at(p, i));
     if c < 48usize || c > 57usize { break; }
     v = v * 10usize + (c - 48usize);
     i = i + 1usize;
@@ -385,36 +385,36 @@ fn envNum(name: cstr, dflt: usize) usize trust {
   if i == 0usize { dflt } else { v }
 }
 
-fn putStr(buf: *u8, pos: usize, s: cstr) usize trust {
-  let n = strlen(s);
-  copyLit(at(buf, pos), s, n);
+fn putStr(buf: *u8, pos: usize, s: cstr) usize {
+  let n = trust strlen(s);
+  trust copyLit(at(buf, pos), s, n);
   pos + n
 }
 
-fn putNum(buf: *u8, pos: usize, v: usize) usize trust {
+fn putNum(buf: *u8, pos: usize, v: usize) usize {
   var digits = 1usize;
   var t = v;
   while t >= 10usize { t = t / 10usize; digits = digits + 1usize; }
   var x = v;
   var i = digits;
-  while i > 0usize { i = i - 1usize; *at(buf, pos + i) = u8.from(48usize + x % 10usize); x = x / 10usize; }
+  while i > 0usize { i = i - 1usize; trust *at(buf, pos + i) = u8.from(48usize + x % 10usize); x = x / 10usize; }
   pos + digits
 }
 
-fn errLine(label: cstr, a: usize, mid: cstr, b: usize, tail: cstr, c: usize) trust {
+fn errLine(label: cstr, a: usize, mid: cstr, b: usize, tail: cstr, c: usize) {
   let buf = libc.malloc(256usize);
   var n = 0usize;
   n = putStr(buf, n, label); n = putNum(buf, n, a);
   n = putStr(buf, n, mid); n = putNum(buf, n, b);
   n = putStr(buf, n, tail); n = putNum(buf, n, c);
-  *at(buf, n) = 10u8;
-  cnmalloc.cnm_hostErr(buf as usize, n + 1usize);
+  trust *at(buf, n) = 10u8;
+  trust cnmalloc.cnm_hostErr(buf as usize, n + 1usize);
   // CNTEST_LOG=<file>: the same line appended there, since congo shows a passing test's stderr to nobody
-  let lf = libc.getenv("CNTEST_LOG");
+  let lf = trust libc.getenv("CNTEST_LOG");
   if lf as usize != 0usize {
-    cnmalloc.cnm_hostAppend(lf as *u8, buf as usize, n + 1usize);
+    trust cnmalloc.cnm_hostAppend(lf as *u8, buf as usize, n + 1usize);
   }
-  libc.free(buf);
+  trust libc.free(buf);
 }
 
 fn main() i32 trust {

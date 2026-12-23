@@ -89,8 +89,8 @@ var @threadlocal fctl: usize = 0usize;
 
 fn at(p: *u8, i: usize) *u8 { ((p as usize) + i) as *u8 }
 fn word(base: usize, i: usize) *usize { (base + i * 8usize) as *usize }
-fn ld(base: usize, i: usize) usize trust { mem.atomicLoad[usize](word(base, i), MemOrder.SeqCst) }
-fn st(base: usize, i: usize, v: usize) trust { mem.atomicStore[usize](word(base, i), v, MemOrder.SeqCst); }
+fn ld(base: usize, i: usize) usize { trust mem.atomicLoad[usize](word(base, i), MemOrder.SeqCst) }
+fn st(base: usize, i: usize, v: usize) { trust mem.atomicStore[usize](word(base, i), v, MemOrder.SeqCst); }
 
 fn spinUntil(c: usize, i: usize) {
   while ld(c, i) == 0usize { cnmalloc.cnm_hostYield(); }
@@ -150,7 +150,7 @@ fn watchdog(c: usize) u64 {
 }
 
 // the monotonic clock, in milliseconds
-fn nowMs() i64 trust { cnmalloc.cnm_hostMonoMs() as i64 }
+fn nowMs() i64 { trust cnmalloc.cnm_hostMonoMs() as i64 }
 
 // (row 532) until word i is `want`, or about 5 s of the monotonic clock have passed (false: the caller's check fails).
 // Counting Sleep(1)s was ~78 s at Windows' 15.6 ms tick, so a hung mutant was caught only by the 120 s watchdog.
@@ -169,13 +169,13 @@ fn waitEither(c: usize, i: usize, j: usize) {
 
 fn cleanup(coll: Collect) { coll(1i32); coll(1i32); }
 
-fn stamp(p: usize, size: usize, v: usize) trust {
-  *word(p, 0usize) = size;
-  *word(p, size / 8usize - 1usize) = v;
+fn stamp(p: usize, size: usize, v: usize) {
+  trust *word(p, 0usize) = size;
+  trust *word(p, size / 8usize - 1usize) = v;
 }
 
-fn stampOk(p: usize, size: usize, v: usize) bool trust {
-  *word(p, 0usize) == size && *word(p, size / 8usize - 1usize) == v
+fn stampOk(p: usize, size: usize, v: usize) bool {
+  trust *word(p, 0usize) == size && trust *word(p, size / 8usize - 1usize) == v
 }
 
 // the filler takes 8 cells (each round's fill); false when it did not finish
@@ -186,7 +186,7 @@ fn fill8(c: usize) bool {
 }
 
 // the filler's 8 cells: all of the 1024 class, distinct, on one page; then freed by the main thread (not a worker)
-fn checkFree8(c: usize) usize trust {
+fn checkFree8(c: usize) usize {
   var errs = 0usize;
   let p0 = ld(c, cOut);
   var i = 0usize;
@@ -198,7 +198,7 @@ fn checkFree8(c: usize) usize trust {
     i = i + 1usize;
   }
   i = 0usize;
-  while i < 8usize { let p = ld(c, cOut + i); if p != 0usize { libc.free(p as *u8); } i = i + 1usize; }
+  while i < 8usize { let p = ld(c, cOut + i); if p != 0usize { trust libc.free(p as *u8); } i = i + 1usize; }
   errs
 }
 
@@ -228,15 +228,15 @@ const kSReused = 13usize;   // the retired page came back as the same class with
 const kSListed = 14usize;   // the page ended LISTED
 const kSFresh = 15usize;    // the taker's cell is a 1024 cell other than the one it gave back
 
-fn bump(k: usize, i: usize) trust { *word(k, i) = *word(k, i) + 1usize; }
+fn bump(k: usize, i: usize) { trust *word(k, i) = trust *word(k, i) + 1usize; }
 
-fn controlRound(c: usize, k: usize, coll: Collect, tot: Total) trust {
+fn controlRound(c: usize, k: usize, coll: Collect, tot: Total) {
   cleanup(coll);
   resetParks(c);
   let u0 = tot(10i32);
   if !fill8(c) { bump(k, kErr); return; }
   let e = checkFree8(c);
-  if e == 0usize && tot(10i32) == u0 { bump(k, kControl); } else { *word(k, kErr) = *word(k, kErr) + e; }
+  if e == 0usize && tot(10i32) == u0 { bump(k, kControl); } else { trust *word(k, kErr) = trust *word(k, kErr) + e; }
 }
 
 // one stale round; whole: the filler takes a whole word (8 of 8 free) and the page is detached under it
@@ -405,13 +405,13 @@ fn singleRound(t: usize, k: usize, cells: usize, coll: Collect, tot: Total, pk: 
   if p != 0usize { libc.free(p as *u8); }
 }
 
-fn envNum(name: cstr, dflt: usize) usize trust {
-  let p = libc.getenv(name);
+fn envNum(name: cstr, dflt: usize) usize {
+  let p = trust libc.getenv(name);
   if p as usize == 0usize { return dflt; }
   var v = 0usize;
   var i = 0usize;
   while true {
-    let c = usize.from(*at(p, i));
+    let c = usize.from(trust *at(p, i));
     if c < 48usize || c > 57usize { break; }
     v = v * 10usize + (c - 48usize);
     i = i + 1usize;
@@ -419,36 +419,36 @@ fn envNum(name: cstr, dflt: usize) usize trust {
   if i == 0usize { dflt } else { v }
 }
 
-fn putStr(buf: *u8, pos: usize, s: cstr) usize trust {
-  let n = strlen(s);
-  copyLit(at(buf, pos), s, n);
+fn putStr(buf: *u8, pos: usize, s: cstr) usize {
+  let n = trust strlen(s);
+  trust copyLit(at(buf, pos), s, n);
   pos + n
 }
 
-fn putNum(buf: *u8, pos: usize, v: usize) usize trust {
+fn putNum(buf: *u8, pos: usize, v: usize) usize {
   var digits = 1usize;
   var t = v;
   while t >= 10usize { t = t / 10usize; digits = digits + 1usize; }
   var x = v;
   var i = digits;
-  while i > 0usize { i = i - 1usize; *at(buf, pos + i) = u8.from(48usize + x % 10usize); x = x / 10usize; }
+  while i > 0usize { i = i - 1usize; trust *at(buf, pos + i) = u8.from(48usize + x % 10usize); x = x / 10usize; }
   pos + digits
 }
 
-fn errLine(label: cstr, a: usize, mid: cstr, b: usize, tail: cstr, c: usize) trust {
+fn errLine(label: cstr, a: usize, mid: cstr, b: usize, tail: cstr, c: usize) {
   let buf = libc.malloc(256usize);
   var n = 0usize;
   n = putStr(buf, n, label); n = putNum(buf, n, a);
   n = putStr(buf, n, mid); n = putNum(buf, n, b);
   n = putStr(buf, n, tail); n = putNum(buf, n, c);
-  *at(buf, n) = 10u8;
-  cnmalloc.cnm_hostErr(buf as usize, n + 1usize);
+  trust *at(buf, n) = 10u8;
+  trust cnmalloc.cnm_hostErr(buf as usize, n + 1usize);
   // CNTEST_LOG=<file>: the same line appended there, since congo shows a passing test's stderr to nobody
-  let lf = libc.getenv("CNTEST_LOG");
+  let lf = trust libc.getenv("CNTEST_LOG");
   if lf as usize != 0usize {
-    cnmalloc.cnm_hostAppend(lf as *u8, buf as usize, n + 1usize);
+    trust cnmalloc.cnm_hostAppend(lf as *u8, buf as usize, n + 1usize);
   }
-  libc.free(buf);
+  trust libc.free(buf);
 }
 
 fn main() i32 trust {

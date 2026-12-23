@@ -25,13 +25,13 @@ alias HeapFn = &fn @c () usize;
 alias DesignFn = &fn @c () i32;
 
 // the process's heap when CNSTRESS_GLOBAL=1 and it is the second design's; else 0
-fn globalHeap() usize trust {
-  if libc.getenv("CNTEST_GLOBAL") as usize == 0usize { return 0usize; }
+fn globalHeap() usize {
+  if trust libc.getenv("CNTEST_GLOBAL") as usize == 0usize { return 0usize; }
   let hf = cnmalloc.cnm_hostSym("cnmalloc_heap");
   let df = cnmalloc.cnm_hostSym("cnmalloc_design");
   if hf == 0usize || df == 0usize { return 0usize; }
-  if (df as *u8 as DesignFn)() != 2i32 { return 0usize; }
-  (hf as *u8 as HeapFn)()
+  if (trust df as *u8 as DesignFn)() != 2i32 { return 0usize; }
+  (trust hf as *u8 as HeapFn)()
 }
 
 const slotsN = 8192usize;
@@ -47,19 +47,19 @@ struct Job {
 fn at(p: *u8, i: usize) *u8 { ((p as usize) + i) as *u8 }
 fn word(base: usize, i: usize) *usize { (base + i * 8usize) as *usize }
 
-fn cas(slot: *usize, from: usize, to: usize) bool trust {
+fn cas(slot: *usize, from: usize, to: usize) bool {
   var o = 0usize;
   var ok = false;
-  o, ok = mem.atomicCompareSwap[usize](slot, from, to, MemOrder.SeqCst, MemOrder.SeqCst);
+  o, ok = trust mem.atomicCompareSwap[usize](slot, from, to, MemOrder.SeqCst, MemOrder.SeqCst);
   ok
 }
 
-fn next(s: *u64) u64 trust {
-  var x = *s;
+fn next(s: *u64) u64 {
+  var x = trust *s;
   x = x ^ (x << 13u64);
   x = x ^ (x >> 7u64);
   x = x ^ (x << 17u64);
-  *s = x;
+  trust *s = x;
   x
 }
 
@@ -75,17 +75,17 @@ fn pick(r: u64) usize {
 // byte i of a block: from its address and size
 fn pat(addr: usize, size: usize, i: usize) u8 { u8.from((addr >> 4usize) + size + i * 31usize) }
 
-fn stamp(p: *u8, size: usize) trust {
-  *(p as *usize) = size;
+fn stamp(p: *u8, size: usize) {
+  trust *(p as *usize) = size;
   var i = 8usize;
-  while i < size { *at(p, i) = pat(p as usize, size, i); i = i + 1usize; }
+  while i < size { trust *at(p, i) = pat(p as usize, size, i); i = i + 1usize; }
 }
 
 // checks bytes 8 .. upto of a block that was stamped at address 'was' with size 'size'
-fn check(p: *u8, was: usize, size: usize, upto: usize) bool trust {
-  if *(p as *usize) != size { return false; }
+fn check(p: *u8, was: usize, size: usize, upto: usize) bool {
+  if trust *(p as *usize) != size { return false; }
   var i = 8usize;
-  while i < upto { if *at(p, i) != pat(was, size, i) { return false; } i = i + 1usize; }
+  while i < upto { if trust *at(p, i) != pat(was, size, i) { return false; } i = i + 1usize; }
   true
 }
 
@@ -157,13 +157,13 @@ fn worker(arg: usize) u64 trust {
   u64.from(me)
 }
 
-fn envNum(name: cstr, dflt: usize) usize trust {
-  let p = libc.getenv(name);
+fn envNum(name: cstr, dflt: usize) usize {
+  let p = trust libc.getenv(name);
   if p as usize == 0usize { return dflt; }
   var v = 0usize;
   var i = 0usize;
   while true {
-    let c = usize.from(*at(p, i));
+    let c = usize.from(trust *at(p, i));
     if c < 48usize || c > 57usize { break; }
     v = v * 10usize + (c - 48usize);
     i = i + 1usize;
@@ -171,45 +171,45 @@ fn envNum(name: cstr, dflt: usize) usize trust {
   if i == 0usize { dflt } else { v }
 }
 
-fn run(mode: usize, label: &Array[u8], secs: usize, nthreads: usize) trust {
+fn run(mode: usize, label: &Array[u8], secs: usize, nthreads: usize) {
   let g = globalHeap();
-  let h = if g != 0usize { g } else { cnmalloc.cnm_make(8589934592usize, mode, 1000u64, 67108864usize) };
+  let h = if g != 0usize { g } else { trust cnmalloc.cnm_make(8589934592usize, mode, 1000u64, 67108864usize) };
   let job = libc.calloc(1usize, 64usize) as *Job;
-  job.h = h;
-  job.slots = libc.calloc(slotsN, 8usize) as usize;
-  job.errs = libc.calloc(4usize, 8usize) as usize;
-  job.ops = libc.calloc(4096usize, 8usize) as usize;
-  job.endTick = cnmalloc.cnm_hostTickMs() + u64.from(secs) * 1000u64;
+  trust job.h = h;
+  trust job.slots = libc.calloc(slotsN, 8usize) as usize;
+  trust job.errs = libc.calloc(4usize, 8usize) as usize;
+  trust job.ops = libc.calloc(4096usize, 8usize) as usize;
+  trust job.endTick = cnmalloc.cnm_hostTickMs() + u64.from(secs) * 1000u64;
   var ts = List[thread.Thread[u64]]();
   var t = 0usize;
   while t < nthreads { ts.push(thread.start[usize, u64](job as usize, &worker)); t = t + 1usize; }
   var joined = 0usize;
   while ts.len() > 0usize { ts.pop().unwrap().join(); joined = joined + 1usize; }
-  var errs = *word(job.errs, 0usize);
+  var errs = trust *word(job.errs, 0usize);
   // drain: every block still in the table is intact, and frees
   var i = 0usize;
   while i < slotsN {
-    let cur = *word(job.slots, i);
+    let cur = trust *word(job.slots, i);
     if cur != 0usize {
       let p = cur as *u8;
-      let size = *(p as *usize);
+      let size = trust *(p as *usize);
       if !check(p, cur, size, size) { errs = errs + 1usize; }
-      cnmalloc.cnm_free(h, p);
+      trust cnmalloc.cnm_free(h, p);
     }
     i = i + 1usize;
   }
   expectUInt(u64.from(errs), 0, label);
   // no leaks: every class's live count is zero, and no large block remains
   var out = libc.calloc(400usize, 8usize) as *u64;
-  let n = cnmalloc.cnm_stats(h, out, 400usize);
+  let n = trust cnmalloc.cnm_stats(h, out, 400usize);
   var live = 0u64;
   var c = 0usize;
-  while c < 72usize { live = live + *((out as usize + (c * 5usize + 2usize) * 8usize) as *u64); c = c + 1usize; }
-  live = live + *((out as usize + 366usize * 8usize) as *u64);   // large: live blocks
+  while c < 72usize { live = live + trust *((out as usize + (c * 5usize + 2usize) * 8usize) as *u64); c = c + 1usize; }
+  live = live + trust *((out as usize + 366usize * 8usize) as *u64);   // large: live blocks
   if g != 0usize { live = 0u64; }                               // the second design keeps no live count per class
   expectUInt(live, 0, "no cell or large block left live after the drain");
-  expect(*word(job.errs, 1usize) > 1000usize, "the threads did real work");
-  if g == 0usize { cnmalloc.cnm_destroy(h); }
+  expect(trust *word(job.errs, 1usize) > 1000usize, "the threads did real work");
+  if g == 0usize { trust cnmalloc.cnm_destroy(h); }
 }
 
 fn main() i32 trust {
