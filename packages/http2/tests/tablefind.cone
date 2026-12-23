@@ -1,0 +1,210 @@
+// The encoder's dynamic table finds entries through a name index (hpack.cone, DynamicTable, row 1694). Whatever
+// the index does, 'find' must answer what a scan of the entries answers: the newest entry holding the name and
+// the value, else the newest holding the name. A run of fields from small pools of names and values (so names
+// and values repeat, and several entries share a name), with the table's size changed both ways between blocks
+// (evictions, growth past the size the ring began at), is encoded; after every field the table is probed with
+// every name and value of the pools, and with a name and value held by none, and each answer is compared with a
+// scan of name(i) and value(i).
+
+mod tablefind;
+
+import testing use *;
+import collections use *;
+import http2 use *;
+
+fn same(a: &Array[u8], b: &Array[u8]) bool {
+  if a.len != b.len {return false;}
+  var i = 0usize;
+  while i < a.len {
+    if a[i] != b[i] {return false;}
+    i = i + 1usize;
+  }
+  true
+}
+
+fn scan(t: &DynamicTable, name: &Array[u8], value: &Array[u8]) TableMatch {
+  var named = 0usize;
+  var i = 0usize;
+  while i < t.len() {
+    if same(t.name(i), name) {
+      if same(t.value(i), value) {return TableMatch(i + 1usize, true);}
+      if named == 0usize {named = i + 1usize;}
+    }
+    i = i + 1usize;
+  }
+  TableMatch(named, false)
+}
+
+struct Rng {s: u64;}
+
+fn next(r: &uni Rng) u64 {
+  r.s = (r.s * 6364136223846793005u64 + 1442695040888963407u64);
+  r.s / 65536u64
+}
+
+fn pick(r: &uni Rng, n: usize) usize {usize.from(next(r) % u64.from(n))}
+
+// A name of 'n' bytes from a seed: the pool's names differ in length and in bytes, some alike but for the last byte
+fn makeName(seed: usize) String {
+  var s = String();
+  s.append("x-");
+  s.appendInt(i64.from(seed / 3usize));
+  if seed % 3usize == 1usize {s.append("-more");}
+  if seed % 3usize == 2usize {s.append("-more-and-longer-still");}
+  s
+}
+
+fn makeValue(seed: usize) String {
+  var s = String();
+  s.append("v");
+  s.appendInt(i64.from(seed));
+  var k = 0usize;
+  while k < seed % 5usize * 9usize {
+    s.appendByte('a');
+    k = k + 1usize;
+  }
+  s
+}
+
+// The probes disagreeing with a scan, for every name and value of the pools and one pair in none
+fn disagree(t: &DynamicTable, names: &List[String], values: &List[String]) u64 {
+  var bad = 0u64;
+  var a = 0usize;
+  while a <= names.len() {
+    var b = 0usize;
+    while b <= values.len() {
+      var n = String();
+      if a < names.len() {n.append(names[a].view());} else {n.append("not-in-any-entry");}
+      var v = String();
+      if b < values.len() {v.append(values[b].view());} else {v.append("no-such-value");}
+      let got = t.find(n.view(), v.view());
+      let want = scan(t, n.view(), v.view());
+      if got.index != want.index || got.exact != want.exact {bad = bad + 1u64;}
+      b = b + 1usize;
+    }
+    a = a + 1usize;
+  }
+  bad
+}
+
+// One run: 'blocks' blocks of 'perBlock' fields each, the peer's table size set between blocks to one of 'sizes'
+fn run(seed: u64, nNames: usize, nValues: usize, sizes: &Array[usize], blocks: usize, perBlock: usize, cap: usize) RunOutcome {
+  var r = Rng(seed);
+  var names = List[String]();
+  var i = 0usize;
+  while i < nNames {
+    names.push(makeName(i));
+    i = i + 1usize;
+  }
+  var values = List[String]();
+  i = 0usize;
+  while i < nValues {
+    values.push(makeValue(i));
+    i = i + 1usize;
+  }
+  var c = HpackConfig.make();
+  c.encoderTableSize = cap;
+  c.huffman = false;
+  var enc = HpackEncoder.make(&c);
+  var out = List[u8]();
+  var bad = 0u64;
+  var most = 0usize;
+  var evictions = 0u64;
+  var blk = 0usize;
+  while blk < blocks {
+    enc.setPeerTableSize(sizes[pick(&uni r, sizes.len)]);
+    out.clear();
+    enc.startBlock(&uni out);
+    var k = 0usize;
+    while k < perBlock {
+      let before = enc.dynamicTable().len();
+      let n = names[pick(&uni r, nNames)].view();
+      let v = values[pick(&uni r, nValues)].view();
+      enc.field(n, v, false, &uni out);
+      let after = enc.dynamicTable().len();
+      if after < before + 1usize {evictions = evictions + 1u64;}
+      if after > most {most = after;}
+      bad = bad + disagree(enc.dynamicTable(), &names, &values);
+      k = k + 1usize;
+    }
+    blk = blk + 1usize;
+  }
+  RunOutcome(bad, most, evictions)
+}
+
+struct RunOutcome {
+  bad: u64;
+  most: usize;
+  evictions: u64;
+}
+
+fn check(r: &RunOutcome, minMost: usize, label: &Array[u8]) {
+  expectUInt(r.bad, 0u64, label);
+  expect(r.most >= minMost && r.evictions > 10u64, "...and the run held entries and evicted some");
+}
+
+// The static table the plain way: the first entry with the name and value, else the first with the name
+fn staticScan(name: &Array[u8], value: &Array[u8]) TableMatch {
+  var named = 0usize;
+  var i = 1usize;
+  while i <= staticTableLen {
+    if same(staticName(i), name) {
+      if same(staticValue(i), value) {return TableMatch(i, true);}
+      if named == 0usize {named = i;}
+    }
+    i = i + 1usize;
+  }
+  TableMatch(named, false)
+}
+
+// staticFind, through its name index, for every entry, with its own value, with another, and with a name
+// that is nearly one (one byte off, or longer, or shorter)
+fn staticBad() u64 {
+  var bad = 0u64;
+  var i = 1usize;
+  while i <= staticTableLen {
+    var k = 0usize;
+    while k < 5usize {
+      var n = String();
+      n.append(staticName(i));
+      if k == 3usize {n.appendByte('x');}
+      if k == 4usize && n.len() > 1usize {n.truncate(n.len() - 1usize);}
+      var v = String();
+      if k == 0usize {v.append(staticValue(i));}
+      if k == 1usize {v.append("GET");}
+      if k == 2usize {v.append("200");}
+      let got = staticFind(n.view(), v.view());
+      let want = staticScan(n.view(), v.view());
+      if got.index != want.index || got.exact != want.exact {bad = bad + 1u64;}
+      k = k + 1usize;
+    }
+    i = i + 1usize;
+  }
+  bad
+}
+
+fn main() i32 {
+  expectUInt(staticBad(), 0u64, "staticFind: every entry, its value and others, and names nearly one: as a scan");
+  var small = List[usize]();
+  small.push(0usize);
+  small.push(100usize);
+  small.push(256usize);
+  small.push(1000usize);
+  small.push(4096usize);
+  small.push(256usize);
+  var big = List[usize]();
+  big.push(4096usize);
+  big.push(16384usize);
+  big.push(512usize);
+  big.push(65536usize);
+  big.push(4096usize);
+
+  // Few names and values: many entries share both; the table churns through evictions
+  check(&run(1u64, 3usize, 3usize, small.view(), 60usize, 12usize, 4096usize), 2usize, "3 names, 3 values, sizes down to 0: every probe as a scan");
+  check(&run(2u64, 5usize, 7usize, small.view(), 60usize, 12usize, 4096usize), 2usize, "5 names, 7 values: every probe as a scan");
+  // Many names: buckets collide, chains are long, entries die at the chain's end
+  check(&run(3u64, 40usize, 6usize, small.view(), 40usize, 20usize, 4096usize), 2usize, "40 names: every probe as a scan");
+  // A table that grows past the size it began at, over and over (the ring laid out again with its entries)
+  check(&run(4u64, 20usize, 20usize, big.view(), 30usize, 40usize, 65536usize), 20usize, "growth to 65536 and back: every probe as a scan");
+  done()
+}
