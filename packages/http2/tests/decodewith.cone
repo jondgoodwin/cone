@@ -1,0 +1,246 @@
+// HpackDecoder.decodeWith (row 1694, part 4b): the visitor is given each field as views (name, value, sensitive), and what it
+// is given is what the owned decode gives. Five things are checked:
+//  1. 400 random lists through an encoder (Huffman and raw, the peer's table size changing) are decoded by two decoders, one
+//     by decode and one by decodeWith; the fields, the sizes and the two tables are equal at every block (the visitor
+//     copies the views, as the doc says it must);
+//  2. past maxHeaderListSize the visitor is not called for the field that passes it nor for later ones, the result is
+//     TooLarge, and the table is in step with a decoder that was given the same block: the next block, which refers to
+//     entries the large block added, decodes the same;
+//  3. a block that cannot be decoded is an Err, and the visitor saw only a prefix (the caller drops what it saw); the
+//     decoder then refuses every later block, as decode does;
+//  4. a literal that names a table entry by index and adds itself to the table, evicting that entry, is given the name whole.
+
+mod decodewith;
+
+import testing use *;
+import collections use *;
+import http2 use *;
+
+struct Rng {
+  s: u64;
+
+  fn next(self: &uni) u64 {
+    s = s ^ (s >> 12u64);
+    s = s ^ (s << 25u64);
+    s = s ^ (s >> 27u64);
+    s * 0x2545F4914F6CDD1Du64
+  }
+
+  fn below(self: &uni, n: u64) u64 {(self.next() >> 33u64) % n}
+}
+
+let names: Array[&str, 10] = [":method", ":path", ":authority", "accept", "user-agent", "cookie", "authorization", "x-request-id",
+  "set-cookie", "date"];
+let common: Array[&str, 6] = ["GET", "/index.html", "gzip, deflate", "text/html", "no-cache", ""];
+
+fn randomList(r: &uni Rng) List[HeaderField] {
+  var fields = List[HeaderField]();
+  let n = 1u64 + r.below(12u64);
+  var i = 0u64;
+  while i < n {
+    var name = String();
+    if r.below(4u64) == 0u64 {
+      name.append("x-custom-");
+      name.appendUInt(r.below(40u64));
+    } else {
+      name.append(names[usize.from(r.below(10u64))]);
+    }
+    var value = String();
+    if r.below(2u64) == 0u64 {
+      value.append(common[usize.from(r.below(6u64))]);
+    } else {
+      var k = r.below(60u64);
+      if r.below(20u64) == 0u64 {k = 500u64 + r.below(1500u64);}
+      while k > 0u64 {
+        value.appendByte(u8.from(0x20u64 + r.below(95u64)));
+        k = k - 1u64;
+      }
+    }
+    fields.push(HeaderField(name, value, r.below(8u64) == 0u64));
+    i = i + 1u64;
+  }
+  fields
+}
+
+fn sameTables(a: &DynamicTable, b: &DynamicTable) bool {
+  if a.len() != b.len() || a.size() != b.size() || a.maxSize() != b.maxSize() {return false;}
+  var i = 0usize;
+  while i < a.len() {
+    if !bytesEqual(a.name(i), b.name(i)) || !bytesEqual(a.value(i), b.value(i)) {return false;}
+    i = i + 1usize;
+  }
+  true
+}
+
+fn sameLists(a: &Array[HeaderField], b: &Array[HeaderField]) bool {
+  if a.len != b.len {return false;}
+  var i = 0usize;
+  while i < a.len {
+    if !bytesEqual(a[i].name.view(), b[i].name.view()) || !bytesEqual(a[i].value.view(), b[i].value.view()) || a[i].sensitive != b[i].sensitive {return false;}
+    i = i + 1usize;
+  }
+  true
+}
+
+fn equalRun(huffman: bool) {
+  var c = HpackConfig.make();
+  c.huffman = huffman;
+  c.headerTableSize = 8192usize;
+  c.encoderTableSize = 8192usize;
+  c.maxHeaderListSize = 1048576usize;
+  c.headerListAbortSize = 4194304usize;
+  var enc = HpackEncoder.make(&c);
+  var dOwned = HpackDecoder.make(c);
+  var dView = HpackDecoder.make(c);
+  dOwned.settingSent();
+  dOwned.settingAcknowledged();
+  dView.settingSent();
+  dView.settingAcknowledged();
+  var r = Rng(0x2545F4914F6CDD1Du64);
+  var badLists = 0u64;
+  var badSizes = 0u64;
+  var badTables = 0u64;
+  var fieldCount = 0u64;
+  var block = List[u8]();
+  var owned = List[HeaderField]();
+  var b = 0usize;
+  while b < 400usize {
+    if b % 40usize == 0usize {enc.setPeerTableSize(if b % 80usize == 0usize {1024usize} else {8192usize});}
+    let fields = randomList(&uni r);
+    block.clear();
+    owned.clear();
+    enc.encode(fields.view(), &uni block);
+    var sizeOwned = 0usize;
+    match dOwned.decode(block.view(), &uni owned) {
+      case let Ok(s) {sizeOwned = s;}
+      case let Err(e) {badSizes = badSizes + 1u64;}
+    }
+    var seen = List[HeaderField]();
+    var visit = fn(n: &Array[u8], v: &Array[u8], sensitive: bool) {seen.push(HeaderField(String.fromBytes(n), String.fromBytes(v), sensitive));};
+    match dView.decodeWith(block.view(), &uni visit) {
+      case let Ok(s) {if s != sizeOwned {badSizes = badSizes + 1u64;}}
+      case let Err(e) {badSizes = badSizes + 1u64;}
+    }
+    if !sameLists(owned.view(), seen.view()) {badLists = badLists + 1u64;}
+    if !sameTables(dOwned.dynamicTable(), dView.dynamicTable()) {badTables = badTables + 1u64;}
+    fieldCount = fieldCount + u64.from(seen.len());
+    b = b + 1usize;
+  }
+  let tag = if huffman {"Huffman: "} else {"raw: "};
+  var l = String.from(tag);
+  l.append("lists differ from decode's");
+  expectUInt(badLists, 0u64, l.view());
+  l = String.from(tag);
+  l.append("sizes or results differ from decode's");
+  expectUInt(badSizes, 0u64, l.view());
+  l = String.from(tag);
+  l.append("tables differ from decode's");
+  expectUInt(badTables, 0u64, l.view());
+  l = String.from(tag);
+  l.append("fields seen");
+  expect(fieldCount > 2000u64, l.view());
+}
+
+fn literalBlock(out: &uni List[u8], name: &str, value: &str) {
+  encodeLiteral(out, Indexing.Incremental, 0usize, name, value, false);
+}
+
+fn tooLarge() {
+  var c = HpackConfig.make();
+  c.huffman = false;
+  c.maxHeaderListSize = 200usize;
+  var dView = HpackDecoder.make(c);
+  var dOwned = HpackDecoder.make(c);
+  // Fields of 32 + 3 + 60 = 95 bytes: the list is 95, 190, then 285 passes 200, so only two are visited
+  var big = String();
+  var k = 0usize;
+  while k < 60usize {big.appendByte('v'); k = k + 1usize;}
+  var block = List[u8]();
+  literalBlock(&uni block, "aaa", big.view());
+  literalBlock(&uni block, "bbb", big.view());
+  literalBlock(&uni block, "ccc", big.view());
+  literalBlock(&uni block, "ddd", big.view());
+  var calls = 0u64;
+  var visit = fn(n: &Array[u8], v: &Array[u8], s: bool) {calls = calls + 1u64;};
+  var kind = HpackErrorKind.Malformed;
+  match dView.decodeWith(block.view(), &uni visit) {
+    case let Ok(s) {expect(false, "a list past maxHeaderListSize is TooLarge");}
+    case let Err(e) {kind = e.kind;}
+  }
+  expect(kind == HpackErrorKind.TooLarge, "TooLarge, which is not a connection error");
+  expectUInt(calls, 2u64, "the visitor is not called past maxHeaderListSize");
+  var owned = List[HeaderField]();
+  match dOwned.decode(block.view(), &uni owned) {
+    case let Ok(s) {expect(false, "decode agrees: TooLarge");}
+    case let Err(e) {expect(e.kind == HpackErrorKind.TooLarge, "decode: TooLarge");}
+  }
+  expectUInt(u64.from(owned.len()), 0u64, "decode leaves out as it was");
+  // Both tables took all four entries (the decode went on to the end); a block of indexed fields reads them
+  expect(sameTables(dView.dynamicTable(), dOwned.dynamicTable()), "the tables are in step after TooLarge");
+  expectUInt(u64.from(dView.dynamicTable().len()), 4u64, "four entries in the table");
+  var next = List[u8]();
+  encodeIndexed(&uni next, 62usize);
+  encodeIndexed(&uni next, 63usize);
+  var names2 = String();
+  var visit2 = fn(n: &Array[u8], v: &Array[u8], s: bool) {names2.appendBytes(n); names2.appendByte(',');};
+  match dView.decodeWith(next.view(), &uni visit2) {
+    case let Ok(s) {expectUInt(u64.from(s), 190u64, "the next block's size");}
+    case let Err(e) {expect(false, "the next block decodes");}
+  }
+  expectStr(names2.view(), "ddd,ccc,", "the next block names the newest entries");
+}
+
+fn malformed() {
+  var c = HpackConfig.make();
+  c.huffman = false;
+  var d = HpackDecoder.make(c);
+  var block = List[u8]();
+  literalBlock(&uni block, "good", "one");
+  block.push(0x80u8);   // an indexed field of index 0
+  var calls = 0u64;
+  var visit = fn(n: &Array[u8], v: &Array[u8], s: bool) {calls = calls + 1u64;};
+  match d.decodeWith(block.view(), &uni visit) {
+    case let Ok(s) {expect(false, "index 0 is an error");}
+    case let Err(e) {expect(e.isConnectionError(), "index 0 is a connection error");}
+  }
+  expectUInt(calls, 1u64, "the visitor saw the prefix");
+  var again = List[u8]();
+  literalBlock(&uni again, "next", "two");
+  match d.decodeWith(again.view(), &uni visit) {
+    case let Ok(s) {expect(false, "a later block is refused");}
+    case let Err(e) {expect(e.isConnectionError(), "a later block is refused: the table is lost");}
+  }
+  expectUInt(calls, 1u64, "and not visited");
+}
+
+fn evicting() {
+  var c = HpackConfig.make();
+  c.huffman = false;
+  var d = HpackDecoder.make(c);
+  var block = List[u8]();
+  encodeInteger(&uni block, 0x20u8, 5u32, 100u64);   // a table of 100 bytes
+  // one entry of 32 + 4 + 40 = 76 bytes; the second takes its name by index (62), has a value of 40 and evicts the first as it is added
+  var v = String();
+  var k = 0usize;
+  while k < 40usize {v.appendByte('x'); k = k + 1usize;}
+  literalBlock(&uni block, "name", v.view());
+  encodeLiteral(&uni block, Indexing.Incremental, 62usize, "", v.view(), false);
+  var got = String();
+  var visit = fn(n: &Array[u8], val: &Array[u8], s: bool) {got.appendBytes(n); got.appendByte('=');};
+  match d.decodeWith(block.view(), &uni visit) {
+    case let Ok(s) {expectUInt(u64.from(s), 152u64, "the list's size");}
+    case let Err(e) {expect(false, "the block decodes");}
+  }
+  expectStr(got.view(), "name=name=", "the name by index is whole");
+  expectUInt(u64.from(d.dynamicTable().len()), 1u64, "the first entry was evicted");
+  expectStr(d.dynamicTable().name(0usize), "name", "and the second holds the name whole");
+}
+
+fn main() i32 {
+  equalRun(true);
+  equalRun(false);
+  tooLarge();
+  malformed();
+  evicting();
+  done()
+}
