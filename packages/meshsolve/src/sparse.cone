@@ -1,15 +1,5 @@
 // ======== SparseMatrix: a square f64 matrix in compressed rows ========
 
-// One entry waiting to be placed: its row and column packed into 'key' (row in the high
-// half), so a stable sort by key puts rows together, columns ascending, and equal cells
-// in the order they were given
-struct Triplet {
-  key: u64;
-  value: f64;
-}
-
-fn tripletKey(t: &Triplet) u64 { t.key }
-
 /// A square matrix of f64, row r's entries at rowStart[r] up to rowStart[r + 1] in
 /// `col` (ascending within a row) and `val`. Read the lists; make it with fromTriplets.
 pub struct SparseMatrix {
@@ -29,42 +19,106 @@ pub struct SparseMatrix {
     var len = rows.len();
     if cols.len() < len { len = cols.len(); }
     if values.len() < len { len = values.len(); }
-    var items = List[Triplet].withCapacity(len);
+    let rs = rows.slice(0usize, len);
+    let cs = cols.slice(0usize, len);
+    let vs = values.slice(0usize, len);
+    // Measured (23 Dec 2026, Azure VM, 7 rounds, row 1711): with this scatter alone the cotangent Laplacian
+    // took 0.40 (bunny), 0.42 (blob82k) of the time the comparison sort took; the whole Laplacian is now
+    // 0.46-0.49 of libigl's time.
+    // Two counting scatters, no comparison sort: O(entries + n). Pass 1 counts the entries
+    // in range for each column and each row, and the counts become running starts. Pass 2
+    // scatters the entries by column, in the order given. Pass 3 walks the columns in order
+    // and scatters those by row, so each row has its columns ascending and equal cells
+    // still in the order given. Then each row's equal cells are summed, in that order.
+    var colAt = List[u32]();
+    colAt.resize(n + 1usize, 0u32);
+    var rowAt = List[u32]();
+    rowAt.resize(n + 1usize, 0u32);
+    let ca = colAt.viewMut();
+    let ra = rowAt.viewMut();
+    var valid = 0usize;
     var k = 0usize;
-    while k < len {
-      let r = usize.from(rows[k]);
-      let c = usize.from(cols[k]);
+    while k < rs.len() {
+      let r = usize.from(rs[k]);
+      let c = usize.from(cs[k]);
       if r < n && c < n {
-        items.push(Triplet((u64.from(rows[k]) << 32u64) | u64.from(cols[k]), values[k]));
+        ca[c + 1usize] = ca[c + 1usize] + 1u32;
+        ra[r + 1usize] = ra[r + 1usize] + 1u32;
+        valid = valid + 1usize;
       }
       k = k + 1usize;
     }
-    items.sortByKey(&tripletKey);
-    var m = SparseMatrix(n, List[u32].withCapacity(n + 1usize), List[u32](), List[f64]());
-    var row = 0usize;
-    m.rowStart.push(0u32);
+    var i = 0usize;
+    while i < n {
+      ca[i + 1usize] = ca[i + 1usize] + ca[i];
+      ra[i + 1usize] = ra[i + 1usize] + ra[i];
+      i = i + 1usize;
+    }
+    // by column: the p-th entry in column order has row byColRow[p] and value byColVal[p]
+    var byColRow = List[u32]();
+    byColRow.resize(valid, 0u32);
+    var byColVal = List[f64]();
+    byColVal.resize(valid, 0.0);
+    let br = byColRow.viewMut();
+    let bv = byColVal.viewMut();
     k = 0usize;
-    while k < items.len() {
-      let key = items[k].key;
-      var sum = items[k].value;
-      var j = k + 1usize;
-      while j < items.len() && items[j].key == key {
-        sum = sum + items[j].value;
+    while k < rs.len() {
+      let r = usize.from(rs[k]);
+      let c = usize.from(cs[k]);
+      if r < n && c < n {
+        let p = usize.from(ca[c]);
+        ca[c] = ca[c] + 1u32;
+        br[p] = rs[k];
+        bv[p] = vs[k];
+      }
+      k = k + 1usize;
+    }
+    // Now ca[c] is where column c ends, which is where column c + 1 starts. Scatter by row.
+    var m = SparseMatrix(n, List[u32].withCapacity(n + 1usize), List[u32](), List[f64]());
+    m.col.resize(valid, 0u32);
+    m.val.resize(valid, 0.0);
+    let oc = m.col.viewMut();
+    let ov = m.val.viewMut();
+    var c = 0usize;
+    var p = 0usize;
+    while c < n {
+      let end = usize.from(ca[c]);
+      while p < end {
+        let r = usize.from(br[p]);
+        let q = usize.from(ra[r]);
+        ra[r] = ra[r] + 1u32;
+        oc[q] = u32.from(c);
+        ov[q] = bv[p];
+        p = p + 1usize;
+      }
+      c = c + 1usize;
+    }
+    // Now ra[r] is where row r ends. Sum each row's equal cells, packing them down.
+    var w = 0usize;
+    var r = 0usize;
+    var start = 0usize;
+    while r < n {
+      let end = usize.from(ra[r]);
+      m.rowStart.push(u32.from(w));
+      var j = start;
+      while j < end {
+        let cj = oc[j];
+        var sum = ov[j];
         j = j + 1usize;
+        while j < end && oc[j] == cj {
+          sum = sum + ov[j];
+          j = j + 1usize;
+        }
+        oc[w] = cj;
+        ov[w] = sum;
+        w = w + 1usize;
       }
-      let r = usize.from(key >> 32u64);
-      while row < r {
-        m.rowStart.push(u32.from(m.col.len()));
-        row = row + 1usize;
-      }
-      m.col.push(u32.from(key & 4294967295u64));
-      m.val.push(sum);
-      k = j;
+      start = end;
+      r = r + 1usize;
     }
-    while row < n {
-      m.rowStart.push(u32.from(m.col.len()));
-      row = row + 1usize;
-    }
+    m.rowStart.push(u32.from(w));
+    m.col.truncate(w);
+    m.val.truncate(w);
     m
   }
 
@@ -87,20 +141,41 @@ pub struct SparseMatrix {
 
   /// The product with x (a list of size() values; a shorter x counts as zero past its end)
   pub fn times(self: &, x: &List[f64]) List[f64] {
-    var out = List[f64].withCapacity(n);
+    var out = List[f64]();
+    out.resize(n, 0.0);
+    self.timesInto(x.view(), out.viewMut());
+    out
+  }
+
+  // out = this matrix times x (out holds n values); returns the sum over r of x[r] * out[r],
+  // added in row order, for a caller that wants that dot at once.
+  // What the optimised code shows (--llvmir of bench/msbench.cone, 23 Dec 2026): the inner loop has no bounds
+  // check left (the slices are checked once per row: rowStart twice, col and val once each; x[c] is guarded by
+  // `c < x.len()`, a branch with no panic); LLVM unrolls it by 2. It stays a scalar chain of one load of col, one
+  // of val, one of x, a multiply and an add: the adds are not reassociated, so it is not vectorised, and the sum
+  // order is the same as before (answers are bit-equal to the old `times`).
+  fn timesInto(self: &, x: &Array[f64], out: &mut Array[f64]) f64 {
+    let rsv = rowStart.view();
+    let cv = col.view();
+    let vv = val.view();
+    var dot = 0.0;
     var r = 0usize;
     while r < n {
+      let s = usize.from(rsv[r]);
+      let e = usize.from(rsv[r + 1usize]);
+      let cs = cv.slice(s, e);
+      let vs = vv.slice(s, e);
       var sum = 0.0;
-      var k = usize.from(*rowStart[r]);
-      let end = usize.from(*rowStart[r + 1usize]);
-      while k < end {
-        let c = usize.from(*col[k]);
-        if c < x.len() { sum = sum + *val[k] * *x[c]; }
+      var k = 0usize;
+      while k < cs.len() {
+        let c = usize.from(cs[k]);
+        if c < x.len() { sum = sum + vs[k] * x[c]; }
         k = k + 1usize;
       }
-      out.push(sum);
+      out[r] = sum;
+      if r < x.len() { dot = dot + x[r] * sum; }
       r = r + 1usize;
     }
-    out
+    dot
   }
 }

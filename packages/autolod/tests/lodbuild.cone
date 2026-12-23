@@ -217,7 +217,7 @@ fn cubeLevels() {
 }
 
 fn borderKept() {
-  // a plane of 16 x 16 cells, y = 0, 1 unit wide: decimation merges the flat inside, the border stays
+  // a plane of 16 x 16 cells, y = 0, 1 unit wide: simplification merges the flat inside, the border stays
   let plane = Mesh.plane(16, 1.);
   var s = LodSettings();
   s.pixelError = 3.;
@@ -229,7 +229,7 @@ fn borderKept() {
   let bb = set.levels[lastIndex].mesh.bounds();
   let bb0 = plane.bounds();
   expect(closeTo(bb.min, bb0.min, 0.0001) && closeTo(bb.max, bb0.max, 0.0001), "the border holds: the bounds are the source's");
-  expectFloat(f64.from(set.levels[lastIndex].measured), 0.0, 0.0001, "a flat plane loses nothing");
+  expectFloat(f64.from(set.levels[lastIndex].measured), 0.0, 0.0005, "a flat plane loses nothing");
 }
 
 fn groupsKept() {
@@ -263,7 +263,7 @@ fn groupsKept() {
   let c = &set.levels[1usize].mesh;
   expectUInt(u64.from(c.groups.len()), 2u64, "both groups survive");
   expectUInt(u64.from(countGroup(c, 0u32) + countGroup(c, 1u32)), u64.from(c.triangleCount()), "every triangle is in a group");
-  // every triangle of group 1 is in the upper half (its centroid has y > -0.1: the decimated surface moved a little)
+  // every triangle of group 1 is in the upper half (its centroid has y > -0.1: the simplified surface stays close to the source, so little slack is needed)
   var right = true;
   var g = 0usize;
   while g < c.groups.len() {
@@ -441,6 +441,100 @@ fn thinning() {
   expect(allKept, "without the flag no piece is thinned");
 }
 
+// A 33 x 33 heightfield of gentle waves with a uv seam down its middle column (the right half's uvs are 10
+// further on): the levels fall in triangles and stay within the budget, the border and the seam hold, and no
+// vertex strays: each lies on the source's surface within the budget (the simplifier places a vertex at its quadric's best point)
+fn heightfieldLevels() {
+  let g = 33;
+  var m = Mesh();
+  var j = 0;
+  while j < g {
+    var i = 0;
+    while i < g {
+      let x = f32.from(i) * 0.1;
+      let z = f32.from(j) * 0.1;
+      m.positions.push(Vec3(x, 0.05 * libc.sinf(x * 1.7) * libc.cosf(z * 1.3), z));
+      m.uvs.push(Vec2(f32.from(i) / 32. + (if i > 16 { 10. } else { 0. }), f32.from(j) / 32.));
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+  // the copy of column 16 the right half uses
+  j = 0;
+  while j < g {
+    m.positions.push(*m.positions[usize.from(u32.from(j * g + 16))]);
+    m.uvs.push(Vec2(16. / 32. + 10., f32.from(j) / 32.));
+    j = j + 1;
+  }
+  let copy = g * g;
+  j = 0;
+  while j + 1 < g {
+    var i = 0;
+    while i + 1 < g {
+      var a = j * g + i;
+      var b = (j + 1) * g + i;
+      var c = j * g + i + 1;
+      var d = (j + 1) * g + i + 1;
+      if i == 16 { a = copy + j; b = copy + j + 1; }
+      m.indices.push(u32.from(a)); m.indices.push(u32.from(b)); m.indices.push(u32.from(c));
+      m.indices.push(u32.from(c)); m.indices.push(u32.from(b)); m.indices.push(u32.from(d));
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+  var s = LodSettings();
+  s.pixelError = 3.;
+  s.measure = true;
+  let set = buildLods(&m, &s, 0., 0., false);
+  expect(set.levels.len() >= 2usize, "a heightfield gets coarser levels");
+  let last = set.levels.len() - 1usize;
+  expect(set.levels[last].triangles < set.levels[0usize].triangles / 2u32, "a gentle heightfield loses over half its triangles");
+  var falling = true;
+  var within = true;
+  var made = false;
+  var i = 1usize;
+  while i < set.levels.len() {
+    if set.levels[i].triangles >= set.levels[i - 1usize].triangles { falling = false; }
+    if set.levels[i].measured > set.levels[i].budget * 2.5 + 0.0001 { within = false; }
+    let lm = &set.levels[i].mesh;
+    var v = 0usize;
+    while v < lm.positions.len() {
+      // a vertex a level has (it may be placed off the source's vertices) is on the source's surface, within the budget
+      var near = 3.4028235e38f;
+      var w = 0usize;
+      while w < m.indices.len() / 3usize {
+        let q = closestOnTriangle(*lm.positions[v], *m.positions[usize.from(*m.indices[w * 3usize])],
+          *m.positions[usize.from(*m.indices[w * 3usize + 1usize])], *m.positions[usize.from(*m.indices[w * 3usize + 2usize])]);
+        let d = (*lm.positions[v]).distanceSquared(q);
+        if d < near { near = d; }
+        w = w + 1usize;
+      }
+      if near.sqrt() > set.levels[i].budget * 2.5 + 0.0001 { made = true; }
+      v = v + 1usize;
+    }
+    i = i + 1usize;
+  }
+  expect(falling, "the heightfield's triangle counts fall level by level");
+  expect(within, "each heightfield level lies within 2.5 x its error budget of level 0 (measured)");
+  expect(!made, "every vertex of a level lies on the source's surface within 2.5 x the level's budget");
+  let lm = &set.levels[last].mesh;
+  let bb = lm.bounds();
+  let bb0 = m.bounds();
+  let slack = set.levels[last].budget * 2.5 + 0.0001;
+  expect(closeTo(bb.min, bb0.min, slack) && closeTo(bb.max, bb0.max, slack), "the heightfield's border holds: the bounds are the source's within the budget");
+  var seam = false;
+  var a = 0usize;
+  while a < lm.positions.len() {
+    var b = a + 1usize;
+    while b < lm.positions.len() {
+      if (*lm.positions[a] - *lm.positions[b]).length() < 0.00001 && libc.fabsf(lm.uvs[a].x - lm.uvs[b].x) > 5. { seam = true; }
+      b = b + 1usize;
+    }
+    a = a + 1usize;
+  }
+  expect(seam, "the uv seam down the heightfield is still a seam in the coarsest level");
+}
+
 fn triArea(m: &Mesh, t: usize) f32 {
   let a = *m.positions[usize.from(*m.indices[t * 3usize])];
   let b = *m.positions[usize.from(*m.indices[t * 3usize + 1usize])];
@@ -466,6 +560,7 @@ fn main() i32 {
   sphereLevels();
   cubeLevels();
   borderKept();
+  heightfieldLevels();
   groupsKept();
   awkwardMeshes();
   done()

@@ -211,5 +211,52 @@ fn main() i32 {
   near(bent[leftToe].distance(*rest[leftToe]), 0., 0.00001, "the left foot, whose knee did not bend, has not moved");
   let arch = vertexNear(&mesh, Vec3(0., 1., 0.045));
   near(bent[arch].distance(*rest[arch]), 0., 0.00001, "nor has the arch");
+
+  // Skinning by each bone's matrix equals carrying each vertex through each influence's rigid transform and
+  // adding up by weight (the first form of skinPositions), for a bent knee, then with scaled and moved bones as well
+  var bone = 0usize;
+  while bone < rig.boneCount() {
+    let l = *pose.locals[bone];
+    if bone % 2usize == 1usize {
+      pose.locals.set(bone, Transform3(l.translation + Vec3(0.01, -0.02, 0.03), (Quat.angleAxis(0.4 * f32.from(bone), Vec3(0.3, 0.8, 0.5).normalize()) * l.rotation).normalize(), Vec3(1.2, 0.9, 1.1)));
+    }
+    bone = bone + 1usize;
+  }
+  rig.skeleton.modelTransforms(&pose, &uni models);
+  let skin = skinTransforms(&rig, &models);
+  let viaMatrices = skinPositions(&rig, &heat, &rest, &models);
+  var skinErr: f32 = 0.;
+  var moved: f32 = 0.;
+  v = 0usize;
+  while v < rest.len() {
+    var p = Vec3(0., 0., 0.);
+    var k = 0usize;
+    while k < 4usize {
+      let wk = heat.weight(v, k);
+      if wk > 0. { p = p + skin[heat.joint(v, k)].transformPoint(*rest[v]) * wk; }
+      k = k + 1usize;
+    }
+    let e = p.distance(viaMatrices[v]);
+    if e > skinErr { skinErr = e; }
+    let m =p.distance(*rest[v]);
+    if m > moved { moved = m; }
+    v = v + 1usize;
+  }
+  near(skinErr, 0., 0.00002, "skinning by blended bone matrices equals the sum over influences, to float rounding");
+  expectBool(moved > 0.1, true, "and that pose moves the mesh, so the comparison is not of a rest pose");
+
+  // A rig put together by hand (bones added, restModels assigned: both are public) skins as well: at its rest pose every bone's
+  // skinning transform is the identity, and a vertex stays where it is
+  var hand = emptyRig("hand");
+  hand.skeleton.addBone(-1, Transform3(Vec3(0., 1., 0.), Quat(0., 0., 0., 1.), Vec3(1., 1., 1.)));
+  hand.skeleton.addBone(0, Transform3(Vec3(0., 0.5, 0.), Quat(0., 0., 0., 1.), Vec3(1., 1., 1.)));
+  var handRest = hand.skeleton.restPose();
+  var handModels = List[Transform3]();
+  hand.skeleton.modelTransforms(&handRest, &uni handModels);
+  hand.restModels = handModels;
+  var handPosed = List[Transform3]();
+  hand.skeleton.modelTransforms(&handRest, &uni handPosed);
+  let handSkin = skinTransforms(&hand, &handPosed);
+  near(handSkin[1].translation.distance(Vec3(0., 0., 0.)), 0., 0.00001, "a hand-made rig at rest: the skinning transform of a bone moves nothing");
   done()
 }

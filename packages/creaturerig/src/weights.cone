@@ -515,6 +515,7 @@ pub fn heatWeightsFor(rig: &Rig, m: &Mesh, params: &WeightParams, mask: &List[bo
 /// inverse of its rest one (render's skinningMatrix, as a rigid transform)
 pub fn skinTransforms(rig: &Rig, models: &List[Transform3]) List[Transform3] {
   var out = List[Transform3]();
+  out.reserve(rig.boneCount());
   var i = 0usize;
   while i < rig.boneCount() {
     out.push((*models[i]) * rig.restModels[i].inverse());
@@ -527,17 +528,42 @@ pub fn skinTransforms(rig: &Rig, models: &List[Transform3]) List[Transform3] {
 /// bones are posed at `models`.
 pub fn skinPositions(rig: &Rig, w: &VertexWeights, rest: &List[Vec3], models: &List[Transform3]) List[Vec3] {
   let bones = skinTransforms(rig, models);
+  // each bone's skin transform as a 3x4 matrix (rotation times scale, then the translation), rows one after another, 12 floats a bone: made once for the pose, not for every vertex and influence
+  var mats = List[f32]();
+  mats.reserve(bones.len() * 12usize);
+  var b = 0usize;
+  while b < bones.len() {
+    let t = *bones[b];
+    let q = t.rotation;
+    let xx = q.x * q.x; let yy = q.y * q.y; let zz = q.z * q.z;
+    let xy = q.x * q.y; let xz = q.x * q.z; let yz = q.y * q.z;
+    let wx = q.w * q.x; let wy = q.w * q.y; let wz = q.w * q.z;
+    mats.push((1. - 2. * (yy + zz)) * t.scale.x); mats.push(2. * (xy - wz) * t.scale.y); mats.push(2. * (xz + wy) * t.scale.z); mats.push(t.translation.x);
+    mats.push(2. * (xy + wz) * t.scale.x); mats.push((1. - 2. * (xx + zz)) * t.scale.y); mats.push(2. * (yz - wx) * t.scale.z); mats.push(t.translation.y);
+    mats.push(2. * (xz - wy) * t.scale.x); mats.push(2. * (yz + wx) * t.scale.y); mats.push((1. - 2. * (xx + yy)) * t.scale.z); mats.push(t.translation.z);
+    b = b + 1usize;
+  }
   var out = List[Vec3]();
+  out.reserve(rest.len());
   var v = 0usize;
   while v < rest.len() {
-    var p = Vec3(0., 0., 0.);
+    // the vertex's matrix: the weighted sum of its influences' matrices, so the point is carried once
+    var m0: f32 = 0.; var m1: f32 = 0.; var m2: f32 = 0.; var m3: f32 = 0.;
+    var m4: f32 = 0.; var m5: f32 = 0.; var m6: f32 = 0.; var m7: f32 = 0.;
+    var m8: f32 = 0.; var m9: f32 = 0.; var m10: f32 = 0.; var m11: f32 = 0.;
     var k = 0usize;
     while k < 4usize {
       let wk = w.weight(v, k);
-      if wk > 0. { p = p + bones[w.joint(v, k)].transformPoint(*rest[v]) * wk; }
+      if wk > 0. {
+        let o = w.joint(v, k) * 12usize;
+        m0 = m0 + (*mats[o]) * wk; m1 = m1 + (*mats[o + 1usize]) * wk; m2 = m2 + (*mats[o + 2usize]) * wk; m3 = m3 + (*mats[o + 3usize]) * wk;
+        m4 = m4 + (*mats[o + 4usize]) * wk; m5 = m5 + (*mats[o + 5usize]) * wk; m6 = m6 + (*mats[o + 6usize]) * wk; m7 = m7 + (*mats[o + 7usize]) * wk;
+        m8 = m8 + (*mats[o + 8usize]) * wk; m9 = m9 + (*mats[o + 9usize]) * wk; m10 = m10 + (*mats[o + 10usize]) * wk; m11 = m11 + (*mats[o + 11usize]) * wk;
+      }
       k = k + 1usize;
     }
-    out.push(p);
+    let r = *rest[v];
+    out.push(Vec3(m0 * r.x + m1 * r.y + m2 * r.z + m3, m4 * r.x + m5 * r.y + m6 * r.z + m7, m8 * r.x + m9 * r.y + m10 * r.z + m11));
     v = v + 1usize;
   }
   out
