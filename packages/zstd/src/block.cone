@@ -363,9 +363,9 @@ fn decodeSequences(src: &Array[u8], p0: usize, end: usize, ent: &uni Entropy, hi
   if llSize > 512usize || ofSize > 512usize || mlSize > 512usize { return Fault.FseTable; }
   if ent.cells.len() < 1536usize { ent.cells.resize(1536usize, 0u64); }
   let ct = ent.cells.viewMut() as *u64;
-  mem.moveRaw[u64](ct, ent.ll.seq.view() as *u64, llSize);
-  mem.moveRaw[u64](ct + 512usize, ent.of.seq.view() as *u64, ofSize);
-  mem.moveRaw[u64](ct + 1024usize, ent.ml.seq.view() as *u64, mlSize);
+  trust mem.moveRaw[u64](ct, ent.ll.seq.view() as *u64, llSize);
+  trust mem.moveRaw[u64](ct + 512usize, ent.of.seq.view() as *u64, ofSize);
+  trust mem.moveRaw[u64](ct + 1024usize, ent.ml.seq.view() as *u64, mlSize);
   // The fast loop: while the frame has no dictionary, at least two sequences
   // are left and at least 24 input bytes are left below the stream's read
   // point. A sequence takes at most three refills (before the match length,
@@ -379,9 +379,9 @@ fn decodeSequences(src: &Array[u8], p0: usize, end: usize, ent: &uni Entropy, hi
   // dictionary branch is gone. The careful loop below takes whatever is left.
   if dictLen == 0usize {
     while left > 1usize && bits.pos >= bits.start + 24usize {
-      let llc = mem.readRaw[u64](ct + (usize.from(llState) & 511usize));
-      let ofc = mem.readRaw[u64](ct + (512usize + (usize.from(ofState) & 511usize)));
-      let mlc = mem.readRaw[u64](ct + (1024usize + (usize.from(mlState) & 511usize)));
+      let llc = trust mem.readRaw[u64](ct + (usize.from(llState) & 511usize));
+      let ofc = trust mem.readRaw[u64](ct + (512usize + (usize.from(ofState) & 511usize)));
+      let mlc = trust mem.readRaw[u64](ct + (1024usize + (usize.from(mlState) & 511usize)));
       let ofX = u32.from((ofc >> 32u64) & 0xFFu64);
       let mlX = u32.from((mlc >> 32u64) & 0xFFu64);
       let llX = u32.from((llc >> 32u64) & 0xFFu64);
@@ -455,9 +455,9 @@ fn decodeSequences(src: &Array[u8], p0: usize, end: usize, ent: &uni Entropy, hi
     }
   }
   while left > 0usize {
-    let llc = mem.readRaw[u64](ct + (usize.from(llState) & 511usize));
-    let ofc = mem.readRaw[u64](ct + (512usize + (usize.from(ofState) & 511usize)));
-    let mlc = mem.readRaw[u64](ct + (1024usize + (usize.from(mlState) & 511usize)));
+    let llc = trust mem.readRaw[u64](ct + (usize.from(llState) & 511usize));
+    let ofc = trust mem.readRaw[u64](ct + (512usize + (usize.from(ofState) & 511usize)));
+    let mlc = trust mem.readRaw[u64](ct + (1024usize + (usize.from(mlState) & 511usize)));
     let ofX = u32.from((ofc >> 32u64) & 0xFFu64);
     let mlX = u32.from((mlc >> 32u64) & 0xFFu64);
     let llX = u32.from((llc >> 32u64) & 0xFFu64);
@@ -572,7 +572,7 @@ fn decodeSequences(src: &Array[u8], p0: usize, end: usize, ent: &uni Entropy, hi
 // writes a byte at a time)
 fn commit(hist: &uni List[u8], at: usize, n: usize) {
   let p = hist.viewMut() as *u8;
-  hist.appendSlice(mem.sliceFromParts[u8](p + at, n));
+  hist.appendSlice(trust mem.sliceFromParts[u8](p + at, n));
 }
 
 // Appends src[from, from + n) to 'dst' in one block copy. 'appendSlice' is
@@ -581,7 +581,7 @@ fn commit(hist: &uni List[u8], at: usize, n: usize) {
 // Bounds-checked.
 fn appendRange(dst: &uni List[u8], src: &List[u8], from: usize, n: usize) {
   let part = &src.view()[from ..< from + n];
-  dst.appendSlice(mem.sliceFromParts[u8](part as *u8, n));
+  dst.appendSlice(trust mem.sliceFromParts[u8](part as *u8, n));
 }
 
 // n bytes from 'from' to 'to', which do not overlap; no bounds check
@@ -589,11 +589,11 @@ fn copyBytes(to: *u8, from: *u8, n: usize) inline {
   if n <= 16usize {
     var k = 0usize;
     while k < n {
-      mem.writeRaw[u8](to + k, mem.readRaw[u8](from + k));
+      trust mem.writeRaw[u8](to + k, mem.readRaw[u8](from + k));
       k = k + 1usize;
     }
   } else {
-    mem.moveRaw[u8](to, from, n);
+    trust mem.moveRaw[u8](to, from, n);
   }
 }
 
@@ -611,7 +611,7 @@ fn copyWords(to: *u8, from: *u8, n: usize) inline {
       k = k + 16usize;
     }
   } else {
-    mem.moveRaw[u8](to, from, n);
+    trust mem.moveRaw[u8](to, from, n);
   }
 }
 
@@ -629,7 +629,7 @@ fn copyMatch(b: *u8, at: usize, from: usize, ml: usize) {
     if ml <= 8usize {
       var k = 0usize;
       while k < ml {
-        mem.writeRaw[u8](b + (at + k), mem.readRaw[u8](b + (from + k)));
+        trust mem.writeRaw[u8](b + (at + k), mem.readRaw[u8](b + (from + k)));
         k = k + 1usize;
       }
       return;
@@ -641,7 +641,7 @@ fn copyMatch(b: *u8, at: usize, from: usize, ml: usize) {
     // below handle
     var k = 0usize;
     while k < 8usize {
-      mem.writeRaw[u8](b + (at + k), mem.readRaw[u8](b + (from + k)));
+      trust mem.writeRaw[u8](b + (at + k), mem.readRaw[u8](b + (from + k)));
       k = k + 1usize;
     }
     let d = usize.from((0x0E0C0A0809080800u64 >> u64.from(off << 3usize)) & 0xFFu64);
@@ -649,7 +649,7 @@ fn copyMatch(b: *u8, at: usize, from: usize, ml: usize) {
     f = a - d;
     n = ml - 8usize;
   } else if off >= n && n > 64usize {
-    mem.moveRaw[u8](b + a, b + f, n);
+    trust mem.moveRaw[u8](b + a, b + f, n);
     return;
   }
   // Here a - f >= 8. Two words a step, the second read after the first

@@ -212,7 +212,7 @@
 //! package's `args`, which answers them (a program that only wants its
 //! arguments imports env, not process). `exit(code)` ends this program with
 //! its output written (see it). `currentExe()` is the path of this program's executable, a `Path`,
-//! normalized, every separator `/` (on POSIX read from /proc/self/exe).
+//! normalized, every separator `/` (on Linux read from /proc/self/exe).
 //!
 //! **What differs by system.** The package's interface (a list of arguments, a
 //! folder, a time limit; an exit code and two captured outputs) is not
@@ -662,9 +662,19 @@ extern {
   fn @c("pthread_sigmask") sigMask(how: i32, set: *u64, old: *u64) i32;
   fn @c("sigaddset") sigAdd(set: *u64, signal: i32) i32;
   fn @c("sigtimedwait") sigTimedWait(set: *u64, info: *u8, timeout: *i64) i32;
+  // macOS: conestd's oscalls.c, and the C library's way to this program's own path
+  fn @c cone_pipe(fds: *i32) i32;
+  fn @c cone_spawnProgram(pid: *i32, file: cstr, actions: *u8, attr: *u8, argv: **u8, envp: **u8) i32;
+  fn @c("_NSGetExecutablePath") executablePath(buf: *u8, size: *u32) i32;
+}
+
+// A pipe, both ends close-on-exec: 0, or -1 with errno set
+fn makePosixPipe(fds: *i32) i32 {
+  #if #os == .macos {trust cone_pipe(fds)} #else {trust makePipe2(fds, closeOnExec)}
 }
 
 const errnoInterrupted = 4i32;             // EINTR
+const errnoAgain = #if #os == .macos {35i32} #else {11i32};   // EAGAIN
 const errnoNoEntry = 2u32;                 // ENOENT
 const errnoInvalid = 22u32;                // EINVAL
 const errnoNotDirectory = 20u32;           // ENOTDIR
@@ -674,7 +684,7 @@ const pollIn = 1i16;                       // POLLIN
 const pollOut = 4i16;                      // POLLOUT
 const errnoPipe = 32i32;                   // EPIPE
 const signalPipe = 13i32;                  // SIGPIPE
-const sigBlock = 0i32;                     // SIG_BLOCK
+const sigBlock = 0i32;                     // SIG_BLOCK (Linux's, as the next is: macOS holds no signal back)
 const sigSetMask = 2i32;                   // SIG_SETMASK
 const pipePiece = 4096usize;               // PIPE_BUF: a write this small to a pipe that polls writable does not block
 const spawnSetGroup = 2i16;                // POSIX_SPAWN_SETPGROUP
@@ -1714,17 +1724,17 @@ fn spawnPosix(op: &str, program: &str, args: &Array[String], dir: &Path, opts: O
   var rc = trust actionsInit(ap);
   if rc == 0i32 { rc = trust attrInit(tp); }
   if rc == 0i32 && !opts.inherit {
-    if trust makePipe2(outp, closeOnExec) != 0i32 {
+    if makePosixPipe(outp) != 0i32 {
       rc = trust *libc.errno();
     }
-    else if trust makePipe2(errp, closeOnExec) != 0i32 {
+    else if makePosixPipe(errp) != 0i32 {
       rc = trust *libc.errno();
       closeFd(outFds[0usize]);
       closeFd(outFds[1usize]);
       outFds[0usize] = -1i32;
       outFds[1usize] = -1i32;
     }
-    else if opts.stdin && trust makePipe2(inp, closeOnExec) != 0i32 {
+    else if opts.stdin && makePosixPipe(inp) != 0i32 {
       rc = trust *libc.errno();
       closeFd(outFds[0usize]);
       closeFd(outFds[1usize]);
@@ -1764,7 +1774,9 @@ fn spawnPosix(op: &str, program: &str, args: &Array[String], dir: &Path, opts: O
   let envp = environmentPosix(&opts, &uni envCode);
   if rc == 0i32 && envCode != 0u32 { rc = i32.from(envCode); }
   if rc == 0i32 {
-    rc = trust spawnProgram(&uni pid as *i32, file.cstr(), ap, tp, argv, if envp != null {envp} else {cone_environ()});
+    let vars = if envp != null {envp} else {cone_environ()};
+    #if #os == .macos {rc = trust cone_spawnProgram(&uni pid as *i32, file.cstr(), ap, tp, argv, vars);}
+    #else {rc = trust spawnProgram(&uni pid as *i32, file.cstr(), ap, tp, argv, vars);}
   }
   freeEnvironment(envp);
   if limited { trust setLimit(limitCore, &uni saved as *RLimit); }
@@ -2503,30 +2515,45 @@ fn freeEnvironment(envp: **u8) {
   trust libc.free(envp as *u8);
 }
 
-// Write the next piece of a child's input into its pipe, once poll has said the pipe has room (a piece that small does
-// not block); the descriptor is closed, which is the child's end of input, when all is written or the child will read
-// no more. SIGPIPE is held back around the write, and taken if the write brought it, so a child that has closed its
-// input ends the writing and nothing else
-fn feedReady(fd: &uni i32, data: &Array[u8], off: &uni usize) {
-  let left = data.len - *off;
-  if left > 0usize {
+// write(2) to a child's pipe, with no SIGPIPE when the child has closed its end: 'err' is errno after it. The signal is
+// held back around the write, and taken if the write brought it. (On macOS the pipe itself sends none: conestd's
+// cone_pipe)
+fn writeQuietly(fd: i32, p: *u8, n: usize, err: &uni i32) isize {
+  #if #os == .macos {
+    let w = trust writeFd(fd, p, n);
+    *err = trust *libc.errno();
+    w
+  }
+  #else {
     var set = Array[u64, 16]() <- fill 0u64;
     var old = Array[u64, 16]() <- fill 0u64;
     let sp: *u64 = &[]set as *u64;
     let op: *u64 = &[]old as *u64;
     trust sigAdd(sp, signalPipe);
     trust sigMask(sigBlock, sp, op);
-    let w = trust writeFd(*fd, (data as *u8) + *off, if left > pipePiece {pipePiece} else {left});
-    let err = trust *libc.errno();
-    if w < 0isize && err == errnoPipe {
+    let w = trust writeFd(fd, p, n);
+    *err = trust *libc.errno();
+    if w < 0isize && *err == errnoPipe {
       var zero = Array[i64, 2]() <- fill 0i64;
       trust sigTimedWait(sp, null, &[]zero as *i64);
     }
     trust sigMask(sigSetMask, op, null);
+    w
+  }
+}
+
+// Write the next piece of a child's input into its pipe, once poll has said the pipe has room (a piece that small does
+// not block); the descriptor is closed, which is the child's end of input, when all is written or the child will read
+// no more. A child that has closed its input ends the writing and nothing else ('writeQuietly')
+fn feedReady(fd: &uni i32, data: &Array[u8], off: &uni usize) {
+  let left = data.len - *off;
+  if left > 0usize {
+    var err = 0i32;
+    let w = writeQuietly(*fd, trust ((data as *u8) + *off), if left > pipePiece {pipePiece} else {left}, &uni err);
     if w > 0isize {
       *off = *off + usize.from(w);
     }
-    else if w < 0isize && (err == errnoInterrupted || err == 11i32) {}
+    else if w < 0isize && (err == errnoInterrupted || err == errnoAgain) {}
     else {
       *off = data.len;
     }
@@ -2637,10 +2664,10 @@ fn startPosix(op: &str, program: &str, args: &Array[String], dir: &Path, opts: O
   var rc = trust actionsInit(ap);
   if rc == 0i32 { rc = trust attrInit(tp); }
   if rc == 0i32 && !opts.inherit {
-    if trust makePipe2(outp, closeOnExec) != 0i32 {
+    if makePosixPipe(outp) != 0i32 {
       rc = trust *libc.errno();
     }
-    else if trust makePipe2(errp, closeOnExec) != 0i32 {
+    else if makePosixPipe(errp) != 0i32 {
       rc = trust *libc.errno();
       closeFd(outFds[0usize]);
       closeFd(outFds[1usize]);
@@ -2650,7 +2677,7 @@ fn startPosix(op: &str, program: &str, args: &Array[String], dir: &Path, opts: O
       se.fd = errFds[0usize];
       // With input to give, the child's standard input is a pipe we write to, in the poll below; else /dev/null
       if inData.len > 0usize {
-        if trust makePipe2(inp, closeOnExec) != 0i32 {
+        if makePosixPipe(inp) != 0i32 {
           rc = trust *libc.errno();
           closeFd(outFds[0usize]);
           closeFd(outFds[1usize]);
@@ -2688,7 +2715,9 @@ fn startPosix(op: &str, program: &str, args: &Array[String], dir: &Path, opts: O
   let envp = environmentPosix(&opts, &uni envCode);
   if rc == 0i32 && envCode != 0u32 { rc = i32.from(envCode); }
   if rc == 0i32 {
-    rc = trust spawnProgram(&uni pid as *i32, file.cstr(), ap, tp, argv, if envp != null {envp} else {cone_environ()});
+    let vars = if envp != null {envp} else {cone_environ()};
+    #if #os == .macos {rc = trust cone_spawnProgram(&uni pid as *i32, file.cstr(), ap, tp, argv, vars);}
+    #else {rc = trust spawnProgram(&uni pid as *i32, file.cstr(), ap, tp, argv, vars);}
   }
   freeEnvironment(envp);
   if limited { trust setLimit(limitCore, &uni saved as *RLimit); }
@@ -2795,7 +2824,26 @@ fn startPosix(op: &str, program: &str, args: &Array[String], dir: &Path, opts: O
 // This program
 // ---------------------------------------------------------------------------
 
-// The path of this program's executable on POSIX, where /proc/self/exe links
+// The path of this program's executable on macOS: where the C library says it was started from, its links followed
+// (as Linux's /proc/self/exe is)
+fn currentExeMac() Result[Path, ProcessError] {
+  var size = 0u32;
+  trust executablePath(null, &uni size as *u32);     // too small a buffer: 'size' becomes what it needs
+  let buf = libc.malloc(usize.from(size) + 1usize);
+  if trust executablePath(buf, &uni size as *u32) != 0i32 {
+    trust libc.free(buf);
+    return Err[Path, ProcessError](failure("currentExe", "", "", errnoInvalid));
+  }
+  let real = trust posix.realpath(cstr.fromPtr(buf), null);
+  let code = u32.from(trust *libc.errno());
+  trust libc.free(buf);
+  if real == null { return Err[Path, ProcessError](failure("currentExe", "", "", code)); }
+  let exe = Path.from(trust cstr.fromPtr(real).view());
+  trust libc.free(real);
+  Ok[Path, ProcessError](exe.normalize())
+}
+
+// The path of this program's executable on Linux, where /proc/self/exe links
 fn currentExePosix() Result[Path, ProcessError] {
   var size = 256usize;
   while size <= 0x10000usize {
@@ -2841,7 +2889,7 @@ pub fn args() List[String] { env.args() }
 
 /// The path of this program's executable, normalized (`C:/work/build/app.exe`)
 pub fn currentExe() Result[Path, ProcessError] {
-  #if #os == .windows {currentExeWindows()} #else {currentExePosix()}
+  #if #os == .windows {currentExeWindows()} #elif #os == .macos {currentExeMac()} #else {currentExePosix()}
 }
 
 fn currentExeWindows() Result[Path, ProcessError] {

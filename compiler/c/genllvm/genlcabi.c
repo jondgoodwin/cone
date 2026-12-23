@@ -43,6 +43,12 @@
  * 'signext' or 'zeroext' by its sign on SysV, arm64 Apple (where the caller
  * widens it, unlike standard AAPCS64) and wasm32, and nothing on Win64.
  *
+ * An enum with no payload is C's enum: it crosses as the integer its tag is,
+ * widened as that integer is, though it is a struct of one to Cone. On arm64
+ * Apple the difference moves the arguments after it: on the stack an integer
+ * takes its own size, and a struct of one takes eight bytes. wasm32 passes it
+ * whole, as it does any struct, and so unmarked.
+ *
  * Only a struct is lowered. A slice, a virtual reference, a tuple or an array
  * has no C counterpart, and keeps Cone's own convention: a slice's pointer and
  * length arrive as two arguments, as a C function's '(char *, size_t)'
@@ -359,6 +365,28 @@ static int genlCAbiHomog(GenState *gen, LLVMTypeRef t, unsigned long long off,
     }
 }
 
+// The tag's type of an enum whose value is its tag alone, or of a variant of
+// one: C's enum, an integer. NULL for any other type
+static EnumNode *genlCAbiEnumTag(INode *type) {
+    StructNode *node = (StructNode *)itypeGetTypeDcl(type);
+    if (node->tag != StructTag)
+        return NULL;
+    StructNode *base = structGetBaseTrait(node);
+    if (base == NULL)
+        base = node;
+    if (!(base->flags & HasTagField) || !structEnumIsTagOnly(base))
+        return NULL;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodelistFor(&base->fields, cnt, nodesp)) {
+        if ((*nodesp)->flags & IsTagField) {
+            INode *tag = itypeGetTypeDcl(((FieldDclNode *)*nodesp)->vtype);
+            return tag->tag == EnumTag ? (EnumNode *)tag : NULL;
+        }
+    }
+    return NULL;
+}
+
 // How a struct of 'arg->size' bytes crosses on arm64 Apple, as clang lowers it
 static void genlCAbiArm64Apple(GenState *gen, int isret, CAbiArg *arg) {
     LLVMContextRef ctx = gen->context;
@@ -469,7 +497,13 @@ static void genlCAbiPassOne(GenState *gen, INode *type, int isret, CAbiArg *arg,
         break;
     }
     case CAbiArm64Apple:
-        genlCAbiArm64Apple(gen, isret, arg);
+        if (genlCAbiEnumTag(type)) {
+            arg->pass = CAbiCoerce;
+            arg->nparts = 1;
+            arg->parts[0] = LLVMIntTypeInContext(gen->context, (unsigned)(arg->size * 8));
+        }
+        else
+            genlCAbiArm64Apple(gen, isret, arg);
         break;
     default:
         break;
@@ -579,9 +613,12 @@ static LLVMAttributeRef genlCAbiSret(GenState *gen, INode *rettype) {
 // it. clang marks the same C declaration so for each target.
 static LLVMAttributeRef genlCAbiExtend(GenState *gen, INode *type) {
     INode *dcl = itypeGetTypeDcl(type);
-    if (dcl->tag != IntNbrTag && dcl->tag != UintNbrTag)
+    // wasm32 passes an enum's struct whole, which takes no such mark
+    EnumNode *tag = gen->cabi == CAbiWasm32 ? NULL : genlCAbiEnumTag(type);
+    if (tag == NULL && dcl->tag != IntNbrTag && dcl->tag != UintNbrTag)
         return NULL;
-    unsigned bits = ((NbrNode*)dcl)->bits;
+    unsigned bits = tag ? tag->bytes * 8u : ((NbrNode*)dcl)->bits;
+    int issigned = tag ? tag->issigned : dcl->tag == IntNbrTag;
     if (bits >= 32)
         return NULL;
     switch (gen->cabi) {
@@ -594,7 +631,7 @@ static LLVMAttributeRef genlCAbiExtend(GenState *gen, INode *type) {
     default:
         return NULL;
     }
-    const char *name = dcl->tag == IntNbrTag ? "signext" : "zeroext";
+    const char *name = issigned ? "signext" : "zeroext";
     unsigned kind = LLVMGetEnumAttributeKindForName(name, strlen(name));
     return LLVMCreateEnumAttribute(gen->context, kind, 0);
 }
@@ -620,7 +657,7 @@ static void genlCAbiMark(GenState *gen, FnSigNode *fnsig, CAbiPlan *plan, LLVMVa
             genlCAbiAttr(fn, call, index, LLVMCreateTypeAttribute(gen->context, kind, arg->type));
             genlCAbiAttr(fn, call, index, genlCAbiAlign(gen, arg->align));
         }
-        else if (arg->pass == CAbiDirect) {
+        else if (arg->pass == CAbiDirect || arg->pass == CAbiCoerce) {
             ext = genlCAbiExtend(gen, ((IExpNode *)nodesGet(fnsig->parms, i))->vtype);
             if (ext)
                 genlCAbiAttr(fn, call, index, ext);
