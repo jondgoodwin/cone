@@ -483,6 +483,46 @@ fn collideSphereSphere(ra: f32, pa: Vec3, rb: f32, pb: Vec3, margin: f32) Manifo
   singleContact(n, pa + n * ra, pb - n * rb, ra + rb - l)
 }
 
+// Box against sphere in closed form: the point of the box nearest the sphere's centre gives the normal and the depth; a
+// centre inside the box takes the nearest face.
+fn collideBoxSphere(bx: &Prim, xb: Rigid, sp: &Prim, xs: Rigid, margin: f32) Manifold {
+  let r = sp.radius;
+  let h = bx.half;
+  let c = xb.unapply(xs.pos);
+  let q = Vec3(c.x.clamp(-h.x, h.x), c.y.clamp(-h.y, h.y), c.z.clamp(-h.z, h.z));
+  let d = c - q;
+  let l2 = d.lengthSquared();
+  var nl = Vec3(0., 1., 0.);
+  var onBox = q;
+  var depth = 0.f;
+  if l2 > 1.0e-14 {
+    let l = l2.sqrt();
+    if l > r + margin { return emptyManifold(); }
+    nl = d * (1. / l);
+    depth = r - l;
+  } else {
+    // the centre is inside: out through the nearest face
+    let dx = h.x - c.x.abs();
+    let dy = h.y - c.y.abs();
+    let dz = h.z - c.z.abs();
+    if dx <= dy && dx <= dz {
+      nl = Vec3(if c.x < 0. { -1. } else { 1. }, 0., 0.);
+      onBox = Vec3(if c.x < 0. { -h.x } else { h.x }, c.y, c.z);
+      depth = r + dx;
+    } else if dy <= dz {
+      nl = Vec3(0., if c.y < 0. { -1. } else { 1. }, 0.);
+      onBox = Vec3(c.x, if c.y < 0. { -h.y } else { h.y }, c.z);
+      depth = r + dy;
+    } else {
+      nl = Vec3(0., 0., if c.z < 0. { -1. } else { 1. });
+      onBox = Vec3(c.x, c.y, if c.z < 0. { -h.z } else { h.z });
+      depth = r + dz;
+    }
+  }
+  let n = xb.rotate(nl);
+  singleContact(n, xb.apply(onBox), xs.pos - n * r, depth)
+}
+
 // The point of segment (a, b) nearest p
 fn nearestOnSegment(p: Vec3, a: Vec3, b: Vec3) Vec3 {
   let ab = b - a;
@@ -881,6 +921,8 @@ pub fn collideConvex(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, margin: f32) Mani
   if ka == KSphere && kb == KCapsule { return collideSphereCapsule(a, xa, b, xb, margin); }
   if ka == KCapsule && kb == KSphere { return flipManifold(collideSphereCapsule(b, xb, a, xa, margin)); }
   if ka == KCapsule && kb == KCapsule { return collideCapsuleCapsule(a, xa, b, xb, margin); }
+  if ka == KBox && kb == KSphere { return collideBoxSphere(a, xa, b, xb, margin); }
+  if ka == KSphere && kb == KBox { return flipManifold(collideBoxSphere(b, xb, a, xa, margin)); }
   if ka == KBox && kb == KBox { return collideBoxBox(a, xa, b, xb, margin); }
   if ka == KBox && kb == KTriangle { return collideBoxTriangle(a, xa, b, xb, margin); }
   if ka == KTriangle && kb == KBox { return flipManifold(collideBoxTriangle(b, xb, a, xa, margin)); }

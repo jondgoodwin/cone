@@ -1,0 +1,79 @@
+// A box against a sphere, in either order, on random placements: a separated pair gives the distance the general closest-points
+// search gives (a depth of minus it) with the normal along the line between the nearest points; a sphere whose centre is inside
+// the box goes out through the nearest face; and the contact points lie on the two surfaces.
+
+mod boxsphere;
+
+import testing use *;
+import collections use List;
+import geomath use *;
+import noise;
+import rigidcollide use *;
+
+struct Rng { state: u32; }
+
+fn nextf(r: &uni Rng) f32 {
+  r.state = noise.pcg(r.state + 1u32);
+  noise.toUnit(r.state)
+}
+
+fn rand(r: &uni Rng, lo: f32, hi: f32) f32 { lo + (hi - lo) * nextf(r) }
+
+fn main() i32 {
+  var r = Rng(11u32);
+  let boxShape = Shape.single(Prim.box(Vec3(1., 0.5, 1.5)));
+  var badDist = 0.f;
+  var badNormal = 0.f;
+  var badPoint = 0.f;
+  var badInside = 0.f;
+  var touching = 0usize;
+  var inside = 0usize;
+  var i = 0usize;
+  while i < 400usize {
+    let xb = Rigid(Vec3(rand(&uni r, -1., 1.), rand(&uni r, -1., 1.), rand(&uni r, -1., 1.)),
+                       Quat(rand(&uni r, -1., 1.), rand(&uni r, -1., 1.), rand(&uni r, -1., 1.), rand(&uni r, -1., 1.) + 0.01).normalize());
+    let rad = rand(&uni r, 0.2, 1.);
+    let xs = Rigid.at(xb.pos + Vec3(rand(&uni r, -3., 3.), rand(&uni r, -3., 3.), rand(&uni r, -3., 3.)));
+    let sphShape = Shape.single(Prim.sphere(rad));
+    let margin = 0.3;
+    let m = collideConvex(&boxShape.prim, xb, &sphShape.prim, xs, margin);
+    let c = xb.unapply(xs.pos);
+    let isIn = c.x.abs() < 1. && c.y.abs() < 0.5 && c.z.abs() < 1.5;
+    if isIn {
+      inside = inside + 1usize;
+      // out through the nearest face: depth = radius + the least distance to a face
+      let least = (1. - c.x.abs()).min((0.5 - c.y.abs()).min(1.5 - c.z.abs()));
+      if m.count != 1usize || (m.points[0usize].depth - (rad + least)).abs() > 0.001 { badInside = badInside + 1.; }
+    } else {
+      let q = Vec3(c.x.clamp(-1., 1.), c.y.clamp(-0.5, 0.5), c.z.clamp(-1.5, 1.5));
+      let dist = (c - q).length();
+      if dist > rad + margin {
+        if m.count != 0usize { badDist = badDist + 1.; }
+      } else {
+        touching = touching + 1usize;
+        let cl = closestPoints(&boxShape, xb, &sphShape, xs, 5.);
+        if m.count != 1usize { badDist = badDist + 1.; }
+        else {
+          // the search's distance is between the surfaces, so the depth is minus it (when apart)
+          if dist > rad + 0.001 && (m.points[0usize].depth + cl.dist).abs() > 0.002 { badDist = badDist + 1.; }
+          if dist > rad + 0.001 && m.normal.dot(cl.normal) < 0.999 { badNormal = badNormal + 1.; }
+          if (m.normal.length() - 1.).abs() > 0.001 { badNormal = badNormal + 1.; }
+          // pointB is on the sphere, pointA on the box
+          if ((m.points[0usize].onB - xs.pos).length() - rad).abs() > 0.001 { badPoint = badPoint + 1.; }
+          let a = xb.unapply(m.points[0usize].onA);
+          if a.x.abs() > 1.001 || a.y.abs() > 0.501 || a.z.abs() > 1.501 { badPoint = badPoint + 1.; }
+        }
+      }
+    }
+    // the other order: the same contact, flipped
+    let f = collideConvex(&sphShape.prim, xs, &boxShape.prim, xb, margin);
+    if f.count != m.count || (f.count == 1usize && (f.normal + m.normal).length() > 0.001) { badNormal = badNormal + 1.; }
+    i = i + 1usize;
+  }
+  expectBool(touching > 50usize && inside > 5usize, true, "the placements cover apart-but-near, touching and inside");
+  expectFloat(f64.from(badDist), 0., 0., "distance and depth agree with the closest-points search");
+  expectFloat(f64.from(badNormal), 0., 0., "normals agree, and flip with the order");
+  expectFloat(f64.from(badPoint), 0., 0., "contact points on the surfaces");
+  expectFloat(f64.from(badInside), 0., 0., "a centre inside leaves by the nearest face");
+  done()
+}
