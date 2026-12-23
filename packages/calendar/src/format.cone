@@ -466,7 +466,42 @@ fn timestampOrFail(dt: DateTime, s: &uni Scan, at: usize) Timestamp {
   }
 }
 
+// Two digits as a number, or -1 when either byte is not a digit
+fn pairAt(text: &Array[u8], at: usize) i64 inline {
+  let a = text[at];
+  let b = text[at + 1usize];
+  if a >= '0' && a <= '9' && b >= '0' && b <= '9' { i64.from(a - '0') * 10i64 + i64.from(b - '0') } else { -1i64 }
+}
+
+// The usual text, 'yyyy-mm-ddThh:mm:ssZ' (twenty bytes, no fraction, the offset 'Z'), taken in one
+// pass with the same checks as scanDateTime. False when the text is any other shape, has a value out
+// of range, or is a year whose day count could near the edge of a Timestamp (before 1678 or after
+// 2261): the general scan then answers, and says why
+fn fastTimestamp(text: &Array[u8], out: &mut Timestamp) bool {
+  if text.len != 20usize { return false; }
+  let c = text[10usize];
+  let z = text[19usize];
+  if text[4usize] != '-' || text[7usize] != '-' || (c != 'T' && c != 't') || text[13usize] != ':'
+    || text[16usize] != ':' || (z != 'Z' && z != 'z') { return false; }
+  let y1 = pairAt(text, 0usize);
+  let y2 = pairAt(text, 2usize);
+  let month = pairAt(text, 5usize);
+  let day = pairAt(text, 8usize);
+  let hour = pairAt(text, 11usize);
+  let minute = pairAt(text, 14usize);
+  let second = pairAt(text, 17usize);
+  if (y1 | y2 | month | day | hour | minute | second) < 0i64 { return false; }
+  let year = y1 * 100i64 + y2;
+  if year < 1678i64 || year > 2261i64 || month < 1i64 || month > 12i64 || day < 1i64
+    || day > daysInMonth(year, month) || hour > 23i64 || minute > 59i64 || second > 59i64 { return false; }
+  let days = daysFromCivil(year, month, day);
+  *out = Timestamp.fromUnixNanos(days * nsPerDay + (hour * 3600i64 + minute * 60i64 + second) * 1000000000i64);
+  true
+}
+
 fn parseTimestamp(text: &Array[u8]) Result[Timestamp, TimeError] {
+  var fast = Timestamp();
+  if fastTimestamp(text, &mut fast) { return Ok[Timestamp, TimeError](fast); }
   var s = newScan();
   let dt = scanDateTime(text, &uni s);
   let t = timestampOrFail(dt, &uni s, 0usize);
