@@ -51,3 +51,8 @@ Helpers in build/ (git-ignored): `build/lr.sh build/chk.ps1 <pkg> <tag>` = congo
 
 ## Judgement calls
 - pwIsAsyncFrameSelf for async generators only. - `&imm` for the Arc[imm] connector. - feedNeedOf free function to avoid Error 1168 (two borrows of self). 
+
+## Suite result (arrived after the note above; build/suite-5999-a.log, run on head ca9ac1bf8's compiler)
+3119 scenarios, 3271 passed, 5 skipped, 11 FAILED: exactly the test list of item 4: closure_field_call (viaRef 33:67 Error 1339, and Error 1168 at 57:19), the seven reject counts
+(collection_flow_closure_holds_owner, _reshape_global, _reshape_global_param, _reshape_handed_trait, _reshape_virtual_result, _shapekeeping_held, _view_shared_path),
+region_flow_owner_kinds, trait_vref_final, trait_vref_owner_nested. concurrency_async_gen_drop_moved and concurrency_import_actorhttp PASS now (frame fix + packages).
