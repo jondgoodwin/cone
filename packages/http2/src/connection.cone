@@ -515,6 +515,12 @@ fn kindOfCode(code: ErrorCode) ErrorKind {
 // The connection
 // ---------------------------------------------------------------------------
 
+// A field block as it is decoded: what its fields read into, and the kind of block it is
+struct BlockRead {
+  f: BlockFields;
+  kind: BlockKind;
+}
+
 /// One HTTP/2 connection's protocol state (see the package guide, THE
 /// CONNECTION)
 pub struct Connection is Move {
@@ -529,7 +535,8 @@ pub struct Connection is Move {
   prefaceLeft: usize;        // a server: the client's preface bytes still to check
   sawSettings: bool;         // the peer's first SETTINGS has arrived
   eof: bool;
-  fields: List[HeaderField]; // a field block's fields, decoded or to encode
+  fields: List[HeaderField]; // a field block's fields, to encode
+  read: BlockFields;         // a field block just decoded: its fields as the semantics read them (see takeRead)
 
   // Writing
   writer: FrameWriter;
@@ -623,7 +630,7 @@ pub struct Connection is Move {
       input: Chain.make(cfg.maxBuffered),
       reader: if client {FrameReader.client(cfg.frames)} else {FrameReader.server(cfg.frames)},
       decoder: HpackDecoder.make(cfg.hpack), prefaceLeft: if client {0usize} else {prefaceLen},
-      sawSettings: false, eof: false, fields: List[HeaderField](),
+      sawSettings: false, eof: false, fields: List[HeaderField](), read: newBlockFields(),
       writer: FrameWriter.make(&cfg.frames), encoder: HpackEncoder.make(&cfg.hpack),
       block: List[u8](), prefaceOut: !client,
       settingsOut: 0u32, settingsAt: now, peerMaxStreams: cfg.assumedPeerStreams,
@@ -1384,12 +1391,39 @@ pub struct Connection is Move {
     self.creditStream(slot);
   }
 
+  // The block onHeaders read, handed to the reader of its kind (semantics.cone); what stays is empty
+  fn takeRead(self: &uni) BlockFields {
+    var f = newBlockFields();
+    f <-> read;
+    f
+  }
+
   fn onHeaders(self: &uni, id: u32, endStream: bool, block: List[u8], frameError: Option[FrameError]) {
     // The block is decoded first, whatever becomes of it: the peer's HPACK
     // table and ours must stay in step (section 4.3)
-    fields.clear();
+    // Each field is read into its message's parts as it is decoded (no list of owned fields between), by the
+    // kind the block will be taken as: a request when the stream is new, else trailers once the head is in
+    let slot = self.slotOf(id);
+    var kind = BlockKind.Request;
+    if !slot.isNone() {
+      let s = match streams.borrowUni(slot) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+      kind = if s.finalSeen {BlockKind.Trailers} else {BlockKind.Response};
+    }
+    var rd = BlockRead(newBlockFields(), kind);
+    let readOne = fn(r: &uni BlockRead, name: &Array[u8], value: &Array[u8], sensitive: bool) {
+      if r.f.why.isEmpty() {
+        let w = readField(trust name as &str, value, r.kind, &uni r.f);
+        r.f.why = w;
+      }
+    };
+    let res = decoder.decodeWith(block.view(), &uni rd, &readOne);
+    if rd.f.why.isEmpty() {
+      let w = finishBlock(&uni rd.f);
+      rd.f.why = w;
+    }
+    read <-> rd.f;
     var tooLarge = false;
-    if let Err(e) = decoder.decode(block.view(), &uni fields) {
+    if let Err(e) = res {
       if e.kind == HpackErrorKind.Abandoned {
         self.connError(ErrorCode.EnhanceYourCalm, "a header list past headerListAbortSize");
         return;
@@ -1400,7 +1434,6 @@ pub struct Connection is Move {
       }
       tooLarge = true;
     }
-    let slot = self.slotOf(id);
     if !slot.isNone() {
       let s = match streams.borrowUni(slot) {case let Some(v) {v} case is None {panic("unwrap of None")}};
       if !s.opened {
@@ -1471,7 +1504,7 @@ pub struct Connection is Move {
       self.streamError(id, ErrorCode.RefusedStream, "past maxConcurrentStreams");
       return;
     }
-    match readRequest(fields.view()) {
+    match readRequest(self.takeRead()) {
       case let Err(why) {self.streamError(id, ErrorCode.ProtocolError, why);}
       case let Ok(r) {
         let head, length, hasLength, connect = r.(head, length, hasLength, connect);
@@ -1509,12 +1542,13 @@ pub struct Connection is Move {
 
   // A client's response head, or an interim one (section 8.1)
   fn onResponseHead(self: &uni, slot: Handle, endStream: bool) {
+    let got = self.takeRead();
     let s = match streams.borrowUni(slot) {
       case let Some(v) {v}
       case is None {return;}
     };
     let id = s.id;
-    match readResponse(fields.view()) {
+    match readResponse(got) {
       case let Err(why) {self.streamError(id, ErrorCode.ProtocolError, why);}
       case let Ok(r) {
         let head, length, hasLength = r.(head, length, hasLength);
@@ -1551,6 +1585,7 @@ pub struct Connection is Move {
   // A field block after the head: the trailers, which end the stream
   // (section 8.1)
   fn onTrailers(self: &uni, slot: Handle, endStream: bool) {
+    let got = self.takeRead();
     let s = match streams.borrowUni(slot) {
       case let Some(v) {v}
       case is None {return;}
@@ -1560,7 +1595,7 @@ pub struct Connection is Move {
       self.streamError(id, ErrorCode.ProtocolError, "a field block after the head that does not end the stream");
       return;
     }
-    match readTrailers(fields.view()) {
+    match readTrailers(got) {
       case let Err(why) {self.streamError(id, ErrorCode.ProtocolError, why);}
       case let Ok(t) {
         if s.expectSet && s.got != s.expect {
