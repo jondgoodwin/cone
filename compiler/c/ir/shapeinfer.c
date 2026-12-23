@@ -1111,10 +1111,6 @@ typedef struct SiHeldWalk {
     FnDclNode *fn;          // the function being walked
     uint32_t held;          // and which of its parameters are held
     int found;
-    // Unseen calls count (row 1707): a read-only virtual call, a call through a function value, and a
-    // named function handed on are taken to reshape what a shared owner or global reaches. Set where
-    // the value reaches such a thing (skHeld), or where a record is made for an importer
-    int strict;
     INode *site;            // the call or death found
     FnDclNode *sitefn;      // the function it is in
     int pending;            // a body the walk reaches is not type checked yet
@@ -1137,7 +1133,6 @@ static int siBodiless(FnDclNode *fn) {
     return fn != NULL && (fn->flags & FlagExtern) && fn->lexer != NULL && (fn->lexer->flags & LexLineMarks);
 }
 
-static int siHeldStrict;    // what the next walk's 'strict' is: set by skHeld and shapeHeldRecord
 static void siHeldFound(SiHeldWalk *w, INode *site);
 static void siHeldWalkWith(FnDclNode *fn, uint32_t held, SiHeldWalk *w, int collect);
 
@@ -1462,10 +1457,8 @@ static int siHeldExpr(INode *e, SiHeldWalk *w) {
             if (!isNameUseNode(e))
                 return 1;
             INode *dcl = ((NameUseNode *)e)->dclnode;
-            // A function named is read where it is called, unless it is handed on: then it is a
-            // function value that arrives in a parameter, which is unread (row 1707)
             if (dcl && dcl->tag == FnDclTag)
-                return w->strict;
+                return 0;
             FnSigNode *sig = (FnSigNode *)w->fn->vtype;
             for (uint32_t k = 0; k < sig->parms->used && k < 32; ++k) {
                 if (nodesGet(sig->parms, k) == dcl)
@@ -1566,9 +1559,7 @@ static void siHeldCall(FnCallNode *call, SiHeldWalk *w) {
         tagged = siTagReceiver(recv);
         if (tagged == NULL) {
             w->opaque = 1;
-            // A read-only method runs code not read here as well, and it may write through a shared
-            // owner it holds or store into a global (row 1707): counted when the value reaches one
-            if (iexpGetTypeDcl(recv)->tag == VirtRefTag && siHeldExpr(recv, w) && (w->strict || siHeldWrites(callee)))
+            if (iexpGetTypeDcl(recv)->tag == VirtRefTag && siHeldExpr(recv, w) && siHeldWrites(callee))
                 siHeldFound(w, (INode *)call);
             return;
         }
@@ -1614,9 +1605,6 @@ static void siHeldCall(FnCallNode *call, SiHeldWalk *w) {
         }
         else if (callee == NULL || !(callee->flags & FlagExtern)) {
             w->opaque = 1;
-            // A function value, held or handed in: what it runs is not read (row 1707)
-            if (callee == NULL && w->strict && siHeldExpr(fnn, w))
-                siHeldFound(w, (INode *)call);
         }
         else {
             for (uint32_t k = 0; k < nargs; ++k) {
@@ -1684,7 +1672,6 @@ static int siHeldNode(INode *node, void *vc) {
 static void siHeldWalkWith(FnDclNode *fn, uint32_t held, SiHeldWalk *w, int collect) {
     memset(w, 0, sizeof(*w));
     w->collect = collect;
-    w->strict = siHeldStrict;
     siHeldAdd(w, fn, held);
     for (uint32_t i = 0; i < w->n && !w->found; ++i) {
         FnDclNode *f = w->fns[i].fn;
@@ -3639,19 +3626,14 @@ uint32_t shapeHeldRecord(FnDclNode *fn) {
 
 // Does 'fn' (a method of 'impl', else a plain function), or what it runs, call to write
 // through, or let die, a virtual reference it holds that is not marked '+ ShapeKeeping'?
-// 'reach': the value reaches a shape-changing type through a shared owner or global (skReached), so a call
-// it makes that is not read (a function value, a read-only virtual, a named function handed on) is taken
-// to reshape it (row 1707)
-static int skHeld(FnDclNode *fn, StructNode *impl, char *why, size_t size, int final, int reach) {
+static int skHeld(FnDclNode *fn, StructNode *impl, char *why, size_t size, int final) {
     FnSigNode *sig = (FnSigNode *)fn->vtype;
-    siHeldStrict = reach;
     // What the caller hands in is as unread as what the value holds: the call is made through a
     // '+ ShapeKeeping' reference, which promises nothing for a virtual reference given to it as an
     // argument, so every parameter is held, and a parameter marked '+ ShapeKeeping' promises for itself
     uint32_t held = sig->parms->used >= 32 ? 0xffffffffu : (1u << sig->parms->used) - 1;
     SiHeldWalk w;
     siHeldWalk(fn, held, &w);
-    siHeldStrict = 0;
     if (w.found) {
         if (why)
             skSayHeld(fn, impl, &w, why, size);
@@ -3756,7 +3738,7 @@ static int skMethod(FnDclNode *meth, StructNode *impl, char *why, size_t size, i
             snprintf(why, size, "`%s` could not be read", &meth->namesym->namestr);
         return ShapeKeepsNo;
     }
-    int held = skHeld(meth, impl, why, size, final, n > 0 || pending);
+    int held = skHeld(meth, impl, why, size, final);
     if (held != ShapeKeepsYes)
         return held;
     return pending ? ShapeKeepsPending : ShapeKeepsYes;
@@ -3863,10 +3845,7 @@ static int skDeathAsk(ShapeDeath *death, void *vc) {
     }
     // Whatever the 'final' reaches: what is behind a virtual reference has captured what the
     // type does not show
-    INode *fr[SkMax];
-    int ffull = 0, fpending = 0;
-    int fn_reach = skReached(fn, fr, &ffull, &fpending);
-    int held = skHeld(fn, d->impl, d->why, d->size, d->final, fn_reach > 0 || ffull || fpending);
+    int held = skHeld(fn, d->impl, d->why, d->size, d->final);
     if (held != ShapeKeepsYes)
         d->answer = held;
     return d->answer == ShapeKeepsNo;
