@@ -84,14 +84,14 @@ pub fn mat3Scale(a: Mat3, s: f32) Mat3 {
 fn minf(a: f32, b: f32) f32 inline { if a < b { a } else { b } }
 fn maxf(a: f32, b: f32) f32 inline { if a > b { a } else { b } }
 
-// The reciprocal of one component of a ray's direction, for a slab test. A component of 1e-20 or less is read as 1e-20, and an
-// infinite one gives 1e-20 with its sign, not 0. So the reciprocal is finite and never 0, and a slab of a ray with a finite
-// origin is never a NaN (0 times infinity), whatever the box: no box the ray touches is dropped by one (tests/raynan).
+// The reciprocal of one component of a ray's direction, for a slab test. A component of 1e-20 or less is read as 1e-20. The
+// reciprocal is then moved 1e-30 away from 0, which changes nothing for a component under 1e22 and gives an infinite one 1e-30
+// with its sign, not 0. So it is finite and never 0, and a slab of a ray with a finite origin is never a NaN (0 times
+// infinity), whatever the box: no box the ray touches is dropped by one (tests/raynan). It is an add, not a test for a
+// reciprocal of 0: with that test here the compiler wrote queryRay's slab test as unpredictable branches, 15% slower a ray.
 fn rayRecip(d: f32) f32 inline {
-  if d.abs() > 1.0e-20 {
-    let r = 1. / d;
-    if r != 0. { r } else if d > 0. { 1.0e-20 } else { -1.0e-20 }
-  } else { 1.0e20 }
+  let r = if d.abs() > 1.0e-20 { 1. / d } else { 1.0e20 };
+  r + (if d > 0. { 1.0e-30 } else { -1.0e-30 })
 }
 
 // A box grown to hold another box or a point, with `minf` and `maxf` in place of `Vec3.min` and `Vec3.max` (which keep a NaN, at six IEEE minimums or maximums a box).
