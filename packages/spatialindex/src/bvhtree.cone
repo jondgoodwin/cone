@@ -356,32 +356,41 @@ struct BvhTree {
         let lenA = axisOf(ext, axis);
         if lenA > 0. {
           let o = usize.from(axis) * 16usize;
-          // right-to-left areas of the bins from k to 15
+          // right-to-left areas of the bins from k to 15. An empty bin changes
+          // neither the box nor the count, so its entry is the one carried over
           var rightArea = Array[f32, 16]() <- fill 0.;
           var rightCount = Array[u32, 16]() <- fill 0u32;
           var acc = Aabb3();
           var cnt = 0u32;
+          var accArea = 0.f;
           var k = 15usize;
           while k > 0usize {
-            acc = acc.union(boxes[o + k]);
-            cnt = cnt + counts[o + k];
-            rightArea[k] = if cnt > 0u32 {area(acc)} else {0.};
+            if counts[o + k] > 0u32 {
+              acc = acc.union(boxes[o + k]);
+              cnt = cnt + counts[o + k];
+              accArea = area(acc);
+            }
+            rightArea[k] = accArea;
             rightCount[k] = cnt;
             k = k - 1usize;
           }
-          // left-to-right; split between bin s-1 and s
+          // left-to-right; split between bin s-1 and s. A split after an empty
+          // bin has the same items on each side as the split before it (same
+          // cost, and a tie never wins), so only splits after a used bin are costed
           var la = Aabb3();
           var lc = 0u32;
           var s = 1usize;
           while s < 16usize {
-            la = la.union(boxes[o + s - 1usize]);
-            lc = lc + counts[o + s - 1usize];
-            if lc > 0u32 && rightCount[s] > 0u32 {
-              let cost = area(la) * f32.from(lc) + rightArea[s] * f32.from(rightCount[s]);
-              if cost < bestCost {
-                bestCost = cost;
-                bestAxis = axis;
-                bestSplit = s;
+            if counts[o + s - 1usize] > 0u32 {
+              la = la.union(boxes[o + s - 1usize]);
+              lc = lc + counts[o + s - 1usize];
+              if rightCount[s] > 0u32 {
+                let cost = area(la) * f32.from(lc) + rightArea[s] * f32.from(rightCount[s]);
+                if cost < bestCost {
+                  bestCost = cost;
+                  bestAxis = axis;
+                  bestSplit = s;
+                }
               }
             }
             s = s + 1usize;
