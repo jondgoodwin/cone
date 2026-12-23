@@ -180,6 +180,40 @@ fn emitGroups(out: &uni String, data: &Array[u8], from: usize, groups: usize, ur
   var n = 0usize;
   var i = from;
   let end = from + groups * 3usize;
+  // Four groups an iteration. The guards say how far the reads and the writes can go, so that no
+  // index in the body is checked on its own
+  while i + 12usize <= end && i + 12usize <= data.len {
+    if n + 16usize > 1024usize {
+      out.appendBytes(block.slice(0usize, n));
+      n = 0usize;
+    }
+    let v0 = (u32.from(data[i]) << 16u32) | (u32.from(data[i + 1usize]) << 8u32) | u32.from(data[i + 2usize]);
+    let v1 = (u32.from(data[i + 3usize]) << 16u32) | (u32.from(data[i + 4usize]) << 8u32) | u32.from(data[i + 5usize]);
+    let v2 = (u32.from(data[i + 6usize]) << 16u32) | (u32.from(data[i + 7usize]) << 8u32) | u32.from(data[i + 8usize]);
+    let v3 = (u32.from(data[i + 9usize]) << 16u32) | (u32.from(data[i + 10usize]) << 8u32) | u32.from(data[i + 11usize]);
+    block[n] = digits[usize.from(v0 >> 18u32)];
+    block[n + 1usize] = digits[usize.from((v0 >> 12u32) & 63u32)];
+    block[n + 2usize] = digits[usize.from((v0 >> 6u32) & 63u32)];
+    block[n + 3usize] = digits[usize.from(v0 & 63u32)];
+    block[n + 4usize] = digits[usize.from(v1 >> 18u32)];
+    block[n + 5usize] = digits[usize.from((v1 >> 12u32) & 63u32)];
+    block[n + 6usize] = digits[usize.from((v1 >> 6u32) & 63u32)];
+    block[n + 7usize] = digits[usize.from(v1 & 63u32)];
+    block[n + 8usize] = digits[usize.from(v2 >> 18u32)];
+    block[n + 9usize] = digits[usize.from((v2 >> 12u32) & 63u32)];
+    block[n + 10usize] = digits[usize.from((v2 >> 6u32) & 63u32)];
+    block[n + 11usize] = digits[usize.from(v2 & 63u32)];
+    block[n + 12usize] = digits[usize.from(v3 >> 18u32)];
+    block[n + 13usize] = digits[usize.from((v3 >> 12u32) & 63u32)];
+    block[n + 14usize] = digits[usize.from((v3 >> 6u32) & 63u32)];
+    block[n + 15usize] = digits[usize.from(v3 & 63u32)];
+    n = n + 16usize;
+    i = i + 12usize;
+  }
+  if n > 0usize {
+    out.appendBytes(block.slice(0usize, n));
+    n = 0usize;
+  }
   while i < end {
     let v = (u32.from(data[i]) << 16u32) | (u32.from(data[i + 1usize]) << 8u32) | u32.from(data[i + 2usize]);
     block[n] = digits[usize.from(v >> 18u32)];
@@ -415,6 +449,54 @@ pub struct Base64Decoder {
         var block = Array[u8, 768]() <- fill 0u8;
         var n = 0usize;
         var j = i;
+        // Four groups an iteration; the guards bound every index in the body, so none is checked on
+        // its own. A group with a character outside the alphabet ends the loop and the one-group loop below
+        // finds it
+        while j + 16usize <= chunk.len {
+          if n + 12usize > 768usize {
+            out.appendSlice(block.slice(0usize, n));
+            n = 0usize;
+          }
+          let a0 = values[usize.from(chunk[j])];
+          let b0 = values[usize.from(chunk[j + 1usize])];
+          let c0 = values[usize.from(chunk[j + 2usize])];
+          let d0 = values[usize.from(chunk[j + 3usize])];
+          let a1 = values[usize.from(chunk[j + 4usize])];
+          let b1 = values[usize.from(chunk[j + 5usize])];
+          let c1 = values[usize.from(chunk[j + 6usize])];
+          let d1 = values[usize.from(chunk[j + 7usize])];
+          let a2 = values[usize.from(chunk[j + 8usize])];
+          let b2 = values[usize.from(chunk[j + 9usize])];
+          let c2 = values[usize.from(chunk[j + 10usize])];
+          let d2 = values[usize.from(chunk[j + 11usize])];
+          let a3 = values[usize.from(chunk[j + 12usize])];
+          let b3 = values[usize.from(chunk[j + 13usize])];
+          let c3 = values[usize.from(chunk[j + 14usize])];
+          let d3 = values[usize.from(chunk[j + 15usize])];
+          if ((a0 | b0 | c0 | d0) | (a1 | b1 | c1 | d1) | (a2 | b2 | c2 | d2) | (a3 | b3 | c3 | d3)) > 63u8 { break; }
+          let v0 = (u32.from(a0) << 18u32) | (u32.from(b0) << 12u32) | (u32.from(c0) << 6u32) | u32.from(d0);
+          let v1 = (u32.from(a1) << 18u32) | (u32.from(b1) << 12u32) | (u32.from(c1) << 6u32) | u32.from(d1);
+          let v2 = (u32.from(a2) << 18u32) | (u32.from(b2) << 12u32) | (u32.from(c2) << 6u32) | u32.from(d2);
+          let v3 = (u32.from(a3) << 18u32) | (u32.from(b3) << 12u32) | (u32.from(c3) << 6u32) | u32.from(d3);
+          block[n] = u8.from(v0 >> 16u32);
+          block[n + 1usize] = u8.from((v0 >> 8u32) & 255u32);
+          block[n + 2usize] = u8.from(v0 & 255u32);
+          block[n + 3usize] = u8.from(v1 >> 16u32);
+          block[n + 4usize] = u8.from((v1 >> 8u32) & 255u32);
+          block[n + 5usize] = u8.from(v1 & 255u32);
+          block[n + 6usize] = u8.from(v2 >> 16u32);
+          block[n + 7usize] = u8.from((v2 >> 8u32) & 255u32);
+          block[n + 8usize] = u8.from(v2 & 255u32);
+          block[n + 9usize] = u8.from(v3 >> 16u32);
+          block[n + 10usize] = u8.from((v3 >> 8u32) & 255u32);
+          block[n + 11usize] = u8.from(v3 & 255u32);
+          n = n + 12usize;
+          j = j + 16usize;
+        }
+        if n > 0usize {
+          out.appendSlice(block.slice(0usize, n));
+          n = 0usize;
+        }
         while j + 4usize <= chunk.len {
           let a = values[usize.from(chunk[j])];
           let b = values[usize.from(chunk[j + 1usize])];

@@ -187,12 +187,43 @@ pub fn toNfd(s: &str) String {
 /// provided.
 pub fn toNfc(s: &str) String {
   if allBelow(s, 0xCCu8) { return String.from(s); }
-  var buf = List[u32].withCapacity(s.len());
-  each c in s.chars() { pushDecomposed(code(c), &uni buf); }
-  reorder(&uni buf);
-  composeAll(&uni buf);
-  var out = String.withCapacity(s.len());
-  flush(&buf, &uni out);
+  // A char below U+0300 is already in NFC, is a starter and composes with nothing before it
+  // (no composition has such a second char), so the text splits at the chars below U+0300:
+  // each run of chars from U+0300 up, with the one such char before it (the starter it may
+  // join), is decomposed, ordered and composed alone; the rest is copied as it is.
+  let b: &Array[u8] = s;
+  let n = b.len;
+  var out = String.withCapacity(n);
+  var buf = List[u32].withCapacity(64usize);
+  var i = 0usize;
+  var copied = 0usize;    // the bytes before this are in out
+  var prev = 0usize;      // where the last char below U+0300 begins
+  while i < n {
+    let c = b[i];
+    if c < 0xCCu8 {
+      prev = i;
+      if c < 0x80u8 { i += 1usize; } else { i += 2usize; }
+      continue;
+    }
+    // A run of chars from U+0300 up begins at i; the starter before it, if it is there, at prev
+    var start = i;
+    if i > copied { start = prev; }
+    out.appendBytes(&b[copied..<start]);
+    buf.truncate(0usize);
+    var j = start;
+    while j < n && (j < i || b[j] >= 0xCCu8) {
+      let w = utf8Width(b[j]);
+      let wj = if j + w > n { n - j } else { w };
+      pushDecomposed(codeAt(b, j, wj), &uni buf);
+      j += wj;
+    }
+    reorder(&uni buf);
+    composeAll(&uni buf);
+    flush(&buf, &uni out);
+    copied = j;
+    i = j;
+  }
+  out.appendBytes(&b[copied..<n]);
   out
 }
 

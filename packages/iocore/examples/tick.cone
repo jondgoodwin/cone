@@ -10,7 +10,7 @@
 // 3. For comparison, what the loop does without its high-resolution timer:
 //    the OS's own 1 ms timeout (Windows: GetQueuedCompletionStatusEx on an
 //    empty port, at the system's default timer resolution; Linux: epoll_wait
-//    on an empty epoll instance), 200 times.
+//    on an empty epoll instance; macOS: kevent on an empty kqueue), 200 times.
 // 4. The cost of a poll that waits for nothing, poll(Instant.now()).
 
 mod tick;
@@ -27,6 +27,8 @@ extern {
       removed: &uni u32, ms: u32, alertable: i32) i32;
   fn @c(system) CloseHandle(h: usize) i32;
   fn @c epoll_create1(flags: i32) i32;
+  fn @c kqueue() i32;
+  fn @c kevent(kq: i32, changes: *u8, nchanges: i32, events: *u8, nevents: i32, limit: *i64) i32;
   fn @c epoll_wait(epfd: i32, events: *u8, max: i32, timeout: i32) i32;
   fn @c close(fd: i32) i32;
 }
@@ -93,6 +95,16 @@ fn main() i32 {
       w = w + 1u32;
     }
     CloseHandle(port);
+  } #elif #os == .macos {
+    let kq = kqueue();
+    var limit: Array[i64, 2] = [0i64, 1000000i64];
+    while w < 200u32 {
+      let s = Instant.now();
+      kevent(kq, null, 0i32, &uni entries as *u8, 2i32, &mut limit as *i64);
+      pl.record((s.elapsed() - Duration.fromMillis(1i64)).nanos());
+      w = w + 1u32;
+    }
+    close(kq);
   } #else {
     let ep = epoll_create1(0i32);
     while w < 200u32 {
@@ -104,6 +116,7 @@ fn main() i32 {
     close(ep);
   }
   printStr(#if #os == .windows {"3. the completion port's own 1 ms timeout, 200 times, without it\n"}
+    #elif #os == .macos {"3. kevent's own 1 ms timeout, 200 times, without its timer\n"}
     #else {"3. epoll_wait's own 1 ms timeout, 200 times, without a timerfd\n"});
   pl.printLine("   lateness");
 

@@ -1,0 +1,132 @@
+// The prefilter: an alternation of literals is searched for its literals' first bytes sixteen
+// positions at a time (a block of the text, then a tail a position at a time). Its answer must be
+// the leftmost-first answer of a brute-force scan: at each position in turn, the first of the
+// literals (in the pattern's order) that matches there. The texts put each literal at every
+// position of texts of every length from 0 to 70, so that it falls at the start, at the end, and
+// on each side of the sixteen-position blocks; the literals' first bytes also appear in the filler.
+
+mod prefilter;
+import testing use *;
+import collections use *;
+import regex;
+
+fn built(pat: &str) regex.Regex {
+  match regex.Regex.parse(pat) {
+    case let Ok(re) { re }
+    case let Err(e) { panic("the pattern was refused") }
+  }
+}
+
+// The literals of `pat`, which has no regex syntax but the bars
+fn literals(pat: &str) List[String] {
+  var out = List[String]();
+  let whole = String.from(pat);
+  let b = pat.bytes();
+  var i = 0usize;
+  var from = 0usize;
+  while i <= b.len {
+    if i == b.len || b[i] == 124u8 {
+      out.push(whole.sub(from, i));
+      from = i + 1;
+    }
+    i = i + 1;
+  }
+  out
+}
+
+fn matchesAt(text: &Array[u8], p: usize, lit: &Array[u8]) bool {
+  if p + lit.len > text.len { return false; }
+  var j = 0usize;
+  while j < lit.len { if text[p + j] != lit[j] { return false; } j = j + 1; }
+  true
+}
+
+// The leftmost-first match at or after `from`, as "start..end", or "none"
+fn brute(lits: &List[String], text: &str, from: usize) String {
+  let t = text.bytes();
+  var p = from;
+  while p <= t.len {
+    var k = 0usize;
+    while k < lits.len() {
+      let lb = (*lits[k]).view().bytes();
+      if matchesAt(t, p, lb) {
+        var out = String();
+        out <- p, "..", p + lb.len;
+        return out;
+      }
+      k = k + 1;
+    }
+    p = p + 1;
+  }
+  String.from("none")
+}
+
+// (a Searcher: it tries the lazy DFA, and with it the prefilter, from 8 bytes of text on; a Regex only from 512)
+fn viaRegex(sr: &uni regex.Searcher, text: &str, from: usize) String {
+  var out = String();
+  match sr.findFrom(text, from) {
+    case let Some(x) { out <- x.start, "..", x.end; }
+    case is None { out.append("none"); }
+  }
+  out
+}
+
+var @threadlocal checked = 0usize;
+
+fn one(re: &regex.Regex, lits: &List[String], text: &str, label: &str) {
+  var from = 0usize;
+  let n = text.len();
+  var sr = re.searcher();
+  // every start for the short texts, the interesting few for the longer
+  while from <= n {
+    let want = brute(lits, text, from);
+    let got = viaRegex(&uni sr, text, from);
+    expectStr(got.view(), want.view(), label);
+    checked = checked + 1;
+    if n > 20 && from > 3 && from + 4 < n { from = from + 7; } else { from = from + 1; }
+  }
+}
+
+fn run(pat: &str) {
+  let re = built(pat);
+  let lits = literals(pat);
+  let filler = String.from("xabxcdxab ac ab abd wha ship x harp whal xab  abc abcd bcd d c a b ab  abab acab");
+  var len = 0usize;
+  while len <= 70 {
+    // no literal planted
+    one(&re, &lits, filler.sub(0, len).view(), pat);
+    var m = 0usize;
+    while m < lits.len() {
+      let lit = (*lits[m]).view();
+      let ll = lit.len();
+      var pos = 0usize;
+      while pos + ll <= len {
+        var t = String();
+        t.append(filler.sub(0, pos).view());
+        t.append(lit);
+        t.append(filler.sub(pos + ll, len).view());
+        one(&re, &lits, t.view(), pat);
+        pos = pos + 1;
+      }
+      m = m + 1;
+    }
+    len = len + 1;
+  }
+}
+
+fn main() i32 {
+  run("a|b");                                    // k = 1
+  run("ab|cd");                                  // k = 2
+  run("abc|abd");                                // k = 3, two literals
+  run("whale|whaler|ship|harpoon");              // k = 3, a shared fingerprint
+  run("é|ab");                                   // k = 1, a literal that is two bytes
+  run("éé|ab|cd|x");                             // the shortest literal sets k = 1
+  run("abc|abd|abe|abf|abg");                    // five literals: the longer unrolled path
+  run("abc|bcd|cde|def|efg|fgh|ghi|hij");        // eight literals
+  run("abc|bcd|cde|def|efg|fgh|ghi|hij|ijk");    // nine: no filter, the DFA alone
+  run("ab|abc");                                 // the first alternative wins at a position
+  run("abc|ab");
+  run("whale|ship|harpoon|wha|sh");              // a shorter literal sets k = 2
+  expectBool(checked > 100000usize, true, "the test ran its checks");
+  done()
+}

@@ -53,16 +53,16 @@ fn word(base: usize, i: usize) *usize { (base + i * 8usize) as *usize }
 fn cas(slot: *usize, from: usize, to: usize) bool {
   var o = 0usize;
   var ok = false;
-  o, ok = mem.atomicCompareSwap[usize](slot, from, to, MemOrder.SeqCst, MemOrder.SeqCst);
+  o, ok = trust mem.atomicCompareSwap[usize](slot, from, to, MemOrder.SeqCst, MemOrder.SeqCst);
   ok
 }
 
 fn next(s: *u64) u64 {
-  var x = *s;
+  var x = trust *s;
   x = x ^ (x << 13u64);
   x = x ^ (x >> 7u64);
   x = x ^ (x << 17u64);
-  *s = x;
+  trust *s = x;
   x
 }
 
@@ -78,19 +78,19 @@ fn pick(r: u64) usize {
 fn pat(addr: usize, size: usize, i: usize) u8 { u8.from((addr >> 4usize) + size + i * 31usize) }
 
 fn stamp(p: *u8, size: usize) {
-  *(p as *usize) = size;
+  trust *(p as *usize) = size;
   var i = 8usize;
-  while i < size { *at(p, i) = pat(p as usize, size, i); i = i + 1usize; }
+  while i < size { trust *at(p, i) = pat(p as usize, size, i); i = i + 1usize; }
 }
 
 fn check(p: *u8, was: usize, size: usize, upto: usize) bool {
-  if *(p as *usize) != size { return false; }
+  if trust *(p as *usize) != size { return false; }
   var i = 8usize;
-  while i < upto { if *at(p, i) != pat(was, size, i) { return false; } i = i + 1usize; }
+  while i < upto { if trust *at(p, i) != pat(was, size, i) { return false; } i = i + 1usize; }
   true
 }
 
-fn zeroed(p: *u8, size: usize) bool {
+fn zeroed(p: *u8, size: usize) bool trust {
   var i = 0usize;
   while i < size { if *at(p, i) != 0u8 { return false; } i = i + 1usize; }
   true
@@ -98,12 +98,12 @@ fn zeroed(p: *u8, size: usize) bool {
 
 fn call(a: usize) {
   if a != 0usize {
-    let f = a as *u8 as Call;
+    let f = trust a as *u8 as Call;
     f();
   }
 }
 
-fn randomWorker(arg: usize) u64 {
+fn randomWorker(arg: usize) u64 trust {
   let job = arg as *Job;
   var seed = 88172645463325252u64;
   let tid = usize.from(mem.atomicAdd[usize](word(job.errs, 7usize), 1usize, MemOrder.SeqCst));
@@ -173,7 +173,7 @@ fn randomWorker(arg: usize) u64 {
 }
 
 // the producer: allocates into a ring of slots; the consumer frees from it
-fn producer(arg: usize) u64 {
+fn producer(arg: usize) u64 trust {
   let job = arg as *Job;
   var seed = 1234567891011u64;
   call(job.begin);
@@ -201,7 +201,7 @@ fn producer(arg: usize) u64 {
   0u64
 }
 
-fn consumer(arg: usize) u64 {
+fn consumer(arg: usize) u64 trust {
   let job = arg as *Job;
   call(job.begin);
   var i = 0usize;
@@ -233,12 +233,12 @@ fn consumer(arg: usize) u64 {
 }
 
 fn envNum(name: cstr, dflt: usize) usize {
-  let p = libc.getenv(name);
+  let p = trust libc.getenv(name);
   if p as usize == 0usize { return dflt; }
   var v = 0usize;
   var i = 0usize;
   while true {
-    let c = usize.from(*at(p, i));
+    let c = usize.from(trust *at(p, i));
     if c < 48usize || c > 57usize { break; }
     v = v * 10usize + (c - 48usize);
     i = i + 1usize;
@@ -248,19 +248,19 @@ fn envNum(name: cstr, dflt: usize) usize {
 
 fn newJob(secs: usize, mode: usize) *Job {
   let job = libc.calloc(1usize, 128usize) as *Job;
-  job.slots = libc.calloc(slotsN, 8usize) as usize;
-  job.errs = libc.calloc(16usize, 8usize) as usize;
-  job.ring = libc.calloc(ringN, 8usize) as usize;
-  job.endTick = cnmalloc.cnm_hostTickMs() + u64.from(secs) * 1000u64;
-  job.mode = mode;
-  job.nonworkers = envNum("CNCACHE_NONWORKERS", 0usize);
-  job.begin = cnmalloc.cnm_hostSym("cnmalloc_workerBegin");
-  job.park = cnmalloc.cnm_hostSym("cnmalloc_workerPark");
-  job.end = cnmalloc.cnm_hostSym("cnmalloc_workerEnd");
+  trust job.slots = libc.calloc(slotsN, 8usize) as usize;
+  trust job.errs = libc.calloc(16usize, 8usize) as usize;
+  trust job.ring = libc.calloc(ringN, 8usize) as usize;
+  trust job.endTick = cnmalloc.cnm_hostTickMs() + u64.from(secs) * 1000u64;
+  trust job.mode = mode;
+  trust job.nonworkers = envNum("CNCACHE_NONWORKERS", 0usize);
+  trust job.begin = cnmalloc.cnm_hostSym("cnmalloc_workerBegin");
+  trust job.park = cnmalloc.cnm_hostSym("cnmalloc_workerPark");
+  trust job.end = cnmalloc.cnm_hostSym("cnmalloc_workerEnd");
   job
 }
 
-fn runRandom(secs: usize, nthreads: usize) {
+fn runRandom(secs: usize, nthreads: usize) trust {
   let job = newJob(secs, 0usize);
   var ts = List[thread.Thread[u64]]();
   var t = 0usize;
@@ -288,7 +288,7 @@ fn putNum(buf: *u8, pos: usize, v: usize) usize {
   while t >= 10usize { t = t / 10usize; digits = digits + 1usize; }
   var x = v;
   var i = digits;
-  while i > 0usize { i = i - 1usize; *at(buf, pos + i) = u8.from(48usize + x % 10usize); x = x / 10usize; }
+  while i > 0usize { i = i - 1usize; trust *at(buf, pos + i) = u8.from(48usize + x % 10usize); x = x / 10usize; }
   pos + digits
 }
 
@@ -298,18 +298,18 @@ fn errLine(label: cstr, a: usize, mid: cstr, b: usize, tail: cstr, c: usize) {
   n = putStr(buf, n, label); n = putNum(buf, n, a);
   n = putStr(buf, n, mid); n = putNum(buf, n, b);
   n = putStr(buf, n, tail); n = putNum(buf, n, c);
-  *at(buf, n) = 10u8;
-  cnmalloc.cnm_hostErr(buf as usize, n + 1usize);
-  libc.free(buf);
+  trust *at(buf, n) = 10u8;
+  trust cnmalloc.cnm_hostErr(buf as usize, n + 1usize);
+  trust libc.free(buf);
 }
 
 fn putStr(buf: *u8, pos: usize, s: cstr) usize {
-  let n = strlen(s);
-  copyLit(at(buf, pos), s, n);
+  let n = trust strlen(s);
+  trust copyLit(at(buf, pos), s, n);
   pos + n
 }
 
-fn runPc(secs: usize) {
+fn runPc(secs: usize) trust {
   let job = newJob(secs, 1usize);
   let t0 = cnmalloc.cnm_hostTickMs();
   let a = thread.start[usize, u64](job as usize, &producer);
@@ -337,7 +337,7 @@ fn runPc(secs: usize) {
   errLine("pc produced ", *word(job.errs, 2usize), " consumed ", *word(job.errs, 3usize), " ms ", usize.from(ms));
 }
 
-fn main() i32 {
+fn main() i32 trust {
   if cnmalloc.cnm_hostSym("cnmalloc_workerBegin") == 0usize {
     return testing.skip("cache: the cnmalloc shim is not linked: cnmalloc_workerBegin was not found (the shim is not linked or, on Linux, not exported by the link)");
   }

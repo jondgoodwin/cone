@@ -11,7 +11,7 @@
 //    surface area heuristic, branch by branch), and tree rotations on the way
 //    back up keep the heights balanced (Box2D 2.4's Balance).
 //  - Bulk build by binned SAH (Wald, "On fast construction of SAH-based
-//    bounding volume hierarchies", 2007; 16 bins, all three axes), one item
+//    bounding volume hierarchies", 2007; 16 bins, on the axis the centroids spread over most), one item
 //    to a leaf.
 
 struct BvhNode {
@@ -326,66 +326,68 @@ struct BvhTree {
     var mid = lo + (hi - lo) / 2usize;
     var done = false;
     if ext.x > 0. || ext.y > 0. || ext.z > 0. {
-      // binned SAH over the three axes
-      var bestCost = FAR;
-      var bestAxis = 0i32;
-      var bestSplit = 0usize;
+      // binned SAH on the axis the centroids spread over most (as the bvh crate
+      // does): one pass over the items bins them, then one sweep costs the splits
       var axis = 0i32;
-      while axis < 3i32 {
-        let lenA = axisOf(ext, axis);
-        if lenA > 0. {
-          let lo0 = axisOf(cb.min, axis);
-          let scale = 16. / lenA;
-          var counts = Array[u32, 16]() <- fill 0u32;
-          var boxes = Array[Aabb3, 16]() <- fill Aabb3();
-          i = lo;
-          while i < hi {
-            let bin = binOf(axisOf(work[i].cent, axis), lo0, scale);
-            counts[bin] = counts[bin] + 1u32;
-            boxes[bin] = boxes[bin].union(work[i].box);
-            i = i + 1usize;
-          }
-          // right-to-left areas of the bins from k to 15
-          var rightArea = Array[f32, 16]() <- fill 0.;
-          var rightCount = Array[u32, 16]() <- fill 0u32;
-          var acc = Aabb3();
-          var cnt = 0u32;
-          var k = 15usize;
-          while k > 0usize {
-            acc = acc.union(boxes[k]);
-            cnt = cnt + counts[k];
-            rightArea[k] = if cnt > 0u32 {area(acc)} else {0.};
-            rightCount[k] = cnt;
-            k = k - 1usize;
-          }
-          // left-to-right; split between bin s-1 and s
-          var la = Aabb3();
-          var lc = 0u32;
-          var s = 1usize;
-          while s < 16usize {
-            la = la.union(boxes[s - 1usize]);
-            lc = lc + counts[s - 1usize];
-            if lc > 0u32 && rightCount[s] > 0u32 {
-              let cost = area(la) * f32.from(lc) + rightArea[s] * f32.from(rightCount[s]);
-              if cost < bestCost {
-                bestCost = cost;
-                bestAxis = axis;
-                bestSplit = s;
-              }
+      if ext.y > ext.x && ext.y >= ext.z {axis = 1i32;}
+      else if ext.z > ext.x && ext.z > ext.y {axis = 2i32;}
+      let lo0 = axisOf(cb.min, axis);
+      let scale = 16. / axisOf(ext, axis);
+      var counts = Array[u32, 16]() <- fill 0u32;
+      var boxes = Array[Aabb3, 16]() <- fill Aabb3();
+      i = lo;
+      while i < hi {
+        let b = binOf(axisOf(work[i].cent, axis), lo0, scale);
+        counts[b] = counts[b] + 1u32;
+        boxes[b] = boxes[b].union(work[i].box);
+        i = i + 1usize;
+      }
+      var bestCost = FAR;
+      var bestSplit = 0usize;
+      // right-to-left areas of the bins from k to 15. An empty bin changes
+      // neither the box nor the count, so its entry is the one carried over
+      var rightArea = Array[f32, 16]() <- fill 0.;
+      var rightCount = Array[u32, 16]() <- fill 0u32;
+      var acc = Aabb3();
+      var cnt = 0u32;
+      var accArea = 0.f;
+      var k = 15usize;
+      while k > 0usize {
+        if counts[k] > 0u32 {
+          acc = acc.union(boxes[k]);
+          cnt = cnt + counts[k];
+          accArea = area(acc);
+        }
+        rightArea[k] = accArea;
+        rightCount[k] = cnt;
+        k = k - 1usize;
+      }
+      // left-to-right; split between bin s-1 and s. A split after an empty
+      // bin has the same items on each side as the split before it (same
+      // cost, and a tie never wins), so only splits after a used bin are costed
+      var la = Aabb3();
+      var lc = 0u32;
+      var s = 1usize;
+      while s < 16usize {
+        if counts[s - 1usize] > 0u32 {
+          la = la.union(boxes[s - 1usize]);
+          lc = lc + counts[s - 1usize];
+          if rightCount[s] > 0u32 {
+            let cost = area(la) * f32.from(lc) + rightArea[s] * f32.from(rightCount[s]);
+            if cost < bestCost {
+              bestCost = cost;
+              bestSplit = s;
             }
-            s = s + 1usize;
           }
         }
-        axis = axis + 1i32;
+        s = s + 1usize;
       }
       if bestCost < FAR {
         // partition: bins below bestSplit first
-        let lo0 = axisOf(cb.min, bestAxis);
-        let scale = 16. / axisOf(ext, bestAxis);
         var l = lo;
         var r = hi;
         while l < r {
-          if binOf(axisOf(work[l].cent, bestAxis), lo0, scale) < bestSplit {
+          if binOf(axisOf(work[l].cent, axis), lo0, scale) < bestSplit {
             l = l + 1usize;
           }
           else {
