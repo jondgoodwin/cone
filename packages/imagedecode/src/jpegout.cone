@@ -21,137 +21,137 @@ fn clamp255(v: i32) u8 {
   u8.from(v)
 }
 
-// The inverse DCT of the block at c[off], dequantised by q[qoff], into 8
-// rows of 8 samples at out[outOff] with 'stride' between rows (+128, clamped).
-// 'ws' is 64 words of scratch. T.81 A.3.3 by the "islow" method: a pass over
-// the columns into ws (scaled up by 2^2), a pass over the rows scaled down by
-// 2^(13 + 2 + 3).
-fn idctBlock(c: &Array[i16], off: usize, q: &Array[i32], qoff: usize, ws: &uni Array[i32], out: &uni Array[u8], outOff: usize,
-  stride: usize) {
-  var col = 0usize;
-  while col < 8usize {
-    let i0 = off + col;
-    let q0 = qoff + col;
-    if c[i0 + 8usize] == 0i16 && c[i0 + 16usize] == 0i16 && c[i0 + 24usize] == 0i16 && c[i0 + 32usize] == 0i16
-      && c[i0 + 40usize] == 0i16 && c[i0 + 48usize] == 0i16 && c[i0 + 56usize] == 0i16 {
-      let dc = (i32.from(c[i0]) * q[q0]) << 2i32;
-      ws[col] = dc;
-      ws[col + 8usize] = dc;
-      ws[col + 16usize] = dc;
-      ws[col + 24usize] = dc;
-      ws[col + 32usize] = dc;
-      ws[col + 40usize] = dc;
-      ws[col + 48usize] = dc;
-      ws[col + 56usize] = dc;
-    } else {
-      // Even part: rotation by sqrt(2) cos and sin of 3 pi / 8 on rows 2 and 6
-      var z2 = i32.from(c[i0 + 16usize]) * q[q0 + 16usize];
-      var z3 = i32.from(c[i0 + 48usize]) * q[q0 + 48usize];
-      var z1 = (z2 + z3) * Fix0_541196100;
-      let tmp2 = z1 + z3 * (-Fix1_847759065);
-      let tmp3 = z1 + z2 * Fix0_765366865;
-      z2 = i32.from(c[i0]) * q[q0];
-      z3 = i32.from(c[i0 + 32usize]) * q[q0 + 32usize];
-      let tmp0 = (z2 + z3) << 13i32;
-      let tmp1 = (z2 - z3) << 13i32;
-      let tmp10 = tmp0 + tmp3;
-      let tmp13 = tmp0 - tmp3;
-      let tmp11 = tmp1 + tmp2;
-      let tmp12 = tmp1 - tmp2;
-      // Odd part: rows 7, 5, 3, 1
-      var t0 = i32.from(c[i0 + 56usize]) * q[q0 + 56usize];
-      var t1 = i32.from(c[i0 + 40usize]) * q[q0 + 40usize];
-      var t2 = i32.from(c[i0 + 24usize]) * q[q0 + 24usize];
-      var t3 = i32.from(c[i0 + 8usize]) * q[q0 + 8usize];
-      z1 = t0 + t3;
-      z2 = t1 + t2;
-      z3 = t0 + t2;
-      var z4 = t1 + t3;
-      let z5 = (z3 + z4) * Fix1_175875602;
-      t0 = t0 * Fix0_298631336;
-      t1 = t1 * Fix2_053119869;
-      t2 = t2 * Fix3_072711026;
-      t3 = t3 * Fix1_501321110;
-      z1 = z1 * (-Fix0_899976223);
-      z2 = z2 * (-Fix2_562915447);
-      z3 = z3 * (-Fix1_961570560) + z5;
-      z4 = z4 * (-Fix0_390180644) + z5;
-      t0 += z1 + z3;
-      t1 += z2 + z4;
-      t2 += z2 + z3;
-      t3 += z1 + z4;
-      // Descale by 13 - 2 bits, rounding
-      ws[col] = (tmp10 + t3 + 1024i32) >> 11i32;
-      ws[col + 56usize] = (tmp10 - t3 + 1024i32) >> 11i32;
-      ws[col + 8usize] = (tmp11 + t2 + 1024i32) >> 11i32;
-      ws[col + 48usize] = (tmp11 - t2 + 1024i32) >> 11i32;
-      ws[col + 16usize] = (tmp12 + t1 + 1024i32) >> 11i32;
-      ws[col + 40usize] = (tmp12 - t1 + 1024i32) >> 11i32;
-      ws[col + 24usize] = (tmp13 + t0 + 1024i32) >> 11i32;
-      ws[col + 32usize] = (tmp13 - t0 + 1024i32) >> 11i32;
-    }
-    col += 1usize;
+// Eight vectors of eight words: a block's rows (or, transposed, its columns)
+struct Rows8 {
+  r0: Vector[i32, 8];
+  r1: Vector[i32, 8];
+  r2: Vector[i32, 8];
+  r3: Vector[i32, 8];
+  r4: Vector[i32, 8];
+  r5: Vector[i32, 8];
+  r6: Vector[i32, 8];
+  r7: Vector[i32, 8];
+}
+
+// The eight-point transform of idctBlock on every lane at once: x.rk is the k-th input of each of the eight
+// transforms. Each result is (sum + rnd) >> sh.
+fn idct1d(x: Rows8, rnd: i32, sh: i32) Rows8 inline {
+  var z2 = x.r2;
+  var z3 = x.r6;
+  var z1 = (z2 + z3) * Fix0_541196100;
+  let tmp2 = z1 + z3 * (-Fix1_847759065);
+  let tmp3 = z1 + z2 * Fix0_765366865;
+  let tmp0 = (x.r0 + x.r4) << 13i32;
+  let tmp1 = (x.r0 - x.r4) << 13i32;
+  let tmp10 = tmp0 + tmp3;
+  let tmp13 = tmp0 - tmp3;
+  let tmp11 = tmp1 + tmp2;
+  let tmp12 = tmp1 - tmp2;
+  var t0 = x.r7;
+  var t1 = x.r5;
+  var t2 = x.r3;
+  var t3 = x.r1;
+  z1 = t0 + t3;
+  z2 = t1 + t2;
+  z3 = t0 + t2;
+  var z4 = t1 + t3;
+  let z5 = (z3 + z4) * Fix1_175875602;
+  t0 = t0 * Fix0_298631336;
+  t1 = t1 * Fix2_053119869;
+  t2 = t2 * Fix3_072711026;
+  t3 = t3 * Fix1_501321110;
+  z1 = z1 * (-Fix0_899976223);
+  z2 = z2 * (-Fix2_562915447);
+  z3 = z3 * (-Fix1_961570560) + z5;
+  z4 = z4 * (-Fix0_390180644) + z5;
+  t0 += z1 + z3;
+  t1 += z2 + z4;
+  t2 += z2 + z3;
+  t3 += z1 + z4;
+  Rows8((tmp10 + t3 + rnd) >> sh, (tmp11 + t2 + rnd) >> sh, (tmp12 + t1 + rnd) >> sh, (tmp13 + t0 + rnd) >> sh,
+    (tmp13 - t0 + rnd) >> sh, (tmp12 - t1 + rnd) >> sh, (tmp11 - t2 + rnd) >> sh, (tmp10 - t3 + rnd) >> sh)
+}
+
+// Rows into columns and back: the 8 by 8 matrix of words, transposed in three stages of interleaving
+fn transpose8(m: Rows8) Rows8 inline {
+  let a = m.r0.join(m.r1);
+  let b = m.r2.join(m.r3);
+  let c = m.r4.join(m.r5);
+  let d = m.r6.join(m.r7);
+  let t0 = a.(0, 8, 1, 9, 2, 10, 3, 11);
+  let t1 = a.(4, 12, 5, 13, 6, 14, 7, 15);
+  let t2 = b.(0, 8, 1, 9, 2, 10, 3, 11);
+  let t3 = b.(4, 12, 5, 13, 6, 14, 7, 15);
+  let t4 = c.(0, 8, 1, 9, 2, 10, 3, 11);
+  let t5 = c.(4, 12, 5, 13, 6, 14, 7, 15);
+  let t6 = d.(0, 8, 1, 9, 2, 10, 3, 11);
+  let t7 = d.(4, 12, 5, 13, 6, 14, 7, 15);
+  let e = t0.join(t2);
+  let f = t1.join(t3);
+  let g = t4.join(t6);
+  let h = t5.join(t7);
+  let u0 = e.(0, 1, 8, 9, 2, 3, 10, 11);
+  let u1 = e.(4, 5, 12, 13, 6, 7, 14, 15);
+  let u2 = f.(0, 1, 8, 9, 2, 3, 10, 11);
+  let u3 = f.(4, 5, 12, 13, 6, 7, 14, 15);
+  let u4 = g.(0, 1, 8, 9, 2, 3, 10, 11);
+  let u5 = g.(4, 5, 12, 13, 6, 7, 14, 15);
+  let u6 = h.(0, 1, 8, 9, 2, 3, 10, 11);
+  let u7 = h.(4, 5, 12, 13, 6, 7, 14, 15);
+  let p = u0.join(u4);
+  let q = u1.join(u5);
+  let r = u2.join(u6);
+  let s = u3.join(u7);
+  Rows8(p.(0, 1, 2, 3, 8, 9, 10, 11), p.(4, 5, 6, 7, 12, 13, 14, 15), q.(0, 1, 2, 3, 8, 9, 10, 11), q.(4, 5, 6, 7, 12, 13, 14, 15),
+    r.(0, 1, 2, 3, 8, 9, 10, 11), r.(4, 5, 6, 7, 12, 13, 14, 15), s.(0, 1, 2, 3, 8, 9, 10, 11), s.(4, 5, 6, 7, 12, 13, 14, 15))
+}
+
+// The inverse DCT of the block at c[off], dequantised by q[qoff], into 8 rows of 8 samples at out[outOff] with 'stride'
+// between rows (+128, clamped). T.81 A.3.3 by libjpeg's "islow" method, with its constants and its rounding, so the
+// samples are libjpeg's: a pass over the columns scaled up by 2^2, a pass over the rows scaled down by 2^(13 + 2 + 3).
+// Eight transforms run at once: the first pass takes the dequantised rows as they lie (a vector is one row, a lane one
+// column); the second works on the transposed result, a lane to a row, and the answer is turned back.
+fn idctBlockV(c: &Array[i16], off: usize, q: &Array[i32], qoff: usize, out: &uni Array[u8], outOff: usize, stride: usize) inline {
+  let c0 = Vector[i16, 8].load(c, off);
+  let c1 = Vector[i16, 8].load(c, off + 8usize);
+  let c2 = Vector[i16, 8].load(c, off + 16usize);
+  let c3 = Vector[i16, 8].load(c, off + 24usize);
+  let c4 = Vector[i16, 8].load(c, off + 32usize);
+  let c5 = Vector[i16, 8].load(c, off + 40usize);
+  let c6 = Vector[i16, 8].load(c, off + 48usize);
+  let c7 = Vector[i16, 8].load(c, off + 56usize);
+  var first = c0;
+  first[0usize] = 0i16;
+  let rest = first | c1 | c2 | c3 | c4 | c5 | c6 | c7;
+  if !(rest != (Vector[i16, 8]() <- fill 0i16)).any() {
+    // Only the DC term: every sample is the same
+    let dc = i32.from(c[off]) * q[qoff];
+    let v = clamp255((((dc << 2i32) + 16i32) >> 5i32) + 128i32);
+    let row = Vector[u8, 8]() <- fill v;
+    var r = 0usize;
+    while r < 8usize { row.store(out, outOff + r * stride); r += 1usize; }
+    return;
   }
-  var row = 0usize;
-  while row < 8usize {
-    let w = row * 8usize;
-    let o = outOff + row * stride;
-    if ws[w + 1usize] == 0i32 && ws[w + 2usize] == 0i32 && ws[w + 3usize] == 0i32 && ws[w + 4usize] == 0i32
-      && ws[w + 5usize] == 0i32 && ws[w + 6usize] == 0i32 && ws[w + 7usize] == 0i32 {
-      let v = clamp255(((ws[w] + 16i32) >> 5i32) + 128i32);
-      out[o] = v;
-      out[o + 1usize] = v;
-      out[o + 2usize] = v;
-      out[o + 3usize] = v;
-      out[o + 4usize] = v;
-      out[o + 5usize] = v;
-      out[o + 6usize] = v;
-      out[o + 7usize] = v;
-    } else {
-      var z2 = ws[w + 2usize];
-      var z3 = ws[w + 6usize];
-      var z1 = (z2 + z3) * Fix0_541196100;
-      let tmp2 = z1 + z3 * (-Fix1_847759065);
-      let tmp3 = z1 + z2 * Fix0_765366865;
-      let tmp0 = (ws[w] + ws[w + 4usize]) << 13i32;
-      let tmp1 = (ws[w] - ws[w + 4usize]) << 13i32;
-      let tmp10 = tmp0 + tmp3;
-      let tmp13 = tmp0 - tmp3;
-      let tmp11 = tmp1 + tmp2;
-      let tmp12 = tmp1 - tmp2;
-      var t0 = ws[w + 7usize];
-      var t1 = ws[w + 5usize];
-      var t2 = ws[w + 3usize];
-      var t3 = ws[w + 1usize];
-      z1 = t0 + t3;
-      z2 = t1 + t2;
-      z3 = t0 + t2;
-      var z4 = t1 + t3;
-      let z5 = (z3 + z4) * Fix1_175875602;
-      t0 = t0 * Fix0_298631336;
-      t1 = t1 * Fix2_053119869;
-      t2 = t2 * Fix3_072711026;
-      t3 = t3 * Fix1_501321110;
-      z1 = z1 * (-Fix0_899976223);
-      z2 = z2 * (-Fix2_562915447);
-      z3 = z3 * (-Fix1_961570560) + z5;
-      z4 = z4 * (-Fix0_390180644) + z5;
-      t0 += z1 + z3;
-      t1 += z2 + z4;
-      t2 += z2 + z3;
-      t3 += z1 + z4;
-      // 13 + 2 + 3 bits, rounding, then the level shift
-      out[o] = clamp255(((tmp10 + t3 + 131072i32) >> 18i32) + 128i32);
-      out[o + 7usize] = clamp255(((tmp10 - t3 + 131072i32) >> 18i32) + 128i32);
-      out[o + 1usize] = clamp255(((tmp11 + t2 + 131072i32) >> 18i32) + 128i32);
-      out[o + 6usize] = clamp255(((tmp11 - t2 + 131072i32) >> 18i32) + 128i32);
-      out[o + 2usize] = clamp255(((tmp12 + t1 + 131072i32) >> 18i32) + 128i32);
-      out[o + 5usize] = clamp255(((tmp12 - t1 + 131072i32) >> 18i32) + 128i32);
-      out[o + 3usize] = clamp255(((tmp13 + t0 + 131072i32) >> 18i32) + 128i32);
-      out[o + 4usize] = clamp255(((tmp13 - t0 + 131072i32) >> 18i32) + 128i32);
-    }
-    row += 1usize;
-  }
+  let cols = idct1d(Rows8(Vector[i32, 8].from(c0) * Vector[i32, 8].load(q, qoff),
+    Vector[i32, 8].from(c1) * Vector[i32, 8].load(q, qoff + 8usize),
+    Vector[i32, 8].from(c2) * Vector[i32, 8].load(q, qoff + 16usize),
+    Vector[i32, 8].from(c3) * Vector[i32, 8].load(q, qoff + 24usize),
+    Vector[i32, 8].from(c4) * Vector[i32, 8].load(q, qoff + 32usize),
+    Vector[i32, 8].from(c5) * Vector[i32, 8].load(q, qoff + 40usize),
+    Vector[i32, 8].from(c6) * Vector[i32, 8].load(q, qoff + 48usize),
+    Vector[i32, 8].from(c7) * Vector[i32, 8].load(q, qoff + 56usize)), 1024i32, 11i32);
+  let done = transpose8(idct1d(transpose8(cols), 131072i32, 18i32));
+  let lo = Vector[i32, 8]() <- fill 0i32;
+  let hi = Vector[i32, 8]() <- fill 255i32;
+  let bias = Vector[i32, 8]() <- fill 128i32;
+  Vector[u8, 8].from((done.r0 + bias).clamp(lo, hi)).store(out, outOff);
+  Vector[u8, 8].from((done.r1 + bias).clamp(lo, hi)).store(out, outOff + stride);
+  Vector[u8, 8].from((done.r2 + bias).clamp(lo, hi)).store(out, outOff + 2usize * stride);
+  Vector[u8, 8].from((done.r3 + bias).clamp(lo, hi)).store(out, outOff + 3usize * stride);
+  Vector[u8, 8].from((done.r4 + bias).clamp(lo, hi)).store(out, outOff + 4usize * stride);
+  Vector[u8, 8].from((done.r5 + bias).clamp(lo, hi)).store(out, outOff + 5usize * stride);
+  Vector[u8, 8].from((done.r6 + bias).clamp(lo, hi)).store(out, outOff + 6usize * stride);
+  Vector[u8, 8].from((done.r7 + bias).clamp(lo, hi)).store(out, outOff + 7usize * stride);
 }
 
 // Chroma (or any component) upsampled to the picture's size: libjpeg's fancy
@@ -160,6 +160,15 @@ fn idctBlock(c: &Array[i16], off: usize, q: &Array[i32], qoff: usize, ws: &uni A
 // result is 'w' by 'h'.
 fn upsample(src: &Array[u8], stride: usize, cw: usize, ch: usize, hr: usize, vr: usize, w: usize, h: usize,
   hmax: usize, vmax: usize, hc: usize, vc: usize) List[u8] {
+  upsampleBody(src, stride, cw, ch, hr, vr, w, h, hmax, vmax, hc, vc)
+}
+// ... the same compiled for AVX2: sixteen 16-bit lanes in a register, not eight
+fn @target("avx2") upsampleWide(src: &Array[u8], stride: usize, cw: usize, ch: usize, hr: usize, vr: usize, w: usize, h: usize,
+  hmax: usize, vmax: usize, hc: usize, vc: usize) List[u8] {
+  upsampleBody(src, stride, cw, ch, hr, vr, w, h, hmax, vmax, hc, vc)
+}
+fn upsampleBody(src: &Array[u8], stride: usize, cw: usize, ch: usize, hr: usize, vr: usize, w: usize, h: usize,
+  hmax: usize, vmax: usize, hc: usize, vc: usize) List[u8] inline {
   var out = List[u8]();
   out.resize(w * h, 0u8);
   let dst = out.viewUni();
@@ -167,6 +176,10 @@ fn upsample(src: &Array[u8], stride: usize, cw: usize, ch: usize, hr: usize, vr:
     var y = 0usize;
     while y < h {
       var x = 0usize;
+      while x + 16usize <= w {
+        Vector[u8, 16].load(src, y * stride + x).store(dst, y * w + x);
+        x += 16usize;
+      }
       while x < w { dst[y * w + x] = src[y * stride + x]; x += 1usize; }
       y += 1usize;
     }
@@ -189,27 +202,53 @@ fn upsample(src: &Array[u8], stride: usize, cw: usize, ch: usize, hr: usize, vr:
   } else if hr == 2usize && vr == 2usize && cw > 2usize {
     // h2v2 fancy: the same in both directions, nine-sixteenths of the
     // nearest sample, 3/16 each of the nearest in the other two, 1/16 the corner
-    var sums = List[u32]();
-    sums.resize(cw, 0u32);
+    // (the vertical sums fit 16 bits: at most 4 * 255, and 16 * 255 + 8 after the horizontal step)
+    var sums = List[u16]();
+    sums.resize(cw, 0u16);
     let cs = sums.viewUni();
+    // The columns the 16-lane step may take: it reads one either side and writes 32 bytes, all inside the row
+    let vend = if cw - 1usize < w / 2usize {cw - 1usize} else {w / 2usize};
     var y = 0usize;
     while y < h {
       let near = y / 2usize;
       let far0 = if y % 2usize == 0usize {if near > 0usize {near - 1usize} else {0usize}}
         else {if near + 1usize < ch {near + 1usize} else {ch - 1usize}};
       var x = 0usize;
+      while x + 16usize <= cw {
+        let s = Vector[u16, 16].from(Vector[u8, 16].load(src, near * stride + x)) * 3u16
+          + Vector[u16, 16].from(Vector[u8, 16].load(src, far0 * stride + x));
+        s.store(cs, x);
+        x += 16usize;
+      }
       while x < cw {
-        cs[x] = 3u32 * u32.from(src[near * stride + x]) + u32.from(src[far0 * stride + x]);
+        cs[x] = 3u16 * u16.from(src[near * stride + x]) + u16.from(src[far0 * stride + x]);
         x += 1usize;
       }
+      let row = y * w;
+      // the first column, then sixteen at a time, then what is left
       x = 0usize;
-      while x < cw {
-        let this = cs[x];
-        let last = cs[if x > 0usize {x - 1usize} else {0usize}];
-        let next = cs[if x + 1usize < cw {x + 1usize} else {cw - 1usize}];
-        if 2usize * x < w { dst[y * w + 2usize * x] = u8.from((3u32 * this + last + 8u32) >> 4u32); }
-        if 2usize * x + 1usize < w { dst[y * w + 2usize * x + 1usize] = u8.from((3u32 * this + next + 7u32) >> 4u32); }
-        x += 1usize;
+      var pass = 0usize;
+      while pass < 2usize {
+        if pass == 1usize { x = 1usize; }
+        while pass == 1usize && x + 16usize <= vend {
+          let mid = Vector[u16, 16].load(cs, x) * 3u16;
+          let even = (mid + Vector[u16, 16].load(cs, x - 1usize) + 8u16) >> 4u16;
+          let odd = (mid + Vector[u16, 16].load(cs, x + 1usize) + 7u16) >> 4u16;
+          let pair = Vector[u8, 16].from(even).join(Vector[u8, 16].from(odd));
+          pair.(0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23, 8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31)
+            .store(dst, row + 2usize * x);
+          x += 16usize;
+        }
+        let stop = if pass == 0usize {1usize} else {cw};
+        while x < stop {
+          let this = u32.from(cs[x]);
+          let last = u32.from(cs[if x > 0usize {x - 1usize} else {0usize}]);
+          let next = u32.from(cs[if x + 1usize < cw {x + 1usize} else {cw - 1usize}]);
+          if 2usize * x < w { dst[row + 2usize * x] = u8.from((3u32 * this + last + 8u32) >> 4u32); }
+          if 2usize * x + 1usize < w { dst[row + 2usize * x + 1usize] = u8.from((3u32 * this + next + 7u32) >> 4u32); }
+          x += 1usize;
+        }
+        pass += 1usize;
       }
       y += 1usize;
     }
@@ -273,6 +312,68 @@ struct YccTables {
   }
 }
 
+// YCbCr to RGBA for n pixels, eight at a time, with the arithmetic of the tables in YccTables (so the same bytes):
+// red is y + ((91881 x + 32768) >> 16) for x = cr - 128, blue likewise from cb with 116130, and green takes
+// -22554 (cb - 128) - 46802 (cr - 128) with 32768 added, shifted by 16.
+fn yccRowBody(p0: &Array[u8], p1: &Array[u8], p2: &Array[u8], px: &uni Array[u8], n: usize) inline {
+  let c128 = Vector[i32, 8]() <- fill 128i32;
+  let half = Vector[i32, 8]() <- fill 32768i32;
+  let opaque = Vector[u8, 8]() <- fill 255u8;
+  var i = 0usize;
+  while i + 8usize <= n {
+    let y = Vector[i32, 8].from(Vector[u8, 8].load(p0, i));
+    let cb = Vector[i32, 8].from(Vector[u8, 8].load(p1, i)) - c128;
+    let cr = Vector[i32, 8].from(Vector[u8, 8].load(p2, i)) - c128;
+    let r = (y + ((cr * 91881i32 + half) >> 16i32)).clamp(0i32, 255i32);
+    let g = (y + ((cb * (-22554i32) + cr * (-46802i32) + half) >> 16i32)).clamp(0i32, 255i32);
+    let b = (y + ((cb * 116130i32 + half) >> 16i32)).clamp(0i32, 255i32);
+    let planar = Vector[u8, 8].from(r).join(Vector[u8, 8].from(g)).join(Vector[u8, 8].from(b).join(opaque));
+    let rgba = planar.(0, 8, 16, 24, 1, 9, 17, 25, 2, 10, 18, 26, 3, 11, 19, 27, 4, 12, 20, 28, 5, 13, 21, 29, 6, 14, 22, 30,
+      7, 15, 23, 31);
+    rgba.store(px, i * 4usize);
+    i += 8usize;
+  }
+  while i < n {
+    let y = i32.from(p0[i]);
+    let cb = i32.from(p1[i]) - 128i32;
+    let cr = i32.from(p2[i]) - 128i32;
+    px[i * 4usize] = clamp255(y + ((91881i32 * cr + 32768i32) >> 16i32));
+    px[i * 4usize + 1usize] = clamp255(y + ((-22554i32 * cb + 32768i32 - 46802i32 * cr) >> 16i32));
+    px[i * 4usize + 2usize] = clamp255(y + ((116130i32 * cb + 32768i32) >> 16i32));
+    px[i * 4usize + 3usize] = 255u8;
+    i += 1usize;
+  }
+}
+
+// The same function compiled for the baseline processor and, below, for AVX2 (the vectors are the width the target
+// has: the 32-bit multiplies and clamps of the baseline are several instructions each, one on AVX2)
+fn yccRow(p0: &Array[u8], p1: &Array[u8], p2: &Array[u8], px: &uni Array[u8], n: usize) {
+  yccRowBody(p0, p1, p2, px, n);
+}
+fn @target("avx2") yccRowWide(p0: &Array[u8], p1: &Array[u8], p2: &Array[u8], px: &uni Array[u8], n: usize) {
+  yccRowBody(p0, p1, p2, px, n);
+}
+
+// Every block of a component through the inverse DCT
+fn idctPlaneBody(coefs: &Array[i16], q: &Array[i32], qoff: usize, plane: &uni Array[u8], bw: usize, bh: usize) inline {
+  let stride = bw * 8usize;
+  var brow = 0usize;
+  while brow < bh {
+    var bx = 0usize;
+    while bx < bw {
+      idctBlockV(coefs, (brow * bw + bx) * 64usize, q, qoff, plane, brow * 8usize * stride + bx * 8usize, stride);
+      bx += 1usize;
+    }
+    brow += 1usize;
+  }
+}
+fn idctPlane(coefs: &Array[i16], q: &Array[i32], qoff: usize, plane: &uni Array[u8], bw: usize, bh: usize) {
+  idctPlaneBody(coefs, q, qoff, plane, bw, bh);
+}
+fn @target("avx2") idctPlaneWide(coefs: &Array[i16], q: &Array[i32], qoff: usize, plane: &uni Array[u8], bw: usize, bh: usize) {
+  idctPlaneBody(coefs, q, qoff, plane, bw, bh);
+}
+
 // Turn a decoded frame into a Raster
 fn finishJpeg(st: &uni JState, orient: bool) Result[Raster, DecodeError] {
   let w = st.frame.width;
@@ -281,8 +382,10 @@ fn finishJpeg(st: &uni JState, orient: bool) Result[Raster, DecodeError] {
   let hmax = st.frame.hmax;
   let vmax = st.frame.vmax;
   // Inverse DCT of every block
-  var ws = List[i32]();
-  ws.resize(64usize, 0i32);
+  var wide = false;
+  #if #arch == .x64 {
+    wide = mem.cpuHas("avx2");
+  }
   var c = 0usize;
   while c < nc {
     let tq = st.frame.comps[c].tq;
@@ -294,15 +397,10 @@ fn finishJpeg(st: &uni JState, orient: bool) Result[Raster, DecodeError] {
     cp.plane.resize(stride * bh * 8usize, 0u8);
     let plane = cp.plane.viewUni();
     let coefs = cp.coefs.view();
-    var brow = 0usize;
-    while brow < bh {
-      var bx = 0usize;
-      while bx < bw {
-        idctBlock(coefs, (brow * bw + bx) * 64usize, st.quant.view(), tq * 64usize, ws.viewUni(), plane,
-          brow * 8usize * stride + bx * 8usize, stride);
-        bx += 1usize;
-      }
-      brow += 1usize;
+    if wide {
+      idctPlaneWide(coefs, st.quant.view(), tq * 64usize, plane, bw, bh);
+    } else {
+      idctPlane(coefs, st.quant.view(), tq * 64usize, plane, bw, bh);
     }
     cp.coefs.clear();
     c += 1usize;
@@ -316,7 +414,11 @@ fn finishJpeg(st: &uni JState, orient: bool) Result[Raster, DecodeError] {
     let stride = st.frame.comps[c].bw * 8usize;
     let hr = if hmax % ch == 0usize {hmax / ch} else {0usize};
     let vr = if vmax % cv == 0usize {vmax / cv} else {0usize};
-    full.push(upsample(st.frame.comps[c].plane.view(), stride, st.frame.comps[c].w, st.frame.comps[c].hgt, hr, vr, w, h, hmax, vmax, ch, cv));
+    if wide {
+      full.push(upsampleWide(st.frame.comps[c].plane.view(), stride, st.frame.comps[c].w, st.frame.comps[c].hgt, hr, vr, w, h, hmax, vmax, ch, cv));
+    } else {
+      full.push(upsample(st.frame.comps[c].plane.view(), stride, st.frame.comps[c].w, st.frame.comps[c].hgt, hr, vr, w, h, hmax, vmax, ch, cv));
+    }
     c += 1usize;
   }
   // Colour
@@ -328,8 +430,7 @@ fn finishJpeg(st: &uni JState, orient: bool) Result[Raster, DecodeError] {
   out.colorSpace = ColorSpace.Unspecified;
   out.orientation = st.orientation;
   out.pixels8.resize(w * h * 4usize, 0u8);
-  let px = out.pixels8.viewUni();
-  let tab = YccTables.make();
+  let px = out.pixels8.viewUni();  let tab = YccTables.make();
   let n = w * h;
   if nc == 1usize {
     let g = full[0usize].view();
@@ -354,7 +455,9 @@ fn finishJpeg(st: &uni JState, orient: bool) Result[Raster, DecodeError] {
     let cbB = tab.cbB.view();
     let crG = tab.crG.view();
     let cbG = tab.cbG.view();
-    if nc == 3usize {
+    if nc == 3usize && !isRgb {
+      if wide { yccRowWide(p0, p1, p2, px, n); } else { yccRow(p0, p1, p2, px, n); }
+    } else if nc == 3usize {
       var i = 0usize;
       while i < n {
         if isRgb {
