@@ -463,9 +463,72 @@ fn karatsubaLimbs(a: &List[u64], b: &List[u64], t: usize) List[u64] {
 // each split allocates its halves and sums; num-bigint's threshold is about 32.
 const karatsubaThreshold = 64usize;
 
+// Divides the limbs in place by 10^9 (a constant, so the divisions are multiplications), trims, and answers the remainder
+fn divDec9InPlace(l: &uni List[u64]) u64 {
+  var rem = 0u64;
+  var i = l.len();
+  while i > 0usize {
+    i = i - 1usize;
+    let x = *l[i];
+    var cur = (rem << 32u64) | (x >> 32u64);
+    let q1 = cur / 1000000000u64;
+    rem = cur - q1 * 1000000000u64;
+    cur = (rem << 32u64) | (x & mask32);
+    let q0 = cur / 1000000000u64;
+    rem = cur - q0 * 1000000000u64;
+    l.set(i, (q1 << 32u64) | q0);
+  }
+  trim(l);
+  rem
+}
+
+// The limbs in base 10: chunks of nine digits by repeated division by 10^9, then one String sized ahead,
+// written from the nine-digit blocks through one reused buffer (row 1697)
+fn textDec(limbs: &List[u64]) String {
+  if limbs.len() == 0usize { var z = String(); z.appendByte('0'); return z; }
+  var rest = limbs.clone();
+  // each limb is at most 19.27 digits, so 3 chunks per 2 limbs and one more is enough
+  var chunks = List[u32].withCapacity(limbs.len() * 3usize / 2usize + 2usize);
+  while rest.len() > 0usize {
+    chunks.push(u32.from(divDec9InPlace(&uni rest)));
+  }
+  var s = String.withCapacity(chunks.len() * 9usize);
+  var digits = List[u8]();
+  digits.resize(9usize, 0u8);
+  var c = chunks.len();
+  var first = true;
+  while c > 0usize {
+    c = c - 1usize;
+    var v = u64.from(*chunks[c]);
+    var n = 9usize;
+    while n > 0usize {
+      n = n - 1usize;
+      let q = v / 10u64;
+      digits.set(n, u8.from(48u64 + (v - q * 10u64)));
+      v = q;
+    }
+    var at = 0usize;
+    // Leading zeros are dropped from the first chunk only
+    if first {
+      while at < 8usize && *digits[at] == '0' { at = at + 1usize; }
+      first = false;
+    }
+    if at == 0usize {
+      s.appendBytes(digits.view());
+    } else {
+      while at < 9usize {
+        s.appendByte(*digits[at]);
+        at = at + 1usize;
+      }
+    }
+  }
+  s
+}
+
 // The limbs in a base from 2 to 36 (lower case) as a String; a base outside it is taken as 10
 fn textBase(limbs: &List[u64], base: u32) String {
   let b = if base < 2u32 || base > 36u32 { 10u64 } else { u64.from(base) };
+  if b == 10u64 { return textDec(limbs); }
   var s = String();
   if limbs.len() == 0usize { s.appendByte('0'); return s; }
   // Chunks of k digits, each the remainder by base^k (under 2^32), least significant first
