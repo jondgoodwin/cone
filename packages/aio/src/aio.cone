@@ -651,7 +651,7 @@
 //!   'openFile' and read with 'readAt' does what it does, with the buffer the
 //!   caller chooses.
 //!
-//! On Windows and Linux, as iocore is; TCP sockets, UDP sockets and files (a
+//! On Windows, Linux and macOS, as iocore is (what is said of Linux here holds on macOS); TCP sockets, UDP sockets and files (a
 //! socket does one operation at a time per direction, as iocore's do; a file
 //! many at once, at any offsets), names, file metadata and child processes. Not
 //! here: `fileio`, the file service with classes and a queue-depth governor (a
@@ -668,7 +668,7 @@ import collections use List, String;
 import iobuf use IoBuf, Chain;
 import time use Instant, Duration;
 import ioerror use IoErrorKind;
-import iocore use connectRefuseFast, Op, OpCore, OpRec, OpPool, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, recordsFullCode, maxCeiling, refusedCode, Cause, startDirect, takeBackDirect, markAskedDirect, takeAskedDirect, answerEarlyDirect, setDirectHook, startDirectFile, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, callerAdoptPipe, madeHandle, onWriteSide, watchSide, watchRecord;
+import iocore use connectRefuseFast, eventBits, Op, OpCore, OpRec, OpPool, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, recordsFullCode, maxCeiling, refusedCode, Cause, startDirect, takeBackDirect, markAskedDirect, takeAskedDirect, answerEarlyDirect, setDirectHook, startDirectFile, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, callerAdoptPipe, madeHandle, onWriteSide, watchSide, watchRecord;
 import path use Path;
 import process;
 import actors;
@@ -1267,11 +1267,11 @@ fn roomDue(r: &mut OpCore) u32 {
   var dl = r.deadline;
   var cancelled = false;
   var timed = false;
-  match r.group {
-    case let Some(g) {
+  match &r.group {
+    case let &Some(g) {
       if g.deadline() < dl {dl = g.deadline();}
       if g.isCancelled() {
-        if groupTimedOut(&g) {timed = true;} else {cancelled = true;}
+        if groupTimedOut(g) {timed = true;} else {cancelled = true;}
       }
     }
     else {}
@@ -1985,7 +1985,7 @@ fn directAnswerRun(p: *OpCore, how: u32) {
 
 // The port's entry for a UDP socket, taken by the worker that waited in it (actors' workerEvents; under
 // the runtime's inHook): Linux, the epoll event (a = its bits, b = the entry and generation of the
-// socket); Windows, a completion (b = its OVERLAPPED, the record, n = the bytes). What it answers goes
+// socket); macOS, the same but a = the kevent's address; Windows, a completion (b = its OVERLAPPED, the record, n = the bytes). What it answers goes
 // to the awaiting actors. True when it answered anything
 //
 // THE HOOK IS COUNTED. A worker in this hook is in no actor's activation, so the runtime's stop does not see
@@ -2016,7 +2016,8 @@ fn portEventsRun(a: usize, b: usize, n: u32) bool {
     sh.udpCompleted(b as *OpCore, n, &uni out);
   } #else {
     let datum = u64.from(b);
-    sh.udpReady(u32.from(datum & 0xFFFFFFFFu64), u32.from(datum >> 32u64), u32.from(u64.from(a)), &uni out);
+    let bits = #if #os == .macos {eventBits(a)} #else {u32.from(u64.from(a))};
+    sh.udpReady(u32.from(datum & 0xFFFFFFFFu64), u32.from(datum >> 32u64), bits, &uni out);
   }
   let answered = udpAnswered(&uni out);
   out.clear();

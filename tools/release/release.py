@@ -352,6 +352,19 @@ def edit_manifest(path: Path, old: str, new: str) -> None:
     path.write_text(text.replace(old, new), encoding="utf-8", newline="")
 
 
+def ship_native(path: Path, paths: str) -> None:
+    """A package's manifest as released: its windows native library (OpenSSL) is the copy that
+    travels in clib, so the fetch tables go and the library's paths name where the files are."""
+    text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    # The fetch table runs to the next table header: its files list holds no line that starts with [
+    text, dropped = re.subn(r"\[native\.\w+\.windows\.fetch\]\n(?:(?!\[)[^\n]*\n)*", "", text)
+    text, runtime = re.subn(r'(\[native\.\w+\.windows\]\nlibraries = [^\n]*\nruntime = [^\n]*\n)',
+                            lambda m: m.group(1) + f"paths = {paths}\n", text)
+    if dropped != 1 or runtime != 1:
+        raise ReleaseError(f"{path} has no windows native library with a fetch table: update tools/release/release.py")
+    path.write_text(text, encoding="utf-8", newline="")
+
+
 def ngtcp2_version(ngtcp2: Path) -> str:
     """The first line of BUILD.txt, which build_ngtcp2.py writes as
     'ngtcp2 1.22.1, ngtcp2-1.22.1.tar.gz SHA-256 ...': the version and its source's hash."""
@@ -410,15 +423,14 @@ def build_windows(args: argparse.Namespace) -> None:
     add_clib(root / "packages" / "sdl", [sdl3_lib / "SDL3.lib", sdl3_lib / "SDL3.dll"],
              sdl3 / "LICENSE.txt", "LICENSE-SDL3-zlib.txt")
     edit_manifest(root / "packages" / "sdl" / "congo.toml",
-                  'libraries = ["SDL3"]\n', 'libraries = ["SDL3"]\npaths = ["clib"]\n')
+                  'libraries = ["SDL3"]\nruntime', 'libraries = ["SDL3"]\npaths = ["clib"]\nruntime')
     shutil.copy2(sdl3 / "LICENSE.txt", root / "licenses" / "LICENSE-SDL3-zlib.txt")
 
     openssl = Path(args.openssl)
     add_clib(root / "packages" / "tls",
              [openssl / n for n in ("libssl.lib", "libcrypto.lib", "libssl-3.dll", "libcrypto-3.dll")],
              openssl / "LICENSE.txt", "LICENSE-OpenSSL-Apache-2.0.txt")
-    edit_manifest(root / "packages" / "tls" / "congo.toml",
-                  'paths = ["../../deps/openssl"]', 'paths = ["clib"]')
+    ship_native(root / "packages" / "tls" / "congo.toml", '["clib"]')
     shutil.copy2(openssl / "LICENSE.txt", root / "licenses" / "LICENSE-OpenSSL-Apache-2.0.txt")
 
     # quic: ngtcp2 and its OpenSSL helper, built by tools/deps/build_ngtcp2.py. The
@@ -429,8 +441,10 @@ def build_windows(args: argparse.Namespace) -> None:
              [ngtcp2 / n for n in ("ngtcp2.lib", "ngtcp2.dll", "ngtcp2_crypto_ossl.lib",
                                    "ngtcp2_crypto_ossl.dll")],
              ngtcp2 / "COPYING", "LICENSE-ngtcp2-MIT.txt")
+    ship_native(root / "packages" / "quic" / "congo.toml", '["../tls/clib"]')
     edit_manifest(root / "packages" / "quic" / "congo.toml",
-                  'paths = ["../../deps/ngtcp2", "../../deps/openssl"]', 'paths = ["clib", "../tls/clib"]')
+                  'paths = ["../../deps/ngtcp2"]\nruntime = ["ngtcp2_crypto_ossl", "ngtcp2"]',
+                  'paths = ["clib"]\nruntime = ["ngtcp2_crypto_ossl", "ngtcp2"]')
     shutil.copy2(ngtcp2 / "COPYING", root / "licenses" / "LICENSE-ngtcp2-MIT.txt")
 
     shutil.copy2(llvm_license(args.llvm_license), root / "licenses" / "LICENSE-LLVM-Apache-2.0-with-LLVM-exception.txt")

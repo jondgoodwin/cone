@@ -41,6 +41,7 @@ import testing use *;
 import collections use *;
 import stdio;
 import libc;
+import posix;
 import path use Path;
 import fs;
 import env;
@@ -83,7 +84,17 @@ fn tempText() String {
   #if #os == .windows { variable = "TEMP"; }
   let temp = libc.getenv(variable);
   require(#if #os == .windows {temp != null} #else {true}, "TEMP is set");
-  if temp != null {String.from(cstr.fromPtr(temp).view())} else {String.from("/tmp")}
+  var text = if temp != null {String.from(cstr.fromPtr(temp).view())} else {String.from("/tmp")};
+  // macOS keeps temporary folders under /var and /tmp, which are links into /private, and names a child's
+  // working folder by where the link leads
+  #if #os == .macos {
+    let real = posix.realpath(text.cstr(), null);
+    if real != null {
+      text = String.from(cstr.fromPtr(real).view());
+      libc.free(real);
+    }
+  }
+  text
 }
 
 // A system's own spelling of a program to sleep, in milliseconds
