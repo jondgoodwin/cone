@@ -80,7 +80,7 @@ extern {
   }
 }
 
-fn openPort() usize {
+fn openPort() usize trust {
   #if #os == .windows {
     CreateIoCompletionPort(0xFFFFFFFFFFFFFFFFusize, 0usize, 0usize, 1u32)
   } #elif #os == .macos {
@@ -90,7 +90,7 @@ fn openPort() usize {
   }
 }
 
-fn closePort(port: usize) {
+fn closePort(port: usize) trust {
   #if #os == .windows {
     CloseHandle(port);
   } #else {
@@ -99,7 +99,7 @@ fn closePort(port: usize) {
 }
 
 // A UDP socket of the test's own, bound on loopback, non-blocking (Linux, macOS)
-fn udpRaw() usize {
+fn udpRaw() usize trust {
   // AF_INET; macOS has the sockaddr's length in the byte before it
   var a = In4(#if #os == .macos {0x0210u16} #else {2u16}, 0u16, 0x0100007Fu32, 0u64);
   #if #os == .windows {
@@ -114,7 +114,7 @@ fn udpRaw() usize {
   }
 }
 
-fn closeSock(s: usize) {
+fn closeSock(s: usize) trust {
   #if #os == .windows {
     closesocket(s);
   } #else {
@@ -122,7 +122,7 @@ fn closeSock(s: usize) {
   }
 }
 
-fn portOfRaw(s: usize) u16 {
+fn portOfRaw(s: usize) u16 trust {
   var a = In4(0u16, 0u16, 0u32, 0u64);
   #if #os == .windows {
     var len = 16i32;
@@ -141,7 +141,7 @@ fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool {
     var bytes = 0u32;
     var key = 0usize;
     var ovp = 0usize;
-    GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
+    trust GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
     if ovp == 0usize {return false;}
     sh.udpCompleted(ovp as *OpCore, bytes, out);
     true
@@ -165,7 +165,7 @@ fn waitFor(port: usize, sh: &Shared, out: &uni List[*OpCore], n: usize) {
   while out.len() < n && Instant.now() < limit {pollPort(port, sh, 5u32, out);}
 }
 
-fn recvFromOn(pool: &OpPool[Ask], h: Handle) *OpCore {
+fn recvFromOn(pool: &OpPool[Ask], h: Handle) *OpCore trust {
   let r = pool.take(Ask(1u64));
   let c = &mut (*r).core as *OpCore as &uni OpCore;
   c.kind = diag.kindRecvFrom;
@@ -174,7 +174,7 @@ fn recvFromOn(pool: &OpPool[Ask], h: Handle) *OpCore {
   r as *OpCore
 }
 
-fn sendToOn(pool: &OpPool[Ask], h: Handle, port: u16, text: &Array[u8]) *OpCore {
+fn sendToOn(pool: &OpPool[Ask], h: Handle, port: u16, text: &Array[u8]) *OpCore trust {
   let r = pool.take(Ask(2u64));
   let c = &mut (*r).core as *OpCore as &uni OpCore;
   c.kind = diag.kindSendTo;
@@ -238,7 +238,7 @@ struct Work is Sendable {
 }
 
 // One of this thread's handles retired: false if anything about it was wrong
-fn drop1(w: &Work, h: Handle) bool {
+fn drop1(w: &Work, h: Handle) bool trust {
   let sh = &w.sh;
   if !sh.lock(h) {return false;}
   var out = List[*OpCore]();
@@ -251,7 +251,7 @@ fn drop1(w: &Work, h: Handle) bool {
 }
 
 // How many things went wrong
-fn churn(w: Work) u32 {
+fn churn(w: Work) u32 trust {
   let owners = w.owners as *u32;
   var mine = Array[Handle, 16]() <- fill Handle.none();
   var stale = List[Handle]();
@@ -296,7 +296,7 @@ fn churn(w: Work) u32 {
   wrong
 }
 
-fn main() i32 {
+fn main() i32 trust {
   initAll();
   let port = openPort();
   var lp = Loop.mustMake();

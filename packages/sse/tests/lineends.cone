@@ -1,0 +1,71 @@
+// The word-wide search for a line's end (row 1694, part 4b): a line ends at the first CR or LF, wherever in an
+// eight-byte word that is. Data lines of every length from 0 to 40 bytes, ended by CR, LF and CRLF in turn, are
+// read whole, in 1460-byte pieces, in 7-byte pieces and byte by byte: the events are the same, and each event
+// holds the line it was given.
+
+mod lineends;
+
+import testing use *;
+import collections use List, String;
+import sse use Event, Reader;
+
+fn ending(s: &uni String, kind: usize) {
+  if kind == 0usize {s.appendByte(0x0Du8);}
+  else if kind == 1usize {s.appendByte(0x0Au8);}
+  else {s.appendByte(0x0Du8); s.appendByte(0x0Au8);}
+}
+
+// The stream, and what its events' data should read as, each in [] and in order
+fn stream(want: &uni String) String {
+  var s = String();
+  var n = 0usize;
+  while n <= 40usize {
+    s.append("data: ");
+    want.append("[");
+    var k = 0usize;
+    while k < n {
+      let c = u8.from(0x61usize + (k + n) % 26usize);
+      s.appendByte(c);
+      want.appendByte(c);
+      k = k + 1usize;
+    }
+    want.append("]");
+    ending(&uni s, n % 3usize);
+    // the blank line that ends the event, ended in another way (never LF straight after a CR: that is one CRLF)
+    ending(&uni s, (n + 2usize) % 3usize);
+    n = n + 1usize;
+  }
+  s
+}
+
+fn readIn(bytes: &Array[u8], piece: usize) String {
+  var r = Reader.make();
+  var events = List[Event]();
+  var i = 0usize;
+  while i < bytes.len {
+    var e = i + piece;
+    if e > bytes.len {e = bytes.len;}
+    r.feed(&bytes[i ..< e], &uni events);
+    i = e;
+  }
+  var out = String();
+  var k = 0usize;
+  while k < events.len() {
+    out.append("[");
+    out.appendBytes(events[k].data.view());
+    out.append("]");
+    k = k + 1usize;
+  }
+  out
+}
+
+fn main() i32 {
+  var want = String();
+  let s = stream(&uni want);
+  let bytes = s.view() as &Array[u8];
+  expectStr(readIn(bytes, bytes.len).view(), want.view(), "whole: each line is an event's data");
+  expectStr(readIn(bytes, 1460usize).view(), want.view(), "1460-byte pieces");
+  expectStr(readIn(bytes, 7usize).view(), want.view(), "7-byte pieces");
+  expectStr(readIn(bytes, 1usize).view(), want.view(), "byte by byte");
+  done()
+}

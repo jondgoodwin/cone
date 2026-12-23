@@ -195,6 +195,65 @@ fn checkQueries(s: &uni Scene, rng: &uni Rng, world: f32, rounds: i32) i64 {
 
 fn absDiff(a: f32, b: f32) f32 {if a > b {a - b} else {b - a}}
 
+// One ray against brute force: the set of boxes rayAll gives, and rayNearest's distance
+fn checkRay(s: &uni Scene, ray: Ray3, maxT: f32) i64 {
+  var got = List[u64]();
+  var want = List[u64]();
+  var c = fn(h: u64, p: Proxy, t: f32) bool { got.push(h); true };
+  s.idx.rayAll(ray, maxT, &uni c);
+  var bestT = FAR;
+  var i = 0usize;
+  while i < s.boxes.len() {
+    if *s.live[i] {
+      match ray.intersectAabb(*s.boxes[i]) {
+        case let Some(t) {
+          if t <= maxT {
+            want.push(u64.from(i));
+            if t < bestT {bestT = t;}
+          }
+        }
+        case is None { }
+      }
+    }
+    i = i + 1usize;
+  }
+  var bad = 0i64;
+  if !sameSets(&uni got, &uni want) {bad = bad + 1i64;}
+  match s.idx.rayNearest(ray, maxT) {
+    case let Some(hit) {
+      if want.len() == 0usize || absDiff(hit.t, bestT) > 0.0005 {bad = bad + 1i64;}
+    }
+    case is None {
+      if want.len() != 0usize {bad = bad + 1i64;}
+    }
+  }
+  bad
+}
+
+// Axis-aligned rays (zero direction components, either sign of zero) over a lattice of
+// boxes that touch each other and the rays' lines, so ties and faces are exercised
+fn checkLattice(s: &uni Scene) i64 {
+  var bad = 0i64;
+  let zero: f32 = 0.;
+  let nz = -zero;
+  var a = 0;
+  while a < 7 {
+    var b = 0;
+    while b < 7 {
+      let u = f32.from(a) * 1.5 - 1.;
+      let w = f32.from(b) * 1.5 - 1.;
+      bad = bad + checkRay(s, Ray3(v3(-5., u, w), v3(1., 0., 0.)), 50.);
+      bad = bad + checkRay(s, Ray3(v3(u, 30., w), v3(nz, -1., 0.)), 50.);
+      bad = bad + checkRay(s, Ray3(v3(u, w, -5.), v3(0., nz, 3.)), 50.);
+      bad = bad + checkRay(s, Ray3(v3(u, w, 20.), v3(0., 0., -1.)), 10.);
+      bad = bad + checkRay(s, Ray3(v3(u, w, 1.), v3(nz, 0., 0.)), 50.);
+      b = b + 1;
+    }
+    a = a + 1;
+  }
+  bad
+}
+
 fn main() i32 {
   // ---- hand cases ----
   var hand = Bvh[u64].create(0.);
@@ -309,6 +368,19 @@ fn main() i32 {
   s.idx.refit();
   expectInt(checkQueries(&uni s, &uni rng, 100., 30i32), 0i64, "queries after setBox and refit");
 
+  // a second refit on the same shape copies the boxes into the wide copy in place
+  j = 0usize;
+  while j < s.boxes.len() {
+    if *s.live[j] && rng.next() % 2u64 == 0u64 {
+      let nb = randomBox(&uni rng, 100., 4.);
+      s.idx.setBox(*s.proxies[j], nb);
+      s.boxes.set(j, nb);
+    }
+    j = j + 1usize;
+  }
+  s.idx.refit();
+  expectInt(checkQueries(&uni s, &uni rng, 100., 30i32), 0i64, "queries after a second setBox and refit");
+
   // moveRefit one by one
   j = 0usize;
   while j < s.boxes.len() {
@@ -320,7 +392,42 @@ fn main() i32 {
     j = j + 1usize;
   }
   expectInt(checkQueries(&uni s, &uni rng, 100., 30i32), 0i64, "queries after moveRefit");
+  s.idx.refit();
+  expectInt(checkQueries(&uni s, &uni rng, 100., 30i32), 0i64, "queries after moveRefit and refit");
   let drifted = s.idx.sahCost();
+
+  // refit after the shape changed (the order the last refit found must not be used again)
+  var q = 0;
+  while q < 40 {
+    addTo(&uni s, randomBox(&uni rng, 100., 4.));
+    q = q + 1;
+  }
+  j = 0usize;
+  while j < s.boxes.len() {
+    if *s.live[j] && rng.next() % 5u64 == 0u64 {
+      expect(s.idx.remove(*s.proxies[j]), "remove before a refit");
+      s.live.set(j, false);
+    }
+    else if *s.live[j] && rng.next() % 3u64 == 0u64 {
+      let nb = randomBox(&uni rng, 100., 4.);
+      s.idx.setBox(*s.proxies[j], nb);
+      s.boxes.set(j, nb);
+    }
+    j = j + 1usize;
+  }
+  s.idx.refit();
+  expectInt(checkQueries(&uni s, &uni rng, 100., 30i32), 0i64, "queries after inserts, removes, setBox and refit");
+  j = 0usize;
+  while j < s.boxes.len() {
+    if *s.live[j] && rng.next() % 3u64 == 0u64 {
+      let nb = randomBox(&uni rng, 100., 4.);
+      s.idx.setBox(*s.proxies[j], nb);
+      s.boxes.set(j, nb);
+    }
+    j = j + 1usize;
+  }
+  s.idx.refit();
+  expectInt(checkQueries(&uni s, &uni rng, 100., 30i32), 0i64, "queries after a second refit of the new shape");
 
   // rebuild by SAH: exact, and no worse in quality than the drifted tree
   s.idx.rebuild();
@@ -351,6 +458,82 @@ fn main() i32 {
   }
   expectInt(checkQueries(&uni sb, &uni rng, 100., 40i32), 0i64, "queries on a bulk-built tree");
   expect(sb.idx.height() < 40i32, "bulk tree height");
+
+  // a lattice of boxes with gaps (spacing 1.5), bulk built
+  var lat = Bvh[u64].create(0.);
+  var lb = List[Aabb3]();
+  var lh = List[u64]();
+  var gx = 0;
+  while gx < 6 {
+    var gy = 0;
+    while gy < 6 {
+      var gz = 0;
+      while gz < 6 {
+        let o = v3(f32.from(gx) * 1.5, f32.from(gy) * 1.5, f32.from(gz) * 1.5);
+        lb.push(Aabb3(o, o + v3(1., 1., 1.)));
+        lh.push(u64.from(lb.len() - 1usize));
+        gz = gz + 1;
+      }
+      gy = gy + 1;
+    }
+    gx = gx + 1;
+  }
+  var lp = List[Proxy]();
+  lat.insertBulk(lb.view(), lh.view(), &uni lp);
+  var sl = Scene(lat, List[Aabb3](), List[bool](), List[Proxy]());
+  i = 0;
+  while i < 216 {
+    sl.boxes.push(*lb[usize.from(i)]);
+    sl.live.push(true);
+    sl.proxies.push(*lp[usize.from(i)]);
+    i = i + 1;
+  }
+  expectInt(checkLattice(&uni sl), 0i64, "axis-aligned rays on a lattice, bulk built");
+  // changes after the build must show in the very next query
+  addTo(&uni sl, Aabb3(v3(2., 2., 2.), v3(2.5, 2.5, 2.5)));
+  expectInt(checkLattice(&uni sl), 0i64, "lattice rays after an insert");
+  expectInt(checkQueries(&uni sl, &uni rng, 9., 15i32), 0i64, "queries after an insert into a bulk-built tree");
+  sl.live[10usize] = false;
+  sl.idx.remove(*sl.proxies[10usize]);
+  expectInt(checkLattice(&uni sl), 0i64, "lattice rays after a remove");
+
+  // boxes spaced by a growing factor (a lopsided tree, with distances over many
+  // orders of magnitude): queries must still be right. The tree stays balanced, so
+  // it is never deeper than the four-wide walks' 64-entry stack allows (depth 20)
+  var deep = makeScene();
+  var dbx = List[Aabb3]();
+  var dhh = List[u64]();
+  var dp = List[Proxy]();
+  var dx = 1.f;
+  i = 0;
+  while i < 150 {
+    dbx.push(Aabb3(v3(dx, -1., -1.), v3(dx + 0.5, 1., 1.)));
+    dhh.push(u64.from(i));
+    dx = dx * 1.3;
+    i = i + 1;
+  }
+  deep.idx.insertBulk(dbx.view(), dhh.view(), &uni dp);
+  i = 0;
+  while i < 150 {
+    deep.boxes.push(*dbx[usize.from(i)]);
+    deep.live.push(true);
+    deep.proxies.push(*dp[usize.from(i)]);
+    i = i + 1;
+  }
+  expectInt(checkRay(&uni deep, Ray3(v3(-5., 0., 0.), v3(1., 0., 0.)), 1.0e30f), 0i64, "ray down a deep tree");
+  expectInt(checkRay(&uni deep, Ray3(v3(1.0e12f, 0., 0.), v3(-1., 0., 0.)), 1.0e30f), 0i64, "ray back down a deep tree");
+  expectInt(checkRay(&uni deep, Ray3(v3(100., 5., 0.), v3(0., -1., 0.)), 100.), 0i64, "ray across a deep tree");
+  var dgot = 0;
+  var dc = fn(h: u64, p: Proxy) bool { dgot = dgot + 1; true };
+  deep.idx.overlapAabb(Aabb3(v3(0., -2., -2.), v3(1.0e30f, 2., 2.)), &uni dc);
+  expectInt(i64.from(dgot), 150i64, "box over a deep tree");
+  let moved = Aabb3(v3(0.2, 0.2, 0.2), v3(1.2, 1.2, 1.2));
+  sl.boxes[20usize] = moved;
+  sl.idx.move(*sl.proxies[20usize], moved, v3(0., 0., 0.));
+  expectInt(checkLattice(&uni sl), 0i64, "lattice rays after a move");
+  sl.idx.rebuild();
+  expectInt(checkLattice(&uni sl), 0i64, "lattice rays after a rebuild");
+  expectInt(checkQueries(&uni sl, &uni rng, 9., 15i32), 0i64, "queries after a rebuild of the lattice");
 
   // mixed sizes: many small, a few huge, and a tight cluster
   var mx = makeScene();

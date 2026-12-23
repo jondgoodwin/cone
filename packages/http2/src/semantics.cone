@@ -50,13 +50,15 @@ struct BlockFields {
   hasHost: bool;
   cookie: String;           // the cookie crumbs so far, joined
   hasCookie: bool;
+  regular: bool;            // a header field (not a pseudo-header field) has been read
+  why: &'static str;        // "" while every field read is well formed, else why not (the first fault)
 }
 
 fn newBlockFields() BlockFields {
   BlockFields(headers: HttpHeaders(), method: String(), scheme: String(),
     authority: String(), path: String(), status: 0u16, seen: 0u32,
     length: 0u64, hasLength: false, host: String(), hasHost: false,
-    cookie: String(), hasCookie: false)
+    cookie: String(), hasCookie: false, regular: false, why: "")
 }
 
 // Whether name is one of the fields that belong to a connection, which
@@ -90,93 +92,94 @@ fn decimal(s: &Array[u8]) Option[u64] {
   Some[u64](n)
 }
 
-// Read a field block's fields into f, checking them for its kind; "" when
-// they are well formed, else why not
-fn readBlock(fields: &Array[HeaderField], kind: BlockKind, f: &uni BlockFields) &'static str {
-  var regular = false;
-  var i = 0usize;
-  while i < fields.len {
-    let name = fields[i].name.view();
-    let value = fields[i].value.view();
-    i = i + 1usize;
-    if name.len() > 0usize && name[0usize] == ':' {
-      // A pseudo-header field: before every header field, once each, and
-      // only those of the block's kind (section 8.3)
-      if regular {return "a pseudo-header field after a header field";}
-      if kind == BlockKind.Trailers {return "a pseudo-header field in trailers";}
-      var bit = 0u32;
-      if kind == BlockKind.Request {
-        if name == ":method" {bit = seenMethod;}
-        else if name == ":scheme" {bit = seenScheme;}
-        else if name == ":authority" {bit = seenAuthority;}
-        else if name == ":path" {bit = seenPath;}
-        else if name == ":protocol" {bit = seenProtocol;}
-        else if name == ":status" {return "a response's pseudo-header field in a request";}
-        else {return "an unknown pseudo-header field";}
-      } else {
-        if name == ":status" {bit = seenStatus;}
-        else if name == ":method" || name == ":scheme" || name == ":authority" || name == ":path" ||
-            name == ":protocol" {
-          return "a request's pseudo-header field in a response";
-        }
-        else {return "an unknown pseudo-header field";}
+// Read one field of a block into f, checking it for the block's kind; "" when
+// it is well formed, else why not. The block's fields come one at a time, as
+// the HPACK decoder gives them (in order, pseudo-header fields first), and f
+// remembers what the earlier ones were
+fn readField(name: &str, value: &Array[u8], kind: BlockKind, f: &uni BlockFields) &'static str {
+  if name.len() > 0usize && name[0usize] == ':' {
+    // A pseudo-header field: before every header field, once each, and
+    // only those of the block's kind (section 8.3)
+    if f.regular {return "a pseudo-header field after a header field";}
+    if kind == BlockKind.Trailers {return "a pseudo-header field in trailers";}
+    var bit = 0u32;
+    if kind == BlockKind.Request {
+      if name == ":method" {bit = seenMethod;}
+      else if name == ":scheme" {bit = seenScheme;}
+      else if name == ":authority" {bit = seenAuthority;}
+      else if name == ":path" {bit = seenPath;}
+      else if name == ":protocol" {bit = seenProtocol;}
+      else if name == ":status" {return "a response's pseudo-header field in a request";}
+      else {return "an unknown pseudo-header field";}
+    } else {
+      if name == ":status" {bit = seenStatus;}
+      else if name == ":method" || name == ":scheme" || name == ":authority" || name == ":path" ||
+          name == ":protocol" {
+        return "a request's pseudo-header field in a response";
       }
-      if (f.seen & bit) != 0u32 {return "a pseudo-header field given twice";}
-      f.seen = f.seen | bit;
-      if bit == seenMethod {f.method = String.fromBytes(value);}
-      else if bit == seenScheme {f.scheme = String.fromBytes(value);}
-      else if bit == seenAuthority {f.authority = String.fromBytes(value);}
-      else if bit == seenPath {f.path = String.fromBytes(value);}
-      else if bit == seenStatus {
-        match decimal(value) {
-          case let Some(n) {
-            if value.len != 3usize || n < 100u64 || n > 599u64 {return "a :status that is not three digits, 100 to 599";}
-            f.status = u16.from(n);
-          }
-          case is None[u64] {return "a :status that is not three digits, 100 to 599";}
-        }
-      }
-      continue;
+      else {return "an unknown pseudo-header field";}
     }
-    regular = true;
-    // A header field (section 8.2): lower case, no space or tab at either
-    // end of its value, nothing that belongs to a connection
-    if hasUpper(name) {return "a field name with an upper-case letter";}
-    if value.len > 0usize && (isOws(value[0usize]) || isOws(value[value.len - 1usize])) {
-      return "a field value with a space or a tab at either end";
-    }
-    if !checkFieldName(name).isEmpty() {return "a field name that is not a token";}
-    if !checkFieldValue(value).isEmpty() {return "a field value holding a NUL, CR, LF or control character";}
-    if isConnectionField(name) {return "a connection-specific field";}
-    if name == "te" {
-      if !eqIgnoreCase(value, "trailers") {return "a TE field other than 'trailers'";}
-    }
-    if name == "content-length" {
-      if kind == BlockKind.Trailers {return "Content-Length in trailers";}
+    if (f.seen & bit) != 0u32 {return "a pseudo-header field given twice";}
+    f.seen = f.seen | bit;
+    if bit == seenMethod {f.method = String.fromBytes(value);}
+    else if bit == seenScheme {f.scheme = String.fromBytes(value);}
+    else if bit == seenAuthority {f.authority = String.fromBytes(value);}
+    else if bit == seenPath {f.path = String.fromBytes(value);}
+    else if bit == seenStatus {
       match decimal(value) {
         case let Some(n) {
-          if f.hasLength && f.length != n {return "two Content-Lengths that differ";}
-          f.length = n;
-          f.hasLength = true;
+          if value.len != 3usize || n < 100u64 || n > 599u64 {return "a :status that is not three digits, 100 to 599";}
+          f.status = u16.from(n);
         }
-        case is None[u64] {return "a Content-Length that is not a decimal number";}
+        case is None[u64] {return "a :status that is not three digits, 100 to 599";}
       }
     }
-    if name == "host" && kind == BlockKind.Request {
-      if f.hasHost {return "two Host fields";}
-      f.host = String.fromBytes(value);
-      f.hasHost = true;
-      continue;
-    }
-    if name == "cookie" {
-      // Crumbs joined (section 8.2.3)
-      if f.hasCookie {f.cookie.append("; ");}
-      f.cookie.appendBytes(value);
-      f.hasCookie = true;
-      continue;
-    }
-    if !f.headers.add(name, value) {return "a field HttpHeaders refuses";}
+    return "";
   }
+  f.regular = true;
+  // A header field (section 8.2): lower case, no space or tab at either
+  // end of its value, nothing that belongs to a connection
+  if hasUpper(name) {return "a field name with an upper-case letter";}
+  if value.len > 0usize && (isOws(value[0usize]) || isOws(value[value.len - 1usize])) {
+    return "a field value with a space or a tab at either end";
+  }
+  if !checkFieldName(name).isEmpty() {return "a field name that is not a token";}
+  if !checkFieldValue(value).isEmpty() {return "a field value holding a NUL, CR, LF or control character";}
+  if isConnectionField(name) {return "a connection-specific field";}
+  if name == "te" {
+    if !eqIgnoreCase(value, "trailers") {return "a TE field other than 'trailers'";}
+  }
+  if name == "content-length" {
+    if kind == BlockKind.Trailers {return "Content-Length in trailers";}
+    match decimal(value) {
+      case let Some(n) {
+        if f.hasLength && f.length != n {return "two Content-Lengths that differ";}
+        f.length = n;
+        f.hasLength = true;
+      }
+      case is None[u64] {return "a Content-Length that is not a decimal number";}
+    }
+  }
+  if name == "host" && kind == BlockKind.Request {
+    if f.hasHost {return "two Host fields";}
+    f.host = String.fromBytes(value);
+    f.hasHost = true;
+    return "";
+  }
+  if name == "cookie" {
+    // Crumbs joined (section 8.2.3)
+    if f.hasCookie {f.cookie.append("; ");}
+    f.cookie.appendBytes(value);
+    f.hasCookie = true;
+    return "";
+  }
+  if !f.headers.add(name, value) {return "a field HttpHeaders refuses";}
+  ""
+}
+
+// The block's last check, once every field has been read: the cookie crumbs
+// become one field. "" when well formed, else why not
+fn finishBlock(f: &uni BlockFields) &'static str {
   if f.hasCookie {
     if !f.headers.add("cookie", f.cookie.view()) {return "a cookie HttpHeaders refuses";}
   }
@@ -195,11 +198,10 @@ struct ReadRequest {
 
 fn badRequest(why: &'static str) Result[ReadRequest, &'static str] {Err[ReadRequest, &str](why)}
 
-// A request's block as a head, or why it is malformed
-fn readRequest(fields: &Array[HeaderField]) Result[ReadRequest, &'static str] {
-  var f = newBlockFields();
-  let why = readBlock(fields, BlockKind.Request, &uni f);
-  if !why.isEmpty() {return badRequest(why);}
+// A request's block, its fields read into f (readField and finishBlock),
+// as a head, or why it is malformed
+fn readRequest(f: BlockFields) Result[ReadRequest, &'static str] {
+  if !f.why.isEmpty() {return badRequest(f.why);}
   let headers, method, scheme, authority, path, seen, length, hasLength, host, hasHost =
     f.(headers, method, scheme, authority, path, seen, length, hasLength, host, hasHost);
   if (seen & seenMethod) == 0u32 {return badRequest("a request without :method");}
@@ -238,11 +240,9 @@ struct ReadResponse {
 
 fn badResponse(why: &'static str) Result[ReadResponse, &'static str] {Err[ReadResponse, &str](why)}
 
-// A response's block as a head, or why it is malformed
-fn readResponse(fields: &Array[HeaderField]) Result[ReadResponse, &'static str] {
-  var f = newBlockFields();
-  let why = readBlock(fields, BlockKind.Response, &uni f);
-  if !why.isEmpty() {return badResponse(why);}
+// A response's block, its fields read into f, as a head, or why it is malformed
+fn readResponse(f: BlockFields) Result[ReadResponse, &'static str] {
+  if !f.why.isEmpty() {return badResponse(f.why);}
   let headers, status, seen, length, hasLength = f.(headers, status, seen, length, hasLength);
   if (seen & seenStatus) == 0u32 {return badResponse("a response without :status");}
   if status == 101u16 {return badResponse("a 101, which HTTP/2 does not have");}
@@ -252,11 +252,9 @@ fn readResponse(fields: &Array[HeaderField]) Result[ReadResponse, &'static str] 
   Ok[ReadResponse, &str](ReadResponse(head, length, hasLength))
 }
 
-// A trailer section's block as its fields, or why it is malformed
-fn readTrailers(fields: &Array[HeaderField]) Result[HttpHeaders, &'static str] {
-  var f = newBlockFields();
-  let why = readBlock(fields, BlockKind.Trailers, &uni f);
-  if !why.isEmpty() {return Err[HttpHeaders, &str](why);}
+// A trailer section's block, its fields read into f, as its fields, or why it is malformed
+fn readTrailers(f: BlockFields) Result[HttpHeaders, &'static str] {
+  if !f.why.isEmpty() {return Err[HttpHeaders, &str](f.why);}
   let headers = f.(headers);
   Ok[HttpHeaders, &str](headers)
 }
