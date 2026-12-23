@@ -65,6 +65,95 @@ pub struct Fired {
   pub clip: u32;
 }
 
+alias V4 = Vector[f32, 4];
+
+fn splat(x: f32) V4 inline { V4() <- fill x }
+
+// geomath's slerp constants (Eberly's), for the four-wide series below
+let slerpU: Array[f32, 8] = [0.333333333333333f, 0.100000000000000f, 0.047619047619048f,
+  0.027777777777778f, 0.018181818181818f, 0.012820512820513f, 0.009523809523810f,
+  0.013978731275863f];
+let slerpV: Array[f32, 8] = [0.333333333333333f, 0.400000000000000f, 0.428571428571429f,
+  0.444444444444444f, 0.454545454545455f, 0.461538461538462f, 0.466666666666667f,
+  0.894638801655200f];
+
+// One binding the plain way: evalLinear, then into the sample's slot (by index when the sample has been filled by this clip before, else by search)
+fn sampleOne(bs: &List[Binding], i: usize, lt: f32, raw: &uni List[f32], out: &uni Sample) {
+  let tg = (*bs[i]).target;
+  let pr = (*bs[i]).prop;
+  bs[i].track.evalLinear(lt, raw);
+  if i < out.targets.len() && *out.targets[i] == tg && *out.props[i] == pr {
+    let o = *out.offs[i];
+    let n = *out.counts[i];
+    var c = 0usize;
+    while c < raw.len() && c < n { out.data.set(o + c, ld(raw, c)); c = c + 1usize; }
+  } else {
+    out.put(tg, pr, bs[i].track.kind, raw);
+  }
+}
+
+// component c of key (k + more) of the four tracks ix[0..4], one a lane
+fn keyLanes(bs: &List[Binding], ix: &List[usize], ks: &List[usize], more: usize, c: usize) V4 {
+  let comps = bs[*ix[0]].track.comps;
+  V4() <- ld(&bs[*ix[0]].track.values, (*ks[0] + more) * comps + c), ld(&bs[*ix[1]].track.values, (*ks[1] + more) * comps + c),
+    ld(&bs[*ix[2]].track.values, (*ks[2] + more) * comps + c), ld(&bs[*ix[3]].track.values, (*ks[3] + more) * comps + c)
+}
+
+fn alphaLanes(al: &List[f32]) V4 { V4() <- ld(al, 0usize), ld(al, 1usize), ld(al, 2usize), ld(al, 3usize) }
+
+// Four quaternion tracks on a linear segment: each lane's two keys blended by Quat.slerp's series (what slerpQuat takes when the keys are within about 26 degrees, `dot >= 0.9`), normalised. A lane with a wider turn or an eased progress outside 0..1 goes through slerpQuat itself.
+fn blendQuats(bs: &List[Binding], ix: &List[usize], ks: &List[usize], als: &List[f32], out: &uni Sample) {
+  let ax = keyLanes(bs, ix, ks, 0usize, 0usize); let ay = keyLanes(bs, ix, ks, 0usize, 1usize);
+  let az = keyLanes(bs, ix, ks, 0usize, 2usize); let aw = keyLanes(bs, ix, ks, 0usize, 3usize);
+  let bx = keyLanes(bs, ix, ks, 1usize, 0usize); let by2 = keyLanes(bs, ix, ks, 1usize, 1usize);
+  let bz = keyLanes(bs, ix, ks, 1usize, 2usize); let bw = keyLanes(bs, ix, ks, 1usize, 3usize);
+  let al = alphaLanes(als);
+  let d = ax * bx + ay * by2 + az * bz + aw * bw;
+  let neg = d < splat(0.);
+  let da = neg.select(splat(0.) - d, d);
+  let dm1 = da - splat(1.);
+  let topp = splat(1.) - al;
+  let sqT = al * al; let sqD = topp * topp;
+  var ct = splat(1.); var cd = splat(1.);
+  var q = 8usize;
+  while q > 0usize {
+    q = q - 1usize;
+    ct = splat(1.) + (splat(slerpU[q]) * sqT - splat(slerpV[q])) * dm1 * ct;
+    cd = splat(1.) + (splat(slerpU[q]) * sqD - splat(slerpV[q])) * dm1 * cd;
+  }
+  let ctw = neg.select(splat(0.) - al, al) * ct;
+  let cdw = topp * cd;
+  let rx = ax * cdw + bx * ctw; let ry = ay * cdw + by2 * ctw; let rz = az * cdw + bz * ctw; let rw = aw * cdw + bw * ctw;
+  let len = (rx * rx + ry * ry + rz * rz + rw * rw).sqrt();
+  let inv = (len > splat(0.)).select(splat(1.) / len, splat(0.));
+  var l = 0usize;
+  while l < 4usize {
+    let o = *out.offs[*ix[l]];
+    if da[l] >= 0.9 && al[l] >= 0. && al[l] <= 1. {
+      out.data.set(o, rx[l] * inv[l]); out.data.set(o + 1usize, ry[l] * inv[l]);
+      out.data.set(o + 2usize, rz[l] * inv[l]); out.data.set(o + 3usize, rw[l] * inv[l]);
+    } else {
+      let r = slerpQuat(Quat(ax[l], ay[l], az[l], aw[l]), Quat(bx[l], by2[l], bz[l], bw[l]), al[l]);
+      out.data.set(o, r.x); out.data.set(o + 1usize, r.y); out.data.set(o + 2usize, r.z); out.data.set(o + 3usize, r.w);
+    }
+    l = l + 1usize;
+  }
+}
+
+// Four vector tracks (three floats) on a linear segment, one a lane: a + (b - a) * progress
+fn blendVecs(bs: &List[Binding], ix: &List[usize], ks: &List[usize], als: &List[f32], out: &uni Sample) {
+  let al = alphaLanes(als);
+  let ax = keyLanes(bs, ix, ks, 0usize, 0usize); let ay = keyLanes(bs, ix, ks, 0usize, 1usize); let az = keyLanes(bs, ix, ks, 0usize, 2usize);
+  let bx = keyLanes(bs, ix, ks, 1usize, 0usize); let by2 = keyLanes(bs, ix, ks, 1usize, 1usize); let bz = keyLanes(bs, ix, ks, 1usize, 2usize);
+  let rx = ax + (bx - ax) * al; let ry = ay + (by2 - ay) * al; let rz = az + (bz - az) * al;
+  var l = 0usize;
+  while l < 4usize {
+    let o = *out.offs[*ix[l]];
+    out.data.set(o, rx[l]); out.data.set(o + 1usize, ry[l]); out.data.set(o + 2usize, rz[l]);
+    l = l + 1usize;
+  }
+}
+
 /// One animated property of a clip: the `track` that animates property `prop` of the object with id `target`.
 pub struct Binding {
   /// The id of the thing animated; a clip holds ids, never references, and the program decides what an id means.
@@ -191,22 +280,37 @@ pub struct Clip {
   /// The properties at a clip time already inside 0..length (no wrapping)
   pub fn sampleLocal(self: &, lt: f32, out: &uni Sample) {
     var raw = List[f32]();
+    // quaternion and vector tracks on a linear segment wait here, four of a kind at a time (a lane a track); the rest, and the tails, go one by one
+    var qi = List[usize](); var qk = List[usize](); var qa = List[f32]();
+    var vi = List[usize](); var vk = List[usize](); var va = List[f32]();
     var i = 0usize;
     while i < bindings.len() {
       let tg = (*bindings[i]).target;
       let pr = (*bindings[i]).prop;
-      bindings[i].track.evalLinear(lt, &uni raw);
+      let kind = bindings[i].track.kind;
+      var queued = false;
       // a sample this clip filled before holds the same bindings in the same order: write by index, with no search
-      if i < out.targets.len() && *out.targets[i] == tg && *out.props[i] == pr {
-        let o = *out.offs[i];
-        let n = *out.counts[i];
-        var c = 0usize;
-        while c < raw.len() && c < n { out.data.set(o + c, ld(&raw, c)); c = c + 1usize; }
-      } else {
-        out.put(tg, pr, bindings[i].track.kind, &raw);
+      if (kind == TK_QUAT || kind == TK_VEC3) && i < out.targets.len() && *out.targets[i] == tg && *out.props[i] == pr && *out.counts[i] == bindings[i].track.comps {
+        let k = bindings[i].track.linearSegment(lt);
+        if k < bindings[i].track.times.len() {
+          let al = bindings[i].track.linearAlpha(lt, k);
+          queued = true;
+          if kind == TK_QUAT {
+            qi.push(i); qk.push(k); qa.push(al);
+            if qi.len() == 4usize { blendQuats(&bindings, &qi, &qk, &qa, out); qi.clear(); qk.clear(); qa.clear(); }
+          } else {
+            vi.push(i); vk.push(k); va.push(al);
+            if vi.len() == 4usize { blendVecs(&bindings, &vi, &vk, &va, out); vi.clear(); vk.clear(); va.clear(); }
+          }
+        }
       }
+      if !queued { sampleOne(&bindings, i, lt, &uni raw, out); }
       i = i + 1usize;
     }
+    var r = 0usize;
+    while r < qi.len() { sampleOne(&bindings, *qi[r], lt, &uni raw, out); r = r + 1usize; }
+    r = 0usize;
+    while r < vi.len() { sampleOne(&bindings, *vi[r], lt, &uni raw, out); r = r + 1usize; }
   }
 
   /// The properties at the unwrapped time t, into `out` (which keeps other
