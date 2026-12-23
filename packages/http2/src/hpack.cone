@@ -775,21 +775,24 @@ pub struct HpackDecoder {
   /// error, out is as it was.
   pub fn decode(self: &uni, block: &Array[u8], out: &uni List[HeaderField]) Result[usize, HpackError] {
     let start = out.len();
-    var keep = fn(name: &Array[u8], value: &Array[u8], sensitive: bool) {
-      out.push(HeaderField(String.fromBytes(name), String.fromBytes(value), sensitive));
+    let keep = fn(sink: &uni List[HeaderField], name: &Array[u8], value: &Array[u8], sensitive: bool) {
+      sink.push(HeaderField(String.fromBytes(name), String.fromBytes(value), sensitive));
     };
-    let r = self.decodeWith(block, &mut keep);
-    match r {
-      case let Err(e) {out.truncate(start);}
-      case let Ok(n) {}
+    let r = self.decodeWith(block, out, &keep);
+    match &r {
+      case is &Err {out.truncate(start);}
+      else {}
     }
     r
   }
 
-  /// Decode a whole header block, calling visit with each field in order as
-  /// views of its name and value, and whether it is sensitive (a never-indexed
-  /// literal): Ok with the list's size, or why not (see the package guide,
-  /// HPACK ERRORS). No String is made for a field: the views point into the
+  /// Decode a whole header block, calling visit with ctx and each field in
+  /// order as views of its name and value, and whether it is sensitive (a
+  /// never-indexed literal): Ok with the list's size, or why not (see the
+  /// package guide, HPACK ERRORS). What the visitor builds goes into ctx, not
+  /// into variables it captures: the compiler lets a callable that is given
+  /// views keep them only when it is a shared one that changes nothing it
+  /// captures, and ctx, a type holding no borrow, cannot keep a view. No String is made for a field: the views point into the
   /// block, the table or the decoder's scratch, and are valid only during the
   /// call to visit, so a visitor that keeps a field copies it. The block is
   /// always decoded whole, to keep the table in step with the peer's encoder
@@ -797,7 +800,7 @@ pub struct HpackDecoder {
   /// maxHeaderListSize, visit is no longer called, the decoding goes on, and
   /// the result is TooLarge. On any error the caller drops what visit was
   /// given, which may be a prefix of the block's fields.
-  pub fn decodeWith[F: fn(name: &Array[u8], value: &Array[u8], sensitive: bool)](self: &uni, block: &Array[u8], visit: &mut F) Result[usize, HpackError] {
+  pub fn decodeWith[C, F: fn(ctx: &uni C, name: &Array[u8], value: &Array[u8], sensitive: bool)](self: &uni, block: &Array[u8], ctx: &uni C, visit: &F) Result[usize, HpackError] {
     if failed {return self.refuse(HpackErrorKind.Malformed, "an earlier block failed: the table is lost");}
     var pos = 0usize;
     var total = 0usize;       // the list's size so far
@@ -835,10 +838,10 @@ pub struct HpackDecoder {
         if total > cfg.headerListAbortSize {return self.abandon();}
         if total > cfg.maxHeaderListSize {over = true;}
         if !over {
-          if index <= staticTableLen {visit(staticName(index), staticValue(index), false);}
+          if index <= staticTableLen {visit(ctx, staticName(index), staticValue(index), false);}
           else {
             let i = index - staticTableLen - 1usize;
-            visit(table.name(i), table.value(i), false);
+            visit(ctx, table.name(i), table.value(i), false);
           }
         }
         continue;
@@ -873,7 +876,7 @@ pub struct HpackDecoder {
       if total > cfg.headerListAbortSize {return self.abandon();}
       if total > cfg.maxHeaderListSize {over = true;}
       if !over {
-        visit(name.view(), value.view(), never);
+        visit(ctx, name.view(), value.view(), never);
       }
       if incremental {table.addBytes(name.view(), value.view());}
     }
