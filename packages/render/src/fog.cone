@@ -11,13 +11,55 @@
 // sets 'density' (the uniform extinction, per metre: clear air is 0.0005, haze
 // 0.003, mist 0.02, thick fog 0.1), 'heightDensity' and 'heightFalloff' for
 // a fog that lies low, 'albedo' for its colour, 'anisotropy' for how much it
-// glows towards the sun. The shafts of light need shadows on
-// ('Renderer.setShadows'); without them the fog is lit evenly.
+// glows towards the sun. Those fields are the first medium, everywhere. 'extra'
+// adds up to 8 more ('FogMedium': the same five and an optional box, 'FogBox',
+// it is confined to: a mist bank over the sea alone): the inject pass sums every
+// medium's extinction and its albedo-weighted scattering at a froxel, and takes
+// the extinction-weighted mean of their anisotropies as the phase function's g
+// (Hillaire 2015's sum of media; the mean is Frostbite's rule). A box's medium
+// fades in over the inner 2 metres of its faces (the least half-extent, if
+// smaller), so its edge does not alias; the media have no lighting or shadows
+// of their own: a medium's colour is its albedo times the scene's light. The
+// shafts of light need shadows on ('Renderer.setShadows'); without them the fog
+// is lit evenly.
 //
 // WHAT IT DOES NOT DO: the see-through (ALPHA_BLEND) draws are drawn before it
 // and are not in the depth, so a pane of glass in thick fog is fogged as the
 // surface behind it is; fog does not scatter the clustered point lights (a
 // light list is the follow-up).
+
+/// The most media a `FogSettings` takes beside its own first (its `extra`).
+pub const MAX_EXTRA_FOG_MEDIA = 8usize;
+
+/// An axis-aligned box in the world, which a `FogMedium` is confined to.
+pub struct FogBox {
+  /// The middle of the box, in world metres.
+  pub centre: Vec3;
+  /// Half the box's size along each axis, in metres.
+  pub half: Vec3;
+}
+
+/// One fog medium beside the first: the same extinction, colour and glow as `FogSettings`' own
+/// fields, and the box it fills (`None`: everywhere).
+pub struct FogMedium {
+  /// The uniform extinction, per metre.
+  pub density: f32 = 0.;
+  /// The extinction at `baseHeight` of the height fog, per metre; 0 gives none.
+  pub heightDensity: f32 = 0.;
+  /// How fast the height fog's extinction falls off above `baseHeight`, per metre.
+  pub heightFalloff: f32 = 0.1;
+  /// The height, in metres, at which the height fog's extinction is `heightDensity`.
+  pub baseHeight: f32 = 0.;
+  /// The share of the extinction that scatters (the rest absorbs), as a colour.
+  pub albedo: Color = Color(1., 1., 1., 1.);
+  /// Henyey-Greenstein's g; where media overlap the phase function takes their extinction-weighted mean.
+  pub anisotropy: f32 = 0.5;
+  /// The box the medium is confined to, fading in over its inner 2 metres; `None` fills the world.
+  pub box: Option[FogBox] = None;
+}
+
+/// The media of a `FogSettings`' `extra`.
+pub alias FogMedia = List[FogMedium];
 
 /// How the fog is made and lit.
 pub struct FogSettings {
@@ -55,6 +97,19 @@ pub struct FogSettings {
   /// The share of this frame's volume in the one shown, the rest being last
   /// frame's reprojected (it smooths the froxels' noise and banding); 1 uses no history.
   pub temporal: f32 = 0.15;
+  /// More media, summed with the first (the fields above), at most `MAX_EXTRA_FOG_MEDIA`: add one with
+  /// `addMedium`. A longer list draws its first eight, and says so.
+  pub extra: FogMedia = FogMedia();
+
+  /// Add `medium` to `extra`. False, with a message and nothing added, if it holds `MAX_EXTRA_FOG_MEDIA` already.
+  pub fn addMedium(self: &uni, medium: FogMedium) bool {
+    if extra.len() >= MAX_EXTRA_FOG_MEDIA {
+      logLine("fog: an extra medium is refused: there are 8 beside the first");
+      return false;
+    }
+    extra.push(medium);
+    true
+  }
 
   /// A grid of 16-pixel cells and 64 slices, 4 shadow taps: for a discrete GPU.
   pub fn high() FogSettings { FogSettings(enabled: true) }
@@ -84,8 +139,12 @@ struct FogImmediates {
   gridY: u32;
   frame: u32;
   shadowTaps: u32;
-  pad: f32;
+  mediaCount: u32;
 }
+
+// The media buffer (fog.slang's FogMediaBlock): 4 float4s a medium
+const FOG_MEDIA_FLOATS = 128usize;
+const FOG_MEDIA_BYTES = 512u64;
 
 /// The volumetric fog pass: it fills a grid of the view with the fog's light, then applies it to the picture.
 pub struct FogPass {
@@ -135,6 +194,10 @@ pub struct FogPass {
   pub frames: u32;
   /// Whether the volume was made in the last frame.
   pub drawn: bool;
+  /// The extra media, as the inject pass reads them (4 float4s each).
+  pub mediaBuffer: Buffer;
+  /// Whether a list of more than `MAX_EXTRA_FOG_MEDIA` media has been reported.
+  pub reported: bool;
 
   /// Make the pass on `device`, reading the sun's shadows, the frame's uniforms and the scene's depth. Check `isValid`.
   pub fn create(device: &uni Device, shadow: &ShadowState, frameBuffer: &Buffer, depth: &TextureView) FogPass {
@@ -148,7 +211,8 @@ pub struct FogPass {
         viewDimension: TEXTURE_VIEW_DIMENSION_3D),
       BindGroupLayoutEntry(binding: 8u32, visibility: SHADER_STAGE_COMPUTE, kind: BINDING_KIND_SAMPLER),
       BindGroupLayoutEntry(binding: 9u32, visibility: SHADER_STAGE_COMPUTE, kind: BINDING_KIND_STORAGE_TEXTURE,
-        format: TEXTURE_FORMAT_RGBA16_FLOAT, viewDimension: TEXTURE_VIEW_DIMENSION_3D)];
+        format: TEXTURE_FORMAT_RGBA16_FLOAT, viewDimension: TEXTURE_VIEW_DIMENSION_3D),
+      BindGroupLayoutEntry(binding: 10u32, visibility: SHADER_STAGE_COMPUTE)];
     var computeLayout = device.createBindGroupLayout(&computeEntries);
     let computeLayouts = [&computeLayout];
     var computePipelineLayout = device.createPipelineLayout(&computeLayouts, 80u32);
@@ -179,9 +243,10 @@ pub struct FogPass {
     let applyEntriesGroup = [BindGroupEntry.buffer(0u32, frameBuffer), BindGroupEntry.texture(1u32, depth),
       BindGroupEntry.texture(7u32, &vi), BindGroupEntry.sampler(8u32, &sampler)];
     var applyGroup = device.createBindGroup(&applyLayout, &applyEntriesGroup);
+    var mediaBuffer = device.createBuffer(FOG_MEDIA_BYTES, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST);
     var fog = FogPass(shader, computeLayout, computePipelineLayout, injectPipeline, integratePipeline, applyLayout,
       applyPipelineLayout, applyPipeline, sampler, shadowSampler, vol0, vol1, integrated, List[BindGroup](),
-      List[BindGroup](), applyGroup, 0u32, 1u32, 1u32, 1u32, 0u32, 0u32, false);
+      List[BindGroup](), applyGroup, 0u32, 1u32, 1u32, 1u32, 0u32, 0u32, false, mediaBuffer, false);
     fog.makeGroups(device, shadow, frameBuffer, depth);
     fog
   }
@@ -230,7 +295,7 @@ pub struct FogPass {
       read: &TextureView, write: &TextureView) BindGroup {
     let entries = [BindGroupEntry.buffer(0u32, frameBuffer), BindGroupEntry.buffer(4u32, &shadow.params),
       BindGroupEntry.texture(5u32, map), BindGroupEntry.sampler(6u32, &shadow.sampler), BindGroupEntry.texture(7u32, read),
-      BindGroupEntry.sampler(8u32, &sampler), BindGroupEntry.texture(9u32, write)];
+      BindGroupEntry.sampler(8u32, &sampler), BindGroupEntry.texture(9u32, write), BindGroupEntry.buffer(10u32, &mediaBuffer)];
     device.createBindGroup(&computeLayout, &entries)
   }
 
@@ -244,9 +309,49 @@ pub struct FogPass {
     }
     let temporal = if history && frames > 0u32 && s.temporal < 1. { s.temporal } else { 1. };
     let far = if s.maxDistance > s.nearDistance * 2. { s.maxDistance } else { s.nearDistance * 2. };
+    // The extra media: the first eight of the list, written for the inject pass (the writes happen before this
+    // frame's submission, as the frame uniform's do)
+    var count = s.extra.len();
+    if count > MAX_EXTRA_FOG_MEDIA {
+      if !reported {
+        logLine("fog: more than 8 extra media: the first 8 are drawn");
+        reported = true;
+      }
+      count = MAX_EXTRA_FOG_MEDIA;
+    }
+    if count > 0usize {
+      var gpu = Array[f32, 128]() <- fill 0f;
+      var i = 0usize;
+      while i < count {
+        let m = &s.extra[i];
+        let at = i * 16usize;
+        gpu[at] = m.density;
+        gpu[at + 1usize] = m.heightDensity;
+        gpu[at + 2usize] = m.heightFalloff;
+        gpu[at + 3usize] = m.baseHeight;
+        gpu[at + 4usize] = m.albedo.red;
+        gpu[at + 5usize] = m.albedo.green;
+        gpu[at + 6usize] = m.albedo.blue;
+        gpu[at + 7usize] = m.anisotropy;
+        match m.box {
+          case let Some(b) {
+            gpu[at + 8usize] = b.centre.x;
+            gpu[at + 9usize] = b.centre.y;
+            gpu[at + 10usize] = b.centre.z;
+            gpu[at + 11usize] = 1.;
+            gpu[at + 12usize] = b.half.x;
+            gpu[at + 13usize] = b.half.y;
+            gpu[at + 14usize] = b.half.z;
+          }
+          case is None {}
+        }
+        i = i + 1usize;
+      }
+      device.queue.writeBuffer(&mediaBuffer, 0u64, &gpu as *u8, FOG_MEDIA_BYTES);
+    }
     let data = FogImmediates(s.density, s.heightDensity, s.heightFalloff, s.baseHeight,
       [s.albedo.red, s.albedo.green, s.albedo.blue, 1.], s.anisotropy, s.sunScattering, s.ambientScattering, temporal,
-      s.nearDistance, far, slices, gridX, gridY, frame, s.shadowTaps, 0.);
+      s.nearDistance, far, slices, gridX, gridY, frame, s.shadowTaps, u32.from(count));
     {
       var pass = encoder.beginComputePass();
       pass.setPipeline(&injectPipeline);
