@@ -103,10 +103,6 @@ const TabFields = 22usize;
 
 fn splat(x: f32) V4 inline { V4() <- fill x }
 
-// The lane-wise smaller and larger as one compare and select (see `minf`): `V4.min` and `V4.max` keep a NaN and the sign of zero, at about ten instructions each.
-fn vmin(a: V4, b: V4) V4 inline { (a < b).select(a, b) }
-fn vmax(a: V4, b: V4) V4 inline { (a > b).select(a, b) }
-
 fn ldv(s: &Array[f32], at: usize) V4 inline { Vector[f32, 4].load(s, at) }
 
 fn slot(f: &Array[f32], b: usize, s: usize) V4 inline { Vector[f32, 4].load(f, (b * Slots + s) * 4usize) }
@@ -532,7 +528,7 @@ fn solveNormal(f: &mut Array[f32], b: usize, cnt: usize, v: Vel, useBias: bool, 
       var scale = one;
       var softv = zero;
       if useBias {
-        let neg = vmax(slot(f, b, SBiasRate) * vmin(sep + slop, zero), splat(-maxPush));
+        let neg = (slot(f, b, SBiasRate) * (sep + slop).min(zero)).max(splat(-maxPush));
         bias = above.select(bias, neg);
         scale = above.select(one, slot(f, b, SMassScale));
         softv = above.select(zero, slot(f, b, SImpScale));
@@ -543,10 +539,10 @@ fn solveNormal(f: &mut Array[f32], b: usize, cnt: usize, v: Vel, useBias: bool, 
       let vn = vDot(dv, n);
       let old = slot(f, b, p0 + PNImp);
       let raw = -slot(f, b, p0 + PNMass) * scale * (vn + bias) - softv * old;
-      let newImp = vmax(old + raw, zero);
+      let newImp = (old + raw).max(zero);
       let delta = newImp - old;
       put(newImp, f, b, p0 + PNImp);
-      put(vmax(slot(f, b, p0 + PMaxN), newImp), f, b, p0 + PMaxN);
+      put(slot(f, b, p0 + PMaxN).max(newImp), f, b, p0 + PMaxN);
       sumN = sumN + newImp;
       let p = vScale(n, delta);
       vA = vSub(vA, vScale(p, mA));
