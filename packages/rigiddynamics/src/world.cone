@@ -66,12 +66,15 @@ pub struct World {
   pub substepSeconds: f32;
   // The ids the broad phase found for the last ray cast, kept so a cast makes no list.
   rayIds: List[u32];
+  // Scratch for matching a pair's new points to its old ones in updateContacts, kept so no pair makes a list.
+  usedMask: List[u32];
+  votes: List[i32];
 
   /// Returns an empty world with gravity of 9.81 m/s^2 down and the standard settings.
   pub fn make() World {
     World(Vec3(0., -9.81, 0.), Settings.standard(), List[Shape](), Bodies(),
       Joints(), List[List[u32]](), SweepAndPrune(), List[Contact](), List[Contact](), List[BodyPair](),
-      List[u32](), List[u32](), List[Event](), 0u32, 1u32, 1. / 60., 0., 0usize, 0usize, 0, false, 0., List[u32]())
+      List[u32](), List[u32](), List[Event](), 0u32, 1u32, 1. / 60., 0., 0usize, 0usize, 0, false, 0., List[u32](), List[u32](), List[i32]())
   }
 
   // ------------------------------------------------------------------ shapes
@@ -837,7 +840,7 @@ pub struct World {
         var anyOldTouching = false;
         var g = oldIdx;
         while g < groupEnd { if cache[g].touching { anyOldTouching = true; } g = g + 1usize; }
-        var usedMask = List[u32]();
+        usedMask.clear();
         g = oldIdx;
         while g < groupEnd { usedMask.push(0u32); g = g + 1usize; }
         var anyNew = false;
@@ -851,7 +854,7 @@ pub struct World {
         // and a depth is never beyond what the two shapes' widths allow
         let prep = &out;
         while m < prep.len() {
-          let mf = prep[m];
+          let mf = &prep[m];
           if mf.count > 0usize {
             var c = blankContact(a, b);
             c.partA = mf.partA; c.partB = mf.partB; c.subA = mf.subA; c.subB = mf.subB;
@@ -872,7 +875,7 @@ pub struct World {
             var inherit = groupEnd;
             var k = 0usize;
             if settings.warmStart && groupEnd > oldIdx {
-              var votes = List[i32]();
+              votes.clear();
               var v = oldIdx;
               while v < groupEnd { votes.push(0); v = v + 1usize; }
               while k < mf.count {
@@ -987,8 +990,7 @@ pub struct World {
     }
     // swap
     cache.clear();
-    var k = 0usize;
-    while k < next.len() { cache.push(*next[k]); k = k + 1usize; }
+    cache.appendSlice(next.view());
     next.clear();
   }
 
