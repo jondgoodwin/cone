@@ -18,8 +18,29 @@ import collections use String;
 import iocore use IoError, answerError;
 import ioerror use IoErrorKind, errnoKind, osKind;
 
-// The system's number: Windows' or Linux's
-fn n(win: u32, lx: u32) u32 {#if #os == .windows {win} #else {lx}}
+// macOS's number for the same error as Linux's
+fn mac(lx: u32) u32 {
+  if lx == 39u32 {return 66u32;}                          // ENOTEMPTY
+  if lx == 36u32 {return 63u32;}                          // ENAMETOOLONG
+  if lx == 111u32 {return 61u32;}                         // ECONNREFUSED
+  if lx == 104u32 {return 54u32;}                         // ECONNRESET
+  if lx == 103u32 {return 53u32;}                         // ECONNABORTED
+  if lx == 107u32 {return 57u32;}                         // ENOTCONN
+  if lx == 98u32 {return 48u32;}                          // EADDRINUSE
+  if lx == 99u32 {return 49u32;}                          // EADDRNOTAVAIL
+  if lx == 113u32 {return 65u32;}                         // EHOSTUNREACH
+  if lx == 101u32 {return 51u32;}                         // ENETUNREACH
+  if lx == 110u32 {return 60u32;}                         // ETIMEDOUT
+  if lx == 90u32 {return 40u32;}                          // EMSGSIZE
+  if lx == 125u32 {return 89u32;}                         // ECANCELED
+  if lx == 71u32 {return 100u32;}                         // EPROTO
+  if lx == 0xFFFFFFFEu32 {return 0xFFFFFFF8u32;}          // EAI_NONAME, 8 there
+  if lx == 0xFFFFFFFDu32 {return 0xFFFFFFFEu32;}          // EAI_AGAIN, 2 there
+  lx
+}
+
+// The system's number: Windows', macOS's or Linux's
+fn n(win: u32, lx: u32) u32 {#if #os == .windows {win} #elif #os == .macos {mac(lx)} #else {lx}}
 
 fn main() i32 {
   // The system's numbers, each read as its kind
@@ -93,7 +114,7 @@ fn main() i32 {
   // The kind in words, then the system's number and its text
   let refused = IoError(n(1225u32, 111u32)).describe();
   expect(refused.startsWith("connection refused, OS error "), "describe: the kind, then the number");
-  expect(refused.contains(#if #os == .windows {"1225: "} #else {"111: "}), "...the system's own number, and its text after");
+  expect(refused.contains(#if #os == .windows {"1225: "} #elif #os == .macos {"61: "} #else {"111: "}), "...the system's own number, and its text after");
   expect(IoError.cancelled().describe().view() == "cancelled", "a cancel's describe is its kind alone");
   expect(IoError.timedOut().describe().view() == "timed out", "a deadline's too");
   expect(IoError(n(11001u32, 0xFFFFFFFEu32)).describe().startsWith("not found, OS error "), "a lookup's failure too");
@@ -115,9 +136,9 @@ fn main() i32 {
   expect(errnoKind(13i32) == IoErrorKind.PermissionDenied, "errno: EACCES");
   expect(errnoKind(17i32) == IoErrorKind.AlreadyExists, "errno: EEXIST");
   expect(errnoKind(21i32) == IoErrorKind.IsADirectory, "errno: EISDIR");
-  expect(errnoKind(#if #os == .windows {41i32} #else {39i32}) == IoErrorKind.DirectoryNotEmpty, "errno: ENOTEMPTY, the C library's own");
-  expect(errnoKind(#if #os == .windows {38i32} #else {36i32}) == IoErrorKind.InvalidFilename, "errno: ENAMETOOLONG, the C library's own");
-  expect(errnoKind(#if #os == .windows {105i32} #else {125i32}) == IoErrorKind.Cancelled, "errno: ECANCELED, the C library's own");
+  expect(errnoKind(i32.from(n(41u32, 39u32))) == IoErrorKind.DirectoryNotEmpty, "errno: ENOTEMPTY, the C library's own");
+  expect(errnoKind(i32.from(n(38u32, 36u32))) == IoErrorKind.InvalidFilename, "errno: ENAMETOOLONG, the C library's own");
+  expect(errnoKind(i32.from(n(105u32, 125u32))) == IoErrorKind.Cancelled, "errno: ECANCELED, the C library's own");
 
   // A kind's words
   let refusedKind = IoErrorKind.ConnectionRefused;
