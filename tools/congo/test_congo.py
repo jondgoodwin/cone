@@ -266,8 +266,14 @@ def lone_out(test, stem: str, mode: str = "debug") -> Path:
 
 
 def write(path: Path, text: str) -> None:
+    """Write a test's file. A manifest that names no [package] os claims Windows and Linux, so 'congo test'
+    would skip a test's own package on macOS: there, it is written claiming macOS too."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(textwrap.dedent(text).lstrip("\n"), encoding="utf-8")
+    text = textwrap.dedent(text).lstrip("\n")
+    if congo.HOST_OS == "macos" and path.name == "congo.toml" and not re.search(r"^os\s*=", text, re.M):
+        text = re.sub(r"^\[package\][^\n]*\n", lambda m: m.group(0) + 'os = ["windows", "linux", "macos"]\n',
+                      text, count=1, flags=re.M)
+    path.write_text(text, encoding="utf-8")
 
 
 class ChangedDuringBuild(unittest.TestCase):
@@ -362,7 +368,7 @@ class ErrLines(unittest.TestCase):
         sys.modules["cone_suite_run"] = self.suite
         spec.loader.exec_module(self.suite)
         self.tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self.tmp.name)
+        self.dir = Path(self.tmp.name).resolve()
         (self.dir / "mine.cone").write_text("", encoding="utf-8")
 
     def tearDown(self):
@@ -623,7 +629,7 @@ class Scenarios(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.env = dict(os.environ, CONGO_HOME=str(self.root / "home"))
         self.env.pop("CONEC", None)
         self.env.pop("CONESTD", None)   # a test names its own compiler and library
@@ -3124,7 +3130,7 @@ class Testing(unittest.TestCase):
         folder = self.quiet_packages(self.root)
         other = "macos" if sys.platform != "darwin" else "windows"
         toml = folder / "qtwo" / "congo.toml"
-        base = toml.read_text(encoding="utf-8")
+        base = re.sub(r"(?m)^os = .*\n", "", toml.read_text(encoding="utf-8"))
         write(toml, base + f'os = ["{other}"]\n')
         run = self.congo("test", cwd=folder)
         self.assertIn(f"qtwo: skipped, [package] os is {other} and this is", run.stdout)
@@ -3457,7 +3463,11 @@ class Testing(unittest.TestCase):
             self.assertIn("--- thread", text)
             self.assertEqual(len(list(hangs.glob("sleepy2-nap-*.dmp"))), 1)
         else:
-            self.assertTrue("gdb:" in text or "gdb is not installed" in text, text)
+            if congo.HOST_OS == "macos":
+                self.assertIn("sample:", text)
+                self.assertIn("Call graph:", text)
+            else:
+                self.assertTrue("gdb:" in text or "gdb is not installed" in text, text)
         # Unset, nothing is written
         for old in hangs.glob("*"):
             old.unlink()
@@ -4537,7 +4547,7 @@ class GpuKernels(unittest.TestCase):
         self.assertEqual(self.program_output(run), "half of 8 is 4\n")
         lone = lone_out(self, "app")
         self.assertEqual(entry_points(lone / "kern.spv"), ["scale"])
-        self.assertTrue((lone / "app.exe").is_file())
+        self.assertTrue((lone / ("app.exe" if IS_WINDOWS else "app")).is_file())
 
         self.congo("new", "user", cwd=self.root)
         user = self.root / "user"
@@ -5028,11 +5038,11 @@ class BuildCache(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.repo_tmp = tempfile.TemporaryDirectory()
-        repo = Path(cls.repo_tmp.name) / "repo"
+        repo = Path(cls.repo_tmp.name).resolve() / "repo"
         for name in cls.FAKE_PACKAGES:
             shutil.copytree(congo.REPO_PACKAGES / name, repo / "packages" / name,
                             ignore=shutil.ignore_patterns("build", ".congo-shared"))
-        cls.conec = repo / "build" / "x64-release" / congo.REPO_CONEC.name
+        cls.conec = repo / congo.REPO_CONEC.relative_to(congo.REPO)
         cls.conec.parent.mkdir(parents=True)
         shutil.copy(congo.REPO_CONEC, cls.conec)       # with its mode: it must run on Linux
         conestd = congo.conestd_path(congo.REPO_CONEC)
@@ -5851,7 +5861,7 @@ class MsvcEnvironmentCache(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.home = self.root / "home"
         self.saved = os.environ.get("CONGO_HOME")
         os.environ["CONGO_HOME"] = str(self.home)
@@ -6195,7 +6205,7 @@ class IndexRegistries(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         # Hermetic git: no user or system config (credential helpers, autocrlf), and an
         # author for the commits Congo and the tests make
         (self.root / "gitconfig").write_text("")
@@ -6942,6 +6952,11 @@ class UnixLinkLine(unittest.TestCase):
     def test_the_dynamic_list_that_exports_the_shims_names_stays(self):
         self.assertTrue(any(a.startswith("-Wl,--dynamic-list=") for a in self.line("linux", True)))
 
+    def test_a_mach_o_link_names_no_dynamic_list(self):
+        # Apple's linker has no --dynamic-list, and the shim it exports is Linux's alone
+        for release in (True, False):
+            self.assertFalse(any(a.startswith("-Wl,--dynamic-list") for a in self.line("macos", release)))
+
 PROBE = """
     mod probe;
 
@@ -7178,7 +7193,7 @@ class TestTimeLimit(unittest.TestCase):
         with limit_scope(self.id(), 1):
             with self.assertRaises(TestTimedOut):
                 child.wait()
-        self.assertIsNotNone(child.poll())
+        self.assertNotEqual(child.wait(timeout=30), 0)     # killed: it ends, though not at once
 
     def test_a_timeout_the_caller_gave_stays_the_callers(self):
         with limit_scope(self.id(), 60):
@@ -7251,7 +7266,7 @@ class RuntimeStore(unittest.TestCase):
     def setUp(self):
         import unittest.mock
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.addCleanup(self.tmp.cleanup)
         self.store = self.root / "store"
         patch = unittest.mock.patch.dict(os.environ, {"CONGO_DLL_STORE": str(self.store)})
