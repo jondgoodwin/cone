@@ -33,53 +33,80 @@ pub fn conjugateGradient(a: &SparseMatrix, b: &List[f64], x: &uni List[f64], tol
     maxIterations: u32) SolveReport {
   let n = a.size();
   if b.len() != n || x.len() != n { return SolveReport(0u32, 1.0, false); }
-  var diag = List[f64].withCapacity(n);
+  // Each pass over the vectors does what was three: the sums that decide the step are
+  // added in the order of the plain loops, so the iterations and the answer are the same
+  // bits as before. Vectors are made once and written in place.
+  var inv = List[f64]();
+  inv.resize(n, 0.0);
   var r = 0usize;
   while r < n {
-    let d = a.at(u32.from(r), u32.from(r));
-    diag.push(if d > 0.0 {1.0 / d} else {1.0});
+    let dg = a.at(u32.from(r), u32.from(r));
+    inv.set(r, if dg > 0.0 {1.0 / dg} else {1.0});
     r = r + 1usize;
   }
-  let ax = a.times(x);
-  var res = List[f64].withCapacity(n);
-  var z = List[f64].withCapacity(n);
-  var d = List[f64].withCapacity(n);
+  var ax = List[f64]();
+  ax.resize(n, 0.0);
+  var res = List[f64]();
+  res.resize(n, 0.0);
+  var z = List[f64]();
+  z.resize(n, 0.0);
+  var dir = List[f64]();
+  dir.resize(n, 0.0);
+  var ad = List[f64]();
+  ad.resize(n, 0.0);
+  let invv = inv.view();
+  let resv = res.viewMut();
+  let zv = z.viewMut();
+  let dv = dir.viewMut();
+  let adv = ad.viewMut();
+  let xv = x.viewUni();
+  let bv = b.view();
+  a.timesInto(xv, ax.viewMut());
+  let axv = ax.view();
+  var rz = 0.0;
+  var rr = 0.0;
   r = 0usize;
   while r < n {
-    let rr = *b[r] - *ax[r];
-    res.push(rr);
-    z.push(rr * *diag[r]);
-    d.push(rr * *diag[r]);
+    let rn = bv[r] - axv[r];
+    let zn = rn * invv[r];
+    resv[r] = rn;
+    zv[r] = zn;
+    dv[r] = zn;
+    rz = rz + rn * zn;
+    rr = rr + rn * rn;
     r = r + 1usize;
   }
   let bnorm = dotd(b, b).sqrt();
   let scale = if bnorm > 0.0 {bnorm} else {1.0};
-  var rz = dotd(&res, &z);
-  var rnorm = dotd(&res, &res).sqrt();
+  var rnorm = rr.sqrt();
   var it = 0u32;
   var stuck = false;
   while rnorm > tolerance * scale && it < maxIterations && !stuck {
-    let ad = a.times(&d);
-    let dad = dotd(&d, &ad);
+    let dad = a.timesInto(dv, adv);
     if dad <= 0.0 { stuck = true; }
     else {
       let alpha = rz / dad;
+      var rzNew = 0.0;
+      rr = 0.0;
       r = 0usize;
       while r < n {
-        x.set(r, *x[r] + *d[r] * alpha);
-        res.set(r, *res[r] - *ad[r] * alpha);
-        z.set(r, *res[r] * *diag[r]);
+        xv[r] = xv[r] + dv[r] * alpha;
+        let rn = resv[r] - adv[r] * alpha;
+        let zn = rn * invv[r];
+        resv[r] = rn;
+        zv[r] = zn;
+        rzNew = rzNew + rn * zn;
+        rr = rr + rn * rn;
         r = r + 1usize;
       }
-      let rzNew = dotd(&res, &z);
       let beta = if rz > 0.0 {rzNew / rz} else {0.0};
       rz = rzNew;
       r = 0usize;
       while r < n {
-        d.set(r, *z[r] + *d[r] * beta);
+        dv[r] = zv[r] + dv[r] * beta;
         r = r + 1usize;
       }
-      rnorm = dotd(&res, &res).sqrt();
+      rnorm = rr.sqrt();
       it = it + 1u32;
     }
   }
