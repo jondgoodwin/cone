@@ -511,6 +511,10 @@ pub fn heatWeightsFor(rig: &Rig, m: &Mesh, params: &WeightParams, mask: &List[bo
 
 // ---------------------------------------------------------------- skinning on the CPU
 
+alias V4 = Vector[f32, 4];
+
+fn ldv(s: &Array[f32], at: usize) V4 inline { Vector[f32, 4].load(s, at) }
+
 /// The skinning transform of every bone: its posed model transform times the
 /// inverse of its rest one (render's skinningMatrix, as a rigid transform)
 pub fn skinTransforms(rig: &Rig, models: &List[Transform3]) List[Transform3] {
@@ -546,6 +550,62 @@ pub fn skinPositions(rig: &Rig, w: &VertexWeights, rest: &List[Vec3], models: &L
   var out = List[Vec3]();
   out.reserve(rest.len());
   var v = 0usize;
+  let mv = mats.view();
+  // four vertices at a time: each vertex's blended matrix is three rows (a Vector[f32, 4] each); the four vertices' rows are then
+  // transposed, so a lane is a vertex, and the four points are carried together
+  while v + 4usize <= rest.len() {
+    var a0 = V4() <- fill 0.; var b0 = V4() <- fill 0.; var c0 = V4() <- fill 0.;
+    var a1 = V4() <- fill 0.; var b1 = V4() <- fill 0.; var c1 = V4() <- fill 0.;
+    var a2 = V4() <- fill 0.; var b2 = V4() <- fill 0.; var c2 = V4() <- fill 0.;
+    var a3 = V4() <- fill 0.; var b3 = V4() <- fill 0.; var c3 = V4() <- fill 0.;
+    var k = 0usize;
+    while k < 4usize {
+      let w0 = w.weight(v, k);
+      if w0 > 0. {
+        let o = w.joint(v, k) * 12usize; let s = V4() <- fill w0;
+        a0 = a0 + ldv(mv, o) * s; b0 = b0 + ldv(mv, o + 4usize) * s; c0 = c0 + ldv(mv, o + 8usize) * s;
+      }
+      let w1 = w.weight(v + 1usize, k);
+      if w1 > 0. {
+        let o = w.joint(v + 1usize, k) * 12usize; let s = V4() <- fill w1;
+        a1 = a1 + ldv(mv, o) * s; b1 = b1 + ldv(mv, o + 4usize) * s; c1 = c1 + ldv(mv, o + 8usize) * s;
+      }
+      let w2 = w.weight(v + 2usize, k);
+      if w2 > 0. {
+        let o = w.joint(v + 2usize, k) * 12usize; let s = V4() <- fill w2;
+        a2 = a2 + ldv(mv, o) * s; b2 = b2 + ldv(mv, o + 4usize) * s; c2 = c2 + ldv(mv, o + 8usize) * s;
+      }
+      let w3 = w.weight(v + 3usize, k);
+      if w3 > 0. {
+        let o = w.joint(v + 3usize, k) * 12usize; let s = V4() <- fill w3;
+        a3 = a3 + ldv(mv, o) * s; b3 = b3 + ldv(mv, o + 4usize) * s; c3 = c3 + ldv(mv, o + 8usize) * s;
+      }
+      k = k + 1usize;
+    }
+    // transpose rows a (m0..m3), b (m4..m7), c (m8..m11) of the four vertices: m0 of the four in one vector, and so on
+    let p01 = a0.join(a1).(0, 4, 1, 5); let p23 = a2.join(a3).(0, 4, 1, 5);
+    let q01 = a0.join(a1).(2, 6, 3, 7); let q23 = a2.join(a3).(2, 6, 3, 7);
+    let m0 = p01.join(p23).(0, 1, 4, 5); let m1 = p01.join(p23).(2, 3, 6, 7);
+    let m2 = q01.join(q23).(0, 1, 4, 5); let m3 = q01.join(q23).(2, 3, 6, 7);
+    let r01 = b0.join(b1).(0, 4, 1, 5); let r23 = b2.join(b3).(0, 4, 1, 5);
+    let s01 = b0.join(b1).(2, 6, 3, 7); let s23 = b2.join(b3).(2, 6, 3, 7);
+    let m4 = r01.join(r23).(0, 1, 4, 5); let m5 = r01.join(r23).(2, 3, 6, 7);
+    let m6 = s01.join(s23).(0, 1, 4, 5); let m7 = s01.join(s23).(2, 3, 6, 7);
+    let u01 = c0.join(c1).(0, 4, 1, 5); let u23 = c2.join(c3).(0, 4, 1, 5);
+    let t01 = c0.join(c1).(2, 6, 3, 7); let t23 = c2.join(c3).(2, 6, 3, 7);
+    let m8 = u01.join(u23).(0, 1, 4, 5); let m9 = u01.join(u23).(2, 3, 6, 7);
+    let m10 = t01.join(t23).(0, 1, 4, 5); let m11 = t01.join(t23).(2, 3, 6, 7);
+    let ra = *rest[v]; let rb = *rest[v + 1usize]; let rc = *rest[v + 2usize]; let rd = *rest[v + 3usize];
+    let rx = V4() <- ra.x, rb.x, rc.x, rd.x;
+    let ry = V4() <- ra.y, rb.y, rc.y, rd.y;
+    let rz = V4() <- ra.z, rb.z, rc.z, rd.z;
+    let ox = m0 * rx + m1 * ry + m2 * rz + m3;
+    let oy = m4 * rx + m5 * ry + m6 * rz + m7;
+    let oz = m8 * rx + m9 * ry + m10 * rz + m11;
+    out.push(Vec3(ox.x, oy.x, oz.x)); out.push(Vec3(ox.y, oy.y, oz.y));
+    out.push(Vec3(ox.z, oy.z, oz.z)); out.push(Vec3(ox.w, oy.w, oz.w));
+    v = v + 4usize;
+  }
   while v < rest.len() {
     // the vertex's matrix: the weighted sum of its influences' matrices, so the point is carried once
     var m0: f32 = 0.; var m1: f32 = 0.; var m2: f32 = 0.; var m3: f32 = 0.;
