@@ -66,7 +66,7 @@
 //! by the second signal's own kind, and nothing more of the program runs: no finalizer, no flush of buffered output.
 //! The flags are set as for `install`. A signal installed by `install` alone and not in the set stays a flag, and
 //! calling again with another set adds to it. While nothing arrives it costs nothing: on Windows no thread is added
-//! (the system makes one for each event, and it makes the request); on Linux one thread is started by the first call,
+//! (the system makes one for each event, and it makes the request); on Linux and macOS one thread is started by the first call,
 //! asleep in the read of a pipe the handler writes to, and it ends once it has made the request.
 //!
 //! A complete program using the package: `examples/countuntil.cone`.
@@ -92,7 +92,7 @@
 // flag between calls. Where another library has installed its own handler for the same signal (SDL does, for SIGINT and
 // SIGTERM, once its events start), whichever installed last is the one that runs; install this one after.
 //
-// Linux and Windows only. Delivering a signal as an event to actors and cancel groups is a later change.
+// Delivering a signal as an event to actors and cancel groups is a later change.
 
 mod signals;
 
@@ -322,15 +322,20 @@ pub fn raise(s: Signal) Result[void, SignalError] {
   }
 }
 
-// ---- POSIX (Linux's layout of struct sigaction) ----
+// ---- POSIX (struct sigaction as Linux lays it out, and as macOS does) ----
 
 #if #os != .windows {
   struct SigAction {
     handler: &fn @c (sig: i32);
-    mask: Array[u64, 16];       // the 1024-bit sigset_t
-    flags: i32;
-    pad: i32;
-    restorer: usize;
+    #if #os == .macos {
+      mask: u32;                // the 32-bit sigset_t
+      flags: i32;
+    } #else {
+      mask: Array[u64, 16];     // the 1024-bit sigset_t
+      flags: i32;
+      pad: i32;
+      restorer: usize;
+    }
   }
 
   extern {
@@ -338,6 +343,7 @@ pub fn raise(s: Signal) Result[void, SignalError] {
     fn @c sigemptyset(set: *u8) i32;
     fn @c("raise") cRaise(sig: i32) i32 trust;
     fn @c("pipe2") makePipe2(fds: *i32, flags: i32) i32;
+    fn @c("cone_pipe") macPipe(fds: *i32) i32;      // macOS has no pipe2: conestd's, close-on-exec
     fn @c("read") sysRead(fd: i32, buf: *u8, n: usize) i64;
     fn @c("write") sysWrite(fd: i32, buf: *u8, n: usize) i64;
     fn @c _exit(code: i32) trust;
@@ -345,7 +351,7 @@ pub fn raise(s: Signal) Result[void, SignalError] {
 
   const sigInt = 2i32;
   const sigTerm = 15i32;
-  const saRestart = 0x10000000i32;
+  const saRestart = #if #os == .macos {2i32} #else {0x10000000i32};
   const oCloExec = 0x80000i32;
   const eIntr = 4i32;
 
@@ -381,7 +387,8 @@ pub fn raise(s: Signal) Result[void, SignalError] {
     askLock.lock();
     if askWrite.load() < 0i32 {
       var fds = Array[i32, 2]() <- fill 0i32;
-      if makePipe2(&uni fds as *i32, oCloExec) != 0i32 {
+      let failed = #if #os == .macos {macPipe(&uni fds as *i32)} #else {makePipe2(&uni fds as *i32, oCloExec)};
+      if failed != 0i32 {
         r = *libc.errno();
       } else {
         askWrite.store(fds[1usize]);
@@ -394,8 +401,12 @@ pub fn raise(s: Signal) Result[void, SignalError] {
   }
 
   fn setOne(sig: i32) i32 {
-    let zeros = Array[u64, 16]() <- fill 0u64;
-    var act = SigAction(&onSignal, zeros, saRestart, 0i32, 0usize);
+    #if #os == .macos {
+      var act = SigAction(&onSignal, 0u32, saRestart);
+    } #else {
+      let zeros = Array[u64, 16]() <- fill 0u64;
+      var act = SigAction(&onSignal, zeros, saRestart, 0i32, 0usize);
+    }
     sigemptyset(&uni act.mask as *u8);
     if sigaction(sig, &act as *SigAction, null) != 0i32 {
       return *libc.errno();

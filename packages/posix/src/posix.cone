@@ -33,7 +33,7 @@
 //!
 //! What is the same on both: `Stat` is one struct of this package's, filled in
 //! from the system's own (`struct _stat64` on Windows, glibc's x86-64
-//! `struct stat` on Linux); the functions that fill it in, and the directory
+//! `struct stat` on Linux, macOS's own on macOS); the functions that fill it in, and the directory
 //! listing, are Cone functions under symbols of their own (`cone_posix_...`),
 //! since a symbol named `stat` or `opendir` would stand in for the C library's.
 //! `dirent` and `DIR` are the package's too: a Linux `DIR` holds the C
@@ -47,8 +47,8 @@
 //! A program does not usually call this package. Its constants are the ones an
 //! `FsError`'s `code` is compared with (`posix.ENOENT`, `posix.EEXIST`,
 //! `posix.EISDIR`, ...). The error numbers are the same on both systems but
-//! two, `posix.ENAMETOOLONG` (38 on Windows, 36 on Linux) and
-//! `posix.ENOTEMPTY` (41 and 39), which each program reads from its C
+//! two, `posix.ENAMETOOLONG` (38 on Windows, 36 on Linux, 63 on macOS) and
+//! `posix.ENOTEMPTY` (41, 39 and 66), which each program reads from its C
 //! library's own header.
 //!
 //! The Windows-only names (`_findfirst64` and its kin) are declared
@@ -242,13 +242,13 @@ extern {
       fallback: *u8, usedFallback: *i32) i32;
 }
 
-// Linux: the C library's own, under names of their own here (a Cone function
+// Linux and macOS: the C library's own, under names of their own here (a Cone function
 // of this module named 'stat' would define the symbol 'stat'). 'stat' takes its
 // buffer as a raw pointer, as iocore's declaration of it does: every declaration
 // of one C name must agree, and a program may import both packages
 extern {
   fn @c("stat") linuxStat(path: cstr, buf: *u8) i32;
-  fn @c("lstat") linuxLstat(path: cstr, buf: &uni LinuxStat) i32 trust;
+  fn @c("lstat") linuxLstat(path: cstr, buf: *u8) i32;
   fn @c("chdir") linuxChdir(path: cstr) i32 trust;
   fn @c("rmdir") linuxRmdir(path: cstr) i32 trust;
   fn @c("unlink") linuxUnlink(path: cstr) i32 trust;
@@ -261,7 +261,7 @@ extern {
   fn @c("popen") linuxPopen(command: cstr, mode: cstr) *libc.FILE trust;
   fn @c("pclose") linuxPclose(stream: *libc.FILE) i32;
   fn @c("opendir") linuxOpendir(name: cstr) *u8;
-  fn @c("readdir") linuxReaddir(dir: *u8) *LinuxDirent;
+  fn @c("readdir") linuxReaddir(dir: *u8) *u8;
   fn @c("closedir") linuxClosedir(dir: *u8) i32;
 }
 
@@ -280,6 +280,74 @@ pub struct LinuxDirent {
   pub d_name: Array[u8, 256];
 }
 
+/// macOS's `struct stat` (64-bit inode numbers, the only form on Apple Silicon):
+/// 144 bytes, times as seconds and nanoseconds.
+pub struct MacStat {
+  /// The ID of the device that holds the file.
+  pub st_dev: i32;
+  /// The file's type (the `S_IF...` bits) and permission bits.
+  pub st_mode: u16;
+  /// The number of hard links to the file.
+  pub st_nlink: u16;
+  /// The file's inode number.
+  pub st_ino: u64;
+  /// The ID of the file's owner.
+  pub st_uid: u32;
+  /// The ID of the file's owning group.
+  pub st_gid: u32;
+  /// The device ID, for a special file (a device).
+  pub st_rdev: i32;
+  /// Padding that keeps the layout equal to C's; carries no information.
+  pub pad0: i32;
+  /// The last access time, whole seconds since 1970 (UTC).
+  pub st_atime: i64;
+  /// The nanoseconds to add to `st_atime`.
+  pub st_atime_nsec: i64;
+  /// The last modification time, whole seconds since 1970 (UTC).
+  pub st_mtime: i64;
+  /// The nanoseconds to add to `st_mtime`.
+  pub st_mtime_nsec: i64;
+  /// The last change of the file's status, whole seconds since 1970 (UTC).
+  pub st_ctime: i64;
+  /// The nanoseconds to add to `st_ctime`.
+  pub st_ctime_nsec: i64;
+  /// The file's creation, whole seconds since 1970 (UTC).
+  pub st_birthtime: i64;
+  /// The nanoseconds to add to `st_birthtime`.
+  pub st_birthtime_nsec: i64;
+  /// The file's size in bytes.
+  pub st_size: i64;
+  /// The number of 512-byte blocks allocated to the file.
+  pub st_blocks: i64;
+  /// The preferred block size, in bytes, for I/O on the file.
+  pub st_blksize: i32;
+  /// The file's user-defined flags.
+  pub st_flags: u32;
+  /// The file's generation number.
+  pub st_gen: u32;
+  /// Reserved by the system.
+  pub st_lspare: i32;
+  /// Reserved by the system.
+  pub st_qspare: Array[i64, 2];
+}
+
+/// macOS's `struct dirent` (64-bit inode numbers): the inode, a seek offset, this
+/// entry's length, its name's length, its kind and its name.
+pub struct MacDirent {
+  /// The entry's inode number.
+  pub d_ino: u64;
+  /// A seek offset, which the system leaves zero on most volumes.
+  pub d_seekoff: u64;
+  /// The length of this record, in bytes.
+  pub d_reclen: u16;
+  /// The length of the name, in bytes, without its NUL.
+  pub d_namlen: u16;
+  /// The kind of entry, one of the `DT_...` values.
+  pub d_type: u8;
+  /// The entry's name, a NUL-terminated byte string.
+  pub d_name: Array[u8, 1024];
+}
+
 // A status with every field zero, to be filled in
 fn emptyStat() Stat {
   Stat(0u64, 0u64, 0u16, 0u32, 0u32, 0u32, 0u64, 0i64, 0i64, 0i64, 0i64)
@@ -294,6 +362,11 @@ fn emptyLinuxStat() LinuxStat {
     0i64, 0i64, Array[i64, 3]() <- fill 0i64)
 }
 
+fn emptyMacStat() MacStat {
+  MacStat(0i32, 0u16, 0u16, 0u64, 0u32, 0u32, 0i32, 0i32, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64,
+    0i64, 0i64, 0i32, 0u32, 0u32, 0i32, Array[i64, 2]() <- fill 0i64)
+}
+
 fn statOfWin(raw: &WinStat64) Stat {
   Stat(u64.from(raw.st_dev), u64.from(raw.st_ino), raw.st_mode, u32.from(raw.st_nlink),
     u32.from(raw.st_uid), u32.from(raw.st_gid), u64.from(raw.st_rdev), raw.st_size,
@@ -303,6 +376,12 @@ fn statOfWin(raw: &WinStat64) Stat {
 fn statOfLinux(raw: &LinuxStat) Stat {
   Stat(raw.st_dev, raw.st_ino, u16.from(raw.st_mode), u32.from(raw.st_nlink), raw.st_uid, raw.st_gid,
     raw.st_rdev, raw.st_size, raw.st_atime, raw.st_mtime, raw.st_ctime)
+}
+
+// A device number is a dev_t, a signed 32 bits on macOS: its bits, not its sign
+fn statOfMac(raw: &MacStat) Stat {
+  Stat(u64.from(raw.st_dev as u32), raw.st_ino, raw.st_mode, u32.from(raw.st_nlink), raw.st_uid, raw.st_gid,
+    u64.from(raw.st_rdev as u32), raw.st_size, raw.st_atime, raw.st_mtime, raw.st_ctime)
 }
 
 // ---------------------------------------------------------------------------
@@ -316,6 +395,12 @@ pub fn @c("cone_posix_stat") stat(path: cstr, buf: &uni Stat) i32 {
     var raw = emptyWinStat();
     let r = _stat64(path, &uni raw);
     if r == 0i32 {*buf = statOfWin(&raw);}
+    r
+  }
+  #elif #os == .macos {
+    var raw = emptyMacStat();
+    let r = trust linuxStat(path, &uni raw as *u8);
+    if r == 0i32 {*buf = statOfMac(&raw);}
     r
   }
   #else {
@@ -336,8 +421,8 @@ pub fn rmdir(path: cstr) i32 inline {
 }
 
 /// unlink(path): removes a file, or a symbolic link itself, and refuses a
-/// directory (EISDIR on Linux, EACCES on Windows), which libc's `remove`
-/// does not on Linux: there it removes an empty directory.
+/// directory (EISDIR on Linux, EPERM on macOS, EACCES on Windows), which libc's
+/// `remove` does not on Linux and macOS: there it removes an empty directory.
 pub fn unlink(path: cstr) i32 inline {
   #if #os == .windows {_unlink(path)} #else {linuxUnlink(path)}
 }
@@ -573,9 +658,15 @@ pub fn @c("cone_posix_lstat") lstat(path: cstr, buf: &uni Stat) i32 {
     };
     stat(path, buf)
   }
+  #elif #os == .macos {
+    var raw = emptyMacStat();
+    let r = trust linuxLstat(path, &uni raw as *u8);
+    if r == 0i32 {*buf = statOfMac(&raw);}
+    r
+  }
   #else {
     var raw = emptyLinuxStat();
-    let r = linuxLstat(path, &uni raw);
+    let r = trust linuxLstat(path, &uni raw as *u8);
     if r == 0i32 {*buf = statOfLinux(&raw);}
     r
   }
@@ -709,10 +800,10 @@ pub fn @c("cone_posix_readdir") @needstrust readdir(dir: *DIR) *dirent trust {
   #else {
     let got = linuxReaddir(d.handle as *u8);
     if got == null {return null;};
-    let raw = got as &LinuxDirent;
+    let raw = #if #os == .macos {got as &MacDirent} #else {got as &LinuxDirent};
     d.entry.d_ino = raw.d_ino;
     d.entry.d_type = raw.d_type;
-    // Name and its NUL, 256 bytes at most, into 260
+    // Name and its NUL, 256 bytes at most (macOS's NAME_MAX is 255 too), into 260
     let from: *u8 = &[]raw.d_name as *u8;
     let to: *u8 = &[]d.entry.d_name as *u8;
     libc.memcpy(to, from, libc.strlen(cstr.fromPtr(from)) + 1usize);

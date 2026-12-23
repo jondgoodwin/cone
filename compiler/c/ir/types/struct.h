@@ -286,6 +286,9 @@ INode *structEnumBaseInstanceMember(INode *where, INode *dcl);
 // being resolved.
 int structEnumDemandSet(NameResState *pstate, StructNode *node);
 
+// Does every value of this enum consist of nothing but its discriminant?
+int structEnumIsTagOnly(StructNode *node);
+
 // May the function being checked reach a private member of 'type' through any
 // value because it is written in an extension of the enum 'type' belongs to?
 // 'self' is granted apart from this, for every type.

@@ -70,9 +70,9 @@ timer 3 is done
 	<p><span class="pre">iocore</span> is a completion loop: a program hands a loop a job (receive into this buffer, send
 		these bytes, accept a connection, read a file at an offset, wake at a time) and later gets exactly one answer for it,
 		carrying the buffer back. One thread drives a loop: it submits to it and polls it, and another thread that wants a
-		loop has its own. On Windows the loop is an I/O completion port. On Linux it is epoll: a socket's operation is tried
-		at once, and waits in a queue of the socket's if it would block; a file's runs on a thread of the blocking pool. An
-		operation's answers are the same on both.</p>
+		loop has its own. On Windows the loop is an I/O completion port. On Linux it is epoll, and on macOS a kqueue:
+		a socket's operation is tried at once, and waits in a queue of the socket's if it would block; a file's runs on a
+		thread of the blocking pool. An operation's answers are the same on all three.</p>
 	<p>A job can carry a deadline and belong to a cancel group (<a href="#cancel-groups">below</a>), and a blocking pool
 		runs work that has no completion form: the <a href="conc-io.html#await-io-pool">names, file metadata and child
 		processes</a> an actor awaits run there. Beneath the loop lie <span class="pre">iobuf</span>, owned buffers lent to
@@ -160,13 +160,14 @@ fn main() {
 		answers when it has ended, with no thread waiting for it. What <span class="pre">raw</span> is, and what the loop
 		owns, differ by system. On Windows it is the process handle, and the loop owns it from the call, whatever the
 		result; <span class="pre">lp.close(h)</span> closes it. On Linux it is the process id, and the loop owns only the
-		pidfd it opens for it (<span class="pre">pidfd_open</span>, Linux 5.3 and later); the pid stays the caller's. The
-		answer is Done with <span class="pre">n</span> the exit code; on Linux, for a process a signal ended,
+		pidfd it opens for it (<span class="pre">pidfd_open</span>, Linux 5.3 and later); the pid stays the caller's. On macOS
+		it is the process id too, and what the loop opens and owns is a kqueue that watches the process. The
+		answer is Done with <span class="pre">n</span> the exit code; on Linux and macOS, for a process a signal ended,
 		<span class="pre">n</span> is 0 and the answer's <span class="pre">code</span> is the signal's number (<span class="pre">code</span>
-		is 0 in every other Done). A child is waited for once, on both systems: the wait that answers Done is the only one
-		that does, and a second wait on the same handle fails (on Linux the first reaped the child, and the failure is ECHILD;
+		is 0 in every other Done). A child is waited for once, on every system: the wait that answers Done is the only one
+		that does, and a second wait on the same handle fails (on Linux and macOS the first reaped the child, and the failure is ECHILD;
 		on Windows the handle remembers it was waited for, and the failure is ERROR_WAIT_NO_CHILDREN). A cancelled or timed
-		out wait has answered for nothing. On Linux a child never waited for stays a zombie until its parent reaps it. A wait can be cancelled, can have a deadline, and is cancelled by closing the handle, like any
+		out wait has answered for nothing. On Linux and macOS a child never waited for stays a zombie until its parent reaps it. A wait can be cancelled, can have a deadline, and is cancelled by closing the handle, like any
 		other operation.</p>
 
 	<h2 id="pipes">Pipes on the loop</h2>
