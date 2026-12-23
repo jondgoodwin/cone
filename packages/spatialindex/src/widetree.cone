@@ -165,3 +165,44 @@ fn rayBoxP(r: &RayP, b: &Aabb3, maxT: f32) f32 inline {
   let tFar = x1.min(y1).min(z1.min(maxT));
   if tNear <= tFar {tNear} else {-1.}
 }
+
+// -------- a ray prepared for testing four boxes at once --------
+
+struct RayV {
+  ox: V4;
+  oy: V4;
+  oz: V4;
+  ix: V4;
+  iy: V4;
+  iz: V4;
+  nx: bool;
+  ny: bool;
+  nz: bool;
+
+  fn from(r: &RayP) RayV {
+    RayV(V4() <- fill r.o.x, V4() <- fill r.o.y, V4() <- fill r.o.z,
+      V4() <- fill r.inv.x, V4() <- fill r.inv.y, V4() <- fill r.inv.z,
+      r.nx, r.ny, r.nz)
+  }
+}
+
+// What a ray finds in a node's four boxes: the entry distance of each lane
+// (meaningful where the lane's bit is set) and the lanes that are hit
+struct LaneHits {
+  near: V4;
+  bits: u64;
+}
+
+// The same arithmetic as 'rayBoxP', a lane at a time. An empty lane's inside-out
+// box gives an entry beyond its exit on every ray, so it is never hit.
+fn rayLanes(r: &RayV, nd: &WideNode, maxT: f32) LaneHits inline {
+  let x0 = ((if r.nx {nd.hix} else {nd.lox}) - r.ox) * r.ix;
+  let x1 = ((if r.nx {nd.lox} else {nd.hix}) - r.ox) * r.ix;
+  let y0 = ((if r.ny {nd.hiy} else {nd.loy}) - r.oy) * r.iy;
+  let y1 = ((if r.ny {nd.loy} else {nd.hiy}) - r.oy) * r.iy;
+  let z0 = ((if r.nz {nd.hiz} else {nd.loz}) - r.oz) * r.iz;
+  let z1 = ((if r.nz {nd.loz} else {nd.hiz}) - r.oz) * r.iz;
+  let tNear = x0.max(y0).max(z0.max(0.));
+  let tFar = x1.min(y1).min(z1.min(maxT));
+  LaneHits(tNear, (tNear <= tFar).bits())
+}

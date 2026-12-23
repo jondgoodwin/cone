@@ -183,6 +183,7 @@ pub struct Bvh[T: Copy] {
   /// Recomputes every internal box from the leaves (after `setBox`).
   pub fn refit(self: &uni) {
     tree.refitAll();
+    makeWide();
   }
 
   // Copies the binary tree into 'wide'. The four-wide walks need a stack of about
@@ -207,6 +208,7 @@ pub struct Bvh[T: Copy] {
       i = i + 1usize;
     }
     tree.buildFrom(&uni work);
+    makeWide();
   }
 
   /// Puts many items in at once and builds the tree by binned SAH (an empty
@@ -382,10 +384,48 @@ pub struct Bvh[T: Copy] {
   /// Every item the ray meets within `maxT`, in no particular order, each
   /// given to `visit` with its entry distance; false from it stops.
   pub fn rayAll[F: fn(h: T, p: Proxy, t: f32) bool](self: &, ray: Ray3, maxT: f32, visit: &uni F) {
+    if wideOk {
+      rayAllWide(ray, maxT, visit);
+      return;
+    }
     var wrap = fn(h: T, p: Proxy, t: f32) f32 {
       if visit(h, p, t) {FAR} else {-1.}
     };
     rayCast(ray, maxT, &uni wrap);
+  }
+
+  // 'rayAll' over the four-wide copy: no order to keep, so a node's hit lanes go
+  // on the stack as they come, and an item lane is tested at once
+  fn rayAllWide[F: fn(h: T, p: Proxy, t: f32) bool](self: &, ray: Ray3, maxT: f32, visit: &uni F) {
+    if wide.root == NONE {return;}
+    let r = RayP.from(ray);
+    let rv = RayV.from(&r);
+    var stack = Array[u32, 192]() <- fill 0u32;
+    var sp = 1usize;
+    stack[0usize] = wide.root;
+    while sp > 0usize {
+      sp = sp - 1usize;
+      let nd = wide.nodes[usize.from(stack[sp])];
+      let h = rayLanes(&rv, &nd, maxT);
+      var bits = h.bits;
+      while bits != 0u64 {
+        let lane = usize.from(bits.trailingZeros());
+        bits = bits & (bits - 1u64);
+        let c = nd.child[lane];
+        if (c & LEAF) != 0u32 {
+          let slot = c & SLOT;
+          let it = (trust *items.cell(usize.from(slot)));
+          let t = rayBoxP(&r, &it.box, maxT);
+          if t >= 0. {
+            if !visit(it.handle, items.proxyOf(slot), t) {return;}
+          }
+        }
+        else {
+          stack[sp] = c;
+          sp = sp + 1usize;
+        }
+      }
+    }
   }
 
   /// The `k` items nearest the point by the distance to their boxes (0 for a
