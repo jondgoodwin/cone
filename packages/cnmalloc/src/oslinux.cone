@@ -67,7 +67,7 @@ const alignUnit = 65536usize;
 fn roundPage(x: usize) usize { (x + 4095usize) & ~4095usize }
 
 /// Reserves `bytes` of address space; returns its address, or 0.
-pub fn reserve(bytes: usize) usize {
+pub fn reserve(bytes: usize) usize trust {
   let rb = roundPage(bytes);
   let total = rb + alignUnit;
   // PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE
@@ -81,16 +81,16 @@ pub fn reserve(bytes: usize) usize {
 }
 
 /// Commits memory in a reserved range; false if the system refuses.
-pub fn commit(addr: usize, bytes: usize) bool { mprotect(addr, bytes, 3i32) == 0i32 }   // PROT_READ | PROT_WRITE
+pub fn commit(addr: usize, bytes: usize) bool trust { mprotect(addr, bytes, 3i32) == 0i32 }   // PROT_READ | PROT_WRITE
 
 /// Gives the memory of a committed range back to the system.
-pub fn decommit(addr: usize, bytes: usize) {
+pub fn decommit(addr: usize, bytes: usize) trust {
   madvise(addr, bytes, 4i32);       // MADV_DONTNEED: the pages go back, and read zero when committed again
   mprotect(addr, bytes, 0i32);      // PROT_NONE: a stale access faults
 }
 
 /// Releases a reserved range.
-pub fn release(addr: usize, bytes: usize) { munmap(addr, bytes); }
+pub fn release(addr: usize, bytes: usize) trust { munmap(addr, bytes); }
 
 // ---------------------------------------------------------------------------
 // The clock
@@ -98,13 +98,13 @@ pub fn release(addr: usize, bytes: usize) { munmap(addr, bytes); }
 
 // Milliseconds on the coarse monotonic clock (the vDSO; about 4 ms steps, plenty for a give-back delay)
 /// The system's tick count in milliseconds.
-pub fn tick() u64 {
+pub fn tick() u64 trust {
   var ts = Ts(0i64, 0i64);
   clock_gettime(6i32, &uni ts);     // CLOCK_MONOTONIC_COARSE
   u64.from(ts.sec) * 1000u64 + u64.from(ts.nsec) / 1000000u64
 }
 
-fn nowNs() u64 {
+fn nowNs() u64 trust {
   var ts = Ts(0i64, 0i64);
   clock_gettime(1i32, &uni ts);     // CLOCK_MONOTONIC
   u64.from(ts.sec) * 1000000000u64 + u64.from(ts.nsec)
@@ -114,14 +114,14 @@ fn nowNs() u64 {
 // The lock: three states on the low 32 bits of the pointer-sized lock word (zero is unlocked, static, never allocates)
 // ---------------------------------------------------------------------------
 
-fn cas32(w: *u32, from: u32, to: u32) u32 {
+fn cas32(w: *u32, from: u32, to: u32) u32 trust {
   var o = 0u32;
   var ok = false;
   o, ok = mem.atomicCompareSwap[u32](w, from, to, MemOrder.SeqCst, MemOrder.SeqCst);
   o
 }
 
-fn futexWait(addr: usize, val: u32, ns: u64) {
+fn futexWait(addr: usize, val: u32, ns: u64) trust {
   if ns == 0u64 {
     futexSys(sysFutex, addr, futexWaitPrivate, val, null, 0usize, 0usize);
   } else {
@@ -130,12 +130,12 @@ fn futexWait(addr: usize, val: u32, ns: u64) {
   }
 }
 
-fn futexWake(addr: usize) {
+fn futexWake(addr: usize) trust {
   futexSys(sysFutex, addr, futexWakePrivate, 1u32, null, 0usize, 0usize);
 }
 
 /// Takes the lock `l`, waiting for it.
-pub fn lock(l: usize) {
+pub fn lock(l: usize) trust {
   let w = l as *u32;
   var c = cas32(w, 0u32, 1u32);
   if c == 0u32 { return; }
@@ -158,7 +158,7 @@ pub fn lock(l: usize) {
 pub fn tryLock(l: usize) bool { cas32(l as *u32, 0u32, 1u32) == 0u32 }
 
 /// Releases the lock `l`.
-pub fn unlock(l: usize) {
+pub fn unlock(l: usize) trust {
   if mem.atomicSwap[u32](l as *u32, 0u32, MemOrder.SeqCst) == 2u32 { futexWake(l); }
 }
 
@@ -171,7 +171,7 @@ pub fn unlock(l: usize) {
 // then waits on the sequence it read, so an arm that lands between the two reads makes its wait return at once.
 // ---------------------------------------------------------------------------
 
-fn @c timerMain(blk: usize) usize {
+fn @c timerMain(blk: usize) usize trust {
   let seqp = blk as *u32;
   let quitp = (blk + 4usize) as *u32;
   let dlp = (blk + 8usize) as *u64;
@@ -201,7 +201,7 @@ fn @c timerMain(blk: usize) usize {
 
 // Makes the thread, parked. 0 when it could not be made. Call it with no heap lock held: pthread_create allocates.
 /// Makes a timer that will call `cb` with `ctx`.
-pub fn timerCreate(cb: TimerCb, ctx: usize) usize {
+pub fn timerCreate(cb: TimerCb, ctx: usize) usize trust {
   let blk = mmap(0usize, 4096usize, 3i32, 0x22i32, 0i32 - 1i32, 0i64);   // MAP_PRIVATE | MAP_ANONYMOUS
   if blk == mapFailed { return 0usize; }
   *((blk + 16usize) as *usize) = cb as *u8 as usize;
@@ -216,7 +216,7 @@ pub fn timerCreate(cb: TimerCb, ctx: usize) usize {
 }
 
 /// Arms the timer to fire after `ms` milliseconds.
-pub fn timerArm(timer: usize, ms: u64) {
+pub fn timerArm(timer: usize, ms: u64) trust {
   mem.atomicStore[u64]((timer + 8usize) as *u64, nowNs() + ms * 1000000u64, MemOrder.SeqCst);
   mem.atomicAdd[u32](timer as *u32, 1u32, MemOrder.SeqCst);
   futexWake(timer);
@@ -224,7 +224,7 @@ pub fn timerArm(timer: usize, ms: u64) {
 
 // Stops the thread and frees its page (tests only: a process's timer is never closed). The callback must not be waiting on us.
 /// Closes the timer.
-pub fn timerClose(timer: usize) {
+pub fn timerClose(timer: usize) trust {
   mem.atomicStore[u32]((timer + 4usize) as *u32, 1u32, MemOrder.SeqCst);
   mem.atomicAdd[u32](timer as *u32, 1u32, MemOrder.SeqCst);
   futexWake(timer);
@@ -237,16 +237,16 @@ pub fn timerClose(timer: usize) {
 // ---------------------------------------------------------------------------
 
 /// Writes `n` bytes at `buf` to standard error.
-pub fn writeErr(buf: usize, n: usize) { write(2i32, buf as *u8, n); }
+pub fn writeErr(buf: usize, n: usize) trust { write(2i32, buf as *u8, n); }
 
 // _exit, not exit: exit runs the C library's atexit handlers and destructors, which free
 /// Ends the process after a fatal error.
-pub fn fatal() { _exit(3i32); }
+pub fn fatal() trust { _exit(3i32); }
 
 // The text of an environment variable into buf (size bytes of scratch), copied at once so that the parse never reads
 // 'environ' while another thread calls setenv: its length, or 0 when it is not set or does not fit
 /// Reads an environment variable into `buf`; the length, or 0 if it is not set.
-pub fn getEnv(name: cstr, buf: usize, size: usize) usize {
+pub fn getEnv(name: cstr, buf: usize, size: usize) usize trust {
   let v = getenv(name) as usize;
   if v == 0usize { return 0usize; }
   var n = 0usize;
@@ -260,7 +260,7 @@ pub fn getEnv(name: cstr, buf: usize, size: usize) usize {
 }
 
 /// The number of logical processors.
-pub fn processors() usize { usize.from(sysconf(84i32)) }    // _SC_NPROCESSORS_ONLN
+pub fn processors() usize trust { usize.from(sysconf(84i32)) }    // _SC_NPROCESSORS_ONLN
 
 // ---------------------------------------------------------------------------
 // Foreign blocks: made by the C library before the shim took the names (the dynamic loader, glibc's own start-up) or
@@ -270,26 +270,26 @@ pub fn processors() usize { usize.from(sysconf(84i32)) }    // _SC_NPROCESSORS_O
 // ---------------------------------------------------------------------------
 
 /// The address of the C library's `free`.
-pub fn foreignFree() usize { &__libc_free as usize }
+pub fn foreignFree() usize trust { &__libc_free as usize }
 /// The address of the C library's `realloc`.
-pub fn foreignRealloc() usize { &__libc_realloc as usize }
+pub fn foreignRealloc() usize trust { &__libc_realloc as usize }
 /// The address of the C library's size-of-block function.
-pub fn foreignMsize() usize { dlsym(0xFFFFFFFFFFFFFFFFusize, "malloc_usable_size") }   // RTLD_NEXT is (void*)-1 on glibc
+pub fn foreignMsize() usize trust { dlsym(0xFFFFFFFFFFFFFFFFusize, "malloc_usable_size") }   // RTLD_NEXT is (void*)-1 on glibc
 /// The address of the C library's free for aligned blocks.
-pub fn foreignAFree() usize { &__libc_free as usize }                  // glibc's aligned blocks are freed by free
+pub fn foreignAFree() usize trust { &__libc_free as usize }                  // glibc's aligned blocks are freed by free
 /// The address of the C library's realloc for aligned blocks.
-pub fn foreignARealloc() usize { &foreignAlignedRealloc as usize }
+pub fn foreignARealloc() usize trust { &foreignAlignedRealloc as usize }
 /// The address of the C library's size-of-block function for aligned blocks.
-pub fn foreignAMsize() usize { &foreignAlignedMsize as usize }
+pub fn foreignAMsize() usize trust { &foreignAlignedMsize as usize }
 
 // The Windows names these two answer are not in the Linux shim, so nothing reaches them from the standard API; they keep
 // the heap's table whole (cnm_aligned_realloc and cnm_aligned_msize on a foreign block, which the package's tests call)
-fn foreignAlignedMsize(p: *u8, a: usize, o: usize) usize {
+fn foreignAlignedMsize(p: *u8, a: usize, o: usize) usize trust {
   let f = foreignMsize() as &fn @c (p: *u8) usize;
   f(p)
 }
 
-fn foreignAlignedRealloc(p: *u8, n: usize, a: usize) *u8 {
+fn foreignAlignedRealloc(p: *u8, n: usize, a: usize) *u8 trust {
   let q = __libc_memalign(a, n);
   if q as usize == 0usize { return q; }
   let old = foreignAlignedMsize(p, a, 0usize);
@@ -301,46 +301,46 @@ fn foreignAlignedRealloc(p: *u8, n: usize, a: usize) *u8 {
 } #else {
 
 /// Reserves `bytes` of address space; 0 on this system.
-pub fn reserve(bytes: usize) usize { 0usize }
+pub fn reserve(bytes: usize) usize trust { 0usize }
 /// Commits memory in a reserved range; false on this system.
-pub fn commit(addr: usize, bytes: usize) bool { false }
+pub fn commit(addr: usize, bytes: usize) bool trust { false }
 /// Gives the memory of a committed range back to the system.
-pub fn decommit(addr: usize, bytes: usize) { }
+pub fn decommit(addr: usize, bytes: usize) trust { }
 /// Releases a reserved range.
-pub fn release(addr: usize, bytes: usize) { }
+pub fn release(addr: usize, bytes: usize) trust { }
 /// The system's tick count in milliseconds.
-pub fn tick() u64 { 0u64 }
+pub fn tick() u64 trust { 0u64 }
 /// Takes the lock `l`, waiting for it.
-pub fn lock(l: usize) { }
+pub fn lock(l: usize) trust { }
 /// Takes the lock `l` if it is free; false if not.
 pub fn tryLock(l: usize) bool { false }
 /// Releases the lock `l`.
-pub fn unlock(l: usize) { }
+pub fn unlock(l: usize) trust { }
 /// Makes a timer that will call `cb` with `ctx`.
-pub fn timerCreate(cb: TimerCb, ctx: usize) usize { 0usize }
+pub fn timerCreate(cb: TimerCb, ctx: usize) usize trust { 0usize }
 /// Arms the timer to fire after `ms` milliseconds.
-pub fn timerArm(timer: usize, ms: u64) { }
+pub fn timerArm(timer: usize, ms: u64) trust { }
 /// Closes the timer.
-pub fn timerClose(timer: usize) { }
+pub fn timerClose(timer: usize) trust { }
 /// Writes `n` bytes at `buf` to standard error.
-pub fn writeErr(buf: usize, n: usize) { }
+pub fn writeErr(buf: usize, n: usize) trust { }
 /// Ends the process after a fatal error.
-pub fn fatal() { }
+pub fn fatal() trust { }
 /// Reads an environment variable into `buf`; the length, or 0 if it is not set.
-pub fn getEnv(name: cstr, buf: usize, size: usize) usize { 0usize }
+pub fn getEnv(name: cstr, buf: usize, size: usize) usize trust { 0usize }
 /// The number of logical processors.
-pub fn processors() usize { 0usize }
+pub fn processors() usize trust { 0usize }
 /// The address of the C library's `free`.
-pub fn foreignFree() usize { 0usize }
+pub fn foreignFree() usize trust { 0usize }
 /// The address of the C library's `realloc`.
-pub fn foreignRealloc() usize { 0usize }
+pub fn foreignRealloc() usize trust { 0usize }
 /// The address of the C library's `_msize`.
-pub fn foreignMsize() usize { 0usize }
+pub fn foreignMsize() usize trust { 0usize }
 /// The address of the C library's `_aligned_free`.
-pub fn foreignAFree() usize { 0usize }
+pub fn foreignAFree() usize trust { 0usize }
 /// The address of the C library's `_aligned_realloc`.
-pub fn foreignARealloc() usize { 0usize }
+pub fn foreignARealloc() usize trust { 0usize }
 /// The address of the C library's `_aligned_msize`.
-pub fn foreignAMsize() usize { 0usize }
+pub fn foreignAMsize() usize trust { 0usize }
 
 }
