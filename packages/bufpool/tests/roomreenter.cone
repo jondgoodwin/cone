@@ -43,7 +43,7 @@ let lateId: Atomic[u32];
 var @threadlocal lateBlock: usize = 0usize;
 var @threadlocal lateBytes: usize = 0usize;
 
-fn @initpure init() {
+fn @initpure init() trust {
   runs = Atomic[u64].of(0u64);
   mode = Atomic[u64].of(0u64);
   wakeBytes = Atomic[usize].of(4096usize);
@@ -55,7 +55,7 @@ fn @initpure init() {
 }
 
 // The thread-exit callback that runs after the pool's: it drops a block, which is a late return
-fn @c lateDrop() {
+fn @c lateDrop() trust {
   if lateBlock != 0usize {
     let b = lateBlock;
     lateBlock = 0usize;
@@ -63,7 +63,7 @@ fn @c lateDrop() {
   }
 }
 
-fn @c wake() {
+fn @c wake() trust {
   runs.add(1u64);
   if finalPhase.load() == 1u64 {
     stdio.printStr("final: the wake ran\n");
@@ -97,14 +97,14 @@ fn @c wake() {
   }
 }
 
-fn pool() &MemRegion {bufferPool() as &MemRegion}
+fn pool() &MemRegion trust {bufferPool() as &MemRegion}
 
 fn at(base: usize, i: usize) *usize {(base as *usize) + i}
 
 // Every block of n takes is its own: a block handed out twice would take the tag of the later
 // write. Then every block home, and every slab back with the OS once the cache is given back.
 // The wake is off while this runs
-fn check(bytes: usize, n: usize) bool {
+fn check(bytes: usize, n: usize) bool trust {
   mode.store(0u64);
   let r = pool();
   let base = libc.malloc(n * 8usize) as usize;
@@ -148,7 +148,7 @@ struct Job {
 }
 
 // A thread that takes count blocks and returns them, and makes room as 'how' says, with the wake armed
-fn worker(j: Job) u64 {
+fn worker(j: Job) u64 trust {
   let r = pool();
   let base = libc.malloc(j.count * 8usize) as usize;
   var i = 0usize;
@@ -197,7 +197,7 @@ fn setMode(m: u64, bytes: usize) {
 }
 
 // A return with no cache, on this thread
-fn noCache() bool {
+fn noCache() bool trust {
   let before = runs.load();
   let p = tryAllocate(mib(1usize));
   armRoomWake();
@@ -206,7 +206,7 @@ fn noCache() bool {
 }
 
 // trimEverything with blocks in this thread's cache
-fn trimAll() bool {
+fn trimAll() bool trust {
   let before = runs.load();
   var i = 0usize;
   let r = pool();
@@ -220,7 +220,7 @@ fn trimAll() bool {
 }
 
 // A trim that gives a slab back to the OS
-fn slabBack() bool {
+fn slabBack() bool trust {
   let before = runs.load();
   let r = pool();
   let a = tryAllocate(mib(1usize));
@@ -232,7 +232,7 @@ fn slabBack() bool {
   runs.load() > before
 }
 
-fn oversize() bool {
+fn oversize() bool trust {
   let before = runs.load();
   let p = tryAllocate(mib(2usize));
   armRoomWake();
@@ -245,7 +245,7 @@ fn oversize() bool {
 // announced when the take's line is whole. The wake takes a slab of its own on the way, and there is
 // room left for the take's, so the take goes on into its line: a wake that ran while the line was
 // the take's scratch would have its blocks overwritten there and lost
-fn refill() bool {
+fn refill() bool trust {
   let before = runs.load();
   let r = pool();
   var x = Array[usize, 22]() <- fill 0usize;
@@ -261,7 +261,7 @@ fn refill() bool {
   runs.load() > before
 }
 
-fn main() i32 {
+fn main() i32 trust {
   setLimits(8388608usize, 0usize);
   var m = 1u64;
   while m <= 4u64 {
