@@ -6973,17 +6973,6 @@ pub fn serializeValue[T](v: &T, s: &<uni Serializer + ShapeKeeping) where T is S
   }
 }
 
-fn dataField[F](d: &<uni Deserializer + ShapeKeeping, r: *MemRegion, name: &'static str) Result[F, DataError] where F is Deserialize[F] {
-  match deserializeValue[F](d, r) {
-    case let Ok(v) { Ok[F, DataError](v) }
-    case let Err(e) {
-      var e2 = e;
-      e2.inside(name);
-      Err[F, DataError](e2)
-    }
-  }
-}
-
 /// Reads a value through a deserializer into region `r` (see Deserialize): a bool, a
 /// number (out of range is a Range error, never a wrap), a type that is Deserialize,
 /// or a struct (members in any order; a missing one is an error naming it; an unknown
@@ -7084,7 +7073,13 @@ pub fn deserializeRecord[T](d: &<uni Deserializer + ShapeKeeping, r: *MemRegion)
         let which = d.matchField(&fieldNames)?;
         var i = 0usize;
         #each #f in #fields(T) {
-          if which == i { p.#f = Some[#f.type](dataField[#f.type](d, r, #f.name)?); }
+          if which == i {
+            // The value goes into its slot from the match: no Result is built again to carry the field's name
+            match deserializeValue[#f.type](d, r) {
+              case let Ok(v) { p.#f = Some[#f.type](v); }
+              case let Err(e) { var e2 = e; e2.inside(#f.name); return Err[T, DataError](e2); }
+            }
+          }
           i = i + 1usize;
         }
         if which == dataFieldCount[T]() { d.skipValue()?; }
@@ -7093,7 +7088,13 @@ pub fn deserializeRecord[T](d: &<uni Deserializer + ShapeKeeping, r: *MemRegion)
         var i = 0usize;
         var found = false;
         #each #f in #fields(T) {
-          if at == i { found = true; p.#f = Some[#f.type](dataField[#f.type](d, r, #f.name)?); }
+          if at == i {
+            found = true;
+            match deserializeValue[#f.type](d, r) {
+              case let Ok(v) { p.#f = Some[#f.type](v); }
+              case let Err(e) { var e2 = e; e2.inside(#f.name); return Err[T, DataError](e2); }
+            }
+          }
           i = i + 1usize;
         }
         if !found { d.skipValue()?; }
