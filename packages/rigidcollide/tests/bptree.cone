@@ -1,0 +1,108 @@
+// The broad phase's queries on its tree against the same queries on a list scan. A SweepAndPrune builds the tree once many
+// queries come with no body changed in between; a second one, whose first body is "moved" (to where it was) before every
+// query, never gets to build, so it scans: the two must answer alike, for rays and boxes, with layers, after bodies move and go.
+
+mod bptree;
+
+import testing use *;
+import collections use List;
+import geomath use *;
+import noise;
+import rigidcollide use *;
+
+struct Rng { state: u32; }
+
+fn nextf(r: &uni Rng) f32 {
+  r.state = noise.pcg(r.state + 1u32);
+  noise.toUnit(r.state)
+}
+
+fn rand(r: &uni Rng, lo: f32, hi: f32) f32 { lo + (hi - lo) * nextf(r) }
+
+fn sameIds(a: &List[u32], b: &List[u32]) bool {
+  if a.len() != b.len() { return false; }
+  var i = 0usize;
+  while i < a.len() {
+    if *a[i] != *b[i] { return false; }
+    i = i + 1usize;
+  }
+  true
+}
+
+// Asks both for the same rays and boxes; returns how many answers differ and how many were not empty.
+fn compare(tree: &uni SweepAndPrune, scan: &uni SweepAndPrune, r: &uni Rng, queries: usize, anchor: Aabb3, mask: u32) Vec3 {
+  var differ = 0.f;
+  var nonEmpty = 0.f;
+  var ia = List[u32]();
+  var ib = List[u32]();
+  var q = 0usize;
+  while q < queries {
+    scan.update(0u32, anchor);
+    let o = Vec3(rand(&uni *r, -30., 30.), rand(&uni *r, -30., 30.), rand(&uni *r, -30., 30.));
+    let d = Vec3(rand(&uni *r, -1., 1.), rand(&uni *r, -1., 1.), rand(&uni *r, -1., 1.));
+    tree.queryRay(o, d, 60., mask, &uni ia);
+    scan.queryRay(o, d, 60., mask, &uni ib);
+    if !sameIds(&ia, &ib) { differ = differ + 1.; }
+    if ia.len() > 0usize { nonEmpty = nonEmpty + 1.; }
+    scan.update(0u32, anchor);
+    let c = Vec3(rand(&uni *r, -30., 30.), rand(&uni *r, -30., 30.), rand(&uni *r, -30., 30.));
+    let box = Aabb3.fromCenter(c, Vec3(rand(&uni *r, 0.1, 6.), rand(&uni *r, 0.1, 6.), rand(&uni *r, 0.1, 6.)));
+    tree.queryBox(box, mask, &uni ia);
+    scan.queryBox(box, mask, &uni ib);
+    if !sameIds(&ia, &ib) { differ = differ + 1.; }
+    if ia.len() > 0usize { nonEmpty = nonEmpty + 1.; }
+    q = q + 1usize;
+  }
+  Vec3(differ, nonEmpty, 0.)
+}
+
+fn main() i32 {
+  var r = Rng(7u32);
+  var tree = SweepAndPrune();
+  var scan = SweepAndPrune();
+  var boxes = List[Aabb3]();
+  var i = 0u32;
+  while i < 300u32 {
+    let c = Vec3(rand(&uni r, -25., 25.), rand(&uni r, -25., 25.), rand(&uni r, -25., 25.));
+    let b = Aabb3.fromCenter(c, Vec3(rand(&uni r, 0.2, 2.), rand(&uni r, 0.2, 2.), rand(&uni r, 0.2, 2.)));
+    boxes.push(b);
+    let layer = 1u32 << (i % 3u32);
+    tree.add(i, b, layer, 0xffffffffu32, false);
+    scan.add(i, b, layer, 0xffffffffu32, false);
+    i = i + 1u32;
+  }
+  var res = compare(&uni tree, &uni scan, &uni r, 150usize, *boxes[0], 0xffffffffu32);
+  expectFloat(f64.from(res.x), 0., 0., "300 bodies: tree answers equal the scan's");
+  expectBool(res.y > 100., true, "the queries find bodies");
+  res = compare(&uni tree, &uni scan, &uni r, 100usize, *boxes[0], 2u32);
+  expectFloat(f64.from(res.x), 0., 0., "layer mask 2: equal");
+  // move some, remove some: the tree is built again from the new boxes
+  i = 1u32;
+  while i < 300u32 {
+    if i % 3u32 == 0u32 {
+      let b = Aabb3.fromCenter(Vec3(rand(&uni r, -25., 25.), rand(&uni r, -25., 25.), rand(&uni r, -25., 25.)), Vec3(1., 1., 1.));
+      tree.update(i, b);
+      scan.update(i, b);
+    } else if i % 7u32 == 0u32 {
+      tree.remove(i);
+      scan.remove(i);
+    }
+    i = i + 1u32;
+  }
+  res = compare(&uni tree, &uni scan, &uni r, 150usize, *boxes[0], 0xffffffffu32);
+  expectFloat(f64.from(res.x), 0., 0., "after moves and removals: equal");
+  expectBool(res.y > 100., true, "still finds bodies");
+  // a few bodies: no tree, still right; none at all
+  var small = SweepAndPrune();
+  var out = List[u32]();
+  small.queryRay(Vec3(0., 0., 0.), Vec3(1., 0., 0.), 10., 0xffffffffu32, &uni out);
+  expectInt(i64.from(out.len()), 0, "empty broad phase");
+  small.add(3u32, Aabb3.fromCenter(Vec3(5., 0., 0.), Vec3(1., 1., 1.)), 1u32, 1u32, false);
+  var q = 0usize;
+  while q < 40usize {
+    small.queryRay(Vec3(0., 0., 0.), Vec3(1., 0., 0.), 10., 0xffffffffu32, &uni out);
+    q = q + 1usize;
+  }
+  expectInt(i64.from(out.len()), 1, "one body");
+  done()
+}
