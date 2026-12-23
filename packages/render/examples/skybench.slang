@@ -92,7 +92,7 @@ void sceneMain(uint3 id : SV_DispatchThreadID) {
     // the ground
     if (dir.y < -0.0001) { hitT = -eye / dir.y; }
     // the hill: an ellipsoid of radii (4000, 900, 3000) m, centre 'cam2.z' ahead on the ground
-    float3 centre = float3(0.0, 0.0, bench.cam2.z);
+    float3 centre = bench.cam2.z * float3(sin(bench.cam2.w), 0.0, cos(bench.cam2.w));
     float3 radii = float3(4000.0, 900.0, 3000.0);
     float3 o = (float3(0.0, eye, 0.0) - centre) / radii;
     float3 d = dir / radii;
