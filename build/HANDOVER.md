@@ -1,0 +1,23 @@
+# HANDOVER, lane 5898 -> next (row 1710, part 9 spatialindex vs Embree)
+Worktree C:\src\cone-wt-5893, branch lane-5893-spatialindex-embree, base d284a43bf. Design: C:\src\zz-lane-checkpoints\row-1710-design.md (+ lane-5893 handover row-1710-handover.md, still valid for VM job design).
+## Done (all committed, packages/spatialindex `congo test` 5/5 pass at each; run with CONE_DEPS=C:\src\cone-wt-5893\build\x64-release\conestd-cone through loaded-run -LrLane <N> -LrCores 2 python tools/congo/congo.py test)
+- 05f828e83 (lane 5893) widetree.cone + lattice/axis tests (tests/bvh.cone, .out 614 checks)
+- 3a7a4a2b2 A: Bvh.rayCast binary walk uses RayP/rayBoxP (precomputed inverse dir + sign)
+- 8ba2441e4 B: rayAll over wide copy (RayV/rayLanes added to widetree.cone; rayAllWide; makeWide() called in rebuild() and refit(); wideOk cleared by insert/remove/move/moveRefit/setBox)
+- bc4d2ac8e C: rayCast/rayNearest wide (rayCastWide, sorted push farthest first, parallel f32 dist stack)
+- d75824719 D: overlapAabb wide (overlapWide)  <- HEAD
+No other package depends on spatialindex (grep packages/*/congo.toml).
+## Harness (C:\src\zz-pkgsweep-1710, started, NOT yet compiled or run)
+- cone/geobench1710.cone written (modes 1 build [prints sah], 2 box, 3 ray-all, 4 rayNearest, 5 refit). Never compiled: compile it first (copy to packages/spatialindex/examples/ in a scratch checkout, `congo run --release examples/geobench1710.cone -- 1`); fix any syntax slips (the `match ... Some(h) => {...},` arms in mode 4, `h.t` field name of Hit).
+- cpp/bench.h copied from 1679. STILL TO WRITE: cpp/embree_bench.cpp (copy zz-pkgsweep-1679/cpp/embree_bench.cpp, add mode 4 = rtcCollide twin: scene1 of 10,000 user-geometry boxes Aabb3.fromCenter(c,(4,4,4)) from the same rng (build outside timed region), callback RTCCollideFunc(void*, RTCCollision*, unsigned n) with an exact box-box test on primID0/primID1 and hits++ ; boundsFn must then read the box array through a->geometryUserPtr instead of the global; expect hits 9901 like the point query; if rtcCollide errors, print rtcGetDeviceError to stderr and keep the old point-query row), runner1710.py (copy 1679 runner / 5807 runner: per round, rotate the order of impls cone-master, cone-A..cone-D, embree; rows: build(1/embree 1), box vs point query (2 / embree 2), box vs collide (2 / embree 4), ray-all (3 / embree 3), cone-only: 4 rayNearest, 5 refit; print medians+spread, head/master ratios, the OUT lines equal across variants (hits and tsum must match master's), sah beside build), onvm.sh (from 1679: build embree cache, conec at head hash once; then per variant: `git checkout <commit> -- packages/spatialindex/src` in conesrc, `congo run --release examples/geobench1710.cone -- 1`, copy the binary as cone-<tag>; master variant = d284a43bf's src), vm-job.sh (from 1679 vm-job.sh, take hashes as args), plus a perf record of mode 1 (cone-D and embree) with `perf report --no-children` for the build profile (9.3).
+- Request: timed-request.json {"command":"pwsh","args":["-NoProfile","-File","C:/src/factory/tools/bench-vm-run.ps1","-BvLane","<N>","bash","C:/src/zz-pkgsweep-1710/vm-job.sh", "<hashes>"],"cwd":"C:/src/zz-pkgsweep-1710","quiet":false,"maxRunMin":60}; outcome "checkpoint", timed true. Rust bvh-crate rows: skipped on purpose (identical Cone modes 1-3 as row 1672; "no slower" is shown by head/master Cone ratios); say so in the PR.
+## Left
+1. Finish harness above; compile geobench1710 locally; sanity A/B locally with loaded-run (ratios only) if cheap.
+2. ONE VM request: master + A..D vs Embree, 7 rounds, plus build profile (9.3).
+3. After the VM result: 9.3 build fix chosen from the profile (Embree: 48% SAH bin search; Cone now has part 2's build), maybe a second VM request limited to build variants; PR (table with medians+spreads, SAH cost beside build, ties unspecified between equal-distance hits, Question 64: baseline SSE2 4-lane only, say what AVX2 would be worth (not measured)), left[] naming build if not done. Checks for result.json: package tests pass (log), names-check.ps1, quality-pass.
+4. Local checks to run before PR: names-check.ps1 on the package; rigidcollide/rigiddynamics don't use spatialindex; loaded-run suite per gate-reach.md.
+## Judgement calls so far
+- makeWide() in refit() too (cost to measure with mode 5; if refit-heavy row slows >3%, only rebuild() builds it).
+- wide copy invalidated by any mutation other than rebuild/refit; fallback is the binary walk (same RayP math).
+- Ties between equal entry distances are visited in unspecified order.
+- Line endings: bvh.cone CRLF in repo; widetree.cone LF in working tree (git autocrlf handles it).
