@@ -340,13 +340,18 @@ pub fn surfaceNet[S: Shape](shape: &S, box: Aabb3, cellSize: f32, relax: u32, sp
   // The samples: first each skipped block's centre distance (its sign is
   // every one of its samples'), then the distance itself wherever a block
   // that may meet the surface needs it
+  // With every sample wanted (not sparse) the one pass at the end fills 'values'
+  // as it goes; the sparse pass needs the two lists first, to mark and to hold
   var values = List[f32].withCapacity(points);
-  var needed = List[u8].withCapacity(points);
-  var i = 0usize;
-  while i < points {
-    values.push(0.);
-    needed.push(if sparse { 0u8 } else { 1u8 });
-    i = i + 1usize;
+  var needed = List[u8]();
+  if sparse {
+    needed.reserve(points);
+    var i = 0usize;
+    while i < points {
+      values.push(0.);
+      needed.push(0u8);
+      i = i + 1usize;
+    }
   }
   let blocksX = (nx + NetBlock - 1usize) / NetBlock;
   let blocksY = (ny + NetBlock - 1usize) / NetBlock;
@@ -406,17 +411,25 @@ pub fn surfaceNet[S: Shape](shape: &S, box: Aabb3, cellSize: f32, relax: u32, sp
     while y < py {
       var x = 0usize;
       while x < px {
-        let at = x + px * (y + py * z);
-        if *needed[at] == 1u8 {
-          values.set(at, shape.distance(Vec3(lo.x + cs * f32.from(x), lo.y + cs * f32.from(y), lo.z + cs * f32.from(z))));
-          evaluations = evaluations + 1u64;
-          sampled = sampled + 1u64;
+        if sparse {
+          let at = x + px * (y + py * z);
+          if *needed[at] == 1u8 {
+            values.set(at, shape.distance(Vec3(lo.x + cs * f32.from(x), lo.y + cs * f32.from(y), lo.z + cs * f32.from(z))));
+            evaluations = evaluations + 1u64;
+            sampled = sampled + 1u64;
+          }
+        } else {
+          values.push(shape.distance(Vec3(lo.x + cs * f32.from(x), lo.y + cs * f32.from(y), lo.z + cs * f32.from(z))));
         }
         x = x + 1usize;
       }
       y = y + 1usize;
     }
     z = z + 1usize;
+  }
+  if !sparse {
+    evaluations = evaluations + u64.from(points);
+    sampled = sampled + u64.from(points);
   }
 
   // The cells: each crossed one's corner signs and its pieces' vertices, at
@@ -522,7 +535,8 @@ pub fn surfaceNet[S: Shape](shape: &S, box: Aabb3, cellSize: f32, relax: u32, sp
 
   // The quads: one across each grid edge the surface crosses, its four
   // cells counterclockwise round the edge seen from the outside end
-  var quads = List[u32]();
+  // A closed surface has about as many quads as vertices, four indices each
+  var quads = List[u32].withCapacity(positions.len() * 4usize);
   z = 0usize;
   while z < pz {
     var y = 0usize;
@@ -546,7 +560,7 @@ pub fn surfaceNet[S: Shape](shape: &S, box: Aabb3, cellSize: f32, relax: u32, sp
             let across = *values[at + step] < 0.;
             if inside != across {
               // The four cells, counterclockwise about +a
-              var vs = List[u32].withCapacity(4usize);
+              var vs = Array[u32, 4]() <- fill 0u32;
               var k = 0usize;
               while k < 4usize {
                 let cu = if k == 1usize || k == 2usize { pu } else { pu - 1usize };
@@ -560,14 +574,14 @@ pub fn surfaceNet[S: Shape](shape: &S, box: Aabb3, cellSize: f32, relax: u32, sp
                 let e = u32.from(a) * 4u32 + u32.from(pu - cu) + 2u32 * u32.from(pv - cv);
                 let piece = *tables.edgePiece[usize.from(config * 12u32 + e)];
                 assertDebug(piece != NoPiece && *firstVertex[cell] != mesh.NoIndex);
-                vs.push(*firstVertex[cell] + u32.from(piece));
+                vs[k] = *firstVertex[cell] + u32.from(piece);
                 k = k + 1usize;
               }
               // Outward is +a when the lower end is inside
               if inside {
-                quads.push(*vs[0usize]); quads.push(*vs[1usize]); quads.push(*vs[2usize]); quads.push(*vs[3usize]);
+                quads.push(vs[0usize]); quads.push(vs[1usize]); quads.push(vs[2usize]); quads.push(vs[3usize]);
               } else {
-                quads.push(*vs[0usize]); quads.push(*vs[3usize]); quads.push(*vs[2usize]); quads.push(*vs[1usize]);
+                quads.push(vs[0usize]); quads.push(vs[3usize]); quads.push(vs[2usize]); quads.push(vs[1usize]);
               }
             }
           }
