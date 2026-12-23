@@ -230,7 +230,7 @@ struct Wire is ConnFacts {
   pub fn isIdle(self: &, c: ConnRef) bool {drv.isIdle(c.id)}
 
   /// Takes.
-  pub fn takes(self: &, c: ConnRef) bool {
+  pub fn takes(self: &uni, c: ConnRef) bool {
     if !c.quic {return drv.takesRequests(c.id);}
     h3.takesRequests(c.qid)
   }
@@ -239,7 +239,7 @@ struct Wire is ConnFacts {
   pub fn protocol(self: &, c: ConnRef) Option[Version] {drv.protocol(c.id)}
 
   /// H3 room.
-  pub fn h3Room(self: &, c: ConnRef) bool {h3.hasRoom(c.qid)}
+  pub fn h3Room(self: &uni, c: ConnRef) bool {h3.hasRoom(c.qid)}
 }
 
 /// A client of HTTP and HTTPS servers on one Loop (see the package guide)
@@ -340,7 +340,7 @@ pub struct Client {
 
   /// Connections its HTTP/3 plug-in still holds (0 without one): a client
   /// being let go waits for them as for its driver's.
-  pub fn http3Live(self: &) usize {wire.h3.live()}
+  pub fn http3Live(self: &uni) usize {wire.h3.live()}
 
   /// Fetches waiting for a connection.
   pub fn queued(self: &) u32 {cc.queuedN}
@@ -624,7 +624,7 @@ pub struct Client {
 
   /// The latest a poll of the loop may wait to (see the package guide,
   /// THE CLIENT)
-  pub fn wakeAt(self: &) Instant {
+  pub fn wakeAt(self: &uni) Instant {
     if ready.len() > 0usize || cc.wantSchedule {return Instant();}
     var w = wire.drv.wakeAt();
     let pw = wire.h3.wakeAt();
@@ -696,7 +696,7 @@ pub struct Client {
     var rounds = 0u32;
     while rounds < 64u32 {
       let got = self.takeDriverEvents(lp) + self.takeH3Events(lp);
-      cc.learnAll(&wire);
+      cc.learnAll(&uni wire);
       self.attemptsDue(lp);
       // (the pool begins a pass only when an event has asked for one)
       let did = self.schedule(lp);
@@ -756,7 +756,7 @@ pub struct Client {
   fn schedule(self: &uni, lp: &uni Loop) bool {
     var did = false;
     while true {
-      match cc.next(&wire) {
+      match cc.next(&uni wire) {
         case let Some(c) {
           if self.exec(lp, c) {did = true;}
         }
@@ -867,14 +867,14 @@ pub struct Client {
   // A pooled connection's event: connected, or closed
   fn onConn(self: &uni, lp: &uni Loop, pc: u32, e: &httpconn.Event) {
     if e.kind == httpconn.EventKind.Connected {
-      cc.connected(pc, &wire);
+      cc.connected(pc, &uni wire);
       self.drain(lp);
       return;
     }
     if e.kind == httpconn.EventKind.Settings {
       var pe = PoolEvent.make(PoolEventKind.Settings);
       pe.pc = pc;
-      cc.on(&pe, &wire);
+      cc.on(&pe, &uni wire);
       return;
     }
     if e.kind != httpconn.EventKind.Closed {return;}
@@ -1045,7 +1045,7 @@ pub struct Client {
   // before its Closed, so a fetch left is one it lost). Both are the core's, the client actor's connections end there too
   fn onH3Conn(self: &uni, lp: &uni Loop, pc: u32, e: &H3Event) {
     if e.kind == H3Kind.Connected {
-      cc.connected(pc, &wire);
+      cc.connected(pc, &uni wire);
       return;
     }
     if e.kind != H3Kind.Closed {return;}
@@ -1257,19 +1257,19 @@ pub struct Client {
   // Fetch fi's exchange ended well: its connection is free again (or carries
   // on), and the fetch is Done, or follows its redirect
   fn reqDone(self: &uni, lp: &uni Loop, fi: u32) {
-    cc.requestDone(fi, &wire);
+    cc.requestDone(fi, &uni wire);
     self.drain(lp);
   }
 
   // Fetch fi's exchange failed with fl: retried when that is safe, else Failed
   fn reqFailed(self: &uni, lp: &uni Loop, fi: u32, fl: Failure) {
-    cc.requestFailed(fi, fl, &wire);
+    cc.requestFailed(fi, fl, &uni wire);
     self.drain(lp);
   }
 
   // Fetch fi's exchange was cancelled, or timed out (the driver's own timeout)
   fn reqStopped(self: &uni, lp: &uni Loop, fi: u32, timedOut: bool) {
-    cc.requestStopped(fi, timedOut, &wire);
+    cc.requestStopped(fi, timedOut, &uni wire);
     self.drain(lp);
   }
 
