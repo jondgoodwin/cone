@@ -519,13 +519,15 @@ struct Dfa {
     let jump = skip || filt;
     let stayOn = !filt && !dp.looks;
     var p = from;
+    var i0 = *init[0];
     while p < tlen {
-      if jump && s == *init[0] {
+      let first = s == i0;
+      if jump && first {
         let at = if skip { findPrefix(text, p, prefix) } else { pf.next(text, p) };
         if at == noPos { return noPos; }
         p = at;
       }
-      if miss < 32 && stayOn && s == *init[0] {
+      if miss < 32 && stayOn && first {
         // in the first state: skip the bytes that leave it as it was; a text where that finds
         // runs shorter than four bytes (nearly every byte starts a match) stops trying; a run of
         // four or more earns one try back
@@ -534,14 +536,16 @@ struct Dfa {
         if p - p0 < 4 { miss = miss + 1; } else if miss > 0 { miss = miss - 1; }
         if p >= tlen { break; }
       }
+      // one step with all the bookkeeping: a state not yet known, a match, the first state's learning
       let c = usize.from(*dp.classMap[usize.from(text[p])]);
       var t = *table[usize.from(s) + c];
       let fl = flushes;
-      let atInit = miss < 32 && stayOn && s == *init[0];
+      let atInit = miss < 32 && stayOn && first;
       if t == unknownT {
         progress = p - from;
         t = compute(g, dp, s, c);
         if t == giveUpT { return gaveUp; }
+        i0 = *init[0];
       }
       if (t & matchBit) != 0 {
         last = p;
@@ -551,6 +555,20 @@ struct Dfa {
       s = t & stateMask;
       if s == 0 { return last; }
       p = p + 1;
+      // then the run of known steps without a match, which is nearly all of a text. It stops, back to
+      // the steps above, on a match, a state not yet known, or (where the first state is special) a return to it
+      let special = jump || (stayOn && miss < 32);
+      if !special || s != i0 {
+        while p < tlen {
+          let c2 = usize.from(*dp.classMap[usize.from(text[p])]);
+          let t2 = *table[usize.from(s) + c2];
+          if (t2 & matchBit) != 0 { break; }
+          s = t2;
+          if s == 0 { return last; }
+          p = p + 1;
+          if special && s == i0 { break; }
+        }
+      }
     }
     var t = *table[usize.from(s) + dp.nclasses];
     if t == unknownT {
