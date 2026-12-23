@@ -79,7 +79,7 @@ fn pump(r: &uni Rig) {
   while did {
     did = false;
     while true {
-      match r.core.next(&r.fk) {
+      match r.core.next(&uni r.fk) {
         case let Some(c) {
           run(r, c);
           did = true;
@@ -96,7 +96,7 @@ fn run(r: &uni Rig, c: Command) {
     r.opens = r.opens + 1u32;
     var e = PoolEvent.make(PoolEventKind.Connected);
     e.pc = c.pc;
-    r.core.on(&e, &r.fk);
+    r.core.on(&e, &uni r.fk);
   } else if k == CommandKind.Send {
     r.sends.push(c.fetch.number());
     r.sendPcs.push(c.pc);
@@ -145,14 +145,14 @@ fn endOf(r: &uni Rig, kind: PoolEventKind, id: FetchId, pc: u32, gen: u32) {
   e.pc = pc;
   e.gen = gen;
   e.failure = failure(Stage.Read, ErrorKind.Closed, true, false);
-  r.core.on(&e, &r.fk);
+  r.core.on(&e, &uni r.fk);
   pump(r);
 }
 
 fn doneOf(r: &uni Rig, id: FetchId) {
   var e = PoolEvent.make(PoolEventKind.Done);
   e.fetch = id;
-  r.core.on(&e, &r.fk);
+  r.core.on(&e, &uni r.fk);
   pump(r);
 }
 
@@ -170,13 +170,13 @@ fn failOn(r: &uni Rig, id: FetchId, fl: Failure, h2: bool) {
   var e = PoolEvent.make(PoolEventKind.Failed);
   e.fetch = id;
   e.failure = fl;
-  r.core.on(&e, &r.fk);
+  r.core.on(&e, &uni r.fk);
   if !h2 {
     var c = PoolEvent.make(PoolEventKind.Closed);
     c.pc = pc;
     c.clean = false;
     c.failure = failure(Stage.Closed, ErrorKind.Closed, true, false);
-    r.core.on(&c, &r.fk);
+    r.core.on(&c, &uni r.fk);
     r.fk.idle = true;
   }
   pump(r);
@@ -245,7 +245,7 @@ fn http1() {
   var resp = PoolEvent.make(PoolEventKind.Response);
   resp.fetch = g4;
   resp.response = ResponseHead.make(200u16);
-  r4.core.on(&resp, &r4.fk);
+  r4.core.on(&resp, &uni r4.fk);
   failChecked(&uni r4, g4, failure(Stage.Read, ErrorKind.Closed, false, false), false, true, "h1 get, response begun: answered");
   settle(&uni r4, "h1 begun response: answered once in all");
 
@@ -263,7 +263,7 @@ fn http1() {
   let g6 = askFor(&uni r6, "GET", Intent.Visible, 0i64);
   var cx = PoolEvent.make(PoolEventKind.Cancel);
   cx.fetch = g6;
-  r6.core.on(&cx, &r6.fk);
+  r6.core.on(&cx, &uni r6.fk);
   pump(&uni r6);
   failChecked(&uni r6, g6, failure(Stage.Read, ErrorKind.Closed, true, false), false, true, "h1 cancelled, then failed: answered");
   settle(&uni r6, "h1 cancelled: answered once in all");
@@ -300,14 +300,14 @@ fn http2() {
     var e = PoolEvent.make(PoolEventKind.Failed);
     e.fetch = id;
     e.failure = failure(Stage.Closed, ErrorKind.Closed, true, false);
-    r.core.on(&e, &r.fk);
+    r.core.on(&e, &uni r.fk);
     k = k + 1usize;
   }
   var cl = PoolEvent.make(PoolEventKind.Closed);
   cl.pc = pc;
   cl.clean = false;
   cl.failure = failure(Stage.Closed, ErrorKind.Closed, true, false);
-  r.core.on(&cl, &r.fk);
+  r.core.on(&cl, &uni r.fk);
   r.fk.up = true;
   pump(&uni r);
   k = 0usize;
@@ -340,7 +340,7 @@ fn settingsLimit() {
   expectUInt(u64.from(r.sends.len()), 1u64, "settings: nothing looks at the origin until the limit's change is told");
   var e = PoolEvent.make(PoolEventKind.Settings);
   e.pc = pc;
-  r.core.on(&e, &r.fk);
+  r.core.on(&e, &uni r.fk);
   pump(&uni r);
   expectUInt(u64.from(r.sends.len()), 3u64, "settings: told, both go out");
   expectBool(lastPc(&r, b) == pc && lastPc(&r, c) == pc, true, "settings: on the same connection");
@@ -348,7 +348,7 @@ fn settingsLimit() {
   // The peer lowers its limit: no stream opens past it, however often the pool is told
   r.fk.idle = false;
   let d = askFor(&uni r, "GET", Intent.Visible, 0i64);
-  r.core.on(&e, &r.fk);
+  r.core.on(&e, &uni r.fk);
   pump(&uni r);
   expectUInt(u64.from(r.sends.len()), 3u64, "settings: past a lowered limit the fetch waits");
   expectUInt(u64.from(r.opens), 1u64, "settings: ...and no second connection is made for it");
@@ -366,7 +366,7 @@ fn closeOn(r: &uni Rig, id: FetchId, clean: bool, fl: Failure, h2: bool) {
   c.pc = pc;
   c.clean = clean;
   c.failure = fl;
-  r.core.on(&c, &r.fk);
+  r.core.on(&c, &uni r.fk);
   r.fk.idle = true;
   // (an HTTP/2 caller has taken the connection's takes() away for the Closed, and pumps once it gives it back)
   if !h2 {pump(r);}
@@ -421,7 +421,7 @@ fn closedFirst() {
   var resp = PoolEvent.make(PoolEventKind.Response);
   resp.fetch = g5;
   resp.response = ResponseHead.make(200u16);
-  r5.core.on(&resp, &r5.fk);
+  r5.core.on(&resp, &uni r5.fk);
   closeChecked(&uni r5, g5, false, failure(Stage.Read, ErrorKind.Closed, true, false), false, true, "closed first, h1 get, response begun: answered");
   settle(&uni r5, "closed first, h1 begun response: answered once in all");
 
@@ -430,7 +430,7 @@ fn closedFirst() {
   let g6 = askFor(&uni r6, "GET", Intent.Visible, 0i64);
   var cx = PoolEvent.make(PoolEventKind.Cancel);
   cx.fetch = g6;
-  r6.core.on(&cx, &r6.fk);
+  r6.core.on(&cx, &uni r6.fk);
   pump(&uni r6);
   closeChecked(&uni r6, g6, false, failure(Stage.Read, ErrorKind.Closed, true, false), false, true, "closed first, h1 cancelled: answered");
   settle(&uni r6, "closed first, h1 cancelled: answered once in all");
@@ -456,7 +456,7 @@ fn closedFirst() {
   var fe = PoolEvent.make(PoolEventKind.Failed);
   fe.fetch = d;
   fe.failure = failure(Stage.Closed, ErrorKind.Closed, true, false);
-  h.core.on(&fe, &h.fk);
+  h.core.on(&fe, &uni h.fk);
   closeOn(&uni h, a, false, failure(Stage.Closed, ErrorKind.Closed, true, false), true);
   h.fk.up = true;
   pump(&uni h);
@@ -577,7 +577,7 @@ fn timeIn() {
   var e = PoolEvent.make(PoolEventKind.Done);
   e.fetch = g;
   e.now = at;
-  r.core.on(&e, &r.fk);
+  r.core.on(&e, &uni r.fk);
   var ended = Instant();
   var got = false;
   while true {
@@ -676,7 +676,7 @@ fn model(seed: u64, n: usize, ops: usize, label: &Array[u8]) {
       let j = usize.from(roll(&uni rng, u64.from(waiting.len())));
       var e = PoolEvent.make(PoolEventKind.Cancel);
       e.fetch = (waiting[j]).id;
-      r.core.on(&e, &r.fk);
+      r.core.on(&e, &uni r.fk);
       waiting.remove(j);
       pump(&uni r);
     } else if op < 3u64 && waiting.len() > 0usize {
@@ -685,7 +685,7 @@ fn model(seed: u64, n: usize, ops: usize, label: &Array[u8]) {
       var e = PoolEvent.make(PoolEventKind.Due);
       e.fetch = (waiting[j]).id;
       e.timedOut = true;
-      r.core.on(&e, &r.fk);
+      r.core.on(&e, &uni r.fk);
       waiting.remove(j);
       pump(&uni r);
     } else if op < 5u64 && waiting.len() > 0usize {
@@ -697,7 +697,7 @@ fn model(seed: u64, n: usize, ops: usize, label: &Array[u8]) {
       e.fetch = (waiting[j]).id;
       e.intent = intentOf(rank);
       e.score = score;
-      r.core.on(&e, &r.fk);
+      r.core.on(&e, &uni r.fk);
       (&uni waiting[j]).rank = rank;
       (&uni waiting[j]).score = score;
     } else if op < 7u64 {
