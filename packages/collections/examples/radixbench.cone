@@ -1,0 +1,166 @@
+// Bench: List.sortByIntKey (a least-significant-byte radix sort on a u64 key, skipping bytes every key shares)
+// against List.sortByKey (the stable comparison sort) for the same key. 1,000,000 values of six key patterns
+// (random 8 bits, random 16 bits, random 32 bits, random 64 bits, already sorted 32-bit keys, 4 distinct keys) of
+// two element types (a u64 that is its own key, and a 32-byte struct whose first field is the key). Every way is
+// timed 9 times, alternating the ways, and the median and the spread (least to greatest) of the nine are printed in
+// milliseconds, with the ratio of the medians (below 100% means the radix sort is faster). A checksum of the sorted
+// order is printed, and the two ways must agree. radixbench_rust.rs is the same run with Rust's radsort::sort_by_key.
+// Run on a machine that other work shares, the numbers move by the load; read the ratios.
+//
+// Build it optimised to measure:
+//
+//   congo run --release packages/collections/examples/radixbench.cone
+
+mod radixbench;
+
+import stdio use *;
+import time use Instant;
+import collections use *;
+
+struct Rec {
+  pub key: u64;
+  pub id: u32;
+  pub a: u64;
+  pub b: u64;
+}
+
+fn nextRand(s: &uni u64) u64 {
+  var x = *s;
+  x = x ^ (x << 13u64);
+  x = x ^ (x >> 7u64);
+  x = x ^ (x << 17u64);
+  *s = x;
+  x
+}
+
+fn value(kind: i32, i: usize, s: &uni u64) u64 {
+  let r = nextRand(s);
+  if kind == 0 { r & 255u64 }
+  else if kind == 1 { r & 65535u64 }
+  else if kind == 2 { r & 4294967295u64 }
+  else if kind == 3 { r }
+  else if kind == 4 { u64.from(i) }
+  else { r & 3u64 }
+}
+
+fn kindName(kind: i32) &str {
+  if kind == 0 { "random 8 bits" }
+  else if kind == 1 { "random 16 bits" }
+  else if kind == 2 { "random 32 bits" }
+  else if kind == 3 { "random 64 bits" }
+  else if kind == 4 { "sorted 32 bits" }
+  else { "4 distinct" }
+}
+
+fn u64Key(x: &u64) u64 { *x }
+fn recKey(x: &Rec) u64 { x.key }
+
+fn sorted5(v: &uni List[i64]) {
+  v.sortBy(fn(a: &i64, b: &i64) i32 { a <=> b });
+}
+
+fn show(label: &str, a: &List[i64], b: &List[i64], sum: u64) {
+  printStr(label);
+  printStr(": sortByIntKey median ");
+  printInt(a[4usize] / 1000000i64);
+  printStr(".");
+  printInt((a[4usize] / 10000i64) % 100i64);
+  printStr(" ms (");
+  printInt(a[0usize] / 1000000i64);
+  printStr("-");
+  printInt(a[8usize] / 1000000i64);
+  printStr("), sortByKey median ");
+  printInt(b[4usize] / 1000000i64);
+  printStr(".");
+  printInt((b[4usize] / 10000i64) % 100i64);
+  printStr(" ms (");
+  printInt(b[0usize] / 1000000i64);
+  printStr("-");
+  printInt(b[8usize] / 1000000i64);
+  printStr("), ratio ");
+  printInt(a[4usize] * 100i64 / b[4usize]);
+  printStr("%, checksum ");
+  printInt(i64.from(sum));
+  printStr("\n");
+}
+
+fn benchU64(kind: i32, n: usize) {
+  var s = 12345u64;
+  var src = List[u64]();
+  var i = 0usize;
+  while i < n { src.push(value(kind, i, &uni s)); i = i + 1usize; }
+  var radix = List[i64]();
+  var cmp = List[i64]();
+  var sumRadix = 0u64;
+  var sumCmp = 0u64;
+  var round = 0;
+  while round < 9 {
+    var w = List[u64].withCapacity(n);
+    i = 0usize;
+    while i < n { w.push(src[i]); i = i + 1usize; }
+    let t0 = Instant.now();
+    w.sortByIntKey(&u64Key);
+    radix.push(t0.elapsed().nanos());
+    sumRadix = w[0usize] + w[n / 2usize] * 3u64 + w[n - 1usize] * 7u64;
+    var v = List[u64].withCapacity(n);
+    i = 0usize;
+    while i < n { v.push(src[i]); i = i + 1usize; }
+    let t1 = Instant.now();
+    v.sortByKey(&u64Key);
+    cmp.push(t1.elapsed().nanos());
+    sumCmp = v[0usize] + v[n / 2usize] * 3u64 + v[n - 1usize] * 7u64;
+    round = round + 1;
+  }
+  sorted5(&uni radix);
+  sorted5(&uni cmp);
+  printStr("u64 ");
+  show(kindName(kind), &radix, &cmp, sumRadix);
+  if sumRadix != sumCmp { printStr("  CHECKSUMS DIFFER\n"); }
+}
+
+fn benchRec(kind: i32, n: usize) {
+  var s = 12345u64;
+  var src = List[Rec]();
+  var i = 0usize;
+  while i < n {
+    src.push(Rec(value(kind, i, &uni s), u32.from(i), 2u64, 3u64));
+    i = i + 1usize;
+  }
+  var radix = List[i64]();
+  var cmp = List[i64]();
+  var sumRadix = 0u64;
+  var sumCmp = 0u64;
+  var round = 0;
+  while round < 9 {
+    var w = List[Rec].withCapacity(n);
+    i = 0usize;
+    while i < n { w.push(Rec(src[i].key, src[i].id, 2u64, 3u64)); i = i + 1usize; }
+    let t0 = Instant.now();
+    w.sortByIntKey(&recKey);
+    radix.push(t0.elapsed().nanos());
+    sumRadix = u64.from(w[0usize].id) + u64.from(w[n / 2usize].id) * 3u64 + u64.from(w[n - 1usize].id) * 7u64;
+    var v = List[Rec].withCapacity(n);
+    i = 0usize;
+    while i < n { v.push(Rec(src[i].key, src[i].id, 2u64, 3u64)); i = i + 1usize; }
+    let t1 = Instant.now();
+    v.sortByKey(&recKey);
+    cmp.push(t1.elapsed().nanos());
+    sumCmp = u64.from(v[0usize].id) + u64.from(v[n / 2usize].id) * 3u64 + u64.from(v[n - 1usize].id) * 7u64;
+    round = round + 1;
+  }
+  sorted5(&uni radix);
+  sorted5(&uni cmp);
+  printStr("32-byte struct ");
+  show(kindName(kind), &radix, &cmp, sumRadix);
+  if sumRadix != sumCmp { printStr("  CHECKSUMS DIFFER\n"); }
+}
+
+fn main() {
+  let n = 1000000usize;
+  var kind = 0;
+  while kind < 6 {
+    benchU64(kind, n);
+    benchRec(kind, n);
+    kind = kind + 1;
+  }
+}

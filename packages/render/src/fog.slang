@@ -15,7 +15,9 @@
 // - INJECT, one thread a froxel: the medium's extinction and scattering at
 //   the froxel's world position (a uniform density plus an exponential
 //   height fog, density d0 e^(-k max(y - y0, 0)) as Unreal's exponential height
-//   fog and Wronski's, the scattering the albedo times it), and the light
+//   fog and Wronski's, the scattering the albedo times it), summed over the extra
+//   media (each with an optional box it fades in within: 'boxWeight'; the phase
+//   function's g is their extinction-weighted mean, Frostbite's rule), and the light
 //   scattered towards the camera: the sun's irradiance times its visibility
 //   (the cascaded shadow map, a few taps) times the Henyey-Greenstein phase
 //   function (1941; cosine of the angle between the light's direction of
@@ -57,7 +59,8 @@
 // sampler (6), the volume read (7, the history, or the volume to integrate),
 // a linear sampler (8) and the volume written (9, a storage texture). The
 // apply pass: the frame uniform (0), the depth (1), the integrated volume (7)
-// and the sampler (8). The immediates: fog.cone's FogImmediates.
+// and the sampler (8). The inject pass's group also holds the extra media (10, a
+// uniform buffer: FogMediaBlock). The immediates: fog.cone's FogImmediates.
 
 import fxcommon;
 import shadowparams;
@@ -87,10 +90,32 @@ struct FogImmediates {
     uint gridY;                    // 64
     uint frame;                    // 68
     uint shadowTaps;               // 72: 0 to 8
-    float pad;                     // 76
+    uint mediaCount;               // 76: the extra media, 0 to 8
 };
 
 [[vk::push_constant]] ConstantBuffer<FogImmediates> fog;
+
+// The extra media (fog.cone's FogPass.mediaBuffer): 4 float4s each, 8 at most.
+//   [0] density, heightDensity, heightFalloff, baseHeight
+//   [1] albedo rgb, anisotropy
+//   [2] box centre xyz, w: 1 if the medium has a box, else 0
+//   [3] box half-extents xyz
+struct FogMediaBlock {
+    float4 data[32];
+};
+[[vk::binding(10, 0)]] ConstantBuffer<FogMediaBlock> media;
+
+// A box medium's weight at a world position: 1 deeper than EDGE metres inside
+// the box, 0 at its faces and outside, smoothstep between (the least half-extent
+// if it is under EDGE).
+static const float BOX_EDGE = 2.0;
+
+float boxWeight(float3 world, float3 centre, float3 half) {
+    float edge = min(BOX_EDGE, min(half.x, min(half.y, half.z)));
+    float3 inside = (half - abs(world - centre)) / max(edge, 1e-4);
+    float w = saturate(min(inside.x, min(inside.y, inside.z)));
+    return w * w * (3.0 - 2.0 * w);
+}
 
 static const float2 POISSON[8] = {
     float2(-0.94201624, -0.39906216), float2(0.94558609, -0.76890725), float2(-0.094184101, -0.92938870),
@@ -216,11 +241,30 @@ void injectMain(uint3 id : SV_DispatchThreadID) {
     // The medium here
     float density = fog.density + fog.heightDensity * exp(-fog.heightFalloff * max(world.y - fog.baseHeight, 0.0));
     float3 scattering = fog.albedo.rgb * density;
+    float g = fog.anisotropy;
+    if (fog.mediaCount > 0u) {
+        // The extra media, summed: extinction, albedo-weighted scattering, and g weighted by extinction
+        float weighted = density * fog.anisotropy;
+        for (uint i = 0u; i < fog.mediaCount && i < 8u; i++) {
+            float4 a0 = media.data[i * 4u];
+            float4 a1 = media.data[i * 4u + 1u];
+            float4 a2 = media.data[i * 4u + 2u];
+            float4 a3 = media.data[i * 4u + 3u];
+            float di = a0.x + a0.y * exp(-a0.z * max(world.y - a0.w, 0.0));
+            if (a2.w > 0.5) {
+                di *= boxWeight(world, a2.xyz, a3.xyz);
+            }
+            density += di;
+            scattering += a1.rgb * di;
+            weighted += a1.w * di;
+        }
+        g = density > 0.0 ? weighted / density : fog.anisotropy;
+    }
     float3 toPoint = normalize(world - fx.cameraPosition.xyz);
     float cosTheta = dot(toPoint, fx.sunDirection.xyz);
     float turn = 6.2831853 * interleavedGradientNoise(float2(id.xy) + float2(float(id.z) * 3.7, 0.0));
     float visible = sunShadow(world, d, turn);
-    float3 sun = fx.sunColor.rgb * (visible * phaseHG(cosTheta, fog.anisotropy) * fog.sunScattering);
+    float3 sun = fx.sunColor.rgb * (visible * phaseHG(cosTheta, g) * fog.sunScattering);
     float3 ambient = fx.ambient.rgb * fog.ambientScattering;
     float3 inscattered = scattering * (sun + ambient) * fx.sunDirection.w;
     float4 now = float4(inscattered, density);

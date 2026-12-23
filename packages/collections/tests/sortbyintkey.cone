@@ -1,0 +1,286 @@
+// List.sortByIntKey: a stable sort by an unsigned integer key, in linear time (a radix sort on
+// the key's bytes, least significant first, that skips a byte all keys share). Short lists go to
+// sortByKey.
+//
+// What each check means (every printed value was worked out against the source):
+// - Hand-worked, 10 records (the short path): keys 5 3 5 1 3 0 5 1 3 2, ids 0 to 9. Key 0 holds
+//   id 5; key 1 ids 3, 7; key 2 id 9; key 3 ids 1, 4, 8; key 5 ids 0, 2, 6. So the ids read
+//   5 3 7 9 1 4 8 0 2 6.
+// - Hand-worked, 300 records (the radix path), key (i % 3) << 56 | 0xAB: only the top byte
+//   varies (byte 0 is 0xAB in all, bytes 1 to 6 are 0), so one pass. Key 0 holds ids 0, 3 ...
+//   297 (100 of them), key 1 ids 1, 4 ... 298, key 2 ids 2, 5 ... 299: position 0 has id 0,
+//   position 1 id 3, position 99 id 297, position 100 id 1, position 199 id 298, position 200
+//   id 2, position 299 id 299.
+// - For each size (the short path's end, the radix path's start and above, and 20,000), each
+//   of eight layouts of the keys (all different over 64 bits, a few distinct values, only byte
+//   0 varying, only byte 3, only byte 7, bytes 1 and 5 (two passes), descending, and ascending)
+//   the list must come out in key order, with rising ids inside each key, every id once, and
+//   equal to what sortByKey makes of the same list (the stable order is the only one there is).
+//   Each configuration adds 0 to 'bad' when so, and the line for a size says 0.
+// - Counting region, 1,000 u32 with keys 0 to 999 in a scrambled order: bytes 0 and 1 vary
+//   (two passes), so the sort asks the list's region for the 4,000-byte scratch and the 16,384
+//   bytes of counts (8 tables of 256 usize) and gives both back: 1 allocation for the list, then
+//   3 in all, 2 releases, 4,000 live. Keys 0 to 99 (one pass) end with a copy back, in order too.
+// - Sorting finalizes nothing (the records are moved, not copied and dropped).
+// - Strings by length: 330 strings, lengths 0 to 10 in turn (i % 11), 30 of each length, so
+//   position p has length p / 30 and (stable) strings of one length are those of i = L, L + 11,
+//   in order.
+// - A list made in an Arena sorts.
+
+mod sortbyintkey;
+
+import testing use *;
+import arena use *;
+import collections use *;
+import libc;
+
+fn nextRand(s: &uni u64) u64 {
+  var x = *s;
+  x = x ^ (x << 13u64);
+  x = x ^ (x >> 7u64);
+  x = x ^ (x << 17u64);
+  *s = x;
+  x
+}
+
+struct Rec {
+  pub key: u64;
+  pub id: u32;
+}
+
+fn recKey(r: &Rec) u64 { r.key }
+fn recOrder(a: &Rec, b: &Rec) i32 { a.key <=> b.key }
+
+fn keyFor(layout: i32, i: usize, n: usize, s: &uni u64) u64 {
+  let r = nextRand(s);
+  if layout == 0 { r }
+  else if layout == 1 { (r >> 7u64) % 5u64 * 0x0101010101010101u64 }
+  else if layout == 2 { 0x5A5A5A5A5A5A5A00u64 | (r >> 56u64) }
+  else if layout == 3 { 0x1100000011u64 | ((r >> 56u64) << 24u64) }
+  else if layout == 4 { 0x00123456789ABCDEu64 | ((r >> 56u64) << 56u64) }
+  else if layout == 5 { 0x0000FF00FF00FF00u64 | ((r >> 56u64) << 8u64) | (((r >> 48u64) & 0xFFu64) << 40u64) }
+  else if layout == 6 { u64.from(n - i) * 0x10001u64 }
+  else { u64.from(i) * 0x10001u64 }
+}
+
+fn makeRecs(layout: i32, n: usize, seed: u64) List[Rec] {
+  var s = seed;
+  var l = List[Rec]();
+  var i = 0usize;
+  while i < n {
+    l.push(Rec(keyFor(layout, i, n, &uni s), u32.from(i)));
+    i = i + 1usize;
+  }
+  l
+}
+
+// 0 when the list is in key order, ids rise within each key and every id 0 to n - 1 is there once
+fn problems(l: &List[Rec], n: usize) i32 {
+  var bad = 0i32;
+  if l.len() != n { return 1i32; }
+  var seen = List[bool]();
+  var i = 0usize;
+  while i < n { seen.push(false); i = i + 1usize; }
+  i = 0usize;
+  while i < n {
+    let id = usize.from(l[i].id);
+    if id >= n || seen[id] { bad = bad + 1i32; }
+    else { seen[id] = true; }
+    if i > 0usize {
+      if l[i - 1usize].key > l[i].key { bad = bad + 1i32; }
+      if l[i - 1usize].key == l[i].key && l[i - 1usize].id >= l[i].id { bad = bad + 1i32; }
+    }
+    i = i + 1usize;
+  }
+  bad
+}
+
+fn sameLists(a: &List[Rec], b: &List[Rec]) bool {
+  if a.len() != b.len() { return false; }
+  var i = 0usize;
+  while i < a.len() {
+    if a[i].key != b[i].key || a[i].id != b[i].id { return false; }
+    i = i + 1usize;
+  }
+  true
+}
+
+fn sizes() {
+  let ns = [0usize, 1usize, 2usize, 100usize, 255usize, 256usize, 257usize, 1000usize, 4099usize, 20000usize];
+  var ni = 0usize;
+  while ni < 10usize {
+    let n = ns[ni];
+    var bad = 0i32;
+    var layout = 0i32;
+    while layout < 8 {
+      var l = makeRecs(layout, n, 99u64 + u64.from(n));
+      var want = makeRecs(layout, n, 99u64 + u64.from(n));
+      l.sortByIntKey(&recKey);
+      want.sortBy(&recOrder);
+      bad = bad + problems(&l, n);
+      if !sameLists(&l, &want) { bad = bad + 1i32; }
+      layout = layout + 1i32;
+    }
+    expectInt(i64.from(bad), 0i64, "stable by id, equal to sortBy, 8 layouts");
+    ni = ni + 1usize;
+  }
+}
+
+fn byHand() {
+  let keys = [5u64, 3u64, 5u64, 1u64, 3u64, 0u64, 5u64, 1u64, 3u64, 2u64];
+  let want = [5u32, 3u32, 7u32, 9u32, 1u32, 4u32, 8u32, 0u32, 2u32, 6u32];
+  var l = List[Rec]();
+  var i = 0usize;
+  while i < 10usize { l.push(Rec(keys[i], u32.from(i))); i = i + 1usize; }
+  l.sortByIntKey(&recKey);
+  i = 0usize;
+  var ok = l.len() == 10usize;
+  while i < 10usize { if l[i].id != want[i] { ok = false; } i = i + 1usize; }
+  expect(ok, "10 records, keys 5 3 5 1 3 0 5 1 3 2: ids 5 3 7 9 1 4 8 0 2 6");
+
+  var m = List[Rec]();
+  i = 0usize;
+  while i < 300usize { m.push(Rec(((u64.from(i) % 3u64) << 56u64) | 0xABu64, u32.from(i))); i = i + 1usize; }
+  m.sortByIntKey(&recKey);
+  expectInt(i64.from(m[0usize].id), 0i64, "300 records, top byte only: position 0");
+  expectInt(i64.from(m[1usize].id), 3i64, "position 1");
+  expectInt(i64.from(m[99usize].id), 297i64, "position 99");
+  expectInt(i64.from(m[100usize].id), 1i64, "position 100");
+  expectInt(i64.from(m[199usize].id), 298i64, "position 199");
+  expectInt(i64.from(m[200usize].id), 2i64, "position 200");
+  expectInt(i64.from(m[299usize].id), 299i64, "position 299");
+}
+
+struct Counting {
+  header: MemRegion;
+  allocs: usize;
+  releases: usize;
+  live: isize;
+}
+
+fn countAlloc(r: *MemRegion, bytes: usize, align: usize) *u8 {
+  let c = r as *Counting;
+  (*c).allocs = (*c).allocs + 1usize;
+  (*c).live = (*c).live + isize.from(bytes);
+  libc.malloc(bytes)
+}
+
+fn countResize(r: *MemRegion, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 {
+  let c = r as *Counting;
+  (*c).live = (*c).live + isize.from(newBytes) - isize.from(oldBytes);
+  libc.realloc(block, newBytes)
+}
+
+fn countRelease(r: *MemRegion, block: *u8, bytes: usize) {
+  if block as usize == 0usize { return; }
+  let c = r as *Counting;
+  (*c).releases = (*c).releases + 1usize;
+  (*c).live = (*c).live - isize.from(bytes);
+  libc.free(block);
+}
+
+fn countSize(r: *MemRegion, bytes: usize, align: usize) usize { bytes }
+
+fn newCounting() Counting {
+  Counting(MemRegion(&countAlloc, &countResize, &countRelease, &countSize), 0usize, 0usize, 0isize)
+}
+
+fn regionOf(c: &uni Counting) *MemRegion { (c as *Counting) as *MemRegion }
+
+fn tally(c: &Counting, allocs: u64, releases: u64, live: i64, label: &Array[u8]) {
+  let ok = u64.from(c.allocs) == allocs && u64.from(c.releases) == releases && i64.from(c.live) == live;
+  expect(ok, label);
+}
+
+fn u32Key(x: &u32) u64 { u64.from(*x) }
+
+fn inOrder(l: &List[u32]) bool {
+  var i = 1usize;
+  while i < l.len() { if l[i - 1usize] > l[i] { return false; } i = i + 1usize; }
+  true
+}
+
+fn scrambled(c: &uni Counting, n: usize, modulo: usize) List[u32] {
+  var l = List[u32](n, regionOf(c));
+  var i = 0usize;
+  while i < n { l.push(u32.from(((i * 37usize) % n) % modulo)); i = i + 1usize; }
+  l
+}
+
+fn counted() {
+  var c = newCounting();
+  {
+    var l = scrambled(&uni c, 1000usize, 1000usize);
+    tally(&c, 1, 0, 4000, "a list of 1,000 u32: its one block of 4,000 bytes");
+    l.sortByIntKey(&u32Key);
+    tally(&c, 3, 2, 4000, "two passes: the list's region gave 4,000 bytes of scratch and 16,384 of counts, both given back");
+    expect(inOrder(&l) && l.len() == 1000usize, "and the list is in order");
+    expect(l[0usize] == 0u32 && l[999usize] == 999u32, "ends 0 and 999");
+  }
+  tally(&c, 3, 3, 0, "the list's death gave its block back");
+  {
+    var l = scrambled(&uni c, 1000usize, 100usize);
+    l.sortByIntKey(&u32Key);
+    expect(inOrder(&l) && l.len() == 1000usize, "keys 0 to 99, one pass, copied back: in order");
+    expect(l[0usize] == 0u32 && l[999usize] == 99u32, "ends 0 and 99");
+  }
+  tally(&c, 6, 6, 0, "all gave their blocks back");
+}
+
+var @threadlocal log = 0i64;
+
+struct Fin {
+  pub n: i64;
+  fn final(self: &uni) { log = log * 10i64 + n; }
+}
+
+fn finKey(f: &Fin) u64 { u64.from(f.n) }
+
+fn finalizes() {
+  var l = List[Fin]();
+  var i = 0usize;
+  while i < 300usize { l.push(Fin(i64.from((i * 7usize) % 300usize))); i = i + 1usize; }
+  l.sortByIntKey(&finKey);
+  expectInt(log, 0, "sorting finalizes nothing");
+  expectInt(l[0usize].n, 0, "the smallest first");
+  expectInt(l[299usize].n, 299, "the largest last");
+}
+
+fn stringLen(s: &String) u64 { u64.from(s.len()) }
+
+fn strings() {
+  let table = ["", "a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg", "hhhhhhhh", "iiiiiiiii", "jjjjjjjjjj"];
+  var l = List[String]();
+  var i = 0usize;
+  while i < 330usize { l.push(String.from(table[i % 11usize])); i = i + 1usize; }
+  l.sortByIntKey(&stringLen);
+  var bad = 0i64;
+  i = 0usize;
+  while i < 330usize {
+    if l[i].len() != i / 30usize { bad = bad + 1i64; }
+    i = i + 1usize;
+  }
+  expectInt(bad, 0, "330 strings by length: position p has length p / 30");
+  expectStr(l[0usize].view(), "", "first is the empty string");
+  expectStr(l[329usize].view(), "jjjjjjjjjj", "last has length 10");
+}
+
+fn inArena() {
+  var a = Arena();
+  let l = new a[List[u32]](1000usize);
+  var i = 0usize;
+  while i < 1000usize { l.push(u32.from((i * 37usize) % 1000usize)); i = i + 1usize; }
+  l.sortByIntKey(&u32Key);
+  expect(inOrder(l) && l.len() == 1000usize, "a list in an arena sorts in order");
+  expect(l[0usize] == 0u32 && l[999usize] == 999u32, "its ends are 0 and 999");
+}
+
+fn main() i32 {
+  byHand();
+  sizes();
+  counted();
+  finalizes();
+  strings();
+  inArena();
+  done()
+}
