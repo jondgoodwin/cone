@@ -1,0 +1,76 @@
+// A call through a trait object, where the checker cannot see what the method does (row 914, folded
+// into row 1707). Each function takes a view into a list held behind an 'Rc[mut]', then calls a method of
+// a trait object that holds a second 'Rc' of that list and replaces it; the view is read after. Nothing
+// the call is handed names the list, so a call the checker cannot see into is taken to reshape whatever
+// a shared owner reaches, and the live view across it is refused. Under ASan each of these was a
+// heap-use-after-free before. The third function is refused already (the view is out of 'put's result
+// by a '&mut' argument, 1426) and stays so.
+
+mod collection_flow_unseen_trait_object;
+
+import collections use *;
+import stdio use *;
+
+fn mkL() List[u8] { var l = List[u8](); l.push(65u8); l.push(66u8); l }
+
+// a method of a held 'Uni[Kick]' with 'self: &'
+struct H { pub rc: Rc[mut, List[u8]]; }
+trait Kick { pub fn kick(self: &); }
+struct Wiper is Kick {
+  pub rc: Rc[mut, List[u8]];
+  pub fn kick(self: &) { let wx = self.rc; var sw = mkL(); *wx <-> sw; }
+}
+struct Holder { pub k: Uni[Kick]; }
+fn viaHolder(h: &H, w: &Holder) {
+  let v = (*h.rc).view();
+  w.k.kick();   //~ ErrorShapeReshape
+  printInt(i64.from(v[0usize]));
+}
+
+// the receiver itself a '&<Trait', one method taking the view and another reshaping
+trait Firster { pub fn first(self: &) &u8; pub fn wipe(self: &); }
+struct Impl is Firster {
+  pub rc: Rc[mut, List[u8]];
+  pub fn first(self: &) &u8 { &(*rc)[0usize] }
+  pub fn wipe(self: &) { let wx = self.rc; var sw = mkL(); *wx <-> sw; }
+}
+fn direct(h: &<Firster) {
+  let v = h.first();
+  h.wipe();   //~ ErrorShapeReshape
+  printInt(i64.from(*v));
+}
+
+// the same, the reshaping call one function down
+fn poke(h: &<Firster) { h.wipe(); }
+fn viaPoke(h: &<Firster) {
+  let v = h.first();
+  poke(h);   //~ ErrorShapeReshape
+  printInt(i64.from(*v));
+}
+
+// a result written through a '&mut' argument, the list then stored over through another holder
+trait Putter { pub fn put(self: &, out: &mut List[&u8]); }
+struct Pusher is Putter {
+  pub rc: Rc[mut, List[u8]];
+  pub fn put(self: &, out: &mut List[&u8]) { out.push(&(*rc)[0usize]); }
+}
+fn viaOut(h: &<Putter, o2: Rc[mut, List[u8]]) {
+  var out = List[&u8]();
+  h.put(&mut out);
+  var sw = mkL();
+  let wx = o2;
+  *wx <-> sw;   //~ ErrorShapeStore
+  let r = out[0usize];
+  printInt(i64.from(*r));
+}
+
+fn main() {
+  let o = Rc[mut, List[u8]](mkL());
+  let h = H(o);
+  let w = Holder(Uni[Wiper](Wiper(o)));
+  viaHolder(&h, &w);
+  let i = Impl(o);
+  direct(&i);
+  viaPoke(&i);
+  viaOut(&Pusher(o), o);
+}
