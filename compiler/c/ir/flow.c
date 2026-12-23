@@ -3138,13 +3138,14 @@ static void flowGateLentAsk(FlowState *fstate, FnCallNode *call, uint32_t i, INo
             continue;
         INode *dcl = iexpGetTypeDcl(*argsp);
         if (k == i) {
-            // The lent argument alone. Under a unique owner, what the value owns below
-            // itself is no way back
-            if (reshapeOwnerAbove(owner, dcl))
+            // The lent argument alone. A virtual call's receiver is not asked by the walk
+            // (unless reshapeAskVirtualRecv); and under a unique owner, what the value owns
+            // below itself is no way back
+            if ((k == 0 && (call->flags & FlagVDisp) && !reshapeAskVirtualRecv) || reshapeOwnerAbove(owner, dcl))
                 continue;
         }
         // A read-only virtual receiver (not a closure, which rcWalk asks already) is asked as a mutable one
-        int ro = k == 0 && (call->flags & FlagVDisp) && type->tag == VirtRefTag
+        int ro = reshapeAskVirtualRecv && k == 0 && (call->flags & FlagVDisp) && type->tag == VirtRefTag
             && !(((RefNode *)type)->marks & RefMarkShapeKeeping);
         if (ro)
             rcRecvRO = type;

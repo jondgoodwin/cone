@@ -49,6 +49,9 @@ static INode **rcPendingSet;
 static INode *rcRoot;
 // A read-only virtual reference that is a call's receiver, asked as a closure is (row 968)
 INode *rcRecvRO;
+// The receiver half of row 968, switched off until its sites are converted (row 1707, part B): a
+// virtual call's receiver is not asked as a lent owner (flowGateLentAsk, pwShapeCall)
+int reshapeAskVirtualRecv = 0;
 
 // What one struct reaches, kept: asked of nearly every call made while a borrow is
 // held, and the same types come round. Kept only where the answer was settled
