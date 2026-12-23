@@ -2518,9 +2518,7 @@ view is left dangling.
   by a loan with `loanUnseen` that the receiver itself does not carry): `reshapeCallBody` then
   sets `rcRecvRO` to the unmarked read-only reference (the call's receiver, or one passed in
   as an argument) and `rcWalk` reaches `ReachVirtual | ReachBorrowed` through it as it does
-  for a closure (row 1707: `collection_flow_unseen_trait_object`,
-  `collection_flow_unseen_virtual_receiver`; `flowGateLentAsk` asks a virtual call's receiver
-  of its own lent owner too). A call made on the view itself is not asked
+  for a closure (row 1707: `collection_flow_unseen_trait_object`). A call made on the view itself is not asked
   (`collection_flow_unseen_success`). An unmarked read-only reference to an erased closure
   (`rcIsClosureTrait`: a trait with a
   `callsig`) reaches `ReachVirtual | ReachBorrowed` as past a shared `mut` owner (bit 8 of
@@ -3398,12 +3396,14 @@ arguments reach by *type*, which a read-only `&<Trait` names none of. Now `pwSha
 loan's notes `sharedpath` (but for a call made on the view itself, whose receiver carries the loan),
 so `reshapeCallBody` asks the unmarked read-only virtual reference (`rcRecvRO`) as a writable one,
 whether it is the call's receiver (`h.wipe()`) or passed in (`poke(h)`): the trait is the
-container (`rcIsVirtualCont`), and the call, handed one, is `ReshapeUnseen`. `flowGateLentAsk` no
-longer skips a virtual call's receiver for its own lent owner, but where the owner is held in the
-local's own storage (`loanShapeOwnStorage`) or above the receiver (`reshapeOwnerAbove`). Under `opaq`
+container (`rcIsVirtualCont`), and the call, handed one, is `ReshapeUnseen`. Not yet: a virtual call's
+receiver lent as its own owner's (a trait object holding a second `Rc` of the owner that replaces it,
+row 968) is still skipped by `flowGateLentAsk` and `pwShapeCall`; the ask is built and switched off
+(`reshapeAskVirtualRecv`, row 1707 part B), as about 80 sites in httpconn, httpclient and actorhttp
+hold a `Uni[Trait]` or `Uni[fn]` and call it through `&mut self`, which are to be `&uni` first. Under `opaq`
 or a lock nothing is followed, and a reference marked `+ ShapeKeeping` is not asked. Tests:
-`collection_flow_unseen_trait_object`, `collection_flow_unseen_virtual_receiver` (refused),
-`collection_flow_unseen_success` (kept). Not closed here: the marker side (a function value, or a
+`collection_flow_unseen_trait_object`, `collection_flow_unseen_other_type` (refused),
+`collection_flow_unseen_success` (kept; the forms that need a `+ ShapeKeeping` mark are written with it). Not closed here: the marker side (a function value, or a
 read-only held virtual that stores into a global; rows 1105, 1106, 1125): counting such calls in
 `shapeinfer.c` refuses `TextError` and `ContextError` as `AnyError` in every program that imports
 `collections`, since the trace and region hooks are globals reaching `List`/`String`.

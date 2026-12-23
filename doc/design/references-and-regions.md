@@ -558,10 +558,11 @@ represented; this section is what they must add up to.
   1707). A view into a list or enum held through a shared owner is allowed only
   while the checker can prove nothing reshapes it; where it cannot, it refuses,
   and the author copies out what is needed first, or holds the data once (`&uni`
-  or one owner). A receiver that is a trait object (owned, or a read-only `&<Trait`)
-  is asked as a writable one, since the method may hold a second `Rc` of the owner
-  and store over it; so is a read-only `&<Trait` passed in beside such a view. A
-  view that comes out of a call through a trait object has no known container,
+  or one owner). A read-only `&<Trait`, the receiver or
+  one passed in beside such a view, is asked as a writable one, since the method may hold
+  a second `Rc` of the owner and store over it. A trait object that is the
+  receiver lent as its own owner's, and holds the way back to it (row 968), is not yet
+  asked. A view that comes out of a call through a trait object has no known container,
   and is refused across a later call made through a reference to the same trait
   (a call made on the view itself, as `Error.report` makes on each cause, is not
   asked). Under `opaq` or a lock nothing is followed, as before. A call the checker
