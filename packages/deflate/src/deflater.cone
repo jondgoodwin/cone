@@ -46,7 +46,7 @@ fn chainMatchLen(bp: *u8, ci: usize, ib: usize, n: usize) usize inline {
     l += 8usize;
   }
   // Bounds: the byte reads are guarded by ib + l < n, and ci < ib
-  while l < 258usize && ib + l < n && mem.readRaw[u8](bp + (ci + l)) == mem.readRaw[u8](bp + (ib + l)) { l += 1usize; }
+  while l < 258usize && ib + l < n && trust mem.readRaw[u8](bp + (ci + l)) == trust mem.readRaw[u8](bp + (ib + l)) { l += 1usize; }
   l
 }
 
@@ -63,8 +63,8 @@ fn hash4p(bp: *u8, ib: usize, wm: usize) usize inline {
 // entries, which 'make' fills and nothing ever resizes; the hash is at most wm.
 fn enterPos(bp: *u8, hp: *u32, prev: *u16, wm: usize, p: i64, pb: usize) inline {
   let h = hash4p(bp, pb, wm);
-  mem.writeRaw(prev + usize.from(p & i64.from(wm)), linkOf(mem.readRaw[u32](hp + h), p, wm));
-  mem.writeRaw(hp + h, headOf(p));
+  trust mem.writeRaw(prev + usize.from(p & i64.from(wm)), linkOf(mem.readRaw[u32](hp + h), p, wm));
+  trust mem.writeRaw(hp + h, headOf(p));
 }
 
 // Enter the positions 'p0' up to (not including) 'end' that have four bytes to hash, the byte at
@@ -75,8 +75,8 @@ fn enterRun(bp: *u8, hp: *u32, prev: *u16, wm: usize, n: usize, p0: i64, pb0: us
   if p < end && pb + 4usize <= n {
     while true {
       let h = hash4p(bp, pb, wm);
-      mem.writeRaw(prev + usize.from(p & i64.from(wm)), linkOf(mem.readRaw[u32](hp + h), p, wm));
-      mem.writeRaw(hp + h, headOf(p));
+      trust mem.writeRaw(prev + usize.from(p & i64.from(wm)), linkOf(mem.readRaw[u32](hp + h), p, wm));
+      trust mem.writeRaw(hp + h, headOf(p));
       p += 1i64;
       pb += 1usize;
       if p >= end || pb + 4usize > n { break; }
@@ -148,7 +148,7 @@ fn lzScan(buf: &Array[u8], base: i64, cur: &uni i64, head: &uni List[u32], prev:
     var bestDist = 0usize;
     if ib + 4usize <= n {
       let h = hash4p(bp, ib, wm);
-      let dist0 = distOf(mem.readRaw[u32](hp + h), i, wm);
+      let dist0 = distOf(trust mem.readRaw[u32](hp + h), i, wm);
       // The candidates left to try (ib + 4 <= n here, so the data does not end at bestLen 0)
       if dist0 > 0i64 && chainLimit == 1usize {
         // One candidate (level 1): no walk, the same test chainWalk makes of its first
@@ -165,7 +165,7 @@ fn lzScan(buf: &Array[u8], base: i64, cur: &uni i64, head: &uni List[u32], prev:
     }
     if bestLen >= 3usize {
       // Room for two tokens was made above
-      mem.writeRaw(tp + nt, 0x80000000u32 | (u32.from(bestLen) << 16u32) | u32.from(bestDist));
+      trust mem.writeRaw(tp + nt, 0x80000000u32 | (u32.from(bestLen) << 16u32) | u32.from(bestDist));
       nt += 1usize;
       // Insert the positions the match covers: all of them, or just its first
       let covered = if insertAll {bestLen} else {1usize};
@@ -173,7 +173,7 @@ fn lzScan(buf: &Array[u8], base: i64, cur: &uni i64, head: &uni List[u32], prev:
       c = i + i64.from(bestLen);
     } else {
       // ib < n: the loop runs while c < endPos
-      mem.writeRaw(tp + nt, u32.from(mem.readRaw[u8](bp + ib)));
+      trust mem.writeRaw(tp + nt, u32.from(mem.readRaw[u8](bp + ib)));
       nt += 1usize;
       if ib + 4usize <= n { enterPos(bp, hp, prev, wm, i, ib); }
       c = i + 1i64;
@@ -214,7 +214,7 @@ fn chainWalk(bp: *u8, prev: *u16, wm: usize, ci0: usize, slot0: usize, ib: usize
     }
     left -= 1usize;
     if left == 0usize { break; }
-    let dl = usize.from(mem.readRaw[u16](prev + slot));
+    let dl = usize.from(trust mem.readRaw[u16](prev + slot));
     if dl == 0usize { break; }
     // dist > the window's size: its edge
     if ib + dl > ci + wm + 1usize { break; }
@@ -265,7 +265,7 @@ fn lzScanLazy(buf: &Array[u8], base: i64, cur: &uni i64, head: &uni List[u32], p
     var bestDist = 0usize;
     if ib + 4usize <= n {
       let h = hash4p(bp, ib, wm);
-      let hv = mem.readRaw[u32](hp + h);
+      let hv = trust mem.readRaw[u32](hp + h);
       var limit = chainLimit;
       if bestLen >= 8usize {
         limit = chainLimit >> 2usize;
@@ -279,8 +279,8 @@ fn lzScanLazy(buf: &Array[u8], base: i64, cur: &uni i64, head: &uni List[u32], p
         bestLen = usize.from(r >> 32u64);
         bestDist = usize.from(r & 0xFFFFFFFFu64);
       }
-      mem.writeRaw(prev + usize.from(i & i64.from(wm)), linkOf(hv, i, wm));
-      mem.writeRaw(hp + h, headOf(i));
+      trust mem.writeRaw(prev + usize.from(i & i64.from(wm)), linkOf(hv, i, wm));
+      trust mem.writeRaw(hp + h, headOf(i));
     }
     // The match found here, if it is a usable one (and, when one is held, longer)
     var newLen = if bestDist > 0usize && bestLen >= 3usize {bestLen} else {0usize};
@@ -288,7 +288,7 @@ fn lzScanLazy(buf: &Array[u8], base: i64, cur: &uni i64, head: &uni List[u32], p
     // Room for two tokens was made above
     if held && newLen <= sl {
       // The held match (found at i - 1) goes out; i is already in the chain
-      mem.writeRaw(tp + nt, 0x80000000u32 | (u32.from(sl) << 16u32) | u32.from(sd));
+      trust mem.writeRaw(tp + nt, 0x80000000u32 | (u32.from(sl) << 16u32) | u32.from(sd));
       nt += 1usize;
       let end = i - 1i64 + i64.from(sl);
       enterRun(bp, hp, prev, wm, n, i + 1i64, ib + 1usize, end);
@@ -300,15 +300,15 @@ fn lzScanLazy(buf: &Array[u8], base: i64, cur: &uni i64, head: &uni List[u32], p
       // nothing is held and nothing found. ib < n (the loop runs while c < endPos), and a held match
       // was found at i - 1, which lies in the buffer
       if held {
-        mem.writeRaw(tp + nt, u32.from(mem.readRaw[u8](bp + (ib - 1usize))));
+        trust mem.writeRaw(tp + nt, u32.from(mem.readRaw[u8](bp + (ib - 1usize))));
         nt += 1usize;
       }
       if newLen == 0usize {
-        mem.writeRaw(tp + nt, u32.from(mem.readRaw[u8](bp + ib)));
+        trust mem.writeRaw(tp + nt, u32.from(mem.readRaw[u8](bp + ib)));
         nt += 1usize;
         c = i + 1i64;
       } else if newLen >= 128usize {
-        mem.writeRaw(tp + nt, 0x80000000u32 | (u32.from(newLen) << 16u32) | u32.from(bestDist));
+        trust mem.writeRaw(tp + nt, 0x80000000u32 | (u32.from(newLen) << 16u32) | u32.from(bestDist));
         nt += 1usize;
         let end = i + i64.from(newLen);
         enterRun(bp, hp, prev, wm, n, i + 1i64, ib + 1usize, end);

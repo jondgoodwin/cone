@@ -68,6 +68,11 @@ class Package:
         self.libs = [(None, lib) for lib in link.get("libraries", [])]
         for system in congo.LINK_SYSTEMS:
             self.libs += [(system, lib) for lib in link.get(system, {}).get("libraries", [])]
+        # the libraries of the [native.<name>] tables, plain and for each system
+        for native in tomllib.loads(text).get("native", {}).values():
+            self.libs += [(None, lib) for lib in native.get("libraries", [])]
+            for system in congo.LINK_SYSTEMS:
+                self.libs += [(system, lib) for lib in native.get(system, {}).get("libraries", [])]
         self.heavy = (self.name in LOADERS
                       or any(lib.lower() not in congo.OS_LIBRARIES for _, lib in self.libs))
         self.reason = self._reason(text)
