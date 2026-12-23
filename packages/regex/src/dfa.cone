@@ -236,7 +236,8 @@ struct Dfa {
   // A state's flags: its prev kind in bits 0-1, bit 2 'a match has been seen' (forward)
   flags: List[u8];
   // stride entries for each state: the next state, with matchBit if a match ended
-  // before the byte; unknownT if not yet found
+  // before the byte; unknownT if not yet found. A state is named by its row's first
+  // index in this list (state number times stride), so a step is one add and one load.
   table: List[u32];
   index: Dict[String, u32];
   mark: List[u32];
@@ -333,7 +334,7 @@ struct Dfa {
 
   // Put the list in nextIds in the cache as a new state
   fn insert(self: &mut, flagv: u8, key: String) u32 {
-    let id = u32.from(states);
+    let id = u32.from(states * stride);
     off.push(u32.from(ids.len()));
     var i = 0usize;
     while i < nextIds.len() { ids.push(*nextIds[i]); i = i + 1; }
@@ -353,7 +354,7 @@ struct Dfa {
     if resetPos != noPos && progress - resetPos < 10 * states { return false; }
     resetPos = progress;
     flushes = flushes + 1;
-    let ci = usize.from(cur);
+    let ci = usize.from(cur) / stride;
     var saveFlag = 0u8;
     tmp.clear();
     if cur != 0 {
@@ -383,9 +384,9 @@ struct Dfa {
       case is None {}
     }
     let cost = stride * 4 + 8 * n + 80;
-    if used + cost > budget {
+    if used + cost > budget || (states + 1) * stride >= 0x7FFFFFF0 {
       if !flush() { return giveUpT; }
-      if used + cost > budget { return giveUpT; }
+      if used + cost > budget || (states + 1) * stride >= 0x7FFFFFF0 { return giveUpT; }
     }
     insert(flagv, key)
   }
@@ -435,7 +436,7 @@ struct Dfa {
   // The transition of state s on a byte of class c (c == nclasses: the end of the text)
   fn compute(self: &mut, g: &Graph, dp: &DfaProg, s: u32, c: usize) u32 {
     cur = s;
-    let si = usize.from(s);
+    let si = usize.from(s) / stride;
     let flag = *flags[si];
     let prev = u32.from(flag & 3u8);
     let seen = (flag & 4u8) != 0;
@@ -465,7 +466,7 @@ struct Dfa {
     let matched = hit;
     if atEnd {
       let r = if matched { matchBit } else { 0u32 };
-      table.set(si * stride + c, r);
+      table.set(usize.from(s) + c, r);
       return r;
     }
     // read the byte
@@ -497,7 +498,7 @@ struct Dfa {
     let nid = addState(nf);
     if nid == giveUpT { failed = true; return giveUpT; }
     let packed = if matched { nid | matchBit } else { nid };
-    table.set(usize.from(cur) * stride + c, packed);
+    table.set(usize.from(cur) + c, packed);
     packed
   }
 
@@ -518,13 +519,15 @@ struct Dfa {
     let jump = skip || filt;
     let stayOn = !filt && !dp.looks;
     var p = from;
+    var i0 = *init[0];
     while p < tlen {
-      if jump && s == *init[0] {
+      let first = s == i0;
+      if jump && first {
         let at = if skip { findPrefix(text, p, prefix) } else { pf.next(text, p) };
         if at == noPos { return noPos; }
         p = at;
       }
-      if miss < 32 && stayOn && s == *init[0] {
+      if miss < 32 && stayOn && first {
         // in the first state: skip the bytes that leave it as it was; a text where that finds
         // runs shorter than four bytes (nearly every byte starts a match) stops trying; a run of
         // four or more earns one try back
@@ -533,14 +536,16 @@ struct Dfa {
         if p - p0 < 4 { miss = miss + 1; } else if miss > 0 { miss = miss - 1; }
         if p >= tlen { break; }
       }
+      // one step with all the bookkeeping: a state not yet known, a match, the first state's learning
       let c = usize.from(*dp.classMap[usize.from(text[p])]);
-      var t = *table[usize.from(s) * stride + c];
+      var t = *table[usize.from(s) + c];
       let fl = flushes;
-      let atInit = miss < 32 && stayOn && s == *init[0];
+      let atInit = miss < 32 && stayOn && first;
       if t == unknownT {
         progress = p - from;
         t = compute(g, dp, s, c);
         if t == giveUpT { return gaveUp; }
+        i0 = *init[0];
       }
       if (t & matchBit) != 0 {
         last = p;
@@ -550,8 +555,22 @@ struct Dfa {
       s = t & stateMask;
       if s == 0 { return last; }
       p = p + 1;
+      // then the run of known steps without a match, which is nearly all of a text. It stops, back to
+      // the steps above, on a match, a state not yet known, or (where the first state is special) a return to it
+      let special = jump || (stayOn && miss < 32);
+      if !special || s != i0 {
+        while p < tlen {
+          let c2 = usize.from(*dp.classMap[usize.from(text[p])]);
+          let t2 = *table[usize.from(s) + c2];
+          if (t2 & matchBit) != 0 { break; }
+          s = t2;
+          if s == 0 { return last; }
+          p = p + 1;
+          if special && s == i0 { break; }
+        }
+      }
     }
-    var t = *table[usize.from(s) * stride + dp.nclasses];
+    var t = *table[usize.from(s) + dp.nclasses];
     if t == unknownT {
       progress = tlen - from;
       t = compute(g, dp, s, dp.nclasses);
@@ -574,7 +593,7 @@ struct Dfa {
     var p = end;
     while p > from {
       let c = usize.from(*dp.classMap[usize.from(text[p - 1])]);
-      var t = *table[usize.from(s) * stride + c];
+      var t = *table[usize.from(s) + c];
       if t == unknownT {
         progress = end - p;
         t = compute(g, dp, s, c);
@@ -587,7 +606,7 @@ struct Dfa {
     }
     // at 'from': the byte before it is context for the assertions, and is not read
     let c = if from > 0 { usize.from(*dp.classMap[usize.from(text[from - 1])]) } else { dp.nclasses };
-    var t = *table[usize.from(s) * stride + c];
+    var t = *table[usize.from(s) + c];
     if t == unknownT {
       progress = end - from;
       t = compute(g, dp, s, c);

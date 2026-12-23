@@ -38,7 +38,9 @@ pub struct Huffman is Default {
   //
   // KindLit: an entry is 0 where the loop must stop (no short code here, the end of
   // block, a symbol of 286 or more); else bits 0-3 the code's length, bits 4-7 the extra bits of a length symbol,
-  // bit 8 set for a literal, bit 9 for a length, and bits 16-31 the literal or the length's base.
+  // bit 8 set for a literal, bit 9 for a length, and bits 16-31 the literal or the length's base. Where two
+  // literal codes follow each other inside the FastBits bits, the entry is both (as fdeflate's tables are): bit 10
+  // is also set, bits 0-3 are the two codes' lengths together, bits 16-23 the first literal and bits 24-31 the second.
   //
   // KindDist: 0 where the loop must stop (no short code, a symbol of 30 or more); else bits
   // 0-3 the code's length, bits 4-7 the extra bits, bits 16-31 the base distance.
@@ -148,6 +150,26 @@ pub struct Huffman is Default {
         if packing { out.copyWithin(0usize, w, w); }
       }
       len = len + 1usize;
+    }
+    if kind == KindLit {
+      // Two literals in one entry: where the code at 'j' is a literal of length l1 and the bits after it (known
+      // for FastBits - l1 of them) begin a literal code that fits in them. The second code is read from the
+      // entry at j >> l1 (its unknown high bits zero, which a code that fits in the known ones does not care
+      // about). Downwards, so the entry at j >> l1 (below j) is still a single one.
+      // No branch on the data (about half the entries are literals, and a test of them mispredicts): the pair is
+      // computed for every entry, and the entry stays as it was unless both are literals that fit.
+      var j = FastSize;
+      while j > 0usize {
+        j = j - 1usize;
+        let e1 = out[j];
+        let l1 = e1 & 15u32;
+        let e2 = out[j >> usize.from(l1)];
+        let s = l1 + (e2 & 15u32);
+        let both = (e1 & e2) >> 8u32;
+        let fits = ((32u32 + FastBits - s) >> 5u32) & 1u32;
+        let dbl = (e1 & 0x00FF0000u32) | ((e2 & 0x00FF0000u32) << 8u32) | 1280u32 | s;
+        out[j] = if (both & fits) != 0u32 { dbl } else { e1 };
+      }
     }
     true
   }

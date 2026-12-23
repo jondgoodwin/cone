@@ -125,7 +125,30 @@ struct JBits {
   pub bad: bool;
 }
 
+// The 8 bytes at p, first byte in the top bits
+fn loadBe64(p: *u8) u64 inline {
+  var g = 0u64;
+  trust mem.moveRaw[u8]((&uni g) as *u8, p, 8usize);
+  g = ((g & 0x00FF00FF00FF00FFu64) << 8u64) | ((g >> 8u64) & 0x00FF00FF00FF00FFu64);
+  g = ((g & 0x0000FFFF0000FFFFu64) << 16u64) | ((g >> 16u64) & 0x0000FFFF0000FFFFu64);
+  (g << 32u64) | (g >> 32u64)
+}
+
 fn jFill(b: &uni JBits, d: &Array[u8]) {
+  // The common case in one step: 8 bytes with no FF among them (so no stuffing, no marker) are ORed in below
+  // the bits held, and the whole bytes that fit are taken; the part of the word past them is cleared, since
+  // the slow path below must find zeros there
+  if b.marker == 0u32 && b.pos + 8usize <= d.len {
+    let w = loadBe64((d as *u8) + b.pos);
+    let nw = ~w;
+    if ((nw - 0x0101010101010101u64) & w & 0x8080808080808080u64) == 0u64 {
+      let nn = b.n + (((64u32 - b.n) >> 3u32) << 3u32);
+      b.acc = (b.acc | (w >> u64.from(b.n))) & (0xFFFFFFFFFFFFFFFFu64 << u64.from(64u32 - nn));
+      b.pos += usize.from((64u32 - b.n) >> 3u32);
+      b.n = nn;
+      return;
+    }
+  }
   while b.n <= 56u32 {
     var byte = 0u64;
     if b.marker == 0u32 && b.pos < d.len {
@@ -166,6 +189,15 @@ fn jGet(b: &uni JBits, d: &Array[u8], n: u32) i32 {
   v
 }
 
+// n (0 to 16) bits where the caller has seen to it that they are held (a shift by 64 is not defined, so the
+// shift is in two parts: n of 0 gives 0)
+fn jGetHeld(b: &uni JBits, n: u32) i32 inline {
+  let v = i32.from((b.acc >> 1u64) >> u64.from(63u32 - n));
+  b.acc = b.acc << u64.from(n);
+  b.n -= n;
+  v
+}
+
 fn jBit(b: &uni JBits, d: &Array[u8]) i32 {
   if b.n < 1u32 { jFill(b, d); }
   let v = i32.from(b.acc >> 63u64);
@@ -177,6 +209,11 @@ fn jBit(b: &uni JBits, d: &Array[u8]) i32 {
 // The next Huffman symbol, or -1 on a code that is not in the table
 fn jDecode(b: &uni JBits, d: &Array[u8], h: &JHuff) i32 {
   if b.n < 16u32 { jFill(b, d); }
+  jDecodeHeld(b, h)
+}
+
+// The same where the caller has seen to it that 16 bits are held
+fn jDecodeHeld(b: &uni JBits, h: &JHuff) i32 inline {
   let e = *h.look[usize.from(b.acc >> 55u64)];
   if e != 0u16 {
     let l = u32.from(e >> 8u16);
@@ -260,21 +297,24 @@ fn be16u(d: &Array[u8], at: usize) usize { usize.from(d[at]) * 256usize + usize.
 
 // A baseline block (T.81 F.2.2): DC difference, then the AC run/size pairs
 fn blockBaseline(d: &Array[u8], b: &uni JBits, dc: &JHuff, ac: &JHuff, pred: &uni i32, c: &mut Array[i16], off: usize) bool {
-  let t = jDecode(b, d, dc);
+  // A symbol and its value bits are at most 16 + 16 bits: one look at the count serves both
+  if b.n < 32u32 { jFill(b, d); }
+  let t = jDecodeHeld(b, dc);
   if t < 0i32 || t > 15i32 { return false; }
-  let diff = if t == 0i32 {0i32} else {jExtend(jGet(b, d, u32.from(t)), t)};
+  let diff = if t == 0i32 {0i32} else {jExtend(jGetHeld(b, u32.from(t)), t)};
   *pred = *pred + diff;
   c[off] = i16.from(*pred);
   var k = 1usize;
   while k < 64usize {
-    let rs = jDecode(b, d, ac);
+    if b.n < 32u32 { jFill(b, d); }
+    let rs = jDecodeHeld(b, ac);
     if rs < 0i32 { return false; }
     let r = usize.from(rs >> 4i32);
     let s = rs & 15i32;
     if s != 0i32 {
       k += r;
       if k > 63usize { return false; }
-      let v = jExtend(jGet(b, d, u32.from(s)), s);
+      let v = jExtend(jGetHeld(b, u32.from(s)), s);
       c[off + usize.from(zigzag[k])] = i16.from(v);
       k += 1usize;
     } else {

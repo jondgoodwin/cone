@@ -185,6 +185,16 @@ let w1252By: Array[u8, 32] = [
   0x87u8, 0x95u8, 0x85u8, 0x89u8, 0x8Bu8, 0x9Bu8, 0x80u8, 0x99u8
 ];
 
+// The bytes of U+2013 to U+203A (the dashes, quotes, bullet, ellipsis, per mille and angle quotes
+// that ordinary text holds) by offset from U+2013, 0 where the encoding has none: one load for
+// the chars the encoder meets most, in place of the search
+let w1252Punct: Array[u8, 40] = [
+  0x96u8, 0x97u8, 0u8, 0u8, 0u8, 0x91u8, 0x92u8, 0x82u8, 0u8, 0x93u8,
+  0x94u8, 0x84u8, 0u8, 0x86u8, 0x87u8, 0x95u8, 0u8, 0u8, 0u8, 0x85u8,
+  0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0x89u8,
+  0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0x8Bu8, 0x9Bu8
+];
+
 // The decoders and encoders write into a working block of this many bytes (and a margin for
 // one more block of input), a byte at a time by index, and hand the block to the output when it
 // is nearly full; that costs one copy of each byte, in the cache, and no capacity check and
@@ -274,6 +284,10 @@ fn scalarAt(b: &Array[u8], i: usize) Scalar {
 // The Windows-1252 byte of the char x, or 0x100 if the encoding does not hold it
 fn byte1252(x: u32) u32 {
   if x < 0x80u32 || (x >= 0xA0u32 && x <= 0xFFu32) { return x; }
+  if x >= 0x2013u32 && x <= 0x203Au32 {
+    let t = w1252Punct[usize.from(x - 0x2013u32)];
+    return if t == 0u8 { 0x100u32 } else { u32.from(t) };
+  }
   var lo = 0usize;
   var hi = 32usize;
   while lo < hi {
@@ -307,25 +321,24 @@ fn decode16(b: &Array[u8], big: bool, replace: bool, out: &uni String) Result[vo
   let zero = Vector[u8, 16]() <- fill 0u8;
   // the bytes of a unit that carry its high half: odd lanes of little-endian units, even of big
   let hiLanes = if big { 0x5555u64 } else { 0xAAAAu64 };
-  let lo = if big { 1usize } else { 0usize };
   while i + 1usize < n {
     if j + blockMargin > blockSize { flush(out, w, j); j = 0usize; }
-    // eight units at a time while all are ASCII
+    // the ASCII units of the next eight, narrowed by one shuffle and one store (the 16-byte
+    // store writes eight junk bytes past the prefix, which the next write covers; the block
+    // margin holds them), then the first unit that is not ASCII goes on to the scalar path
     if i + 16usize <= n {
       let v = Vector[u8, 16].load(b, i);
-      if (v >= high).bits() == 0u64 && ((v != zero).bits() & hiLanes) == 0u64 {
-        w[j] = b[i + lo];
-        w[j + 1usize] = b[i + 2usize + lo];
-        w[j + 2usize] = b[i + 4usize + lo];
-        w[j + 3usize] = b[i + 6usize + lo];
-        w[j + 4usize] = b[i + 8usize + lo];
-        w[j + 5usize] = b[i + 10usize + lo];
-        w[j + 6usize] = b[i + 12usize + lo];
-        w[j + 7usize] = b[i + 14usize + lo];
+      let m = (v >= high).bits() | ((v != zero).bits() & hiLanes);
+      let nv = if big { v.(1, 3, 5, 7, 9, 11, 13, 15, 1, 3, 5, 7, 9, 11, 13, 15) } else { v.(0, 2, 4, 6, 8, 10, 12, 14, 0, 2, 4, 6, 8, 10, 12, 14) };
+      nv.store(w, j);
+      if m == 0u64 {
         i = i + 16usize;
         j = j + 8usize;
         continue;
       }
+      let k = usize.from(m.trailingZeros()) / 2usize;
+      i = i + 2usize * k;
+      j = j + k;
     }
     let u = unitAt(b, i, big);
     if u < 0xD800u32 || u > 0xDFFFu32 {
@@ -525,13 +538,19 @@ fn encodeBytes(s: &str, cp1252: bool) Result[List[u8], CodecError] {
   while i < n {
     if j + blockMargin > blockSize { flushList(&uni out, w, j); j = 0usize; }
     if i + 16usize <= n {
+      // copy all sixteen, keep the ASCII prefix (the junk after it is written over), and take
+      // the first char that is not ASCII below
       let v = Vector[u8, 16].load(b, i);
-      if (v >= high).bits() == 0u64 {
-        v.store(w, j);
+      let m = (v >= high).bits();
+      v.store(w, j);
+      if m == 0u64 {
         i = i + 16usize;
         j = j + 16usize;
         continue;
       }
+      let k = usize.from(m.trailingZeros());
+      i = i + k;
+      j = j + k;
     }
     let x = b[i];
     if x < 0x80u8 {
