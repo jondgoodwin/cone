@@ -326,7 +326,28 @@ struct BvhTree {
     var mid = lo + (hi - lo) / 2usize;
     var done = false;
     if ext.x > 0. || ext.y > 0. || ext.z > 0. {
-      // binned SAH over the three axes
+      // binned SAH over the three axes. One pass over the items bins them on
+      // all three axes at once (bins 0 to 15 are x's, 16 to 31 y's, 32 to 47 z's)
+      let sx = if ext.x > 0. {16. / ext.x} else {0.};
+      let sy = if ext.y > 0. {16. / ext.y} else {0.};
+      let sz = if ext.z > 0. {16. / ext.z} else {0.};
+      var counts = Array[u32, 48]() <- fill 0u32;
+      var boxes = Array[Aabb3, 48]() <- fill Aabb3();
+      i = lo;
+      while i < hi {
+        let c = work[i].cent;
+        let bx = work[i].box;
+        let b0 = binOf(c.x, cb.min.x, sx);
+        let b1 = 16usize + binOf(c.y, cb.min.y, sy);
+        let b2 = 32usize + binOf(c.z, cb.min.z, sz);
+        counts[b0] = counts[b0] + 1u32;
+        boxes[b0] = boxes[b0].union(bx);
+        counts[b1] = counts[b1] + 1u32;
+        boxes[b1] = boxes[b1].union(bx);
+        counts[b2] = counts[b2] + 1u32;
+        boxes[b2] = boxes[b2].union(bx);
+        i = i + 1usize;
+      }
       var bestCost = FAR;
       var bestAxis = 0i32;
       var bestSplit = 0usize;
@@ -334,17 +355,7 @@ struct BvhTree {
       while axis < 3i32 {
         let lenA = axisOf(ext, axis);
         if lenA > 0. {
-          let lo0 = axisOf(cb.min, axis);
-          let scale = 16. / lenA;
-          var counts = Array[u32, 16]() <- fill 0u32;
-          var boxes = Array[Aabb3, 16]() <- fill Aabb3();
-          i = lo;
-          while i < hi {
-            let bin = binOf(axisOf(work[i].cent, axis), lo0, scale);
-            counts[bin] = counts[bin] + 1u32;
-            boxes[bin] = boxes[bin].union(work[i].box);
-            i = i + 1usize;
-          }
+          let o = usize.from(axis) * 16usize;
           // right-to-left areas of the bins from k to 15
           var rightArea = Array[f32, 16]() <- fill 0.;
           var rightCount = Array[u32, 16]() <- fill 0u32;
@@ -352,8 +363,8 @@ struct BvhTree {
           var cnt = 0u32;
           var k = 15usize;
           while k > 0usize {
-            acc = acc.union(boxes[k]);
-            cnt = cnt + counts[k];
+            acc = acc.union(boxes[o + k]);
+            cnt = cnt + counts[o + k];
             rightArea[k] = if cnt > 0u32 {area(acc)} else {0.};
             rightCount[k] = cnt;
             k = k - 1usize;
@@ -363,8 +374,8 @@ struct BvhTree {
           var lc = 0u32;
           var s = 1usize;
           while s < 16usize {
-            la = la.union(boxes[s - 1usize]);
-            lc = lc + counts[s - 1usize];
+            la = la.union(boxes[o + s - 1usize]);
+            lc = lc + counts[o + s - 1usize];
             if lc > 0u32 && rightCount[s] > 0u32 {
               let cost = area(la) * f32.from(lc) + rightArea[s] * f32.from(rightCount[s]);
               if cost < bestCost {
