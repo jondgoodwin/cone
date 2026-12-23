@@ -86,6 +86,10 @@ pub fn slerpQuat(a: Quat, b: Quat, t: f32) Quat {
   if d < 0. { sg = -1.; d = -d; }
   var w1 = 1. - t;
   var w2 = t;
+  if d >= 0.9 && t >= 0. && t <= 1. {
+    // a small turn between keys: Eberly's series in geomath's slerp (no sin or acos), well under 1e-6 from the exact form at these angles
+    return a.slerp(b, t).normalize();
+  }
   if d < 0.9995 {
     let theta = acos(d);
     let sn = sin(theta);
@@ -120,17 +124,19 @@ pub struct Track {
   pub inTan: List[f32];
   /// The Hermite out-tangent of each key, `comps` floats for each key, in value per second.
   pub outTan: List[f32];
+  // Where the last lookup found its segment: a hint that the next lookup tries first (a clip played forward moves on by 0 or 1 keys). It is only a hint, checked against the key times every time, so any value gives the same answer; a relaxed atomic, so a clip shared between threads stays a pure function.
+  cursor: Atomic[u32];
 
   /// An empty track of that kind (`TK_` constant); a colour track mixes in OKLab.
   pub fn make(kind: u32) Track {
     Track(kind, kindComps(kind), SPACE_OKLAB, List[f32](), List[f32](), List[u32](),
-      List[u32](), List[f32](), List[f32](), List[f32]())
+      List[u32](), List[f32](), List[f32](), List[f32](), Atomic[u32].of(0u32))
   }
 
   /// A vector of `n` floats (morph weights, a parameter set)
   pub fn makeVecN(n: usize) Track {
     Track(TK_VECN, n, SPACE_OKLAB, List[f32](), List[f32](), List[u32](),
-      List[u32](), List[f32](), List[f32](), List[f32]())
+      List[u32](), List[f32](), List[f32](), List[f32](), Atomic[u32].of(0u32))
   }
 
   /// A colour track mixed in `space` (SPACE_OKLAB by default for `make`)
@@ -356,12 +362,23 @@ pub struct Track {
 
   // The index k of the last key at or before t (keys 0 to n-2 only)
   fn segment(self: &, t: f32) usize {
+    let n = times.len();
+    // the cursor's segment, or the next one: the usual answer of a clip played forward
+    let c = usize.from(cursor.loadOrdered(MemOrder.Relaxed));
+    if c + 1usize < n && ld(&times, c) <= t {
+      if t < ld(&times, c + 1usize) { return c; }
+      if c + 2usize < n && t < ld(&times, c + 2usize) {
+        cursor.storeOrdered(u32.from(c + 1usize), MemOrder.Relaxed);
+        return c + 1usize;
+      }
+    }
     var lo = 0usize;
-    var hi = times.len() - 1usize;
+    var hi = n - 1usize;
     while hi - lo > 1usize {
       let mid = (lo + hi) / 2usize;
       if ld(&times, mid) <= t { lo = mid; } else { hi = mid; }
     }
+    cursor.storeOrdered(u32.from(lo), MemOrder.Relaxed);
     lo
   }
 
