@@ -1176,8 +1176,11 @@ static int reshapeCallBody(FnCallNode *call, FnDclNode *meth, int recvunique, IN
         // shared 'mut' owner (row 1205; rule (a) of rcWalk, for a closure value called here and not
         // reached through a callee's parameter). Not asked of a borrow reached by no shared owner
         // ('visit(xs: &List, f: &<fn(x: &T))' iterating a plain list), nor one marked '+ ShapeKeeping'
-        else if (k == 0 && (call->flags & FlagVDisp) && at->tag == VirtRefTag && notes && notes->sharedpath
-                && !(((RefNode *)at)->marks & RefMarkShapeKeeping)) {
+        // Another trait's read-only reference, the receiver or one passed in ('poke(h)' whose body calls
+        // 'h.wipe()'): what is behind it is not known either, so it is asked the same (row 1707)
+        else if (at->tag == VirtRefTag && notes && notes->sharedpath
+                && !(((RefNode *)at)->marks & RefMarkShapeKeeping)
+                && ((k == 0 && (call->flags & FlagVDisp)) || !rcIsClosureTrait(((RefNode *)at)->vtexp))) {
             wt = at;
             if (!rcIsClosureTrait(((RefNode *)at)->vtexp))
                 rcRecvRO = at;

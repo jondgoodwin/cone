@@ -4370,7 +4370,12 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
             notes.calleronly = 1;
             noted = 1;
         }
-        if (loanThroughSharedOwner(loan)) {
+        // A view from behind a trait object may be into what a shared owner held there reaches
+        // (row 1707): nothing says the way to it passes none. Not for a call made on the view
+        // itself ('cause.toText(out)' of Error.report), as a view held by its receiver alone is not
+        // asked (pwOwnHolder)
+        if (loanThroughSharedOwner(loan)
+                || (loanUnseen(loan) && !(nargs > 0 && argsets[0] && pathSetHasLoan(argsets[0], loan)))) {
             notes.sharedpath = 1;
             noted = 1;
         }
