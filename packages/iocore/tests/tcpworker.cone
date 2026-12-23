@@ -45,8 +45,20 @@ struct Ev {
   hi: u32;
 }
 
+// macOS's struct kevent
+struct Kev {
+  pub ident: usize;
+  pub filter: i16;
+  pub flags: u16;
+  pub fflags: u32;
+  pub data: i64;
+  pub udata: usize;
+}
+
 extern {
   fn @c epoll_create1(flags: i32) i32;
+  fn @c kqueue() i32;
+  fn @c kevent(kq: i32, changes: *Kev, nchanges: i32, events: *Kev, nevents: i32, limit: *i64) i32;
   fn @c epoll_wait(epfd: i32, events: *Ev, max: i32, timeout: i32) i32;
   fn @c close(fd: i32) i32;
   fn @c(system) CreateIoCompletionPort(h: usize, port: usize, key: usize, threads: u32) usize;
@@ -54,10 +66,12 @@ extern {
   fn @c(system) CloseHandle(h: usize) i32;
 }
 
-// The test's port: Linux's epoll instance, Windows' completion port
+// The test's port: Linux's epoll instance, macOS's kqueue, Windows' completion port
 fn openPort() usize trust {
   #if #os == .windows {
     CreateIoCompletionPort(0xFFFFFFFFFFFFFFFFusize, 0usize, 0usize, 1u32)
+  } #elif #os == .macos {
+    usize.from(kqueue())
   } #else {
     usize.from(epoll_create1(0i32))
   }
@@ -81,6 +95,12 @@ fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool tru
     GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
     if ovp == 0usize {return false;}
     sh.udpCompleted(ovp as *OpCore, bytes, out);
+    true
+  } #elif #os == .macos {
+    var ev = Kev(0usize, 0i16, 0u16, 0u32, 0i64, 0usize);
+    var limit: Array[i64, 2] = [i64.from(ms / 1000u32), i64.from(ms % 1000u32) * 1000000i64];
+    if kevent(i32.from(port), null, 0i32, &mut ev as *Kev, 1i32, &mut limit as *i64) < 1i32 {return false;}
+    sh.udpReady(u32.from(ev.udata & 0xFFFFFFFFusize), u32.from(ev.udata >> 32usize), eventBits(&mut ev as usize), out);
     true
   } #else {
     var ev = Ev(0u32, 0u32, 0u32);
@@ -389,10 +409,11 @@ fn main() i32 trust {
     let s2g = gone(&pool, s2, 0usize);
     thread.sleep(Duration.fromMillis(40i64));
     // Linux: a zero-byte receive looks only when the READ HINT says bytes may be there, and the hint is the port's
-    // edge taken: the port takes it here, as the worker does before the next read comes (shared.cone, THE READ HINT)
+    // edge taken: the port takes it here, as the worker does before the next read comes (shared.cone, THE READ HINT).
+    // Every event it holds is taken: on macOS a socket ready both ways is two, in either order
     #if #os != .windows {
       var edge = List[*OpCore]();
-      pollPort(port, &sh, 50u32, &uni edge);
+      while pollPort(port, &sh, 50u32, &uni edge) {}
     }
     let rd2 = readyOn(&pool, b);
     expectUInt(u64.from(start(&sh, b, rd2)), u64.from(issueDone), "4: a zero-byte receive with bytes there is answered where issued");
@@ -503,6 +524,9 @@ fn main() i32 trust {
     if rg == issuePending {
       waitFor(&uni lp, port, &sh, &uni out, 1usize, 3000i64);
       expectUInt(u64.from(out.len()), 1u64, "7: the peer's receive is answered by the reset");
+    } else {
+      // macOS: a thread of the system's own delivers it, so either can come first
+      #if #os == .macos {expect(rg == issueDone, "7: the reset had come before the receive");}
     }
     expectUInt(u64.from((r3 as &OpCore).status), u64.from(diag.outcomeFailed), "7: Failed, the connection reset");
     expect(answerError(diag.kindRecv, (r3 as &OpCore).status, (r3 as &OpCore).code).kind() == IoErrorKind.ConnectionReset, "7: ConnectionReset");

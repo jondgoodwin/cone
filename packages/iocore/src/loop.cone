@@ -279,7 +279,7 @@ pub struct Loop {
       }
       entries = trust libc.malloc(usize.from(batch) * mem.sizeof[OverlappedEntry]()) as *OverlappedEntry;
     } #else {
-      events = trust libc.malloc(usize.from(batch) * mem.sizeof[EpollEvent]()) as *EpollEvent;
+      events = trust libc.malloc(usize.from(batch) * eventSize()) as *EpollEvent;
     }
     let shared = Arc[imm, Port](Port(#if #os == .windows {port} #else {wake}, Atomic[bool].of(false),
       Atomic[u32].of(0u32), Mutex.make(), null, null, null, null, Atomic[u32].of(0u32), Atomic[u64].of(0u64),
@@ -623,7 +623,7 @@ pub struct Loop {
         case is Access.Create {flags = oRdwr | oCreat | oTrunc;}
         case is Access.Update {flags = oRdwr | oCreat;}
       }
-      let fd = trust sysOpen(p, flags | epollCloexec, 438u32);      // 0666, less the umask
+      let fd = openRaw(p, flags, 438u32);      // 0666, less the umask
       trust libc.free(p);
       if fd < 0i32 {return Err[Handle, IoError](IoError(u32.from(lastErrno())));}
       let hf = self.register(usize.from(fd), hFile, 0u16);
@@ -686,13 +686,11 @@ pub struct Loop {
     } #else {
       lxIgnoreSigpipe();
       let fd = fdOf(raw);
-      let fl = sysFcntl(fd, fGetfl, 0i32);
-      if fl < 0i32 || sysFcntl(fd, fSetfl, fl | nonBlock) < 0i32 {
-        let code = u32.from(lastErrno());
+      var code = makeNonBlocking(fd);
+      if code != 0u32 {
         sysClose(fd);
         return Err[Handle, IoError](IoError(code));
       }
-      var code = 0u32;
       var h = Handle.none();
       code, h = lxAdopt(self, raw, hPipe, 0u16);
       if code != 0u32 {return Err[Handle, IoError](IoError(code));}
@@ -908,8 +906,8 @@ pub struct Loop {
       if r.state != stFlight {return;}
     }
     var dl = r.deadline;
-    match r.group {
-      case let Some(s) {if s.deadline() < dl {dl = s.deadline();}}
+    match &r.group {
+      case let &Some(s) {if s.deadline() < dl {dl = s.deadline();}}
       else {}
     }
     if self.join(p) {self.askCancel(p, askedCancel);}
@@ -1379,8 +1377,8 @@ pub struct Loop {
       return Completer(null, id, Waker(port));
     }
     var dl = deadline;
-    match r.group {
-      case let Some(s) {if s.deadline() < dl {dl = s.deadline();}}
+    match &r.group {
+      case let &Some(s) {if s.deadline() < dl {dl = s.deadline();}}
       else {}
     }
     if self.join(p) {
@@ -1649,8 +1647,8 @@ pub struct Loop {
       return;
     }
     var dl = r.deadline;
-    match r.group {
-      case let Some(s) {if s.deadline() < dl {dl = s.deadline();}}
+    match &r.group {
+      case let &Some(s) {if s.deadline() < dl {dl = s.deadline();}}
       else {}
     }
     if self.join(p) {
@@ -2865,9 +2863,11 @@ pub struct Loop {
       if timer != 0usize {CloseHandle(timer);}
     } #else {
       // The timerfd and the epoll instance (the eventfd is the Port's, closed
-      // by its last owner)
-      sysClose(fdOf(timer));
-      sysClose(fdOf(portHandle));
+      // by its last owner; macOS: the kqueue is, and there is no other)
+      #if #os == .linux {
+        sysClose(fdOf(timer));
+        sysClose(fdOf(portHandle));
+      }
     }
     trust libc.free(entries as *u8);
     trust libc.free(events as *u8);
@@ -2934,7 +2934,8 @@ fn rawSetKeepAlive(raw: usize, ka: KeepAlive) u32 {
   if trust setsockopt(raw, ipprotoTcp, countOpt, &mut count as *u8, 4i32) != 0i32 {return wsaError();}
   // A userTimeout of 0 is set too (TCP_USER_TIMEOUT 0 is the system's default), so it clears an earlier one
   #if #os != .windows {
-    var ms = i32.from(ka.userTimeout.millis());
+    // In its own units, a part of one a whole
+    var ms = i32.from((ka.userTimeout.millis() + userTimeoutMs - 1i64) / userTimeoutMs);
     if trust setsockopt(raw, ipprotoTcp, tcpUserTimeoutLx, &mut ms as *u8, 4i32) != 0i32 {return wsaError();}
   }
   0u32
@@ -2966,7 +2967,7 @@ fn rawKeepAlive(raw: usize) Result[KeepAlive, IoError] {
     if trust getsockopt(raw, ipprotoTcp, tcpUserTimeoutLx, &mut ms as *u8, &uni len) != 0i32 {return Err[KeepAlive, IoError](IoError(wsaError()));}
   }
   Ok[KeepAlive, IoError](KeepAlive(Duration.fromSeconds(i64.from(idle)), Duration.fromSeconds(i64.from(every)),
-    u32.from(count), Duration.fromMillis(i64.from(ms))))
+    u32.from(count), Duration.fromMillis(i64.from(ms) * userTimeoutMs)))
 }
 
 // A finished accept's record names the connection's peer (OpCore.peer): the

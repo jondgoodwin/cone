@@ -89,7 +89,17 @@ pub struct Window {
       logSDLError("Failed to initialize SDL's video subsystem");
       return Window.unopened();
     }
-    let window = createWindow(title, vulkanFlags(flags));
+    // macOS: SDL does not look for the Vulkan loader in Homebrew's folder. A program that imports the vulkan package has
+    // opened it already, and SDL finds it; for one that does not, it is opened for SDL here, until the window holds it
+    #if #os == .macos {
+      var opened = sdl.Vulkan_LoadLibrary(null);
+      if !opened { opened = sdl.Vulkan_LoadLibrary(&"/opt/homebrew/lib/libvulkan.1.dylib" as *u8); }
+      let window = createWindow(title, vulkanFlags(flags));
+      if opened { sdl.Vulkan_UnloadLibrary(); }
+    }
+    #else {
+      let window = createWindow(title, vulkanFlags(flags));
+    }
     if !window { return Window.unopened(); }
     var w = 0;
     var h = 0;

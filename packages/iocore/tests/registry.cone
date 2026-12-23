@@ -40,6 +40,16 @@ struct Ev {
   hi: u32;
 }
 
+// macOS's struct kevent
+struct Kev {
+  pub ident: usize;
+  pub filter: i16;
+  pub flags: u16;
+  pub fflags: u32;
+  pub data: i64;
+  pub udata: usize;
+}
+
 // A sockaddr_in
 struct In4 {
   family: u16;
@@ -50,6 +60,8 @@ struct In4 {
 
 extern {
   fn @c epoll_create1(flags: i32) i32;
+  fn @c kqueue() i32;
+  fn @c kevent(kq: i32, changes: *Kev, nchanges: i32, events: *Kev, nevents: i32, limit: *i64) i32;
   fn @c epoll_wait(epfd: i32, events: *Ev, max: i32, timeout: i32) i32;
   fn @c close(fd: i32) i32;
   fn @c(system) CreateIoCompletionPort(h: usize, port: usize, key: usize, threads: u32) usize;
@@ -62,6 +74,7 @@ extern {
     fn @c(system) getsockname(s: usize, a: *u8, len: *i32) i32;
   } #else {
     fn @c socket(family: i32, kind: i32, protocol: i32) i32;
+    fn @c cone_socket(family: i32, kind: i32) i32;
     fn @c bind(s: i32, a: *u8, len: u32) i32;
     fn @c getsockname(s: i32, a: *u8, len: *u32) i32;
   }
@@ -70,6 +83,8 @@ extern {
 fn openPort() usize trust {
   #if #os == .windows {
     CreateIoCompletionPort(0xFFFFFFFFFFFFFFFFusize, 0usize, 0usize, 1u32)
+  } #elif #os == .macos {
+    usize.from(kqueue())
   } #else {
     usize.from(epoll_create1(0i32))
   }
@@ -83,16 +98,17 @@ fn closePort(port: usize) trust {
   }
 }
 
-// A UDP socket of the test's own, bound on loopback, non-blocking (Linux)
+// A UDP socket of the test's own, bound on loopback, non-blocking (Linux, macOS)
 fn udpRaw() usize trust {
-  var a = In4(2u16, 0u16, 0x0100007Fu32, 0u64);
+  // AF_INET; macOS has the sockaddr's length in the byte before it
+  var a = In4(#if #os == .macos {0x0210u16} #else {2u16}, 0u16, 0x0100007Fu32, 0u64);
   #if #os == .windows {
     let s = socket(2i32, 2i32, 17i32);
     bind(s, &uni a as *In4 as *u8, 16i32);
     s
   } #else {
-    // SOCK_DGRAM | SOCK_NONBLOCK
-    let s = socket(2i32, 2i32 | 0x800i32, 0i32);
+    // SOCK_DGRAM, and SOCK_NONBLOCK, which macOS does not have: conestd makes it so there
+    let s = #if #os == .macos {cone_socket(2i32, 2i32)} #else {socket(2i32, 2i32 | 0x800i32, 0i32)};
     bind(s, &uni a as *In4 as *u8, 16u32);
     usize.from(s)
   }
@@ -128,6 +144,12 @@ fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool tru
     GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
     if ovp == 0usize {return false;}
     sh.udpCompleted(ovp as *OpCore, bytes, out);
+    true
+  } #elif #os == .macos {
+    var ev = Kev(0usize, 0i16, 0u16, 0u32, 0i64, 0usize);
+    var limit: Array[i64, 2] = [i64.from(ms / 1000u32), i64.from(ms % 1000u32) * 1000000i64];
+    if kevent(i32.from(port), null, 0i32, &mut ev as *Kev, 1i32, &mut limit as *i64) < 1i32 {return false;}
+    sh.udpReady(u32.from(ev.udata & 0xFFFFFFFFusize), u32.from(ev.udata >> 32usize), eventBits(&mut ev as usize), out);
     true
   } #else {
     var ev = Ev(0u32, 0u32, 0u32);

@@ -80,10 +80,14 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
 import tomllib
+import urllib.parse
+import urllib.request
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -97,7 +101,11 @@ CONGO_DIR = Path(__file__).resolve().parent
 # compiler's build tree
 REPO = CONGO_DIR.parent.parent
 REPO_PACKAGES = REPO / "packages"
-REPO_CONEC = REPO / "build" / "x64-release" / ("conec.exe" if IS_WINDOWS else "conec")
+# The repository's own build of the compiler, where CLAUDE.md's build steps put it: build/x64-release on Windows
+# and Linux, build/arm64-release on macOS (Apple silicon)
+REPO_BUILD = REPO / "build" / ("arm64-release" if HOST_OS == "macos" else "x64-release")
+HOMEBREW_LIB = Path(os.environ.get("HOMEBREW_PREFIX") or "/opt/homebrew") / "lib"     # Apple silicon's default
+REPO_CONEC = REPO_BUILD / ("conec.exe" if IS_WINDOWS else "conec")
 # The fetched-dependencies folder, which tools/deps/fetch.py fills and git
 # ignores: one folder per dependency (deps/openssl/), where Congo looks for a
 # runtime DLL after [link] paths. CONE_DEPS names another
@@ -270,12 +278,18 @@ class Package:
     libraries: list[str] = field(default_factory=list)    # [link] libraries
     link_paths: list[Path] = field(default_factory=list)  # [link] paths, absolute
     runtime: list[str] = field(default_factory=list)      # [link] runtime: DLLs, bare names
-    gpu: bool = False     # [package] targets names "gpu": it may be compiled for the GPU
+    natives: list["Native"] = field(default_factory=list)  # [native.<name>], as they are on this system
+    gpu: bool = False    # [package] targets names "gpu": it may be compiled for the GPU
     quiet: list[str] = field(default_factory=list)       # [package] quiet: tests run alone, last
     os: list[str] = field(default_factory=lambda: list(DEFAULT_OS))  # [package] os: the systems it claims
     reaches: list[str] = field(default_factory=list)  # [package] reaches: the heavy packages its library may reach
     cnmalloc: bool = True   # [build] cnmalloc = false: no program of the package links cnmalloc on Windows
     no_cnmalloc: list[str] = field(default_factory=list)  # [build] nocnmalloc: tests (and examples) that link without it
+
+    @property
+    def all_libraries(self) -> list[str]:
+        """The C libraries it names: [link]'s, then each native library's."""
+        return [*self.libraries, *(lib for n in self.natives for lib in n.libraries)]
 
     @property
     def hand_include(self) -> Path:
@@ -325,7 +339,7 @@ def missing_library(said: str, packages: list["Package"]) -> tuple[str, str] | N
     that names it, the packages given dependencies first. None otherwise."""
     absent = {Path(name).name.lower() for rx in MISSING_LIBRARY_RES for name in rx.findall(said)}
     for pkg in packages:
-        for lib in pkg.libraries:
+        for lib in pkg.all_libraries:
             if lib.lower() in absent and lib.lower() not in OS_LIBRARIES:
                 return pkg.name, lib
     return None
@@ -393,6 +407,183 @@ def read_link(path: Path, table: object,
     return libraries, folders, runtime
 
 
+# ---------------------------------------------------------------------------
+# [native.<name>]: the native libraries a package needs, by name and version
+# ---------------------------------------------------------------------------
+#
+# A package names each native library it needs and the least version it works
+# with, and never holds a copy: the system's is used where there is one new
+# enough, else the download the manifest pins by hash (resolve_native). The
+# [link] tables stay, for the OS's own libraries and whatever is not moved yet.
+
+NATIVE_KEYS = ("libraries", "paths", "runtime", "pkgconfig", "install")
+NATIVE_FETCH_KEYS = ("url", "version", "sha256", "files", "root", "paths", "signer")
+FETCH_SCHEMES = ("http", "https", "file")
+SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
+NATIVE_VERSION_RE = re.compile(r"[0-9][A-Za-z0-9._+-]*\Z")
+
+
+@dataclass
+class Fetch:
+    """A pinned download: where it is, the version it is, and its SHA-256: of
+    one archive (sha256, url its address), or of each file (files, url the
+    folder they are in)."""
+    url: str
+    version: str
+    sha256: str | None = None
+    files: dict[str, str] = field(default_factory=dict)
+    root: str = ""                 # the folder inside the archive that holds what is wanted
+    paths: list[str] = field(default_factory=lambda: ["."])   # folders of it with libraries and DLLs
+    signer: str | None = None      # Windows: the organisation that signed each fetched DLL
+
+
+@dataclass
+class Native:
+    """One native library of a package, as its manifest says it for one system."""
+    name: str
+    version: str                   # the least version the package works with
+    licence: str
+    libraries: list[str] = field(default_factory=list)
+    paths: list[Path] = field(default_factory=list)       # absolute
+    runtime: list[str] = field(default_factory=list)
+    pkgconfig: str = ""            # the pkg-config module; "" none
+    install: str = ""              # what to say when the system lacks it
+    fetch: Fetch | None = None
+
+
+def version_numbers(text: str) -> tuple[int, ...]:
+    """The numbers of a version, '3.0.13' as (3, 0, 13), '1.1.1w' as (1, 1, 1)."""
+    return tuple(int(n) for n in re.findall(r"\d+", text))
+
+
+def version_at_least(found: str, wanted: str) -> bool:
+    """Whether the version found is the version wanted or a later one."""
+    a, b = version_numbers(found), version_numbers(wanted)
+    width = max(len(a), len(b))
+    return a + (0,) * (width - len(a)) >= b + (0,) * (width - len(b))
+
+
+def read_fetch(path: Path, label: str, table: object, wanted: str) -> Fetch:
+    """A [native.<name>.<system>.fetch] table: url, version, and a sha256 (an
+    archive) or a files list of "<sha256>  <name>"; root, paths and signer are
+    optional."""
+    if not isinstance(table, dict):
+        raise CongoError(f"{path}: {label} must be a table, with url, version and sha256 or files")
+    for key in table:
+        if key not in NATIVE_FETCH_KEYS:
+            raise CongoError(f"{path}: '{key}' is not a {label} key; the keys are"
+                             f" {', '.join(NATIVE_FETCH_KEYS)}")
+    url, version = table.get("url"), table.get("version")
+    if not isinstance(url, str) or url.split(":", 1)[0] not in FETCH_SCHEMES or ":" not in url:
+        raise CongoError(f"{path}: {label} url must be an http, https or file address")
+    if not isinstance(version, str) or not NATIVE_VERSION_RE.match(version):
+        raise CongoError(f"{path}: {label} version must be the version the download is,"
+                         " such as \"3.5.9\"")
+    if not version_at_least(version, wanted):
+        raise CongoError(f"{path}: {label} version {version} is older than the version"
+                         f" {wanted} the package wants")
+    sha256, files = table.get("sha256"), table.get("files")
+    if (sha256 is None) == (files is None):
+        raise CongoError(f"{path}: {label} needs sha256 (the one archive at url) or a files"
+                         " list of \"<sha256>  <name>\" (url is then the folder they are in), not both")
+    if sha256 is not None and (not isinstance(sha256, str) or not SHA256_RE.match(sha256)):
+        raise CongoError(f"{path}: {label} sha256 must be the 64 hex digits (lower case) of the"
+                         " download's SHA-256")
+    names = {}
+    if files is not None:
+        if not isinstance(files, list) or not files or not all(isinstance(f, str) for f in files):
+            raise CongoError(f"{path}: {label} files must be a list of \"<sha256>  <name>\","
+                             " one for each file")
+        for entry in files:
+            digest, _, name = entry.partition(" ")
+            name = name.strip()
+            if (not SHA256_RE.match(digest) or Path(name).name != name
+                    or name in ("", ".", "..") or " " in name or name in names):
+                raise CongoError(f"{path}: {label} files: \"{entry}\" must be a file's SHA-256"
+                                 " (64 lower case hex digits), a space, and its name (no folder),"
+                                 " each file once")
+            names[name] = digest
+        url = url if url.endswith("/") else url + "/"
+    root, folders = table.get("root", ""), table.get("paths", ["."])
+    if not isinstance(root, str) or not isinstance(folders, list) or not all(
+            isinstance(p, str) for p in folders):
+        raise CongoError(f"{path}: {label} root must be a string and paths a list of strings")
+    for inside in (root, *folders):
+        if Path(inside).is_absolute() or ".." in Path(inside).parts:
+            raise CongoError(f"{path}: {label} root and paths are folders inside the download:"
+                             f" \"{inside}\" is not")
+    signer = table.get("signer")
+    if signer is not None and not isinstance(signer, str):
+        raise CongoError(f"{path}: {label} signer must be the signing organisation's name")
+    return Fetch(url, version, sha256, names, root, folders or ["."], signer)
+
+
+def read_natives(path: Path, table: object, system: str = HOST_OS) -> list[Native]:
+    """The [native] tables of a manifest, as they are for one system: each
+    [native.<name>] holds version and licence (both required), and the keys of
+    NATIVE_KEYS for every system; [native.<name>.windows], .linux and .macos
+    add to them for that system and may hold a fetch table. Every system's
+    section is read, so that a mistake in it is found on every machine."""
+    if not isinstance(table, dict):
+        raise CongoError(f"{path}: [native] holds one table for each library, [native.<name>]")
+    found = []
+    for name, entry in table.items():
+        label = f"[native.{name}]"
+        if not NAME_RE.match(name):
+            raise CongoError(f"{path}: {label}: a native library's name must be a Cone name,"
+                             " such as \"openssl\"")
+        if not isinstance(entry, dict):
+            raise CongoError(f"{path}: {label} must be a table, with version, licence and the"
+                             " libraries")
+        plain = {k: v for k, v in entry.items() if k not in LINK_SYSTEMS}
+        for key, value in plain.items():
+            if key not in ("version", "licence", *NATIVE_KEYS):
+                if isinstance(value, dict):
+                    raise CongoError(f"{path}: [native.{name}.{key}] is not a system section; the"
+                                     " sections are windows, linux and macos")
+                raise CongoError(f"{path}: '{key}' is not a {label} key; the keys are version,"
+                                 f" licence, {', '.join(NATIVE_KEYS)}")
+        version, licence = plain.get("version"), plain.get("licence")
+        if not isinstance(version, str) or not NATIVE_VERSION_RE.match(version):
+            raise CongoError(f"{path}: {label} needs a version, the least the package works"
+                             " with, such as \"3.5\"")
+        if not isinstance(licence, str) or not licence.strip():
+            raise CongoError(f"{path}: {label} needs a licence, such as \"Apache-2.0\"")
+        parts = [(label, plain, None)]
+        for system_name in LINK_SYSTEMS:
+            if system_name not in entry:
+                continue
+            section = entry[system_name]
+            if not isinstance(section, dict):
+                raise CongoError(f"{path}: {label} {system_name} must be a table: write it as"
+                                 f" [native.{name}.{system_name}]")
+            for key in section:
+                if key not in (*NATIVE_KEYS, "fetch"):
+                    raise CongoError(f"{path}: '{key}' is not a [native.{name}.{system_name}] key;"
+                                     f" the keys are {', '.join(NATIVE_KEYS)} and fetch")
+            parts.append((f"[native.{name}.{system_name}]", section, system_name))
+        native = Native(name, version, licence.strip(), pkgconfig=name)
+        for part_label, part, part_system in parts:
+            links = read_link_keys(path, {k: v for k, v in part.items() if k in LINK_KEYS},
+                                   part_label)
+            for key in ("pkgconfig", "install"):
+                if key in part and not isinstance(part[key], str):
+                    raise CongoError(f"{path}: {part_label} {key} must be a string")
+            fetch = (read_fetch(path, f"{part_label[:-1]}.fetch]", part["fetch"], version)
+                     if "fetch" in part else None)
+            if part_system not in (None, system):
+                continue
+            native.libraries += links[0]
+            native.paths += links[1]
+            native.runtime += links[2]
+            native.pkgconfig = part.get("pkgconfig", native.pkgconfig)
+            native.install = part.get("install", native.install)
+            native.fetch = fetch or native.fetch
+        found.append(native)
+    return found
+
+
+
 def read_manifest(path: Path) -> Package:
     """congo.toml: a [package] table with name, version and output, and, for a
     package that needs C libraries linked, a [link] table and a section of it
@@ -405,11 +596,11 @@ def read_manifest(path: Path) -> Package:
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise CongoError(f"{path}: cannot read the manifest: {exc}") from None
     for key in data:
-        if key not in ("package", "link", "build"):
+        if key not in ("package", "link", "native", "build"):
             extra = (" There is no dependencies section: a package's imports are its"
                      " dependencies." if key == "dependencies" else "")
             raise CongoError(f"{path}: [{key}] is not part of a Congo manifest, which"
-                             f" holds [package], [link] and [build].{extra}")
+                             f" holds [package], [link], [native] and [build].{extra}")
     table = data.get("package")
     if not isinstance(table, dict):
         raise CongoError(f"{path}: the manifest needs a [package] table with name,"
@@ -446,6 +637,7 @@ def read_manifest(path: Path) -> Package:
                          " [\"sdl\"]")
     libraries, link_paths, runtime = (read_link(path, data["link"]) if "link" in data
                                       else ([], [], []))
+    natives = [n for n in read_natives(path, data["native"]) if n.libraries] if "native" in data else []
     build_table = data.get("build", {})
     if not isinstance(build_table, dict):
         raise CongoError(f"{path}: [build] must be a table")
@@ -462,7 +654,8 @@ def read_manifest(path: Path) -> Package:
                          " [\"alloc\"]")
     root = path.parent.resolve()
     return Package(name, version, output, root, root / "src" / f"{name}.cone",
-                   libraries=libraries, link_paths=link_paths, runtime=runtime, gpu=gpu,
+                   libraries=libraries, link_paths=link_paths, runtime=runtime, natives=natives,
+                   gpu=gpu,
                    quiet=list(quiet), os=list(systems), reaches=list(reaches),
                    cnmalloc=use_cn, no_cnmalloc=list(no_cn))
 
@@ -1096,10 +1289,18 @@ class Index:
 
 
 def remove_tree(folder: Path) -> None:
-    """Delete a folder, git's read-only files included (Windows will not otherwise)."""
+    """Delete a folder, read-only files (git's, which Windows will not delete) and
+    read-only folders (whose entries only root may delete elsewhere) included."""
     def writable_then_remove(func, path, _exc):
         os.chmod(path, 0o700)
         func(path)
+    if not IS_WINDOWS and folder.is_dir() and not folder.is_symlink():
+        os.chmod(folder, 0o700)
+        for root, folders, _ in os.walk(folder):      # top down: a folder is opened up before it is read
+            for name in folders:
+                inner = os.path.join(root, name)
+                if not os.path.islink(inner):
+                    os.chmod(inner, 0o700)
     shutil.rmtree(folder, onerror=writable_then_remove)
 
 
@@ -1544,7 +1745,7 @@ def description(unit: Unit, mode: str, output: str, out: Path,
 
 def find_conec() -> Path:
     """CONEC names the compiler; else the Cone repository's own build,
-    build/x64-release/conec.exe; else 'conec' on PATH."""
+    build/x64-release/conec.exe (build/arm64-release/conec on macOS); else 'conec' on PATH."""
     named = os.environ.get("CONEC")
     if named:
         path = Path(named)
@@ -2227,19 +2428,423 @@ class Linker:
         # over the C library's, and its thread-locals are initial-exec). And the executable exports the shim's own names,
         # cnmalloc_*, to dlsym(RTLD_DEFAULT) (the actors runtime and conestd's heap region look them up), through
         # --dynamic-list: not --export-dynamic, which would export every symbol of every program. No program has such a
-        # name unless it links the shim, so the list is harmless to the rest.
+        # name unless it links the shim, so the list is harmless to the rest. Apple's linker has no --dynamic-list, and
+        # cnmalloc is Linux's alone, so a macOS link names no list.
         extra = shlex.split(os.environ.get("CONGO_LINK_EXTRA", ""))
-        dynamic = exe.with_name(exe.name + ".dynlist")
-        dynamic.write_text("{\n  cnmalloc_*;\n};\n")
+        exports = []
+        if HOST_OS != "macos":
+            dynamic = exe.with_name(exe.name + ".dynlist")
+            dynamic.write_text("{\n  cnmalloc_*;\n};\n")
+            exports = [f"-Wl,--dynamic-list={dynamic}"]
         # A release link drops the sections no live code reaches, as Windows' /OPT:REF does: the compiler gives every
         # symbol a section of its own for this. The symbols the dynamic list exports stay roots. Debug links are left alone.
         strip_unreached = (["-Wl,-dead_strip"] if HOST_OS == "macos" else ["-Wl,--gc-sections"]) if release else []
+        # Homebrew's folder is not one Apple's linker looks in: a C library a package names (SDL3) is looked for there
+        # after the packages' own paths
+        if HOST_OS == "macos" and libraries and HOMEBREW_LIB.is_dir():
+            paths = [*paths, HOMEBREW_LIB]
         driver = sanitize_cc(self.tool) if SANITIZE[0] else self.tool
         return [driver, *map(str, objs), *extra, str(self.conestd),
                 *(f"-L{p}" for p in paths), *(f"-l{lib}" for lib in libraries),
                 *([f"-fsanitize={SANITIZE[0]}"] if SANITIZE[0] else []),
-                f"-Wl,--dynamic-list={dynamic}", *strip_unreached,
+                *exports, *strip_unreached,
                 "-o", str(exe), "-lm", "-lpthread", "-ldl"]   # -ldl: dlsym, in libc itself since glibc 2.34 (heapregion.c, actors)
+
+
+# ---------------------------------------------------------------------------
+# Native libraries: the system's copy, else a pinned and verified download
+# ---------------------------------------------------------------------------
+#
+# resolve_native decides, at link time, where each library a package declared
+# comes from. Windows: the OS's own libraries are always there and no
+# [native] table names them; a library with a fetch table is always fetched
+# (its version is the one pinned); one without is looked for in its paths and
+# on LIB. Linux and macOS: pkg-config names the system's copy and its version,
+# else the linker's search finds it, with no version to check; one missing or
+# older than the version wanted is fetched where the manifest names a download
+# for this system, and otherwise refused with what to install. Downloads are
+# kept in a per-user cache, keyed by name, version and hash, and checked
+# against the pinned SHA-256 each time before they are used.
+
+@dataclass
+class NativeResolved:
+    """Where one native library came from, and what the link takes from it."""
+    name: str
+    version: str                   # the system's, "unknown" where only the linker's search found it, or the download's
+    source: str                    # "system" or "fetch"
+    where: str                     # system: "pkg-config <module>" or a path; fetch: the url
+    digest: str                    # fetch: the SHA-256 pinned
+    licence: str
+    libraries: list[str] = field(default_factory=list)
+    paths: list[Path] = field(default_factory=list)
+    runtime: list[str] = field(default_factory=list)
+
+    def report_line(self) -> str:
+        """name, version, source and licence, tab-separated: the line of build/native.txt."""
+        if self.source == "fetch":
+            source = f"fetch {self.where} sha256:{self.digest}"
+        else:
+            source = f"system {self.where}"
+        return "\t".join((self.name, self.version, source, self.licence))
+
+
+def native_cache() -> Path:
+    """The per-user cache of fetched native libraries: CONGO_NATIVE_CACHE, else
+    %LOCALAPPDATA%\\congo\\native on Windows, else ~/.cache/congo/native."""
+    named = os.environ.get("CONGO_NATIVE_CACHE")
+    if named:
+        return Path(named)
+    local = os.environ.get("LOCALAPPDATA")
+    if IS_WINDOWS and local:
+        return Path(local) / "congo" / "native"
+    return Path.home() / ".cache" / "congo" / "native"
+
+
+def pkgconfig_probe(module: str) -> tuple[str, list[Path]] | None:
+    """The version pkg-config says a module is, and the folders it adds to the
+    linker's search; None where pkg-config is absent or does not know the module."""
+    exe = shutil.which("pkg-config")
+    if exe is None:
+        return None
+    try:
+        version = subprocess.run([exe, "--modversion", module], capture_output=True, text=True,
+                                 timeout=30)
+        libs = subprocess.run([exe, "--libs-only-L", module], capture_output=True, text=True,
+                              timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if version.returncode != 0 or libs.returncode != 0 or not version.stdout.strip():
+        return None
+    return version.stdout.strip(), [Path(w[2:]) for w in libs.stdout.split() if w.startswith("-L")]
+
+
+def linker_search(lib: str, folders: list[Path], system: str = HOST_OS) -> Path | None:
+    """The file the linker would link for a library, or None. Windows: <lib>.lib
+    in the folders, then in those LIB lists. Elsewhere: lib<lib>.so (.dylib), or .a, in the
+    folders, then on macOS in Homebrew's, then wherever the C compiler looks."""
+    if system == "windows":
+        for folder in (*folders, *env_folders("LIB")):
+            if (folder / f"{lib}.lib").is_file():
+                return folder / f"{lib}.lib"
+        return None
+    names = [f"lib{lib}.dylib" if system == "macos" else f"lib{lib}.so", f"lib{lib}.a"]
+    for folder in [*folders, HOMEBREW_LIB] if system == "macos" else folders:
+        for name in names:
+            if (folder / name).is_file():
+                return folder / name
+    compiler = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if compiler is not None:
+        for name in names:
+            try:
+                said = subprocess.run([compiler, f"-print-file-name={name}"], capture_output=True,
+                                      text=True, timeout=30).stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                continue
+            if said and Path(said).is_absolute() and Path(said).is_file():
+                return Path(said)
+    return None
+
+
+def native_needed(native: Native, system: str, problem: str, fetching: bool) -> MissingLibrary:
+    """The refusal for a library the system does not have as wanted, and that
+    nothing can fetch: what is wanted, what was found, what usually has it."""
+    how = f" Install it ({native.install})." if native.install else " Install it."
+    if system == "windows":
+        how = (f" Put its folder on LIB or in the manifest's paths for it"
+               f"{', or install it (' + native.install + ')' if native.install else ''}.")
+    text = (f"the native library {native.name} {native.version} or later is needed: {problem}."
+            f"{how} The manifest names no download for {system}.")
+    return MissingLibrary(text, f"needs {native.name} {native.version}: {problem}")
+
+
+def system_copy(native: Native, system: str) -> tuple[NativeResolved | None, str]:
+    """The system's copy of a library, or None and why not."""
+    folders = list(native.paths)
+    version, where = "unknown", ""
+    probe = (pkgconfig_probe(native.pkgconfig)
+             if system != "windows" and native.pkgconfig else None)
+    if probe is not None:
+        version, extra = probe
+        folders += [f for f in extra if f not in folders]
+        where = f"pkg-config {native.pkgconfig}"
+        if not version_at_least(version, native.version):
+            return None, f"found version {version}, which is older than {native.version}"
+    if probe is None:
+        found = [linker_search(lib, folders, system) for lib in native.libraries]
+        missing =[lib for lib, f in zip(native.libraries, found) if f is None]
+        if missing or not native.libraries:
+            where = "the linker's search" if system != "windows" else "its paths and LIB"
+            return None, f"{', '.join(missing)} not found by {where}"
+        where = str(found[0])
+    return NativeResolved(native.name, version, "system", where, "", native.licence,
+                          list(native.libraries), folders, list(native.runtime)), ""
+
+
+def resolve_native(native: Native, system: str = HOST_OS) -> NativeResolved:
+    """Where one library comes from, as the comment above says; a MissingLibrary
+    when this machine has none as wanted and nothing is pinned to fetch."""
+    problem = ""
+    if not (system == "windows" and native.fetch is not None):
+        have, problem = system_copy(native, system)
+        if have is not None:
+            return have
+    if native.fetch is None:
+        raise native_needed(native, system, problem, False)
+    return fetch_native(native, system)
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def fetch_digest(fetch: Fetch) -> str:
+    """The one SHA-256 that names a download: the archive's, or of the sorted
+    'name=sha256' lines of its files."""
+    if fetch.sha256:
+        return fetch.sha256
+    lines = "".join(f"{name}={digest}\n" for name, digest in sorted(fetch.files.items()))
+    return hashlib.sha256(lines.encode()).hexdigest()
+
+
+def download_checked(url: str, target: Path, digest: str, native: Native, folder: Path) -> None:
+    """Download url to target and keep it only if its SHA-256 is digest. No
+    network (or no such file) is a MissingLibrary, saying what to download
+    where; a wrong hash is a CongoError, and nothing is kept."""
+    folder.mkdir(parents=True, exist_ok=True)
+    part = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.part")
+    hasher = hashlib.sha256()
+    size = 0
+    try:
+        with urllib.request.urlopen(url, timeout=60) as response, part.open("wb") as out:
+            for block in iter(lambda: response.read(1 << 20), b""):
+                hasher.update(block)
+                size += len(block)
+                out.write(block)
+    except (OSError, ValueError) as exc:
+        part.unlink(missing_ok=True)
+        try:
+            folder.rmdir()
+        except OSError:
+            pass
+        text = (f"cannot download {url}: {exc}\n{native.name} {native.fetch.version} is needed,"
+                f" and no copy of it is cached. With a network Congo fetches it. Without one,"
+                f" download {url} (SHA-256 {digest}) and put it in {folder}")
+        raise MissingLibrary(text, f"needs {native.name} {native.fetch.version}: no download"
+                                   " and no cached copy") from None
+    if hasher.hexdigest() != digest:
+        part.unlink(missing_ok=True)
+        try:
+            folder.rmdir()
+        except OSError:
+            pass
+        raise CongoError(f"{url}: downloaded {size} bytes with SHA-256 {hasher.hexdigest()}, but"
+                         f" SHA-256 {digest} is pinned for {native.name} {native.fetch.version};"
+                         " nothing was kept")
+    os.replace(part, target)
+
+
+def zstd_decompress(source: Path, target: Path) -> None:
+    """Decompress a .zst file into target: with Python's compression.zstd (3.14
+    and later) where there is one, else the zstd program (Debian, Ubuntu and
+    Fedora have it as the package zstd). Neither is a CongoError saying so."""
+    try:
+        from compression import zstd    # type: ignore[import-not-found]
+    except ImportError:
+        zstd = None
+    if zstd is not None:
+        with zstd.open(source, "rb") as src, target.open("wb") as out:
+            shutil.copyfileobj(src, out)
+        return
+    program = shutil.which("zstd")
+    if program is None:
+        raise CongoError(f"{source.name}: unpacking it needs the zstd program (apt install zstd,"
+                         " dnf install zstd) or Python 3.14, and neither is here")
+    ran = subprocess.run([program, "-d", "-q", "-f", "-o", str(target), str(source)],
+                         capture_output=True, text=True, timeout=600)
+    if ran.returncode != 0:
+        raise CongoError(f"{source.name}: zstd could not unpack it: {ran.stderr.strip()}")
+
+
+def unpack_archive(archive: Path, into: Path) -> None:
+    """Unpack a .zip, .tar.gz, .tgz or .conda into a new folder, refusing an
+    archive with an entry that would land outside it or a link that points
+    outside. A .conda (conda-forge's package: a zip that holds pkg-*.tar.zst,
+    the files, and info-*.tar.zst, which is left packed) unpacks to its files."""
+    inside = into.resolve()
+
+    def check(name: str, link: str | None = None, hard: bool = False) -> None:
+        target = (inside / name).resolve()
+        reaches = (inside / link).resolve() if hard and link else (
+            (target.parent / link).resolve() if link else target)
+        for where in (target, reaches):
+            if where != inside and inside not in where.parents:
+                raise CongoError(f"{archive.name}: the entry {name} would be written outside the"
+                                 " folder it unpacks into; the archive is refused")
+
+    def extract_tar(path: Path) -> None:
+        with tarfile.open(path) as t:
+            members = t.getmembers()
+            for m in members:
+                check(m.name, m.linkname if (m.issym() or m.islnk()) else None, m.islnk())
+            t.extractall(into, members=members,
+                         **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+
+    into.mkdir(parents=True)
+    lower = archive.name.lower()
+    if lower.endswith(".zip"):
+        with zipfile.ZipFile(archive) as z:
+            for name in z.namelist():
+                check(name)
+            z.extractall(into)
+    elif lower.endswith((".tar.gz", ".tgz")):
+        extract_tar(archive)
+    elif lower.endswith(".conda"):
+        with zipfile.ZipFile(archive) as z:
+            inner = [n for n in z.namelist() if re.fullmatch(r"pkg-[^/\\]+\.tar\.zst", n)]
+            if len(inner) != 1:
+                raise CongoError(f"{archive.name}: a .conda holds one pkg-*.tar.zst, and this"
+                                 f" holds {len(inner)}")
+            packed = into.parent / f"{into.name}.pkg.tar.zst"
+            plain = into.parent / f"{into.name}.pkg.tar"
+            try:
+                with z.open(inner[0]) as src, packed.open("wb") as out:
+                    shutil.copyfileobj(src, out)
+                zstd_decompress(packed, plain)
+                extract_tar(plain)
+            finally:
+                packed.unlink(missing_ok=True)
+                plain.unlink(missing_ok=True)
+    else:
+        raise CongoError(f"{archive.name}: a download that is one archive must be a .zip, .tar.gz,"
+                         " .tgz or .conda")
+
+
+def signature_of(path: Path) -> tuple[str, str] | None:
+    """(status, signer subject) of a file's Authenticode signature, through
+    PowerShell; None where PowerShell cannot be run."""
+    script = ("$s = Get-AuthenticodeSignature -LiteralPath $env:CONGO_SIGNED_FILE; "
+              "$s.Status.ToString(); "
+              "if ($s.SignerCertificate) { $s.SignerCertificate.Subject } else { '' }")
+    # Windows PowerShell finds its own modules only by its own PSModulePath: one
+    # inherited from PowerShell 7 names pwsh's modules first, and
+    # Get-AuthenticodeSignature's module then fails to load
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    env["CONGO_SIGNED_FILE"] = str(path)
+    try:
+        ran = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                             env=env, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = ran.stdout.splitlines()
+    if ran.returncode != 0 or not lines:
+        return None
+    return lines[0].strip(), (lines[1].strip() if len(lines) > 1 else "")
+
+
+def check_signatures(files: list[Path], signer: str, folder: Path) -> None:
+    """Each DLL validly signed (Authenticode) by the organisation signer; the
+    whole download is deleted when one is not. Where PowerShell cannot check,
+    it says so and goes on: the pinned hash is the check that decides."""
+    for dll in files:
+        found = signature_of(dll)
+        if found is None:
+            print(f"warning: {dll.name}'s signature not checked: PowerShell's"
+                  " Get-AuthenticodeSignature could not be run", file=sys.stderr)
+            continue
+        status, subject = found
+        wrong = ""
+        if status != "Valid":
+            wrong = f"{dll.name}: its Authenticode signature is {status}, not Valid"
+        elif f"O={signer}," not in subject + ",":
+            wrong = f"{dll.name}: signed by {subject or 'nobody'}, not {signer}"
+        if wrong:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise CongoError(f"{wrong}; the download was removed")
+
+
+def fetch_native(native: Native, system: str) -> NativeResolved:
+    """The pinned download of a library, from the cache, or downloaded into it
+    first. Every file is checked against its pinned SHA-256 before each use; one
+    that fails is deleted and downloaded again, and never used."""
+    fetch = native.fetch
+    digest = fetch_digest(fetch)
+    folder = native_cache() / native.name / f"{fetch.version}-{digest[:12]}"
+    if fetch.sha256:
+        items = [(fetch.url, Path(urllib.parse.urlparse(fetch.url).path).name or "download",
+                  fetch.sha256)]
+    else:
+        items = [(fetch.url + urllib.parse.quote(name), name, h) for name, h in fetch.files.items()]
+    fresh = False
+    for url, name, wanted in items:
+        target = folder / name
+        if target.is_file() and file_sha256(target) == wanted:
+            continue
+        target.unlink(missing_ok=True)
+        if fetch.sha256:
+            shutil.rmtree(folder / "tree", ignore_errors=True)
+        download_checked(url, target, wanted, native, folder)
+        fresh = True
+    base = folder
+    if fetch.sha256:
+        tree = folder / "tree"
+        if not (tree / ".complete").is_file():
+            partial = folder / f"tree.{os.getpid()}.{threading.get_ident()}.part"
+            shutil.rmtree(partial, ignore_errors=True)
+            try:
+                unpack_archive(folder / items[0][1], partial)
+            except CongoError:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
+            except (OSError, zipfile.BadZipFile, tarfile.TarError) as exc:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise CongoError(f"{items[0][1]}: cannot unpack it: {exc}") from None
+            (partial / ".complete").write_text("", encoding="utf-8")
+            shutil.rmtree(tree, ignore_errors=True)
+            os.replace(partial, tree)
+            fresh = True
+        base = tree / fetch.root
+    if fresh and fetch.signer and system == "windows":
+        dlls = sorted(base.rglob("*.dll") if fetch.sha256 else
+                      (folder / n for n in fetch.files if n.lower().endswith(".dll")))
+        check_signatures(dlls, fetch.signer, folder)
+    return NativeResolved(native.name, fetch.version, "fetch", fetch.url, digest, native.licence,
+                          list(native.libraries),
+                          [*native.paths, *(base / p for p in fetch.paths)], list(native.runtime))
+
+
+def merge_natives(packages: list["Package"]) -> list[Native]:
+    """The natives of the packages of a build, one for each name: where two
+    declare one, the one wanting the later version, its libraries, paths and
+    DLLs joined by the other's."""
+    merged: dict[str, Native] = {}
+    for pkg in packages:
+        for native in pkg.natives:
+            seen = merged.get(native.name)
+            if seen is None:
+                merged[native.name] = Native(**{**native.__dict__,
+                                                "libraries": list(native.libraries),
+                                                "paths": list(native.paths),
+                                                "runtime": list(native.runtime)})
+                continue
+            later = version_numbers(native.version) > version_numbers(seen.version)
+            head = native if later else seen
+            keep = Native(**{**head.__dict__})
+            keep.fetch = head.fetch or (seen if later else native).fetch
+            keep.libraries = list(dict.fromkeys([*seen.libraries, *native.libraries]))
+            keep.paths = list(dict.fromkeys([*seen.paths, *native.paths]))
+            keep.runtime = list(dict.fromkeys([*seen.runtime, *native.runtime]))
+            merged[native.name] = keep
+    return list(merged.values())
+
+
+def native_report(resolved: list[NativeResolved]) -> str:
+    """build/native.txt: one line for each library, by name."""
+    return "".join(f"{r.report_line()}\n" for r in sorted(resolved, key=lambda r: r.name))
+
 
 
 # ---------------------------------------------------------------------------
@@ -2277,7 +2882,8 @@ def runtime_folders(paths: list[Path]) -> list[Path]:
     return [*paths, *fetched, *env_folders("LIB"), *env_folders("PATH")]
 
 
-def find_runtime(name: str, pkg: Package, folders: list[Path], paths: list[Path]) -> Path:
+def find_runtime(name: str, pkg: Package, folders: list[Path], paths: list[Path],
+                 table: str = "[link] runtime") -> Path:
     """The DLL a [link] runtime list names, where runtime_folders finds it first;
     one that is nowhere is an error naming it and the package that asked."""
     for folder in folders:
@@ -2285,7 +2891,7 @@ def find_runtime(name: str, pkg: Package, folders: list[Path], paths: list[Path]
         if candidate.is_file():
             return candidate
     listed = ", ".join(str(p) for p in paths) or "none"
-    raise CongoError(f"{pkg.name}'s [link] runtime names {name}, but {name}.dll is in none"
+    raise CongoError(f"{pkg.name}'s {table} names {name}, but {name}.dll is in none"
                      f" of the folders Congo looks in: [link] paths ({listed}), then each"
                      f" folder in {deps_folder()} (python tools/deps/fetch.py fills it),"
                      f" then the folders LIB lists, then the folders PATH lists")
@@ -3007,6 +3613,30 @@ class Session:
         self.warned: set[str] = set()
         self._conec: Path | None = None
         self._linker: Linker | None = None
+        self.natives: dict[str, NativeResolved] = {}   # the native libraries linked so far, by name
+        self.natives_lock = threading.Lock()
+
+    def native_libraries(self, units: list[Unit]) -> list[NativeResolved]:
+        """The native libraries of these units' packages, each resolved once for
+        the session (a package that declares one already linked reuses it)."""
+        found = []
+        for native in merge_natives([u.pkg for u in units]):
+            with self.natives_lock:
+                seen = self.natives.get(native.name)
+            if seen is None or seen.libraries != native.libraries:
+                seen = resolve_native(native)
+            found.append(seen)
+        return found
+
+    def write_native_report(self, found: list[NativeResolved]) -> None:
+        """build/native.txt: every native library of every program the session
+        linked, one line each (what native_report says)."""
+        with self.natives_lock:
+            self.natives.update({r.name: r for r in found})
+            text = native_report(list(self.natives.values()))
+            report = self.out.parent / "native.txt"
+            if not report.is_file() or report.read_text(encoding="utf-8") != text:
+                report.write_text(text, encoding="utf-8", newline="\n")
 
     @property
     def conec(self) -> Path:
@@ -3145,27 +3775,43 @@ class Session:
         # A C package's own object is linked like any other: it defines nothing
         # (as core's does not), and so needs no case of its own
         units = [order[-1], *reversed(order[:-1])]
-        libraries = list(dict.fromkeys(lib for u in units for lib in u.pkg.libraries))
-        paths = list(dict.fromkeys(p for u in units for p in u.pkg.link_paths))
+        # The native libraries of the build, where each comes from: the system's, or the cached download
+        try:
+            natives = self.native_libraries(units)
+        except CongoError:
+            exe.unlink(missing_ok=True)
+            raise
+        libraries = list(dict.fromkeys([*(lib for u in units for lib in u.pkg.libraries),
+                                        *(lib for r in natives for lib in r.libraries)]))
+        paths = list(dict.fromkeys([*(p for u in units for p in u.pkg.link_paths),
+                                    *(p for r in natives for p in r.paths)]))
         # The runtime DLLs every one of them names, each once, found before the
         # link: a missing one stops the build with no program linked, an
         # earlier build's removed, as a failed link leaves none
         runtime: dict[str, Path] = {}
         if IS_WINDOWS:
             folders = runtime_folders(paths)
+            who, dll, nonos = "", "", False    # the package whose DLL is not found, and which
             try:
                 for u in units:
                     for name in u.pkg.runtime:
                         if name not in runtime:
+                            who, dll = u.pkg.name, name
+                            nonos = any(lib.lower() not in OS_LIBRARIES for lib in u.pkg.libraries)
                             runtime[name] = find_runtime(name, u.pkg, folders, paths)
+                for r in natives:
+                    for name in r.runtime:
+                        if name not in runtime:
+                            who, dll, nonos = r.name, name, True
+                            runtime[name] = find_runtime(name, units[0].pkg, folders, paths,
+                                                         f"[native.{r.name}] runtime")
             except CongoError as exc:
                 try:
                     exe.unlink(missing_ok=True)
                 except OSError:
                     pass
-                # u is the package whose DLL was not found
-                if any(lib.lower() not in OS_LIBRARIES for lib in u.pkg.libraries):
-                    raise MissingLibrary(str(exc), f"needs {u.pkg.name}: {name}.dll is not"
+                if nonos:
+                    raise MissingLibrary(str(exc), f"needs {who}: {dll}.dll is not"
                                          " found") from None
                 raise
         extra: list[str] = []
@@ -3210,8 +3856,8 @@ class Session:
             again = ("\n(linked twice: the second time in Visual Studio's environment captured"
                      " again from vcvars64.bat)")
         if code != 0:
-            named = "; ".join(f"{u.pkg.name} names {', '.join(u.pkg.libraries)}"
-                              for u in units if u.pkg.libraries)
+            named = "; ".join(f"{u.pkg.name} names {', '.join(u.pkg.all_libraries)}"
+                              for u in units if u.pkg.all_libraries)
             where = ("the folders the LIB environment variable lists" if IS_WINDOWS
                      else "the linker's own search path")
             hint = (f"\nC libraries linked ({named}): the linker looks for each in the"
@@ -3224,6 +3870,7 @@ class Session:
                 raise MissingLibrary(failed, f"needs {absent[0]}: library {absent[1]} is not"
                                      " found")
             raise CongoError(failed)
+        self.write_native_report(natives)
         for name, source in runtime.items():
             if copy_runtime(source, exe.parent, name) and announce:
                 say("Copying", shown(source))
@@ -3407,6 +4054,21 @@ def cmd_layout(args: argparse.Namespace) -> int:
 
 def cmd_check(args: argparse.Namespace) -> int:
     check_package(current_package(), "release" if args.release else "debug")
+    return 0
+
+
+def cmd_native(args: argparse.Namespace) -> int:
+    """'congo native': where each native library of this package, or of a lone
+    file, and of what it imports, comes from: the report build/native.txt holds,
+    with nothing compiled. A library to download is downloaded now."""
+    pkg = lone_package(Path(args.file)) if args.file else current_package()
+    registry = open_registry()
+    restore(pkg, registry)
+    order = build_order(pkg, registry)
+    for unit in order:
+        refuse_host(unit.pkg)
+    found = [resolve_native(native) for native in merge_natives([u.pkg for u in order])]
+    print(native_report(found), end="")
     return 0
 
 
@@ -4391,7 +5053,7 @@ def hang_head(repo: Path) -> str:
 def capture_hang(pid: int, label: str, repo: Path) -> None:
     """With CONE_HANG_DIR set, save what a test about to be stopped for its
     time was doing: a minidump and a thread list on Windows, gdb's stacks (else
-    /proc's) on Linux, in files named <label>-<head>-<time>. Whatever goes
+    /proc's) on Linux, sample's on macOS, in files named <label>-<head>-<time>. Whatever goes
     wrong here is one line on stderr: it never changes the verdict or holds
     up the stop. Unset, it does nothing."""
     folder = os.environ.get("CONE_HANG_DIR")
@@ -4405,6 +5067,8 @@ def capture_hang(pid: int, label: str, repo: Path) -> None:
         notes = [f"process {pid}", f"label {label}", f"repo {repo}"]
         if IS_WINDOWS:
             notes += hang_windows(pid, dest / (base + ".dmp"))
+        elif HOST_OS == "macos":
+            notes += hang_macos(pid)
         else:
             notes += hang_linux(pid)
         (dest / (base + ".txt")).write_text("\n".join(notes) + "\n", encoding="utf-8")
@@ -4495,6 +5159,13 @@ def hang_windows(pid: int, dump: Path, stacks: bool = True) -> list[str]:
     finally:
         k.CloseHandle(process)
     return lines
+
+
+def hang_macos(pid: int) -> list[str]:
+    """Every thread's stack, by macOS's own 'sample' over one second."""
+    out = subprocess.run(["/usr/bin/sample", str(pid), "1", "-file", "/dev/stdout"],
+                         capture_output=True, text=True, timeout=60)
+    return ["sample:", out.stdout, out.stderr]
 
 
 def hang_linux(pid: int) -> list[str]:
@@ -5592,6 +6263,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     add_define_argument(check)
     add_cache_argument(check)
     check.set_defaults(func=cmd_check)
+    native = sub.add_parser("native", help="list the native libraries this package and what it"
+                                           " imports need, with their versions, where each comes"
+                                           " from, and their licences (fetching any to download)")
+    native.add_argument("file", nargs="?", help="a lone .cone file, as 'congo run' takes")
+    native.set_defaults(func=cmd_native)
     doc = sub.add_parser("doc", help="write this package's documentation: build/doc/<name>.json from"
                                      " conec --docs, and <name>.html (what its '///' and '//!' say)")
     doc.add_argument("--open", action="store_true", help="open the page when it is written")

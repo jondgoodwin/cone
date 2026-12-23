@@ -150,7 +150,13 @@ struct NetTables {
   edgePiece: List[u8];         // 12 per sign: each edge's piece, or NoPiece
 }
 
-fn cornerBit(c: u32, axis: u32) u32 { (c >> axis) & 1u32 }
+fn cornerBit(c: u32, axis: u32) u32 inline { (c >> axis) & 1u32 }
+
+// Where corner c of a cell is from the cell's lowest corner in the samples (x
+// is bit 0 of c, y bit 1, z bit 2), given the strides along y and z
+fn cornerOffset(c: u32, strideY: usize, strideZ: usize) usize inline {
+  usize.from(c & 1u32) + strideY * usize.from((c >> 1u32) & 1u32) + strideZ * usize.from(c >> 2u32)
+}
 
 // The edge between two corners that differ along one axis
 fn edgeBetween(c0: u32, c1: u32) u32 {
@@ -161,11 +167,11 @@ fn edgeBetween(c0: u32, c1: u32) u32 {
 }
 
 // The lower and upper corners of edge e
-fn edgeStart(e: u32) u32 {
+fn edgeStart(e: u32) u32 inline {
   let a = e / 4u32;
   ((e & 1u32) << ((a + 1u32) % 3u32)) | (((e >> 1u32) & 1u32) << ((a + 2u32) % 3u32))
 }
-fn edgeEnd(e: u32) u32 { edgeStart(e) | (1u32 << (e / 4u32)) }
+fn edgeEnd(e: u32) u32 inline { edgeStart(e) | (1u32 << (e / 4u32)) }
 
 // Corner k (0 to 3, in order round it) of the face across 'axis' at 'side'
 fn faceCorner(axis: u32, side: u32, k: u32) u32 {
@@ -299,13 +305,13 @@ fn unitGradient[S: Shape](shape: &S, p: Vec3, h: f32) Vec3 {
 // ---- The grid ----
 
 // Grid coordinates along (a, a + 1, a + 2) back to (x, y, z)
-fn axisToXyz(a: usize, pa: usize, pu: usize, pv: usize, x: &uni usize, y: &uni usize, z: &uni usize) {
+fn axisToXyz(a: usize, pa: usize, pu: usize, pv: usize, x: &uni usize, y: &uni usize, z: &uni usize) inline {
   if a == 0usize { *x = pa; *y = pu; *z = pv; }
   else if a == 1usize { *y = pa; *z = pu; *x = pv; }
   else { *z = pa; *x = pu; *y = pv; }
 }
 
-fn pickAxis(a: usize, x: usize, y: usize, z: usize) usize {
+fn pickAxis(a: usize, x: usize, y: usize, z: usize) usize inline {
   if a == 0usize { x } else if a == 1usize { y } else { z }
 }
 
@@ -334,13 +340,18 @@ pub fn surfaceNet[S: Shape](shape: &S, box: Aabb3, cellSize: f32, relax: u32, sp
   // The samples: first each skipped block's centre distance (its sign is
   // every one of its samples'), then the distance itself wherever a block
   // that may meet the surface needs it
+  // With every sample wanted (not sparse) the one pass at the end fills 'values'
+  // as it goes; the sparse pass needs the two lists first, to mark and to hold
   var values = List[f32].withCapacity(points);
-  var needed = List[u8].withCapacity(points);
-  var i = 0usize;
-  while i < points {
-    values.push(0.);
-    needed.push(if sparse { 0u8 } else { 1u8 });
-    i = i + 1usize;
+  var needed = List[u8]();
+  if sparse {
+    needed.reserve(points);
+    var i = 0usize;
+    while i < points {
+      values.push(0.);
+      needed.push(0u8);
+      i = i + 1usize;
+    }
   }
   let blocksX = (nx + NetBlock - 1usize) / NetBlock;
   let blocksY = (ny + NetBlock - 1usize) / NetBlock;
@@ -400,11 +411,15 @@ pub fn surfaceNet[S: Shape](shape: &S, box: Aabb3, cellSize: f32, relax: u32, sp
     while y < py {
       var x = 0usize;
       while x < px {
-        let at = x + px * (y + py * z);
-        if *needed[at] == 1u8 {
-          values.set(at, shape.distance(Vec3(lo.x + cs * f32.from(x), lo.y + cs * f32.from(y), lo.z + cs * f32.from(z))));
-          evaluations = evaluations + 1u64;
-          sampled = sampled + 1u64;
+        if sparse {
+          let at = x + px * (y + py * z);
+          if *needed[at] == 1u8 {
+            values.set(at, shape.distance(Vec3(lo.x + cs * f32.from(x), lo.y + cs * f32.from(y), lo.z + cs * f32.from(z))));
+            evaluations = evaluations + 1u64;
+            sampled = sampled + 1u64;
+          }
+        } else {
+          values.push(shape.distance(Vec3(lo.x + cs * f32.from(x), lo.y + cs * f32.from(y), lo.z + cs * f32.from(z))));
         }
         x = x + 1usize;
       }
@@ -412,10 +427,15 @@ pub fn surfaceNet[S: Shape](shape: &S, box: Aabb3, cellSize: f32, relax: u32, sp
     }
     z = z + 1usize;
   }
+  if !sparse {
+    evaluations = evaluations + u64.from(points);
+    sampled = sampled + u64.from(points);
+  }
 
   // The cells: each crossed one's corner signs and its pieces' vertices, at
   // the average of each piece's crossings
   let ncells = nx * ny * nz;
+  let sxy = px * py;
   var configs = List[u8].withCapacity(ncells);
   var firstVertex = List[u32].withCapacity(ncells);
   var positions = List[Vec3]();
@@ -425,14 +445,27 @@ pub fn surfaceNet[S: Shape](shape: &S, box: Aabb3, cellSize: f32, relax: u32, sp
     var y = 0usize;
     while y < ny {
       var x = 0usize;
+      var prev = 0u32;
       while x < nx {
+        // The corner signs, by stride from the cell's lowest corner (bit c of
+        // config is corner c: x is its bit 0, y bit 1, z bit 2). The cell
+        // before this one along x shares four corners, so only the four at
+        // x + 1 are read, except for the first cell of a row
+        let base = x + px * (y + py * z);
         var config = 0u32;
-        var c = 0u32;
-        while c < 8u32 {
-          let at = (x + usize.from(cornerBit(c, 0u32))) + px * ((y + usize.from(cornerBit(c, 1u32))) + py * (z + usize.from(cornerBit(c, 2u32))));
-          if *values[at] < 0. { config = config | (1u32 << c); }
-          c = c + 1u32;
+        if x == 0usize {
+          if *values[base] < 0. { config = config | 1u32; }
+          if *values[base + px] < 0. { config = config | 4u32; }
+          if *values[base + sxy] < 0. { config = config | 16u32; }
+          if *values[base + px + sxy] < 0. { config = config | 64u32; }
+        } else {
+          config = (prev & 170u32) >> 1u32;
         }
+        if *values[base + 1usize] < 0. { config = config | 2u32; }
+        if *values[base + 1usize + px] < 0. { config = config | 8u32; }
+        if *values[base + 1usize + sxy] < 0. { config = config | 32u32; }
+        if *values[base + 1usize + px + sxy] < 0. { config = config | 128u32; }
+        prev = config;
         configs.push(u8.from(config));
         let n = *tables.pieces[usize.from(config)];
         if n == 0u8 {
@@ -449,8 +482,8 @@ pub fn surfaceNet[S: Shape](shape: &S, box: Aabb3, cellSize: f32, relax: u32, sp
               if *tables.edgePiece[usize.from(config * 12u32 + e)] == piece {
                 let c0 = edgeStart(e);
                 let c1 = edgeEnd(e);
-                let d0 = *values[(x + usize.from(cornerBit(c0, 0u32))) + px * ((y + usize.from(cornerBit(c0, 1u32))) + py * (z + usize.from(cornerBit(c0, 2u32))))];
-                let d1 = *values[(x + usize.from(cornerBit(c1, 0u32))) + px * ((y + usize.from(cornerBit(c1, 1u32))) + py * (z + usize.from(cornerBit(c1, 2u32))))];
+                let d0 = *values[base + cornerOffset(c0, px, sxy)];
+                let d1 = *values[base + cornerOffset(c1, px, sxy)];
                 let t = d0 / (d0 - d1);
                 assertDebug(t >= 0. && t <= 1.);
                 // The crossing in the cell's own coordinates, 0 to 1
@@ -502,7 +535,8 @@ pub fn surfaceNet[S: Shape](shape: &S, box: Aabb3, cellSize: f32, relax: u32, sp
 
   // The quads: one across each grid edge the surface crosses, its four
   // cells counterclockwise round the edge seen from the outside end
-  var quads = List[u32]();
+  // A closed surface has about as many quads as vertices, four indices each
+  var quads = List[u32].withCapacity(positions.len() * 4usize);
   z = 0usize;
   while z < pz {
     var y = 0usize;
@@ -526,7 +560,7 @@ pub fn surfaceNet[S: Shape](shape: &S, box: Aabb3, cellSize: f32, relax: u32, sp
             let across = *values[at + step] < 0.;
             if inside != across {
               // The four cells, counterclockwise about +a
-              var vs = List[u32].withCapacity(4usize);
+              var vs = Array[u32, 4]() <- fill 0u32;
               var k = 0usize;
               while k < 4usize {
                 let cu = if k == 1usize || k == 2usize { pu } else { pu - 1usize };
@@ -540,14 +574,14 @@ pub fn surfaceNet[S: Shape](shape: &S, box: Aabb3, cellSize: f32, relax: u32, sp
                 let e = u32.from(a) * 4u32 + u32.from(pu - cu) + 2u32 * u32.from(pv - cv);
                 let piece = *tables.edgePiece[usize.from(config * 12u32 + e)];
                 assertDebug(piece != NoPiece && *firstVertex[cell] != mesh.NoIndex);
-                vs.push(*firstVertex[cell] + u32.from(piece));
+                vs[k] = *firstVertex[cell] + u32.from(piece);
                 k = k + 1usize;
               }
               // Outward is +a when the lower end is inside
               if inside {
-                quads.push(*vs[0usize]); quads.push(*vs[1usize]); quads.push(*vs[2usize]); quads.push(*vs[3usize]);
+                quads.push(vs[0usize]); quads.push(vs[1usize]); quads.push(vs[2usize]); quads.push(vs[3usize]);
               } else {
-                quads.push(*vs[0usize]); quads.push(*vs[3usize]); quads.push(*vs[2usize]); quads.push(*vs[1usize]);
+                quads.push(vs[0usize]); quads.push(vs[3usize]); quads.push(vs[2usize]); quads.push(vs[1usize]);
               }
             }
           }
