@@ -3396,11 +3396,11 @@ arguments reach by *type*, which a read-only `&<Trait` names none of. Now `pwSha
 loan's notes `sharedpath` (but for a call made on the view itself, whose receiver carries the loan),
 so `reshapeCallBody` asks the unmarked read-only virtual reference (`rcRecvRO`) as a writable one,
 whether it is the call's receiver (`h.wipe()`) or passed in (`poke(h)`): the trait is the
-container (`rcIsVirtualCont`), and the call, handed one, is `ReshapeUnseen`. Not yet: a virtual call's
+container (`rcIsVirtualCont`), and the call, handed one, is `ReshapeUnseen`. A virtual call's
 receiver lent as its own owner's (a trait object holding a second `Rc` of the owner that replaces it,
-row 968) is still skipped by `flowGateLentAsk` and `pwShapeCall`; the ask is built and switched off
-(`reshapeAskVirtualRecv`, row 1707 part B), as about 80 sites in httpconn, httpclient and actorhttp
-hold a `Uni[Trait]` or `Uni[fn]` and call it through `&mut self`, which are to be `&uni` first. Under `opaq`
+row 968) is asked by `flowGateLentAsk` and `pwShapeCall` (`reshapeAskVirtualRecv` = 1, row 1707 part B, on this branch
+only until its sites are converted): about 100 sites in httpconn, httpclient, actorhttp and archivestage
+hold a `Uni[Trait]` or `Uni[fn]` and call it through `&mut self` or `&self`; `build/refused-sites.md` lists them. Under `opaq`
 or a lock nothing is followed, and a reference marked `+ ShapeKeeping` is not asked. Tests:
 `collection_flow_unseen_trait_object`, `collection_flow_unseen_other_type` (refused),
 `collection_flow_unseen_success` (kept; the forms that need a `+ ShapeKeeping` mark are written with it). Not closed here: the marker side (a function value, or a

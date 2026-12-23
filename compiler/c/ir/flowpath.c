@@ -4261,7 +4261,7 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
         VarDclNode *mine[3];
         int nmine = loanShapeRootVars(loan, mine);
         // An owner lent as the receiver of its own method (a trait object's, an owned closure
-        // called) is asked as any argument is (reshapeAskVirtualRecv; not yet, row 1707 part B): what the receiver holds may lead back to the
+        // called) is asked as any argument is (reshapeAskVirtualRecv, row 1707 part B): what the receiver holds may lead back to the
         // owner, which the method then stores over ('t.task.run()'). Not where it cannot: an
         // owner held in a local's own storage, nothing there borrowing it back, or a unique
         // owner whose receiver holds no way back to one ('left.insert(v)')
