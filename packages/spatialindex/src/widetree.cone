@@ -1,0 +1,167 @@
+// ======== A four-wide copy of the BVH, for queries ========
+//
+// A node holds the boxes of four children side by side (all four lower x
+// bounds in one vector, and so on), so one node visit tests four boxes with a
+// handful of vector operations. It is built by collapsing the binary tree
+// (the same leaves, the same boxes, the same conservative cover), as Embree and
+// Bullet's SIMD BVH do: a node takes the binary node's two children, then
+// opens the larger-area internal one among them until it has four children or
+// only leaves remain. The binary tree stays the one that is edited; this copy
+// is made by 'rebuild' and 'refit' and dropped by anything that changes the
+// binary tree's shape or boxes (see Bvh.wideOk).
+
+alias V4 = Vector[f32, 4];
+
+// An id with this bit set is a leaf: the rest is the item's slot. Otherwise
+// the id is a wide node's index.
+const LEAF = 2147483648u32;
+const SLOT = 2147483647u32;
+
+// An empty lane's box is inside out, so that no test finds it
+const EMPTY_LO = 1.0e30f;
+const EMPTY_HI = -1.0e30f;
+
+struct WideNode {
+  lox: V4;
+  loy: V4;
+  loz: V4;
+  hix: V4;
+  hiy: V4;
+  hiz: V4;
+  child: Array[u32, 4];
+}
+
+struct WideTree {
+  nodes: List[WideNode];
+  root: u32;
+  depth: i32;
+
+  fn create() WideTree {WideTree(List[WideNode](), NONE, 0i32)}
+
+  fn clear(self: &uni) {
+    nodes.clear();
+    root = NONE;
+    depth = 0i32;
+  }
+
+  // Collapses the binary tree 'bt' into this one
+  fn collapse(self: &uni, bt: &BvhTree) {
+    nodes.clear();
+    depth = 0i32;
+    root = NONE;
+    if bt.root == NONE {return;}
+    if bt.nodes[usize.from(bt.root)].b == NONE {
+      // one item: a root with a single lane
+      root = 0u32;
+      var node = emptyNode();
+      node.lox[0usize] = bt.nodes[usize.from(bt.root)].box.min.x;
+      node.loy[0usize] = bt.nodes[usize.from(bt.root)].box.min.y;
+      node.loz[0usize] = bt.nodes[usize.from(bt.root)].box.min.z;
+      node.hix[0usize] = bt.nodes[usize.from(bt.root)].box.max.x;
+      node.hiy[0usize] = bt.nodes[usize.from(bt.root)].box.max.y;
+      node.hiz[0usize] = bt.nodes[usize.from(bt.root)].box.max.z;
+      node.child[0usize] = LEAF | bt.nodes[usize.from(bt.root)].a;
+      nodes.push(node);
+      depth = 1i32;
+      return;
+    }
+    root = make(bt, bt.root, 1i32);
+  }
+
+  // The wide node for the binary internal node 'bn'
+  fn make(self: &uni, bt: &BvhTree, bn: u32, level: i32) u32 {
+    if level > depth {depth = level;}
+    let idx = u32.from(nodes.len());
+    nodes.push(emptyNode());
+    var kid = Array[u32, 4]() <- fill 0u32;
+    kid[0usize] = bt.nodes[usize.from(bn)].a;
+    kid[1usize] = bt.nodes[usize.from(bn)].b;
+    var count = 2usize;
+    while count < 4usize {
+      // the internal child of largest area, if any
+      var best = 4usize;
+      var bestArea = -1.f;
+      var i = 0usize;
+      while i < count {
+        let k = usize.from(kid[i]);
+        if bt.nodes[k].b != NONE {
+          let a = area(bt.nodes[k].box);
+          if a > bestArea {bestArea = a; best = i;}
+        }
+        i = i + 1usize;
+      }
+      if best == 4usize {break;}
+      let k = usize.from(kid[best]);
+      kid[best] = bt.nodes[k].a;
+      kid[count] = bt.nodes[k].b;
+      count = count + 1usize;
+    }
+    var node = emptyNode();
+    var i = 0usize;
+    while i < count {
+      let k = usize.from(kid[i]);
+      let b = bt.nodes[k].box;
+      node.lox[i] = b.min.x;
+      node.loy[i] = b.min.y;
+      node.loz[i] = b.min.z;
+      node.hix[i] = b.max.x;
+      node.hiy[i] = b.max.y;
+      node.hiz[i] = b.max.z;
+      node.child[i] = if bt.nodes[k].b == NONE {LEAF | bt.nodes[k].a} else {make(bt, kid[i], level + 1i32)};
+      i = i + 1usize;
+    }
+    nodes[usize.from(idx)] = node;
+    idx
+  }
+}
+
+fn emptyNode() WideNode {
+  WideNode(V4() <- fill EMPTY_LO, V4() <- fill EMPTY_LO, V4() <- fill EMPTY_LO,
+    V4() <- fill EMPTY_HI, V4() <- fill EMPTY_HI, V4() <- fill EMPTY_HI,
+    Array[u32, 4]() <- fill NONE)
+}
+
+// -------- a ray prepared for many box tests, with no branch --------
+
+// The inverse direction is finite: a zero component (either sign) becomes a
+// large positive number, so the slab test needs no branch for it and no 0 * inf
+// arises; a tiny one is cut to the same size. 'neg' says a component's inverse
+// is negative, so the slab's far face is met first on that axis.
+struct RayP {
+  o: Vec3;
+  inv: Vec3;
+  nx: bool;
+  ny: bool;
+  nz: bool;
+
+  fn from(r: Ray3) RayP {
+    let ix = invOf(r.direction.x);
+    let iy = invOf(r.direction.y);
+    let iz = invOf(r.direction.z);
+    RayP(r.origin, Vec3(ix, iy, iz), ix < 0., iy < 0., iz < 0.)
+  }
+}
+
+fn invOf(d: f32) f32 inline {
+  if d == 0. {1.0e30f}
+  else {
+    let i = 1. / d;
+    if i > 1.0e30f {1.0e30f} else if i < -1.0e30f {-1.0e30f} else {i}
+  }
+}
+
+// Where the ray enters the box, as a multiple of the direction; 0 if it
+// starts inside; -1 if it misses or the entry is beyond 'maxT'. The box is
+// closed: touching counts. The same answers as 'rayBox', with no branch on a
+// zero direction component.
+fn rayBoxP(r: &RayP, b: &Aabb3, maxT: f32) f32 inline {
+  let x0 = ((if r.nx {b.max.x} else {b.min.x}) - r.o.x) * r.inv.x;
+  let x1 = ((if r.nx {b.min.x} else {b.max.x}) - r.o.x) * r.inv.x;
+  let y0 = ((if r.ny {b.max.y} else {b.min.y}) - r.o.y) * r.inv.y;
+  let y1 = ((if r.ny {b.min.y} else {b.max.y}) - r.o.y) * r.inv.y;
+  let z0 = ((if r.nz {b.max.z} else {b.min.z}) - r.o.z) * r.inv.z;
+  let z1 = ((if r.nz {b.min.z} else {b.max.z}) - r.o.z) * r.inv.z;
+  let tNear = x0.max(y0).max(z0.max(0.));
+  let tFar = x1.min(y1).min(z1.min(maxT));
+  if tNear <= tFar {tNear} else {-1.}
+}
