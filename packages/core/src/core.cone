@@ -6395,13 +6395,24 @@ fn nbrParseInt[T: Integer](text: &str) Result[T, NumberConvError[T]] {
   if neg { limit = limit + 1u64; }
   var mag = 0u64;
   var big = false;
-  while at < n {
-    let c = text[at];
-    if c < '0' || c > '9' { return Err[T, NumberConvError[T]](NumberConvError.Invalid[T]); }
-    let d = u64.from(c - '0');
-    if mag > (0xFFFFFFFFFFFFFFFFu64 - d) / 10u64 { big = true; }
-    else { mag = mag * 10u64 + d; }
-    at = at + 1usize;
+  if n - at <= 19usize {
+    // At most 19 digits is under 10^19, which a u64 holds: no overflow test per digit
+    while at < n {
+      let c = text[at];
+      if c < '0' || c > '9' { return Err[T, NumberConvError[T]](NumberConvError.Invalid[T]); }
+      mag = mag * 10u64 + u64.from(c - '0');
+      at = at + 1usize;
+    }
+  }
+  else {
+    while at < n {
+      let c = text[at];
+      if c < '0' || c > '9' { return Err[T, NumberConvError[T]](NumberConvError.Invalid[T]); }
+      let d = u64.from(c - '0');
+      if mag > (0xFFFFFFFFFFFFFFFFu64 - d) / 10u64 { big = true; }
+      else { mag = mag * 10u64 + d; }
+      at = at + 1usize;
+    }
   }
   if big || mag > limit {
     return Err[T, NumberConvError[T]](if neg {NumberConvError.TooSmall[T]} else {NumberConvError.TooLarge[T]});
