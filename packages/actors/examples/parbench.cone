@@ -238,16 +238,16 @@ fn parV3(w: *Work) trust {
 
 // The body of the library form: parallelRange now takes a closure listing what it uses,
 // not a function reference and a data pointer
-fn libV3Body(p: *V3, m: &Xf, lo: usize, hi: usize) trust {
+fn libV3Body(p: *V3, m: &Xf, lo: usize, hi: usize) {
   var i = lo;
   while i < hi {
     let q = p + i;
-    let x = (*q).x;
-    let y = (*q).y;
-    let z = (*q).z;
-    *q = V3(m.a * x + m.b * y + m.c * z + m.tx,
+    let x = trust (*q).x;
+    let y = trust (*q).y;
+    let z = trust (*q).z;
+    trust {*q = V3(m.a * x + m.b * y + m.c * z + m.tx,
                 m.d * x + m.e * y + m.f * z + m.ty,
-                m.g * x + m.h * y + m.i * z + m.tz);
+                m.g * x + m.h * y + m.i * z + m.tz);}
     i = i + 1usize;
   }
 }
@@ -258,27 +258,27 @@ fn libV3(w: *Work) trust {
   actors.parallelRange(0usize, (*w).n, grainFor((*w).n, (*w).workers), fn(lo: usize, hi: usize) [p, xf] { libV3Body(p, &xf, lo, hi); });
 }
 
-fn rawSumPts(p: *V3, n: usize) f64 trust {
+fn rawSumPts(p: *V3, n: usize) f64 {
   var s = 0.0f64;
   var i = 0usize;
   while i < n {
     let q = p + i;
-    s = s + f64.from((*q).x) + f64.from((*q).y) * 2.0f64 + f64.from((*q).z) * 3.0f64;
+    s = s + trust (f64.from((*q).x) + f64.from((*q).y) * 2.0f64 + f64.from((*q).z) * 3.0f64);
     i = i + 1usize;
   }
   s
 }
 
-fn fillRaw(p: *V3, n: usize) trust {
+fn fillRaw(p: *V3, n: usize) {
   var i = 0usize;
   while i < n {
     let f = f32.from(i % 1000usize) * 0.001;
-    *(p + i) = V3(f, 1.0 - f, 0.5 * f);
+    trust {*(p + i) = V3(f, 1.0 - f, 0.5 * f);}
     i = i + 1usize;
   }
 }
 
-fn uniform(name: &str, n: usize, workers: usize) trust {
+fn uniform(name: &str, n: usize, workers: usize) {
   var w = Work(makePts(n), List[Item](), List[u64](), makeXf(),
     libc.calloc(n, 12usize) as *V3, libc.calloc(1usize, 16usize) as *Item, n, workers, 0u64);
   let wp = &uni w as *Work;
@@ -290,8 +290,8 @@ fn uniform(name: &str, n: usize, workers: usize) trust {
   fillRaw(w.rawPts, n);
   timeIt(name, "parallelRange", &libV3, wp);
   printStr("CHECK "); printStr(name); printStr(" lib "); printInt(i64.from(rawSumPts(w.rawPts, n) * 1000.0f64)); printStr("\n");
-  libc.free(w.rawPts as *u8);
-  libc.free(w.rawItems as *u8);
+  trust libc.free(w.rawPts as *u8);
+  trust libc.free(w.rawItems as *u8);
 }
 
 // ---- workload 2 && 3: uneven work per item ----
@@ -308,11 +308,11 @@ fn parItems(w: *Work) trust {
   }
 }
 
-fn libItemBody(p: *Item, lo: usize, hi: usize) trust {
+fn libItemBody(p: *Item, lo: usize, hi: usize) {
   var i = lo;
   while i < hi {
     let q = p + i;
-    *q = Item((*q).id, unevenWork((*q).id));
+    trust {*q = Item((*q).id, unevenWork((*q).id));}
     i = i + 1usize;
   }
 }
@@ -322,21 +322,21 @@ fn libItems(w: *Work) trust {
   actors.parallelRange(0usize, (*w).n, grainFor((*w).n, (*w).workers), fn(lo: usize, hi: usize) [p] { libItemBody(p, lo, hi); });
 }
 
-fn rawSumItems(p: *Item, n: usize) u64 trust {
+fn rawSumItems(p: *Item, n: usize) u64 {
   var s = 0u64;
   var i = 0usize;
   while i < n {
-    s = s + (*(p + i)).out;
+    s = s + trust (*(p + i)).out;
     i = i + 1usize;
   }
   s
 }
 
-fn uneven(name: &str, n: usize, workers: usize) trust {
+fn uneven(name: &str, n: usize, workers: usize) {
   var raw = libc.calloc(n, 16usize) as *Item;
   var i = 0usize;
   while i < n {
-    *(raw + i) = Item(u64.from(i), 0u64);
+    trust {*(raw + i) = Item(u64.from(i), 0u64);}
     i = i + 1usize;
   }
   var w = Work(List[V3](), makeItems(n), List[u64](), makeXf(), libc.calloc(1usize, 12usize) as *V3, raw, n, workers, 0u64);
@@ -348,8 +348,8 @@ fn uneven(name: &str, n: usize, workers: usize) trust {
   printStr("CHECK "); printStr(name); printStr(" par "); printUInt(sumItems(&w.items)); printStr("\n");
   timeIt(name, "parallelRange", &libItems, wp);
   printStr("CHECK "); printStr(name); printStr(" lib "); printUInt(rawSumItems(w.rawItems, n)); printStr("\n");
-  libc.free(w.rawPts as *u8);
-  libc.free(w.rawItems as *u8);
+  trust libc.free(w.rawPts as *u8);
+  trust libc.free(w.rawItems as *u8);
 }
 
 // ---- workload 4: a filtered builder ----
@@ -397,7 +397,7 @@ fn parBuildAll(w: *Work) trust {
   (*w).sink = u64.from(out.len());
 }
 
-fn builderParts(n: usize, workers: usize) trust {
+fn builderParts(n: usize, workers: usize) {
   var w = Work(List[V3](), List[Item](), makeNums(n), makeXf(), libc.calloc(1usize, 12usize) as *V3, libc.calloc(1usize, 16usize) as *Item, n, workers, 0u64);
   let wp = &uni w as *Work;
   timeIt("builder1M-keep-none", "plain-<-each", &plainBuildNone, wp);
@@ -408,11 +408,11 @@ fn builderParts(n: usize, workers: usize) trust {
   printStr("CHECK builder len "); printUInt(w.sink); printStr("\n");
   timeIt("builder1M-keep-all", "parallel-<-each", &parBuildAll, wp);
   printStr("CHECK builder len "); printUInt(w.sink); printStr("\n");
-  libc.free(w.rawPts as *u8);
-  libc.free(w.rawItems as *u8);
+  trust libc.free(w.rawPts as *u8);
+  trust libc.free(w.rawItems as *u8);
 }
 
-fn builder(n: usize, workers: usize) trust {
+fn builder(n: usize, workers: usize) {
   var w = Work(List[V3](), List[Item](), makeNums(n), makeXf(), libc.calloc(1usize, 12usize) as *V3, libc.calloc(1usize, 16usize) as *Item, n, workers, 0u64);
   let wp = &uni w as *Work;
   timeIt("builder1M-yield8", "plain-<-each", &plainBuild, wp);
@@ -423,8 +423,8 @@ fn builder(n: usize, workers: usize) trust {
   printStr("CHECK builder len "); printUInt(w.sink); printStr("\n");
   timeIt("builder1M-light", "parallel-<-each", &parBuildLight, wp);
   printStr("CHECK builder len "); printUInt(w.sink); printStr("\n");
-  libc.free(w.rawPts as *u8);
-  libc.free(w.rawItems as *u8);
+  trust libc.free(w.rawPts as *u8);
+  trust libc.free(w.rawItems as *u8);
 }
 
 // ---- workload 5: parallel each in an actor's behaviour ----
@@ -518,21 +518,21 @@ actor Boss {
 }
 
 // A decimal number's value, from its digits
-fn digits(p: *u8) u32 trust {
+fn digits(p: *u8) u32 {
   var n = 0u32;
   var q = p;
-  while *q >= 48u8 && *q <= 57u8 {
-    n = n * 10u32 + u32.from(*q - 48u8);
+  while trust (*q >= 48u8 && *q <= 57u8) {
+    n = n * 10u32 + u32.from(trust *q - 48u8);
     q = q + 1usize;
   }
   n
 }
 
-fn has(argc: i32, argv: **u8, c: u8) bool trust {
+fn has(argc: i32, argv: **u8, c: u8) bool {
   if argc <= 2i32 { return true; }
-  var p = *(argv + 2usize);
-  while *p != 0u8 {
-    if *p == c { return true; }
+  var p = trust *(argv + 2usize);
+  while trust *p != 0u8 {
+    if trust *p == c { return true; }
     p = p + 1usize;
   }
   false
