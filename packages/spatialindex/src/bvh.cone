@@ -233,6 +233,10 @@ pub struct Bvh[T: Copy] {
 
   /// Every item whose box touches `box`.
   pub fn overlapAabb[F: fn(h: T, p: Proxy) bool](self: &, box: Aabb3, visit: &uni F) {
+    if wideOk {
+      overlapWide(box, visit);
+      return;
+    }
     if tree.root == NONE {return;}
     var stack = Array[u32, 192]() <- fill 0u32;
     var sp = 1usize;
@@ -253,6 +257,44 @@ pub struct Bvh[T: Copy] {
         stack[sp] = nd.a;
         stack[sp + 1usize] = nd.b;
         sp = sp + 2usize;
+      }
+    }
+  }
+
+  // 'overlapAabb' over the four-wide copy: a node's four boxes against the query
+  // box with six comparisons; an item lane is tested against the item's own box
+  fn overlapWide[F: fn(h: T, p: Proxy) bool](self: &, box: Aabb3, visit: &uni F) {
+    if wide.root == NONE {return;}
+    let qlx = V4() <- fill box.min.x;
+    let qly = V4() <- fill box.min.y;
+    let qlz = V4() <- fill box.min.z;
+    let qhx = V4() <- fill box.max.x;
+    let qhy = V4() <- fill box.max.y;
+    let qhz = V4() <- fill box.max.z;
+    var stack = Array[u32, 192]() <- fill 0u32;
+    var sp = 1usize;
+    stack[0usize] = wide.root;
+    while sp > 0usize {
+      sp = sp - 1usize;
+      let nd = wide.nodes[usize.from(stack[sp])];
+      let m = (nd.lox <= qhx) & (nd.hix >= qlx) & (nd.loy <= qhy) & (nd.hiy >= qly)
+        & (nd.loz <= qhz) & (nd.hiz >= qlz);
+      var bits = m.bits();
+      while bits != 0u64 {
+        let lane = usize.from(bits.trailingZeros());
+        bits = bits & (bits - 1u64);
+        let c = nd.child[lane];
+        if (c & LEAF) != 0u32 {
+          let slot = c & SLOT;
+          let it = (trust *items.cell(usize.from(slot)));
+          if it.box.overlaps(box) {
+            if !visit(it.handle, items.proxyOf(slot)) {return;}
+          }
+        }
+        else {
+          stack[sp] = c;
+          sp = sp + 1usize;
+        }
       }
     }
   }
