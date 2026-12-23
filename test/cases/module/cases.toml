@@ -2085,7 +2085,7 @@ link = ["cside.c"]
 
 [scenario.module_c_byvalue_arm64]
 category = "run"
-description = "Structs in each shape the arm64 Apple C ABI tells apart (homogeneous float aggregates, nested, in an array and over 16 bytes; five floats; small integer structs), widened chars and shorts, and arguments packed on the stack once registers run out, passed and returned by value between Cone's C-named functions and C compiled by the platform's C compiler, both ways, through a callback and through a reference to a C-named function"
+description = "Structs in each shape the arm64 Apple C ABI tells apart (homogeneous float aggregates, nested, in an array and over 16 bytes; five floats; small integer structs), widened chars and shorts, enums with no payload as C's enums, and arguments packed on the stack once registers run out, passed and returned by value between Cone's C-named functions and C compiled by the platform's C compiler, both ways, through a callback and through a reference to a C-named function"
 tags = ["genllvm", "runtime"]
 link = ["cside.c"]
 
@@ -2119,6 +2119,16 @@ contains = [
   "define { <2 x float>, float } @cone_vec3(<2 x float> %0, float %1, float %2)",
   "define i32 @cone_ext(i64 %0)",
   "define { double, i64 } @cone_dblint(double %0, i64 %1)",
+]
+
+# An enum with no payload is C's enum, an integer the caller widens
+[[scenario.module_c_byvalue_sysv_shape.check]]
+name = "an-enum-with-no-payload-crosses-as-its-tag"
+target = "preir"
+contains = [
+  "declare i32 @kind_next(i32)",
+  "declare i32 @small_code(i8 zeroext, i16 signext)",
+  "declare zeroext i8 @small_make(i32)",
 ]
 
 # When the registers run out: a struct needing more than are left is copied to
@@ -2174,7 +2184,7 @@ contains = [
 
 [scenario.module_c_byvalue_arm64_shape]
 category = "compile"
-description = "A C-named function's structs take the arm64 Apple C ABI's shape, as clang gives it: a homogeneous float aggregate of up to four members as an array of them, returned as the struct of them; any other struct of up to 16 bytes as i64 or [2 x i64] (a short result as the integer of its size); a larger one by pointer to a copy, a larger return 'sret'; a char or short widened; and a call through '&fn @c' keeps the shape"
+description = "A C-named function's structs take the arm64 Apple C ABI's shape, as clang gives it: a homogeneous float aggregate of up to four members as an array of them, returned as the struct of them; any other struct of up to 16 bytes as i64 or [2 x i64] (a short result as the integer of its size); a larger one by pointer to a copy, a larger return 'sret'; a char or short widened; an enum with no payload as its tag's integer; and a call through '&fn @c' keeps the shape"
 tags = ["genllvm"]
 
 [[scenario.module_c_byvalue_arm64_shape.run]]
@@ -2209,6 +2219,20 @@ contains = [
   "define { float, float, float } @cone_vec3([3 x float] %0, float %1)",
   "define i32 @cone_ext(i64 %0)",
   "define { double, double, double, double } @cone_dbl4([4 x double] %0)",
+]
+
+# An enum with no payload is C's enum, an integer: on the stack, where a struct
+# of one integer takes eight bytes, it takes its own four
+[[scenario.module_c_byvalue_arm64_shape.check]]
+name = "an-enum-with-no-payload-crosses-as-its-tag"
+target = "preir"
+contains = [
+  "declare i32 @kind_code(i32)",
+  "declare i32 @kind_next(i32)",
+  "declare i32 @small_code(i8 zeroext, i16 signext)",
+  "declare zeroext i8 @small_make(i32)",
+  "declare i64 @eight_then_kind(i64, i64, i64, i64, i64, i64, i64, i64, i32, i32, i32)",
+  "define i32 @cone_kind(i32 %0, i8 zeroext %1)",
 ]
 
 # The caller makes its own copy of a larger struct and a result slot

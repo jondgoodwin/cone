@@ -1,0 +1,71 @@
+// The surfacepatterns package's texel fields: metal and alpha. Only a failure prints.
+//
+// - Metal: a hand-made 8 x 8 field with metal 1 on its left half gives an ORM blue byte of 255 there
+//   and 0 on the right.
+// - Alpha: with one texel at alpha 0.25 the colour map is 4-channel, its fourth byte 64 at that texel
+//   and 255 elsewhere; with every alpha 1 the colour map is 3-channel.
+// - Unchanged maps: each of the nine presets at 64 texels, a fixed seed, gives the same colour,
+//   normal and ORM maps as before metal and alpha existed (pinned by FNV-1a hash, taken on master).
+
+mod texelfields;
+
+import testing use *;
+import geomath use *;
+import collections use *;
+import pbrmaterial use *;
+import surfacepatterns use *;
+
+// A texel of a flat 8 x 8 field: metal 1 on the left half, alpha 0.25 at (3, 5) when `holed`
+fn handTexel(x: i32, y: i32, holed: bool) PatternTexel {
+  var metal = 0.f;
+  if x < 4 { metal = 1.; }
+  var alpha = 1.f;
+  if holed && x == 3 && y == 5 { alpha = 0.25; }
+  PatternTexel(0.5, Color(0.2, 0.4, 0.6, 1.), 0.5, 1., metal, alpha)
+}
+
+fn handField(holed: bool) PatternField {
+  var field = PatternField.empty(8, 1., 0.05);
+  fillGrid(&uni field.texels, 8usize, (x, y) => handTexel(x, y, holed));
+  field
+}
+
+// Whether a preset's colour, normal and ORM maps hash to the values master gave
+fn sameMaps(s: &TextureSet, colour: u64, normal: u64, orm: u64) bool {
+  mapHash(&s.baseColor) == colour && mapHash(&s.normal) == normal && mapHash(&s.orm) == orm
+}
+
+fn main() i32 {
+  // ---- Metal ----
+  var plain = handField(false);
+  let a = finishField(&uni plain, 0.1, 0);
+  expectInt(i64.from(a.orm.at(0, 0, 2)), 255, "metal 1 gives ORM blue 255 at the left");
+  expectInt(i64.from(a.orm.at(3, 7, 2)), 255, "metal 1 gives ORM blue 255 at the left's far edge");
+  expectInt(i64.from(a.orm.at(4, 0, 2)), 0, "metal 0 gives ORM blue 0 at the right");
+  expectInt(i64.from(a.orm.at(7, 7, 2)), 0, "metal 0 gives ORM blue 0 at the far right");
+  expectInt(i64.from(a.orm.at(0, 0, 1)), 128, "roughness is still in ORM green");
+
+  // ---- Alpha ----
+  expectInt(i64.from(a.baseColor.channels), 3, "every alpha 1 gives a 3-channel colour map");
+  var holed = handField(true);
+  let b = finishField(&uni holed, 0.1, 0);
+  expectInt(i64.from(b.baseColor.channels), 4, "an alpha below 1 gives a 4-channel colour map");
+  expectInt(i64.from(b.baseColor.at(3, 5, 3)), 64, "alpha 0.25 gives a fourth byte of 64");
+  expectInt(i64.from(b.baseColor.at(2, 5, 3)), 255, "alpha 1 beside it gives 255");
+  expectInt(i64.from(b.baseColor.at(3, 4, 3)), 255, "and below it");
+  expectInt(i64.from(b.baseColor.at(7, 7, 3)), 255, "and far away");
+  expectInt(i64.from(b.baseColor.at(3, 5, 1)), i64.from(a.baseColor.at(3, 5, 1)), "colour bytes are the same in the 4-channel map");
+  expectInt(i64.from(b.orm.channels), 3, "the ORM map stays 3-channel");
+
+  // ---- The presets' maps are unchanged ----
+  expect(sameMaps(&bakePlanks(&PlankParams.siding(64, 1u32)), 11834894042052870218u64, 8054275256692994452u64, 17248320189005982763u64), "siding: colour, normal and ORM maps are unchanged");
+  expect(sameMaps(&bakePlanks(&PlankParams.decking(64, 2u32)), 17278943436236764665u64, 1917831362513118443u64, 16944609209536836017u64), "decking: colour, normal and ORM maps are unchanged");
+  expect(sameMaps(&bakeShingles(&ShingleParams.cedar(64, 3u32)), 14627461503588062449u64, 15282945235568484365u64, 14953095281559060427u64), "shingles: colour, normal and ORM maps are unchanged");
+  expect(sameMaps(&bakeFlagstones(&FlagstoneParams.garden(64, 4u32)), 12871695003912235805u64, 13390351162645180874u64, 9564822502132183821u64), "flagstones: colour, normal and ORM maps are unchanged");
+  expect(sameMaps(&bakeRock(&RockParams.granite(64, 5u32)), 11307852312574469359u64, 1458989176702738390u64, 16742754594323363404u64), "rock: colour, normal and ORM maps are unchanged");
+  expect(sameMaps(&bakeEdgingStones(&EdgingStoneParams.fieldstone(64, 6u32)), 14714456678011210024u64, 2678277251493513257u64, 10383254590841903553u64), "edging stones: colour, normal and ORM maps are unchanged");
+  expect(sameMaps(&bakeBark(&BarkParams.redMaple(64, 7u32)), 16959911503221452294u64, 3560563515558253232u64, 2125930869220320257u64), "maple bark: colour, normal and ORM maps are unchanged");
+  expect(sameMaps(&bakeBark(&BarkParams.pine(64, 8u32)), 269772670858913372u64, 1066169902690234359u64, 16651601802627601612u64), "pine bark: colour, normal and ORM maps are unchanged");
+  expect(sameMaps(&bakeBricks(&BrickParams.standard(64, 9u32)), 840881677068934509u64, 11609824894281100299u64, 5994285834232756395u64), "brick: colour, normal and ORM maps are unchanged");
+  done()
+}
