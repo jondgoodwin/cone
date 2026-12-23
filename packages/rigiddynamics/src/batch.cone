@@ -1,0 +1,596 @@
+// The batched contact solver: the same sequential impulses as `solveContact`, four contacts at a time.
+//
+// The solver sweeps contacts in colour order, and two contacts of one colour share no dynamic body, so
+// the contacts of a run of the list that share none can be solved side by side with no change to the
+// result. `buildRows` cuts the contact list into such runs, sorts each run by the number of points, and
+// cuts that into batches of up to four contacts of one point count. A batch is kept in structure-of-arrays
+// form, as 'rows': one `Vector[f32, 4]` (a slot) for each number, a lane for each contact, so a pass
+// over a batch does the maths of four contacts in one set of vector operations, and the contacts are
+// not copied about: their accumulated impulses are written back to the cache once, when the solve ends.
+//
+// The arithmetic of each lane is in the order `solveContact` and `warmStartContact` use, so a lane's result is
+// the scalar solver's bit for bit. A body that belongs to the world's joints makes the world use the scalar
+// solver (see World.solve), and so does a world with warm starting off.
+
+alias V4 = Vector[f32, 4];
+
+/// Three vectors of four lanes: the x, y and z of four 3-D vectors.
+struct V3 {
+  x: V4;
+  y: V4;
+  z: V4;
+}
+
+/// Nine vectors of four lanes: four 3x3 matrices, column by column.
+struct M3 {
+  m0: V4; m1: V4; m2: V4; m3: V4; m4: V4; m5: V4; m6: V4; m7: V4; m8: V4;
+}
+
+/// The velocities of the two bodies of each of the four contacts of a batch.
+struct Vel {
+  va: V3;
+  wa: V3;
+  vb: V3;
+  wb: V3;
+}
+
+/// The rows of every batch, and the scratch the solver gathers body data through.
+struct Rows {
+  /// `Slots` vectors of four lanes for each batch.
+  f: List[f32];
+  /// Eight body cells for each batch: the four A bodies, then the four B bodies; [`NoBody`] pads a short batch.
+  ids: List[u32];
+  /// Four cache indices for each batch; `NoBody` pads a short batch.
+  cis: List[u32];
+  /// The number of points of the contacts of each batch.
+  cnt: List[u32];
+  /// The number of batches.
+  n: usize;
+  /// Scratch of twelve vectors, for gathering and scattering the bodies' velocities.
+  scr: List[f32];
+}
+
+// The slots of a batch's rows
+const SMa = 0usize;
+const SMb = 1usize;
+const SBiasRate = 2usize;
+const SMassScale = 3usize;
+const SImpScale = 4usize;
+const SIa = 5usize;       // nine slots
+const SIb = 14usize;      // nine slots
+const SDpA = 23usize;     // three slots
+const SDpB = 26usize;
+const SDqA = 29usize;     // four slots (x, y, z, w)
+const SDqB = 33usize;
+const SN = 37usize;       // three slots each: the normal, the two tangents, the arms to the centre
+const ST1 = 40usize;
+const ST2 = 43usize;
+const SCa = 46usize;
+const SCb = 49usize;
+const SPoint = 52usize;   // PointSlots slots for each of four points
+const PointSlots = 11usize;
+const PRa = 0usize;       // three slots
+const PRb = 3usize;       // three slots
+const PBaseSep = 6usize;
+const PNMass = 7usize;
+const PNImp = 8usize;
+const PMaxN = 9usize;
+const PSep = 10usize;
+const SFric = 96usize;
+const FFm1 = 0usize;
+const FFm2 = 1usize;
+const FFmt = 2usize;
+const FMu = 3usize;
+const FRho = 4usize;
+const FRolling = 5usize;
+const FRm1 = 6usize;
+const FRm2 = 7usize;
+const FF1 = 8usize;
+const FF2 = 9usize;
+const FFt = 10usize;
+const FR1 = 11usize;
+const FR2 = 12usize;
+const Slots = 109usize;
+
+fn splat(x: f32) V4 inline { V4() <- fill x }
+
+fn ldv(s: &Array[f32], at: usize) V4 inline { Vector[f32, 4].load(s, at) }
+
+fn slot(f: &Array[f32], b: usize, s: usize) V4 inline { Vector[f32, 4].load(f, (b * Slots + s) * 4usize) }
+
+fn put(v: V4, f: &mut Array[f32], b: usize, s: usize) inline { v.store(f, (b * Slots + s) * 4usize); }
+
+fn slot3(f: &Array[f32], b: usize, s: usize) V3 inline { V3(slot(f, b, s), slot(f, b, s + 1usize), slot(f, b, s + 2usize)) }
+
+fn slotM(f: &Array[f32], b: usize, s: usize) M3 inline {
+  M3(slot(f, b, s), slot(f, b, s + 1usize), slot(f, b, s + 2usize), slot(f, b, s + 3usize), slot(f, b, s + 4usize),
+    slot(f, b, s + 5usize), slot(f, b, s + 6usize), slot(f, b, s + 7usize), slot(f, b, s + 8usize))
+}
+
+fn vAdd(a: V3, b: V3) V3 inline { V3(a.x + b.x, a.y + b.y, a.z + b.z) }
+
+fn vSub(a: V3, b: V3) V3 inline { V3(a.x - b.x, a.y - b.y, a.z - b.z) }
+
+fn vScale(a: V3, s: V4) V3 inline { V3(a.x * s, a.y * s, a.z * s) }
+
+fn vDot(a: V3, b: V3) V4 inline { a.x * b.x + a.y * b.y + a.z * b.z }
+
+fn vCross(a: V3, b: V3) V3 inline { V3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+
+/// The matrix m carried through the vector v, as `Mat3 * Vec3` does.
+fn mulV(m: M3, v: V3) V3 inline {
+  V3(m.m0 * v.x + m.m3 * v.y + m.m6 * v.z, m.m1 * v.x + m.m4 * v.y + m.m7 * v.z, m.m2 * v.x + m.m5 * v.y + m.m8 * v.z)
+}
+
+/// The vector v turned by the quaternion (qx, qy, qz, qw), as `Quat * Vec3` does.
+fn rotV(qx: V4, qy: V4, qz: V4, qw: V4, v: V3) V3 inline {
+  let ix = qw * v.x + qy * v.z - qz * v.y;
+  let iy = qw * v.y + qz * v.x - qx * v.z;
+  let iz = qw * v.z + qx * v.y - qy * v.x;
+  let iw = -qx * v.x - qy * v.y - qz * v.z;
+  V3(ix * qw - iw * qx - iy * qz + iz * qy,
+    iy * qw - iw * qy - iz * qx + ix * qz,
+    iz * qw - iw * qz - ix * qy + iy * qx)
+}
+
+// ---------------------------------------------------------------------------
+// Building the rows
+
+/// Cuts the world's `active` contacts into batches and fills their rows from the prepared cache.
+fn buildRows(w: &uni World, r: &uni Rows, soft: Softness, softStatic: Softness) {
+  let na = w.active.len();
+  // the runs: stretches of the list in which no dynamic body is met twice
+  var mark = List[u32]();
+  var bi = 0usize;
+  while bi < usize.from(w.bodies.bound()) { mark.push(0u32); bi = bi + 1usize; }
+  var win = 0u32;
+  var ws = 0usize;
+  var order = List[u32]();         // the contacts of a run, a point count at a time
+  while ws < na {
+    win = win + 1u32;
+    var we = ws;
+    var open = true;
+    while open && we < na {
+      let c = &w.cache[usize.from(*w.active[we])];
+      let ia = usize.from(c.a);
+      let ib = usize.from(c.b);
+      let da = w.bodies.borrowAt(c.a).unwrap().invMass != 0.;
+      let db = w.bodies.borrowAt(c.b).unwrap().invMass != 0.;
+      if (da && *mark[ia] == win) || (db && *mark[ib] == win) {
+        open = false;
+      } else {
+        if da { mark.set(ia, win); }
+        if db { mark.set(ib, win); }
+        we = we + 1usize;
+      }
+    }
+    // the run is ws..we; batches of one point count
+    var cnt = 4usize;
+    while cnt >= 1usize {
+      order.clear();
+      var k = ws;
+      while k < we {
+        if w.cache[usize.from(*w.active[k])].count == cnt { order.push(*w.active[k]); }
+        k = k + 1usize;
+      }
+      var at = 0usize;
+      while at < order.len() {
+        let b = r.n;
+        r.n = r.n + 1usize;
+        var l = 0usize;
+        while l < 4usize {
+          if at + l < order.len() {
+            r.cis.push(*order[at + l]);
+          } else {
+            r.cis.push(NoBody);
+          }
+          l = l + 1usize;
+        }
+        r.cnt.push(u32.from(cnt));
+        at = at + 4usize;
+      }
+      cnt = cnt - 1usize;
+    }
+    ws = we;
+  }
+  // the rows
+  let total = r.n * Slots * 4usize;
+  var q = 0usize;
+  while q < total { r.f.push(0.); q = q + 1usize; }
+  var i = 0usize;
+  while i < r.n * 8usize { r.ids.push(NoBody); i = i + 1usize; }
+  var b = 0usize;
+  while b < r.n {
+    var l = 0usize;
+    while l < 4usize {
+      let ci = *r.cis[b * 4usize + l];
+      if ci != NoBody { fillLane(w, r, b, l, usize.from(ci), soft, softStatic); }
+      l = l + 1usize;
+    }
+    b = b + 1usize;
+  }
+}
+
+fn setLane(r: &uni Rows, b: usize, s: usize, l: usize, x: f32) inline {
+  r.f.set((b * Slots + s) * 4usize + l, x);
+}
+
+fn setLane3(r: &uni Rows, b: usize, s: usize, l: usize, v: Vec3) inline {
+  setLane(r, b, s, l, v.x);
+  setLane(r, b, s + 1usize, l, v.y);
+  setLane(r, b, s + 2usize, l, v.z);
+}
+
+/// Writes the contact `ci` into lane `l` of batch `b`.
+fn fillLane(w: &uni World, r: &uni Rows, b: usize, l: usize, ci: usize, soft: Softness, softStatic: Softness) {
+  let c = &w.cache[ci];
+  r.ids.set(b * 8usize + l, c.a);
+  r.ids.set(b * 8usize + 4usize + l, c.b);
+  let mA = w.bodies.borrowAt(c.a).unwrap().invMass;
+  let mB = w.bodies.borrowAt(c.b).unwrap().invMass;
+  let s = if mA == 0. || mB == 0. { softStatic } else { soft };
+  setLane(r, b, SMa, l, mA);
+  setLane(r, b, SMb, l, mB);
+  setLane(r, b, SBiasRate, l, s.biasRate);
+  setLane(r, b, SMassScale, l, s.massScale);
+  setLane(r, b, SImpScale, l, s.impulseScale);
+  setLane3(r, b, SN, l, c.normal);
+  setLane3(r, b, ST1, l, c.t1);
+  setLane3(r, b, ST2, l, c.t2);
+  setLane3(r, b, SCa, l, c.cA);
+  setLane3(r, b, SCb, l, c.cB);
+  var k = 0usize;
+  while k < c.count {
+    let p = SPoint + k * PointSlots;
+    setLane3(r, b, p + PRa, l, c.pts[k].rA);
+    setLane3(r, b, p + PRb, l, c.pts[k].rB);
+    setLane(r, b, p + PBaseSep, l, c.pts[k].baseSep);
+    setLane(r, b, p + PNMass, l, c.pts[k].nMass);
+    setLane(r, b, p + PNImp, l, c.pts[k].nImp);
+    setLane(r, b, p + PMaxN, l, c.pts[k].maxN);
+    k = k + 1usize;
+  }
+  setLane(r, b, SFric + FFm1, l, c.fm1);
+  setLane(r, b, SFric + FFm2, l, c.fm2);
+  setLane(r, b, SFric + FFmt, l, c.fmt);
+  setLane(r, b, SFric + FMu, l, c.mu);
+  setLane(r, b, SFric + FRho, l, c.rho);
+  setLane(r, b, SFric + FRolling, l, c.rolling);
+  setLane(r, b, SFric + FRm1, l, c.rm1);
+  setLane(r, b, SFric + FRm2, l, c.rm2);
+  setLane(r, b, SFric + FF1, l, c.f1);
+  setLane(r, b, SFric + FF2, l, c.f2);
+  setLane(r, b, SFric + FFt, l, c.ft);
+  setLane(r, b, SFric + FR1, l, c.r1);
+  setLane(r, b, SFric + FR2, l, c.r2);
+}
+
+/// Writes the impulses the rows hold back to the contact cache.
+fn writeBack(w: &uni World, r: &uni Rows) {
+  var b = 0usize;
+  while b < r.n {
+    var l = 0usize;
+    while l < 4usize {
+      let ci = *r.cis[b * 4usize + l];
+      if ci != NoBody {
+        let c = &uni w.cache[usize.from(ci)];
+        var k = 0usize;
+        while k < c.count {
+          let p = SPoint + k * PointSlots;
+          c.pts[k].nImp = *r.f[(b * Slots + p + PNImp) * 4usize + l];
+          c.pts[k].maxN = *r.f[(b * Slots + p + PMaxN) * 4usize + l];
+          k = k + 1usize;
+        }
+        c.f1 = *r.f[(b * Slots + SFric + FF1) * 4usize + l];
+        c.f2 = *r.f[(b * Slots + SFric + FF2) * 4usize + l];
+        c.ft = *r.f[(b * Slots + SFric + FFt) * 4usize + l];
+        c.r1 = *r.f[(b * Slots + SFric + FR1) * 4usize + l];
+        c.r2 = *r.f[(b * Slots + SFric + FR2) * 4usize + l];
+      }
+      l = l + 1usize;
+    }
+    b = b + 1usize;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Gathering from and scattering to the bodies
+
+/// Reads the velocities of the eight bodies of batch `b`.
+fn gatherVel(w: &uni World, r: &uni Rows, b: usize) Vel {
+  var l = 0usize;
+  while l < 4usize {
+    var side = 0usize;
+    while side < 2usize {
+      let id = *r.ids[b * 8usize + side * 4usize + l];
+      let o = side * 24usize + l;
+      if id != NoBody {
+        let p = w.bodies.borrowAt(id).unwrap();
+        r.scr.set(o, p.linVel.x);
+        r.scr.set(o + 4usize, p.linVel.y);
+        r.scr.set(o + 8usize, p.linVel.z);
+        r.scr.set(o + 12usize, p.angVel.x);
+        r.scr.set(o + 16usize, p.angVel.y);
+        r.scr.set(o + 20usize, p.angVel.z);
+      } else {
+        var j = 0usize;
+        while j < 6usize { r.scr.set(o + j * 4usize, 0.); j = j + 1usize; }
+      }
+      side = side + 1usize;
+    }
+    l = l + 1usize;
+  }
+  let s = r.scr.view();
+  Vel(V3(ldv(s, 0usize), ldv(s, 4usize), ldv(s, 8usize)),
+    V3(ldv(s, 12usize), ldv(s, 16usize), ldv(s, 20usize)),
+    V3(ldv(s, 24usize), ldv(s, 28usize), ldv(s, 32usize)),
+    V3(ldv(s, 36usize), ldv(s, 40usize), ldv(s, 44usize)))
+}
+
+/// Writes the velocities of batch `b` back to its bodies (a pad lane has none; a body in two lanes, a static one, is written its own value twice).
+fn scatterVel(w: &uni World, r: &uni Rows, b: usize, v: Vel) {
+  let s = r.scr.viewMut();
+  v.va.x.store(s, 0usize); v.va.y.store(s, 4usize); v.va.z.store(s, 8usize);
+  v.wa.x.store(s, 12usize); v.wa.y.store(s, 16usize); v.wa.z.store(s, 20usize);
+  v.vb.x.store(s, 24usize); v.vb.y.store(s, 28usize); v.vb.z.store(s, 32usize);
+  v.wb.x.store(s, 36usize); v.wb.y.store(s, 40usize); v.wb.z.store(s, 44usize);
+  var l = 0usize;
+  while l < 4usize {
+    var side = 0usize;
+    while side < 2usize {
+      let id = *r.ids[b * 8usize + side * 4usize + l];
+      let o = side * 24usize + l;
+      if id != NoBody {
+        let p = w.bodies.borrowMutAt(id).unwrap();
+        p.linVel = Vec3(*r.scr[o], *r.scr[o + 4usize], *r.scr[o + 8usize]);
+        p.angVel = Vec3(*r.scr[o + 12usize], *r.scr[o + 16usize], *r.scr[o + 20usize]);
+      }
+      side = side + 1usize;
+    }
+    l = l + 1usize;
+  }
+}
+
+/// Reads the inverse inertias, displacements and separations as the bodies are now, into the rows of every batch.
+fn refreshRows(w: &uni World, r: &uni Rows) {
+  var b = 0usize;
+  while b < r.n {
+    var l = 0usize;
+    while l < 4usize {
+      var side = 0usize;
+      while side < 2usize {
+        let id = *r.ids[b * 8usize + side * 4usize + l];
+        if id != NoBody {
+          let p = w.bodies.borrowAt(id).unwrap();
+          let si = if side == 0usize { SIa } else { SIb };
+          let sd = if side == 0usize { SDpA } else { SDpB };
+          let sq = if side == 0usize { SDqA } else { SDqB };
+          let m = p.invInertia.m;
+          var j = 0usize;
+          while j < 9usize { setLane(r, b, si + j, l, m[j]); j = j + 1usize; }
+          setLane3(r, b, sd, l, p.dpos);
+          setLane(r, b, sq, l, p.dq.x);
+          setLane(r, b, sq + 1usize, l, p.dq.y);
+          setLane(r, b, sq + 2usize, l, p.dq.z);
+          setLane(r, b, sq + 3usize, l, p.dq.w);
+        }
+        side = side + 1usize;
+      }
+      l = l + 1usize;
+    }
+    // the separation of each point now
+    let f = r.f.viewMut();
+    let n = slot3(f, b, SN);
+    let dpA = slot3(f, b, SDpA);
+    let dpB = slot3(f, b, SDpB);
+    let ra = V3(slot(f, b, SDqA), slot(f, b, SDqA + 1usize), slot(f, b, SDqA + 2usize));
+    let wa = slot(f, b, SDqA + 3usize);
+    let rb = V3(slot(f, b, SDqB), slot(f, b, SDqB + 1usize), slot(f, b, SDqB + 2usize));
+    let wb = slot(f, b, SDqB + 3usize);
+    var k = 0usize;
+    while k < usize.from(*r.cnt[b]) {
+      let p = SPoint + k * PointSlots;
+      let rA = slot3(f, b, p + PRa);
+      let rB = slot3(f, b, p + PRb);
+      let d = vAdd(vSub(dpB, dpA), vSub(rotV(rb.x, rb.y, rb.z, wb, rB), rotV(ra.x, ra.y, ra.z, wa, rA)));
+      let sep = vDot(d, n) + slot(f, b, p + PBaseSep);
+      put(sep, f, b, p + PSep);
+      k = k + 1usize;
+    }
+    b = b + 1usize;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Warm start and a pass
+
+/// Applies the impulses the contacts of batch `b` kept to its bodies' velocities.
+fn warmBatch(f: &Array[f32], b: usize, cnt: usize, v: Vel) Vel {
+  let n = slot3(f, b, SN);
+  let t1 = slot3(f, b, ST1);
+  let t2 = slot3(f, b, ST2);
+  let mA = slot(f, b, SMa);
+  let mB = slot(f, b, SMb);
+  let iA = slotM(f, b, SIa);
+  let iB = slotM(f, b, SIb);
+  var vA = v.va;
+  var wA = v.wa;
+  var vB = v.vb;
+  var wB = v.wb;
+  var k = 0usize;
+  while k < cnt {
+    let p0 = SPoint + k * PointSlots;
+    let rA = slot3(f, b, p0 + PRa);
+    let rB = slot3(f, b, p0 + PRb);
+    let p = vScale(n, slot(f, b, p0 + PNImp));
+    vA = vSub(vA, vScale(p, mA));
+    wA = vSub(wA, mulV(iA, vCross(rA, p)));
+    vB = vAdd(vB, vScale(p, mB));
+    wB = vAdd(wB, mulV(iB, vCross(rB, p)));
+    k = k + 1usize;
+  }
+  let fr = SFric;
+  let pf = vAdd(vScale(t1, slot(f, b, fr + FF1)), vScale(t2, slot(f, b, fr + FF2)));
+  let roll = vAdd(vScale(t1, slot(f, b, fr + FR1)), vScale(t2, slot(f, b, fr + FR2)));
+  let ft = slot(f, b, fr + FFt);
+  let cA = slot3(f, b, SCa);
+  let cB = slot3(f, b, SCb);
+  vA = vSub(vA, vScale(pf, mA));
+  wA = vSub(wA, mulV(iA, vAdd(vAdd(vCross(cA, pf), vScale(n, ft)), roll)));
+  vB = vAdd(vB, vScale(pf, mB));
+  wB = vAdd(wB, mulV(iB, vAdd(vAdd(vCross(cB, pf), vScale(n, ft)), roll)));
+  Vel(vA, wA, vB, wB)
+}
+
+/// Makes one solver pass over the contacts of batch `b`, as `solveContact` does over one contact.
+fn solveBatch(f: &mut Array[f32], b: usize, cnt: usize, v: Vel, useBias: bool, reverse: bool, invH: f32, slop: f32, maxPush: f32) Vel {
+  let n = slot3(f, b, SN);
+  let t1 = slot3(f, b, ST1);
+  let t2 = slot3(f, b, ST2);
+  let mA = slot(f, b, SMa);
+  let mB = slot(f, b, SMb);
+  let iA = slotM(f, b, SIa);
+  let iB = slotM(f, b, SIb);
+  let biasRate = slot(f, b, SBiasRate);
+  let massScale = slot(f, b, SMassScale);
+  let impScale = slot(f, b, SImpScale);
+  let zero = splat(0.);
+  let one = splat(1.);
+  var vA = v.va;
+  var wA = v.wa;
+  var vB = v.vb;
+  var wB = v.wb;
+  var sumN = zero;
+  var pass = 0;
+  while pass < 2 {
+    var k = 0usize;
+    sumN = zero;
+    while k < cnt {
+      let kk = if reverse != (pass == 1) { cnt - 1usize - k } else { k };
+      let p0 = SPoint + kk * PointSlots;
+      let rA = slot3(f, b, p0 + PRa);
+      let rB = slot3(f, b, p0 + PRb);
+      let sep = slot(f, b, p0 + PSep);
+      let above = sep > zero;
+      var bias = sep * invH;
+      var scale = one;
+      var softv = zero;
+      if useBias {
+        let neg = (biasRate * (sep + slop).min(zero)).max(splat(-maxPush));
+        bias = above.select(bias, neg);
+        scale = above.select(one, massScale);
+        softv = above.select(zero, impScale);
+      } else {
+        bias = above.select(bias, zero);
+      }
+      let dv = vSub(vSub(vAdd(vB, vCross(wB, rB)), vA), vCross(wA, rA));
+      let vn = vDot(dv, n);
+      let old = slot(f, b, p0 + PNImp);
+      let raw = -slot(f, b, p0 + PNMass) * scale * (vn + bias) - softv * old;
+      let newImp = (old + raw).max(zero);
+      let delta = newImp - old;
+      put(newImp, f, b, p0 + PNImp);
+      put(slot(f, b, p0 + PMaxN).max(newImp), f, b, p0 + PMaxN);
+      sumN = sumN + newImp;
+      let p = vScale(n, delta);
+      vA = vSub(vA, vScale(p, mA));
+      wA = vSub(wA, mulV(iA, vCross(rA, p)));
+      vB = vAdd(vB, vScale(p, mB));
+      wB = vAdd(wB, mulV(iB, vCross(rB, p)));
+      k = k + 1usize;
+    }
+    pass = pass + 1;
+  }
+
+  // friction at the centre
+  let fr = SFric;
+  let cA = slot3(f, b, SCa);
+  let cB = slot3(f, b, SCb);
+  let maxF = slot(f, b, fr + FMu) * sumN;
+  let dvc = vSub(vSub(vAdd(vB, vCross(wB, cB)), vA), vCross(wA, cA));
+  let old1 = slot(f, b, fr + FF1);
+  let old2 = slot(f, b, fr + FF2);
+  var a1 = old1 - slot(f, b, fr + FFm1) * vDot(dvc, t1);
+  var a2 = old2 - slot(f, b, fr + FFm2) * vDot(dvc, t2);
+  let l2 = a1 * a1 + a2 * a2;
+  let over = l2 > maxF * maxF;
+  let sc = (l2 > zero).select(maxF / l2.sqrt(), zero);
+  a1 = over.select(a1 * sc, a1);
+  a2 = over.select(a2 * sc, a2);
+  put(a1, f, b, fr + FF1);
+  put(a2, f, b, fr + FF2);
+  let pf = vAdd(vScale(t1, a1 - old1), vScale(t2, a2 - old2));
+  vA = vSub(vA, vScale(pf, mA));
+  wA = vSub(wA, mulV(iA, vCross(cA, pf)));
+  vB = vAdd(vB, vScale(pf, mB));
+  wB = vAdd(wB, mulV(iB, vCross(cB, pf)));
+  let maxT = maxF * slot(f, b, fr + FRho);
+  let oldT = slot(f, b, fr + FFt);
+  let relSpin = vDot(n, vSub(wB, wA));
+  let newT = (oldT - slot(f, b, fr + FFmt) * relSpin).clamp(-maxT, maxT);
+  put(newT, f, b, fr + FFt);
+  let dT = newT - oldT;
+  wA = vSub(wA, vScale(mulV(iA, n), dT));
+  wB = vAdd(wB, vScale(mulV(iB, n), dT));
+
+  // rolling resistance, in the lanes that have it
+  let rolling = slot(f, b, fr + FRolling);
+  let rollOn = rolling > zero;
+  if rollOn.any() {
+    let maxR = rolling * sumN;
+    let wrel = vSub(wB, wA);
+    let oldR1 = slot(f, b, fr + FR1);
+    let oldR2 = slot(f, b, fr + FR2);
+    var b1 = oldR1 - slot(f, b, fr + FRm1) * vDot(wrel, t1);
+    var b2 = oldR2 - slot(f, b, fr + FRm2) * vDot(wrel, t2);
+    let rl2 = b1 * b1 + b2 * b2;
+    let rover = rl2 > maxR * maxR;
+    let rsc = (rl2 > zero).select(maxR / rl2.sqrt(), zero);
+    b1 = rover.select(b1 * rsc, b1);
+    b2 = rover.select(b2 * rsc, b2);
+    b1 = rollOn.select(b1, oldR1);
+    b2 = rollOn.select(b2, oldR2);
+    put(b1, f, b, fr + FR1);
+    put(b2, f, b, fr + FR2);
+    let dr = vAdd(vScale(t1, b1 - oldR1), vScale(t2, b2 - oldR2));
+    wA = vSub(wA, mulV(iA, dr));
+    wB = vAdd(wB, mulV(iB, dr));
+  }
+  Vel(vA, wA, vB, wB)
+}
+
+// ---------------------------------------------------------------------------
+// The sweeps
+
+/// Warm starts every batch, in order.
+fn warmRows(w: &uni World, r: &uni Rows) {
+  var b = 0usize;
+  while b < r.n {
+    let v = gatherVel(w, r, b);
+    let nv = warmBatch(r.f.view(), b, usize.from(*r.cnt[b]), v);
+    scatterVel(w, r, b, nv);
+    b = b + 1usize;
+  }
+}
+
+/// Sweeps every batch once, in reverse if `rev`.
+fn sweepRows(w: &uni World, r: &uni Rows, useBias: bool, rev: bool, invH: f32) {
+  let slop = w.settings.linearSlop;
+  let maxPush = w.settings.maxPush;
+  var a = 0usize;
+  while a < r.n {
+    let b = if rev { r.n - 1usize - a } else { a };
+    let v = gatherVel(w, r, b);
+    let nv = solveBatch(r.f.viewMut(), b, usize.from(*r.cnt[b]), v, useBias, rev, invH, slop, maxPush);
+    scatterVel(w, r, b, nv);
+    a = a + 1usize;
+  }
+}
+
+/// Returns empty rows.
+fn makeRows() Rows {
+  var scr = List[f32]();
+  var i = 0usize;
+  while i < 48usize { scr.push(0.); i = i + 1usize; }
+  Rows(List[f32](), List[u32](), List[u32](), List[u32](), 0usize, scr)
+}
