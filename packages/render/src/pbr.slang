@@ -318,9 +318,14 @@ float3 mapNormal(float3 n, float3 world, float2 uv) {
 }
 
 [shader("fragment")]
-float4 fragmentMain(VertexOutput input) : SV_Target {
+float4 fragmentMain(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target {
     fadeClip(input.fade, input.position.xy);
-    float3 n = normalize(input.normal);
+    // The back face of a two-sided material (the only one the pipelines let
+    // through; a single-sided material culls it) is lit by the normal flipped,
+    // before the normal map builds its frame and before the silhouette's turn
+    float3 ng = normalize(input.normal);
+    if (!front) { ng = -ng; }
+    float3 n = ng;
     if (material.maps.x > 0.0) {
         n = mapNormal(n, input.world, input.uv);
     }
@@ -335,7 +340,7 @@ float4 fragmentMain(VertexOutput input) : SV_Target {
     float3 l = frame.lightDirection.xyz;
     // The geometric normal, before the normal map and the silhouette's turn
     // have moved it, is the one the shadow's offset goes along
-    float visible = sunVisibility(input.world, normalize(input.normal), l, input.position.xy);
+    float visible = sunVisibility(input.world, ng, l, input.position.xy);
     float3 h = normalize(l + v);
     float nol = saturate(dot(n, l));
     float noh = saturate(dot(n, h));
@@ -420,7 +425,7 @@ float4 fragmentMain(VertexOutput input) : SV_Target {
             }
             float lnol = saturate(dot(n, hit.toLight));
             if (light.shadowView > -0.5 && (lnol > 0.0 || withSpecular)) {
-                float lightVisible = localShadow(light, input.world, normalize(input.normal), input.position.xy);
+                float lightVisible = localShadow(light, input.world, ng, input.position.xy);
                 if (lightVisible <= 0.0) {
                     continue;
                 }
@@ -687,11 +692,12 @@ RtRecord rtSelfRecord(float4 base, float roughness, bool thinFilm) {
 #endif
 
 [shader("fragment")]
-float4 fragmentExtended(VertexOutput input) : SV_Target {
+float4 fragmentExtended(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target {
     fadeClip(input.fade, input.position.xy);
     // Derivatives first, while every fragment of the quad is still here
     float curvature = min(length(fwidth(normalize(input.normal))) / max(length(fwidth(input.world)), 1e-6), 4000.0);
     float3 ng = normalize(input.normal);
+    if (!front) { ng = -ng; }
     float3 n = ng;
     if (material.maps.x > 0.0) {
         n = mapNormal(n, input.world, input.uv);
@@ -704,7 +710,7 @@ float4 fragmentExtended(VertexOutput input) : SV_Target {
     }
     nov = clamp(nov, 1e-4, 1.0);
     float3 l = frame.lightDirection.xyz;
-    float visible = sunVisibility(input.world, normalize(input.normal), l, input.position.xy);
+    float visible = sunVisibility(input.world, ng, l, input.position.xy);
     float3 h = normalize(l + v);
     float3 rPlain = reflect(-v, n);
 
@@ -837,7 +843,7 @@ float4 fragmentExtended(VertexOutput input) : SV_Target {
             }
             float lnol = dot(n, hit.toLight);
             if (light.shadowView > -0.5 && (lnol > 0.0 || withSpecular || s.subsurface > 0.0)) {
-                float lightVisible = localShadow(light, input.world, normalize(input.normal), input.position.xy);
+                float lightVisible = localShadow(light, input.world, ng, input.position.xy);
                 if (lightVisible <= 0.0) {
                     continue;
                 }
@@ -934,7 +940,7 @@ float4 fragmentExtended(VertexOutput input) : SV_Target {
     if (traced) {
         bool thin = material.film.w > 0.5 && material.glass.z < 0.001;
         RtRecord self = rtSelfRecord(base, roughness, thin);
-        float3 gl = rtGlass(self, input.world, input.local, normalize(input.normal), -v);
+        float3 gl = rtGlass(self, input.world, input.local, ng, -v);
         color = (direct + emitted + gl) * glassShare;
         outAlpha = glassShare;
     } else

@@ -189,7 +189,10 @@ fn readLinkKeys(file: &Path, table: &toml.Table, label: &str, apply: bool, pkg: 
   var i = 0usize;
   while i < keys.len() {
     let key = keys[i].view();
-    if key != "libraries" && key != "paths" && key != "runtime" && !(label == "[link]" && isSystemName(key)) {
+    // A [native...] table also holds version, licence, pkgconfig, install and
+    // a fetch: congo.py reads and checks them; this Congo takes the three
+    // link lists only (no system probe, no download: row 1460's port)
+    if key != "libraries" && key != "paths" && key != "runtime" && !(label == "[link]" && isSystemName(key)) && !label.startsWith("[native.") {
       return cat(place.view(), ": '", key, "' is not a ", label, " key; the keys are libraries, paths and runtime");
     }
     i = i + 1usize;
@@ -255,6 +258,38 @@ fn readLinkKeys(file: &Path, table: &toml.Table, label: &str, apply: bool, pkg: 
   i = 0usize;
   while i < runtime.len() {
     pkg.runtime.push(runtime[i].clone());
+    i = i + 1usize;
+  }
+  String()
+}
+
+// The libraries, paths and runtime of each [native.<name>] and of its section
+// for this system, [native.<name>.windows] and so on, as if they were written
+// in [link]. This Congo does not yet probe the system for a version, fetch a
+// download, or write build/native.txt: congo.py does (tools/congo/README.md,
+// "Native libraries"), and this reads what congo.py's link needs. Into pkg;
+// "" or what is wrong.
+fn readNative(file: &Path, doc: &toml.Document, pkg: &mut Package) String {
+  let names = doc.names();
+  let host = hostSystem();
+  var i = 0usize;
+  while i < names.len() {
+    let name = names[i].view();
+    if name.startsWith("native.") {
+      let parts = splitText(name, '.');
+      var apply = false;
+      var read = false;
+      if parts.len() == 2usize { apply = true; read = true; }
+      else if parts.len() == 3usize && isSystemName(parts[2usize].view()) {
+        read = true;
+        apply = parts[2usize].view() == host;
+      }
+      if read {
+        let label = cat("[", name, "]");
+        let wrong = readLinkKeys(file, &doc[name], label.view(), apply, pkg);
+        if !wrong.isEmpty() { return wrong; }
+      }
+    }
     i = i + 1usize;
   }
   String()
@@ -364,10 +399,10 @@ fn readManifest(file: &Path) Result[Package, String] {
     // is part of [link], and [package.x] of [package]
     let parts = splitText(tops[i].view(), '.');
     let key = parts[0usize].view();
-    if key != "package" && key != "link" && key != "build" {
+    if key != "package" && key != "link" && key != "native" && key != "build" {
       var extra: &str = "";
       if key == "dependencies" { extra = " There is no dependencies section: a package's imports are its dependencies."; }
-      return manifestError(file, cat("[", key, "] is not part of a Congo manifest, which holds [package], [link] and [build].", extra));
+      return manifestError(file, cat("[", key, "] is not part of a Congo manifest, which holds [package], [link], [native] and [build].", extra));
     }
     i = i + 1usize;
   }
@@ -493,6 +528,8 @@ fn readManifest(file: &Path) Result[Package, String] {
   }
   let wrongLink = readLink(file, &doc, &mut pkg);
   if !wrongLink.isEmpty() { return Err[Package, String](wrongLink); }
+  let wrongNative = readNative(file, &doc, &mut pkg);
+  if !wrongNative.isEmpty() { return Err[Package, String](wrongNative); }
   let folder = file.parent();
   pkg.root = resolved(&folder);
   let srcName = cat(pkg.name.view(), ".cone");

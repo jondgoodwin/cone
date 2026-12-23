@@ -107,16 +107,16 @@ pub fn listWindows() List[Target] {
   let text = libc.calloc(520usize, 2usize);
   let rect = libc.calloc(16usize, 1usize);
   let cloaked = libc.calloc(4usize, 1usize);
-  var w = GetTopWindow(0usize);
+  var w = trust GetTopWindow(0usize);
   while w != 0usize {
-    let next = GetWindow(w, gwHwndNext);
-    let shown = IsWindowVisible(w) != 0i32 && IsIconic(w) == 0i32 && GetWindow(w, gwOwner) == 0usize
-      && (GetWindowLongW(w, gwlExStyle) & wsExToolWindow) == 0i32;
+    let next = trust GetWindow(w, gwHwndNext);
+    let shown = trust IsWindowVisible(w) != 0i32 && trust IsIconic(w) == 0i32 && trust GetWindow(w, gwOwner) == 0usize
+      && (trust GetWindowLongW(w, gwlExStyle) & wsExToolWindow) == 0i32;
     if shown {
       put32(cloaked, 0u32);
-      DwmGetWindowAttribute(w, dwmaCloaked, cloaked, 4u32);
-      let n = GetWindowTextW(w, text, 520i32);
-      if n > 0i32 && get32(cloaked) == 0u32 && GetWindowRect(w, rect) != 0i32 {
+      trust DwmGetWindowAttribute(w, dwmaCloaked, cloaked, 4u32);
+      let n = trust GetWindowTextW(w, text, 520i32);
+      if n > 0i32 && get32(cloaked) == 0u32 && trust GetWindowRect(w, rect) != 0i32 {
         var title = String.withCapacity(usize.from(n));
         appendUtf16(&mut title, text, usize.from(n));
         let l = rectOf(rect, 0usize);
@@ -126,9 +126,9 @@ pub fn listWindows() List[Target] {
     }
     w = next;
   }
-  libc.free(text);
-  libc.free(rect);
-  libc.free(cloaked);
+  trust libc.free(text);
+  trust libc.free(rect);
+  trust libc.free(cloaked);
   out
 }
 
@@ -140,22 +140,22 @@ pub fn listMonitors() List[Target] {
   var i = 0u32;
   while i < 32u32 {
     put32(info, 840u32);
-    if EnumDisplayDevicesW(null, i, info, 0u32) == 0i32 { break; }
+    if trust EnumDisplayDevicesW(null, i, info, 0u32) == 0i32 { break; }
     // DISPLAY_DEVICEW: the name from byte 4, StateFlags at 324 (bit 0: attached to the desktop, bit 2: the primary one)
     let flags = get32(info + 324usize);
     if (flags & 1u32) != 0u32 {
       put32(mode, 0u32);
-      *(mode + 68usize) = 220u8;
-      if EnumDisplaySettingsW(info + 4usize, 0xFFFFFFFFu32, mode) != 0i32 {
+      trust *(mode + 68usize) = 220u8;
+      if trust EnumDisplaySettingsW(info + 4usize, 0xFFFFFFFFu32, mode) != 0i32 {
         // DEVMODEW: the position at 76, the size in pixels at 172
         let x = i32.from(get32(mode + 76usize));
         let y = i32.from(get32(mode + 80usize));
         let point = i64.from(x) & 0xFFFFFFFFi64 | (i64.from(y) << 32i64);
-        let mon = MonitorFromPoint(point, 0u32);
+        let mon = trust MonitorFromPoint(point, 0u32);
         if mon != 0usize {
           var name = String.withCapacity(16usize);
           var n = 0usize;
-          while n < 32usize && (*(info + 4usize + n * 2usize) != 0u8 || *(info + 5usize + n * 2usize) != 0u8) { n = n + 1usize; }
+          while n < 32usize && (trust *(info + 4usize + n * 2usize) != 0u8 || trust *(info + 5usize + n * 2usize) != 0u8) { n = n + 1usize; }
           appendUtf16(&mut name, info + 4usize, n);
           let t = Target(TargetKind.Monitor, mon, name, x, y, i32.from(get32(mode + 172usize)), i32.from(get32(mode + 176usize)));
           if (flags & 4u32) != 0u32 { out.insert(0usize, t); } else { out.push(t); }
@@ -164,8 +164,8 @@ pub fn listMonitors() List[Target] {
     }
     i = i + 1u32;
   }
-  libc.free(info);
-  libc.free(mode);
+  trust libc.free(info);
+  trust libc.free(mode);
   out
 }
 
@@ -267,7 +267,7 @@ pub struct Capture is Default {
     if !device.win32Sharing || width == 0u32 || height == 0u32 { return Capture.start(target, width, height); }
     let guid = libc.calloc(80usize, 1usize);
     let adapter = adapterByLuid(device.adapterLuid, guid);
-    libc.free(guid);
+    trust libc.free(guid);
     if adapter == 0usize { return Capture.start(target, width, height); }
     match Capture.begin(target, width, height, adapter) {
       case var Ok(c) {
@@ -302,16 +302,16 @@ pub struct Capture is Default {
     while i > 0usize { c.bytes.push(0u8); i = i - 1usize; }
     // Joined once per thread; the answer is S_FALSE when it already was, and the mode of an earlier
     // one is kept (RPC_E_CHANGED_MODE), which still lets the capture run in a free-threaded pool
-    RoInitialize(1u32);
+    trust RoInitialize(1u32);
     let flags = 0x20u32;   // D3D11_CREATE_DEVICE_BGRA_SUPPORT
     // (on a given adapter the driver type is UNKNOWN, 0; else the hardware's default, 1)
-    var hr = D3D11CreateDevice(adapter, if adapter != 0usize { 0u32 } else { 1u32 }, 0usize, flags, null, 0u32, 7u32, &uni c.d3d, null, &uni c.d3dContext);
+    var hr = trust D3D11CreateDevice(adapter, if adapter != 0usize { 0u32 } else { 1u32 }, 0usize, flags, null, 0u32, 7u32, &uni c.d3d, null, &uni c.d3dContext);
     if hr < 0i32 { return Err[Capture, String](failure("making the Direct3D 11 device", hr)); }
     // Direct3D's device as the Windows Runtime's: through its IDXGIDevice
     putGuid(c.scratch, 0x54ec77fau32, 0x1377u32, 0x44e6u32, 0x8c3288fd5f44c84cu64);
     let dxgi = queryInterface(c.d3d, c.scratch);
     if dxgi == 0usize { return Err[Capture, String](failure("asking the device for IDXGIDevice", -1i32)); }
-    hr = CreateDirect3D11DeviceFromDXGIDevice(dxgi, &uni c.winrtDevice);
+    hr = trust CreateDirect3D11DeviceFromDXGIDevice(dxgi, &uni c.winrtDevice);
     release(dxgi);
     if hr < 0i32 { return Err[Capture, String](failure("making the Windows Runtime's Direct3D device", hr)); }
     // The thing to capture, as an IGraphicsCaptureItem, through the interop interface
@@ -319,12 +319,12 @@ pub struct Capture is Default {
     let interop = activationFactory("Windows.Graphics.Capture.GraphicsCaptureItem", c.scratch);
     if interop == 0usize { return Err[Capture, String](failure("finding the capture interop (Windows 10 version 1903 or later is needed)", -1i32)); }
     putGuid(c.scratch, 0x79C3F95Bu32, 0x31F7u32, 0x4EC2u32, 0xA464632EF5D30760u64);
-    let make = entry(interop, if target.kind is TargetKind.Window { 3usize } else { 4usize }) as PFN_ForHandle;
+    let make = trust entry(interop, if target.kind is TargetKind.Window { 3usize } else { 4usize }) as PFN_ForHandle;
     hr = make(interop, target.handle, c.scratch, &uni c.item);
     release(interop);
     if hr < 0i32 { return Err[Capture, String](failure("making the capture item (the window may be closed, hidden or protected)", hr)); }
     var size = 0i64;
-    let getSize = entry(c.item, 7usize) as PFN_Out64;
+    let getSize = trust entry(c.item, 7usize) as PFN_Out64;
     hr = getSize(c.item, &uni size);
     if hr < 0i32 { return Err[Capture, String](failure("reading the item's size", hr)); }
     c.poolW = u32.from(size & 0xFFFFFFFFi64);
@@ -333,14 +333,14 @@ pub struct Capture is Default {
     putGuid(c.scratch, 0x589B103Fu32, 0x6BBCu32, 0x5DF5u32, 0xA99102E28B3B66D5u64);
     let statics = activationFactory("Windows.Graphics.Capture.Direct3D11CaptureFramePool", c.scratch);
     if statics == 0usize { return Err[Capture, String](failure("finding the frame pool's factory", -1i32)); }
-    let create = entry(statics, 6usize) as PFN_CreateFreeThreaded;
+    let create = trust entry(statics, 6usize) as PFN_CreateFreeThreaded;
     hr = create(statics, c.winrtDevice, formatBgra8, poolFrames, size, &uni c.pool);
     release(statics);
     if hr < 0i32 { return Err[Capture, String](failure("making the frame pool", hr)); }
-    let makeSession = entry(c.pool, 10usize) as PFN_Session;
+    let makeSession = trust entry(c.pool, 10usize) as PFN_Session;
     hr = makeSession(c.pool, c.item, &uni c.session);
     if hr < 0i32 { return Err[Capture, String](failure("making the capture session", hr)); }
-    let startCapture = entry(c.session, 6usize) as PFN_Call;
+    let startCapture = trust entry(c.session, 6usize) as PFN_Call;
     hr = startCapture(c.session);
     if hr < 0i32 { return Err[Capture, String](failure("starting the capture", hr)); }
     Ok[Capture, String](c)
@@ -357,7 +357,7 @@ pub struct Capture is Default {
     var newest = 0usize;
     while true {
       var f = 0usize;
-      let next = entry(pool, 7usize) as PFN_Out;
+      let next = trust entry(pool, 7usize) as PFN_Out;
       if next(pool, &uni f) < 0i32 || f == 0usize { break; }
       if newest != 0usize { closeAndRelease(newest); }
       newest = f;
@@ -382,12 +382,12 @@ pub struct Capture is Default {
   // its own in frameW and frameH; the caller releases it
   fn frameTexture(self: &uni, frame: usize) usize {
     var content = 0i64;
-    let getContent = entry(frame, 8usize) as PFN_Out64;
+    let getContent = trust entry(frame, 8usize) as PFN_Out64;
     if getContent(frame, &uni content) < 0i32 { return 0usize; }
     contentW = u32.from(content & 0xFFFFFFFFi64);
     contentH = u32.from(content >> 32i64);
     var surface = 0usize;
-    let getSurface = entry(frame, 6usize) as PFN_Out;
+    let getSurface = trust entry(frame, 6usize) as PFN_Out;
     if getSurface(frame, &uni surface) < 0i32 || surface == 0usize { return 0usize; }
     // The surface as its Direct3D 11 texture
     putGuid(scratch, 0xA9B3D012u32, 0x3DF2u32, 0x4EE3u32, 0xB8D18695F457D3C1u64);
@@ -396,12 +396,12 @@ pub struct Capture is Default {
     if access == 0usize { return 0usize; }
     putGuid(scratch, 0x6f15aaf2u32, 0xd208u32, 0x4e89u32, 0x9ab4489535d34f9cu64);
     var texture = 0usize;
-    let getInterface = entry(access, 3usize) as PFN_Query;
+    let getInterface = trust entry(access, 3usize) as PFN_Query;
     let hr = getInterface(access, scratch, &uni texture);
     release(access);
     if hr < 0i32 || texture == 0usize { return 0usize; }
     // The texture's size (its description's first two numbers)
-    let getDesc = entry(texture, 10usize) as PFN_GetDesc;
+    let getDesc = trust entry(texture, 10usize) as PFN_GetDesc;
     getDesc(texture, scratch + 16usize);
     frameW = get32(scratch + 16usize);
     frameH = get32(scratch + 20usize);
@@ -411,7 +411,7 @@ pub struct Capture is Default {
   // The window was resized: frames of its new size from now on
   fn followSize(self: &uni, cw: u32, ch: u32) {
     if (cw != poolW || ch != poolH) && cw > 0u32 && ch > 0u32 {
-      let recreate = entry(pool, 6usize) as PFN_Recreate;
+      let recreate = trust entry(pool, 6usize) as PFN_Recreate;
       let hr2 = recreate(pool, winrtDevice, formatBgra8, poolFrames, i64.from(cw) | (i64.from(ch) << 32i64));
       if hr2 >= 0i32 { poolW = cw; poolH = ch; }
     }
@@ -427,14 +427,14 @@ pub struct Capture is Default {
     let th = frameH;
     var ok = false;
     if self.stagingFor(tw, th) {
-      let copy = entry(d3dContext, 47usize) as PFN_Copy;
+      let copy = trust entry(d3dContext, 47usize) as PFN_Copy;
       copy(d3dContext, staging, texture);
-      let map = entry(d3dContext, 14usize) as PFN_Map;
+      let map = trust entry(d3dContext, 14usize) as PFN_Map;
       // D3D11_MAPPED_SUBRESOURCE: the data's address, the row pitch, the slice pitch; D3D11_MAP_READ is 1
       if map(d3dContext, staging, 0u32, 1u32, 0u32, scratch + 64usize) >= 0i32 {
         var src = 0usize;
         var k = 0usize;
-        while k < 8usize { src = src | (usize.from(*(scratch + 64usize + k)) << usize.from(k * 8usize)); k = k + 1usize; }
+        while k < 8usize { src = src | (usize.from(trust *(scratch + 64usize + k)) << usize.from(k * 8usize)); k = k + 1usize; }
         let pitch = usize.from(get32(scratch + 72usize));
         let w = if cw > 0u32 && cw < tw { cw } else { tw };
         let h = if ch > 0u32 && ch < th { ch } else { th };
@@ -444,7 +444,7 @@ pub struct Capture is Default {
         sourceHeight = h;
         frames = frames + 1u64;
         ok = true;
-        let unmap = entry(d3dContext, 15usize) as PFN_Unmap;
+        let unmap = trust entry(d3dContext, 15usize) as PFN_Unmap;
         unmap(d3dContext, staging, 0u32);
       }
     }
@@ -475,7 +475,7 @@ pub struct Capture is Default {
       if self.sharedFor(device, frameW, frameH) {
         let k = slot;
         slot = 1usize - slot;
-        let copy = entry(d3dContext, 47usize) as PFN_Copy;
+        let copy = trust entry(d3dContext, 47usize) as PFN_Copy;
         copy(d3dContext, sharedTex[k], src);
         self.finishCopy();
         let w = if contentW > 0u32 && contentW < frameW { contentW } else { frameW };
@@ -496,14 +496,14 @@ pub struct Capture is Default {
   // Waits until Direct3D has finished the copy just recorded (flushed, then an event query that ends
   // when everything before it has), so that Vulkan reads the finished frame
   fn finishCopy(self: &uni) {
-    let flush = entry(d3dContext, 111usize) as PFN_Flush;
-    let endQuery = entry(d3dContext, 28usize) as PFN_End;
-    let getData = entry(d3dContext, 29usize) as PFN_GetData;
+    let flush = trust entry(d3dContext, 111usize) as PFN_Flush;
+    let endQuery = trust entry(d3dContext, 28usize) as PFN_End;
+    let getData = trust entry(d3dContext, 29usize) as PFN_GetData;
     endQuery(d3dContext, query);
     flush(d3dContext);
     var spins = 0u32;
     while getData(d3dContext, query, 0usize, 0u32, 0u32) != 0i32 && spins < 2000u32 {
-      if spins > 100u32 { Sleep(1u32); }
+      if spins > 100u32 { trust Sleep(1u32); }
       spins = spins + 1u32;
     }
   }
@@ -518,7 +518,7 @@ pub struct Capture is Default {
     if query == 0usize {
       put32(scratch + 16usize, 0u32);   // D3D11_QUERY_EVENT, no flags
       put32(scratch + 20usize, 0u32);
-      let makeQuery = entry(d3d, 24usize) as PFN_CreateQuery;
+      let makeQuery = trust entry(d3d, 24usize) as PFN_CreateQuery;
       if makeQuery(d3d, scratch + 16usize, &uni query) < 0i32 { query = 0usize; return false; }
     }
     var n = 0usize;
@@ -539,7 +539,7 @@ pub struct Capture is Default {
     let handle = sharedHandle(tex, scratch);
     if handle == 0usize { release(tex); return false; }
     var vk = device.importWin32Texture(handle, w, h, TEXTURE_FORMAT_BGRA8_UNORM_SRGB);
-    CloseHandle(handle);
+    trust CloseHandle(handle);
     if !vk.isValid() { release(tex); return false; }
     sharedTex.push(tex);
     imported.push(vk);
@@ -586,7 +586,7 @@ pub struct Capture is Default {
     put32(d + 32usize, 0u32);
     put32(d + 36usize, 0x20000u32);
     put32(d + 40usize, 0u32);
-    let make = entry(d3d, 5usize) as PFN_CreateTexture;
+    let make = trust entry(d3d, 5usize) as PFN_CreateTexture;
     if make(d3d, d, 0usize, &uni staging) < 0i32 { staging = 0usize; return false; }
     stagingW = w;
     stagingH = h;
@@ -599,7 +599,7 @@ pub struct Capture is Default {
     while true {
       if self.poll() { return true; }
       if waited >= timeoutMs { return false; }
-      Sleep(1u32);
+      trust Sleep(1u32);
       waited = waited + 1u32;
     }
     false
@@ -648,6 +648,6 @@ pub struct Capture is Default {
 
   fn final(self: &uni) {
     self.stop();
-    if scratch != null { libc.free(scratch); scratch = null; }
+    if scratch != null { trust libc.free(scratch); scratch = null; }
   }
 }

@@ -176,7 +176,7 @@ struct Timers {
 
 fn timers() &uni Timers {
   let p = timersAt.load() as *Timers;
-  p as &uni Timers
+  trust p as &uni Timers
 }
 
 fn @initpure init() {
@@ -184,7 +184,7 @@ fn @initpure init() {
   timerLock = Mutex.make();
   timerWake = Condvar.make();
   let t = libc.malloc(mem.sizeof[Timers]()) as *Timers;
-  mem.writeRaw[Timers](t, Timers(Wheel.make(Instant.now()), GenPool[Arc[imm, GroupState]](),
+  trust mem.writeRaw[Timers](t, Timers(Wheel.make(Instant.now()), GenPool[Arc[imm, GroupState]](),
     List[Expiry]()));
   timersAt = Atomic[usize].of(t as usize);
   timerStarted = Atomic[u32].of(0u32);
@@ -294,7 +294,7 @@ pub trait Wakeup {
 /// It declares Sendable, a promise taken on trust: the flag
 /// word and the first loop's id are atomics; the lists change only under
 /// `lock`; `up` points at a state a handle in `parent` keeps alive
-pub struct GroupState is Sendable, Move {
+pub struct GroupState is trust Sendable, Move {
   state: Atomic[u32];        // 0 live, else the cause's code (or codeLapsed): flag and cause in one word
   up: *GroupState;           // the parent's state while its cancel reaches this group, else null
   first: Atomic[u64];        // the first loop registered: the fast path
@@ -312,7 +312,7 @@ pub struct GroupState is Sendable, Move {
   // Its state changed under its lock through a shared reference
   fn lists(self: &) &uni GroupState {
     let p = self as *GroupState;
-    p as &uni GroupState
+    trust p as &uni GroupState
   }
 
   // Whether worker 'worker' has registered here and in the ancestors a cancel
@@ -352,11 +352,11 @@ pub struct GroupState is Sendable, Move {
     let st = self.lists();
     if st.reg as usize == 0usize {
       let block = libc.malloc(mem.sizeof[Registry]()) as *Registry;
-      mem.writeRaw[Registry](block, emptyRegistry());
+      trust mem.writeRaw[Registry](block, emptyRegistry());
       st.reg = block;
     }
     let reg = st.reg;
-    reg as &uni Registry
+    trust reg as &uni Registry
   }
 
   // The last holder of the group has gone (the holders' guard has died, see
@@ -372,8 +372,8 @@ pub struct GroupState is Sendable, Move {
     var old = emptyRegistry();
     if st.reg as usize != 0usize {
       let r = self.registry();
-      old = mem.readRaw[Registry](r as *Registry);
-      mem.writeRaw[Registry](r as *Registry, emptyRegistry());
+      old = trust mem.readRaw[Registry](r as *Registry);
+      trust mem.writeRaw[Registry](r as *Registry, emptyRegistry());
     }
     st.first.store(0u64);
     st.lock.unlock();
@@ -404,8 +404,8 @@ pub struct GroupState is Sendable, Move {
   fn final(self: &uni) {
     if reg as usize != 0usize {
       let r = self.registry();
-      mem.finalize[Registry](r as *Registry);
-      libc.free(reg as *u8);
+      trust mem.finalize[Registry](r as *Registry);
+      trust libc.free(reg as *u8);
     }
   }
 }
@@ -536,7 +536,7 @@ pub struct CancelGroup {
   pub fn isCancelled(self: &) bool inline {
     var p = s as *GroupState;
     while p as usize != 0usize {
-      let q = p as &GroupState;
+      let q = trust p as &GroupState;
       if q.state.loadOrdered(MemOrder.Acquire) != codeLive {return true;}
       p = q.up;
     }
@@ -557,7 +557,7 @@ pub struct CancelGroup {
       let now = Instant.now();
       var p = s as *GroupState;
       while p as usize != 0usize {
-        let q = p as &GroupState;
+        let q = trust p as &GroupState;
         if q.timed && q.deadline <= now {
           // A failed swap reads the mark of whoever was first, which this
           // thread's answer then follows
@@ -573,7 +573,7 @@ pub struct CancelGroup {
   pub fn cause(self: &) Option[Cause] {
     var p = s as *GroupState;
     while p as usize != 0usize {
-      let q = p as &GroupState;
+      let q = trust p as &GroupState;
       let c = q.state.loadOrdered(MemOrder.Acquire);
       if c != codeLive {return causeOf(c);}
       p = q.up;
@@ -806,7 +806,7 @@ fn arm(a: Arc[imm, GroupState], deadline: Instant) Option[Arc[imm, TimerGuard]] 
   if timerStarted.compareSwap(0u32, 1u32).1 {
     let t = thread.startWith(thread.Options(name: "cancel timers"), TimerArg(0u32), &timerMain);
     let hp = libc.malloc(mem.sizeof[thread.Thread[u32]]()) as *thread.Thread[u32];
-    mem.writeRaw[thread.Thread[u32]](hp, t);
+    trust mem.writeRaw[thread.Thread[u32]](hp, t);
     timerThread.store(hp as usize);
   }
   let tm = timers();
@@ -922,9 +922,9 @@ pub fn stopTimer() {
   timerStop.store(1u32);
   timerLock.unlock();
   timerWake.notifyAll();
-  let t = mem.readRaw[thread.Thread[u32]](hp);
+  let t = trust mem.readRaw[thread.Thread[u32]](hp);
   t.join();
-  libc.free(hp as *u8);
+  trust libc.free(hp as *u8);
 }
 
 /// How many timers are armed now (groups with a deadline that has neither
