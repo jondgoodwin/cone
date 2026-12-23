@@ -39,6 +39,7 @@ struct Bvh {
       keys.push(0.);
       i = i + 1usize;
     }
+    var packed = List[u64].withCapacity(n);
     // Nodes waiting to be made: node number, first item, item count
     var todo = List[u32]();
     t.addNode();
@@ -86,7 +87,7 @@ struct Bvh {
           keys.set(it, key);
           k = k + 1usize;
         }
-        sortItems(&uni t.items, start, start + cnt, &keys);
+        sortItems(&uni t.items, start, start + cnt, &keys, &uni packed);
         let half = cnt / 2usize;
         let left = t.addNode();
         t.addNode();
@@ -151,18 +152,25 @@ fn maxVec(a: Vec3, b: Vec3) Vec3 {
 }
 
 // Items from 'start' to 'end' sorted by key, ties by item number (a total order, so the
-// result is the same whichever sort does it)
-fn sortItems(items: &uni List[u32], start: usize, end: usize, keys: &List[f32]) {
-  items.sliceMut(start, end).sortBy(&ItemOrder(keys));
-}
-
-// The comparison of sortItems (a struct, since a function literal cannot be given to an Array's sortBy)
-struct ItemOrder['a] {
-  keys: &'a List[f32];
-  /// Orders two items by their keys, then by item number.
-  pub fn `()`(self: &, a: &u32, b: &u32) i32 {
-    let ka = *keys[usize.from(*a)];
-    let kb = *keys[usize.from(*b)];
-    if ka < kb { -1i32 } else if ka > kb { 1i32 } else { *a <=> *b }
+// result is the same whichever sort does it). Each item becomes one u64 in 'packed' (scratch, refilled on each
+// call): its key's bits turned so that their order as a number is the key's order (a negative key's bits all
+// flipped, a positive one's sign bit set; -0 and 0 are equal keys, so both are made 0) in the high half, and its
+// number in the low half. 'sortByIntKey' puts those in order in linear time.
+fn sortItems(items: &uni List[u32], start: usize, end: usize, keys: &List[f32], packed: &uni List[u64]) {
+  packed.clear();
+  var k = start;
+  while k < end {
+    let it = *items[k];
+    let f = *keys[usize.from(it)];
+    let b = if f == 0. { 0u32 } else { f.bits() };
+    let ordered = if (b >> 31u32) != 0u32 { b ^ 0xFFFFFFFFu32 } else { b | 0x80000000u32 };
+    packed.push((u64.from(ordered) << 32u64) | u64.from(it));
+    k = k + 1usize;
+  }
+  packed.sortByIntKey(fn(x: &u64) u64 { *x });
+  k = start;
+  while k < end {
+    items.set(k, u32.from(*packed[k - start] & 0xFFFFFFFFu64));
+    k = k + 1usize;
   }
 }
