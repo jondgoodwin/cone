@@ -820,7 +820,7 @@ pub struct MappedFile is trust Default, Move, Sendable {
   // Unmap the view
   fn final(self: &uni) {
     if ptr as usize != 0usize {
-      #if #os == .windows { trust UnmapViewOfFile(ptr); } #else { munmap(ptr, bytes); }
+      #if #os == .windows { trust UnmapViewOfFile(ptr); } #else { trust munmap(ptr, bytes); }
     }
   }
 }
@@ -905,7 +905,7 @@ pub fn rename(from: &Path, to: &Path) Result[void, FsError] {
   } #else {
     var a = cText(from);
     var b = cText(to);
-    if libc.rename(a.cstr(), b.cstr()) != 0i32 {
+    if trust libc.rename(a.cstr(), b.cstr()) != 0i32 {
       return Err[void, FsError](FsError(String.from("rename"), from.clone(), to.clone(), lastErrno()));
     }
   }
@@ -1603,7 +1603,7 @@ fn copyLink(from: &Path, to: &Path) Result[void, FsError] {
     var a = cText(from);
     var buf = Array[u8, 4097]() <- fill 0u8;
     let bp: *u8 = &[]buf as *u8;
-    let n = posixReadlink(a.cstr(), bp, linkTextMax);
+    let n = trust posixReadlink(a.cstr(), bp, linkTextMax);
     if n < 0i64 { return fail[void]("copyDir", from, lastErrno()); }
     if usize.from(n) >= linkTextMax { return fail[void]("copyDir", from, eNameTooLong); }
     buf[usize.from(n)] = 0u8;
@@ -1822,12 +1822,12 @@ fn openFdMode(path: &Path, flags: i32, mode: u32) i32 {
 
 fn rawRead(fd: i32, p: *u8, n: usize) i64 {
   let want = if n > oneChunk {oneChunk} else {n};
-  #if #os == .windows { i64.from(trust _read(fd, p, u32.from(want))) } #else { posixRead(fd, p, want) }
+  #if #os == .windows { i64.from(trust _read(fd, p, u32.from(want))) } #else { trust posixRead(fd, p, want) }
 }
 
 fn rawWrite(fd: i32, p: *u8, n: usize) i64 {
   let want = if n > oneChunk {oneChunk} else {n};
-  #if #os == .windows { i64.from(trust _write(fd, p, u32.from(want))) } #else { posixWrite(fd, p, want) }
+  #if #os == .windows { i64.from(trust _write(fd, p, u32.from(want))) } #else { trust posixWrite(fd, p, want) }
 }
 
 fn rawSeek(fd: i32, offset: i64, whence: i32) i64 {
@@ -2306,11 +2306,11 @@ pub fn readLink(path: &Path) Result[Path, FsError] {
     var a = cText(path);
     var buf = Array[u8, 4097]() <- fill 0u8;
     let bp: *u8 = &[]buf as *u8;
-    let n = posixReadlink(a.cstr(), bp, linkTextMax);
+    let n = trust posixReadlink(a.cstr(), bp, linkTextMax);
     if n < 0i64 { return fail[Path]("readLink", path, lastErrno()); }
     if usize.from(n) >= linkTextMax { return fail[Path]("readLink", path, eNameTooLong); }
     buf[usize.from(n)] = 0u8;
-    Ok[Path, FsError](Path.from(cstr.fromPtr(bp).view()))
+    Ok[Path, FsError](Path.from(trust cstr.fromPtr(bp).view()))
   }
 }
 
@@ -2402,15 +2402,15 @@ pub fn freeSpace(path: &Path) Result[u64, FsError] {
   } #else {
     var c = cText(path);
     let buf = libc.malloc(512usize);
-    if statvfs(c.cstr(), buf) != 0i32 {
+    if trust statvfs(c.cstr(), buf) != 0i32 {
       let code = lastErrno();
-      libc.free(buf);
+      trust libc.free(buf);
       return fail[u64]("freeSpace", path, code);
     }
     // struct statvfs: f_bsize, f_frsize, f_blocks, f_bfree, f_bavail, each 8 bytes (x86-64 and aarch64 Linux)
-    let frsize = *((buf as usize + 8usize) as *u64);
-    let bavail = *((buf as usize + 32usize) as *u64);
-    libc.free(buf);
+    let frsize = trust *((buf as usize + 8usize) as *u64);
+    let bavail = trust *((buf as usize + 32usize) as *u64);
+    trust libc.free(buf);
     Ok[u64, FsError](frsize * bavail)
   }
 }
