@@ -89,12 +89,12 @@ fn closePort(port: usize) trust {
 
 // Wait up to ms for the port's next event and give it to the table; what it answers is appended to
 // out. False when nothing came
-fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool trust {
+fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool {
   #if #os == .windows {
     var bytes = 0u32;
     var key = 0usize;
     var ovp = 0usize;
-    GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
+    trust GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
     if ovp == 0usize {return false;}
     sh.udpCompleted(ovp as *OpCore, bytes, out);
     true
@@ -151,7 +151,7 @@ fn wide(s: &str, out: &uni Array[u16, 200]) {
 
 // A child that exits with code (0: 0, else 5), after the given seconds (0 or 2 or 30) of waiting. The
 // OS's handle for it: Windows' process HANDLE, Linux's pid
-fn startChild(code: u32, seconds: u32) usize trust {
+fn startChild(code: u32, seconds: u32) usize {
   #if #os == .windows {
     var cmd = Array[u16, 200]() <- fill 0u16;
     if seconds == 0u32 {
@@ -165,10 +165,10 @@ fn startChild(code: u32, seconds: u32) usize trust {
     si[0] = 104usize;
     var pi = Array[usize, 3]() <- fill 0usize;
     // CREATE_NO_WINDOW; no inherited handles
-    if CreateProcessW(null, &mut cmd as *u16, null, null, 0i32, 0x08000000u32, null, null, &mut si as *u8, &mut pi as *u8) == 0i32 {
+    if trust (CreateProcessW(null, &mut cmd as *u16, null, null, 0i32, 0x08000000u32, null, null, &mut si as *u8, &mut pi as *u8) == 0i32) {
       return 0usize;
     }
-    CloseHandle(pi[1]);
+    trust CloseHandle(pi[1]);
     pi[0]
   } #else {
     var path = Array[u8, 16]() <- fill 0u8;
@@ -204,9 +204,9 @@ fn startChild(code: u32, seconds: u32) usize trust {
 }
 
 // End a running child from outside
-fn kill(raw: usize) trust {
+fn kill(raw: usize) {
   #if #os == .windows {
-    TerminateProcess(raw, 7u32);
+    trust TerminateProcess(raw, 7u32);
   } #else {
     lxKill(i32.from(raw), 9i32);
   }
@@ -246,9 +246,9 @@ fn adoptKid(lp: &uni Loop, code: u32, seconds: u32) Kid {
   Kid(h, raw)
 }
 
-fn waitOn(pool: &OpPool[Ask], h: Handle) *OpCore trust {
+fn waitOn(pool: &OpPool[Ask], h: Handle) *OpCore {
   let r = pool.take(Ask(1u64));
-  let c = &mut (*r).core as *OpCore as &uni OpCore;
+  let c = trust &mut (*r).core as *OpCore as &uni OpCore;
   c.kind = diag.kindWaitChild;
   c.handle = h;
   r as *OpCore
