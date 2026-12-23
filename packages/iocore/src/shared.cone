@@ -1433,13 +1433,13 @@ pub struct Shared is Move, Sendable {
     // CHILDREN ON THE WORKER PORT: a wait on a worker-side child
     let child = hk == hChild && k == diag.kindWaitChild && trust (*e).worker != 0u8;
     // PIPES ON THE WORKER PORT: a read or write on a worker-side pipe end (both systems)
-    let pipe = hk == hPipe && (k == diag.kindPipeRead || k == diag.kindPipeWrite) && trust (*e).worker != 0u8;
+    let pipe = hk == hPipe && (k == diag.kindPipeRead || k == diag.kindPipeWrite || k == diag.kindDirChanges) && trust (*e).worker != 0u8;
     if !tcp && !udp && !acc && !conn && !file && !child && !pipe {return issueNot;}
     // An empty gather is the Loop's (its zero-length send answers Done(0)); on a worker-side
     // socket issueWaiting answers it
     if k == diag.kindSend && r.isGather() && r.gatherSegments() == 0usize {return issueNot;}
     if (k == diag.kindRecv || k == diag.kindRecvFrom || k == diag.kindRecvMany || k == diag.kindReadAt
-        || k == diag.kindPipeRead) && r.bufRoom() == 0usize {return issueNot;}
+        || k == diag.kindPipeRead || k == diag.kindDirChanges) && r.bufRoom() == 0usize {return issueNot;}
     #if #os == .windows { if trust (*e).skip == 0u8 && !file && !child && !pipe {return issueNot;} }
     // TCP ON THE WORKER PORT: a receive or send on a worker-side stream waits behind the ones already
     // waiting on it (a read must not take bytes ahead of an earlier read, nor a send write between an
@@ -1585,7 +1585,7 @@ pub struct Shared is Move, Sendable {
     // CHILDREN ON THE WORKER PORT: a wait on a child entry
     let child = k == diag.kindWaitChild;
     // PIPES ON THE WORKER PORT: a read or write on a pipe entry
-    let pipe = k == diag.kindPipeRead || k == diag.kindPipeWrite;
+    let pipe = k == diag.kindPipeRead || k == diag.kindPipeWrite || k == diag.kindDirChanges;
     if !dgram && !stream && !accept && !file && !child && !pipe {return issueNot;}
     let h = r.handle;
     let now = Instant.now();
@@ -1609,7 +1609,7 @@ pub struct Shared is Move, Sendable {
       stampIssued(p, now);
       got = answeredHere(p, diag.outcomeFailed, 0usize, noSuchHandle());
     } else if (k == diag.kindRecv || k == diag.kindRecvFrom || k == diag.kindRecvMany || k == diag.kindReadAt
-        || k == diag.kindPipeRead) && r.bufRoom() == 0usize {
+        || k == diag.kindPipeRead || k == diag.kindDirChanges) && r.bufRoom() == 0usize {
       stampIssued(p, now);
       got = answeredHere(p, diag.outcomeFailed, 0usize, noRoom());
     } else if k == diag.kindSend && r.isGather() && r.gatherSegments() == 0usize {
@@ -1890,13 +1890,16 @@ pub struct Shared is Move, Sendable {
       answeredHere(p, diag.outcomeFailed, 0usize, errorMsgSize);
     } else if status == statusSuccess {
       if r.kind == diag.kindRecvFrom || r.kind == diag.kindRecv || r.kind == diag.kindReadAt
-          || r.kind == diag.kindPipeRead {r.bufGrow(n);}
+          || r.kind == diag.kindPipeRead || r.kind == diag.kindDirChanges {r.bufGrow(n);}
       answeredHere(p, diag.outcomeDone, n, 0u32);
     } else if status == statusEndOfFile && (r.kind == diag.kindRecv || r.kind == diag.kindRecvReady || r.kind == diag.kindReadAt) {
       // The end of the stream (or the file), as the Loop's finish answers it
       answeredHere(p, diag.outcomeDone, 0usize, 0u32);
     } else if status == statusPipeBroken && r.kind == diag.kindPipeRead {
       // The write end is closed: the end of the stream, as the Loop's finish answers it
+      answeredHere(p, diag.outcomeDone, 0usize, 0u32);
+    } else if status == statusNotifyEnumDir && r.kind == diag.kindDirChanges {
+      // The kernel's buffer overflowed (ERROR_NOTIFY_ENUM_DIR): Done with 0 bytes, which the reader takes as "changes were lost"
       answeredHere(p, diag.outcomeDone, 0usize, 0u32);
     } else if status == statusCancelled && r.asked == askedNone && n > 0usize {
       // Bytes moved in the race with an abort no cancel asked for here (a spared operation): a completion
@@ -2058,15 +2061,19 @@ fn watchNoAt(e: *SEntry, write: bool) *u32 {
 // What a record's group and deadline say at 'now': diag.outcomeCancelled for a
 // group cancelled, diag.outcomeTimedOut for a deadline (its own or its
 // group's) reached, else 0
+// The group is matched by reference: a by-value match copied the CancelGroup (an Arc alias and its drop, two atomic
+// read-modify-writes on the group's count) on every issue and every wait. Row 1658 timed it on the Linux bench VM, 1,024
+// connections, 8 rounds paired with master: 0.55 us less CPU per request (median; 6 of 8 rounds lower); a second 8 rounds
+// of the finished branch against master: 0.34 us (7 of 8 lower).
 fn dueOutcome(r: &mut OpCore, now: Instant) u32 {
   var dl = r.deadline;
   var cancelled = false;
-  match r.group {
-    case let Some(s) {
+  match &r.group {
+    case let &Some(s) {
       if s.deadline() < dl {dl = s.deadline();}
       // A group that ended by its deadline is not a cancel: the operation answers TimedOut, as the Loop's
       // own timers answer it (timedOut, iocore.cone)
-      cancelled = s.isCancelled() && !timedOut(&s);
+      cancelled = s.isCancelled() && !timedOut(s);
     }
     else {}
   }
@@ -2374,7 +2381,7 @@ fn answeredHere(p: *OpCore, status: u32, n: usize, code: u32) u32 {
 fn winIssue(p: *OpCore, raw: usize, now: Instant, worker: bool, started: bool) u32 {
   let r = trust p as &mut OpCore;
   if r.kind == diag.kindReadAt || r.kind == diag.kindWriteAt {return winIssueFile(p, raw, now);}
-  if r.kind == diag.kindPipeRead || r.kind == diag.kindPipeWrite {return winIssuePipe(p, raw, now);}
+  if r.kind == diag.kindPipeRead || r.kind == diag.kindPipeWrite || r.kind == diag.kindDirChanges {return winIssuePipe(p, raw, now);}
   if r.kind == diag.kindSend && r.isGather() {return winIssueGather(p, raw, now, worker);}
   var data = null as *u8;
   var len = 0usize;
@@ -2509,6 +2516,15 @@ fn winIssuePipe(p: *OpCore, raw: usize, now: Instant) u32 {
     let len = r.bufLen();
     if len > 0xFFFFFFFFusize {return answeredHere(p, diag.outcomeFailed, 0usize, errorInvalidParameter);}
     ok = trust WriteFile(raw, r.bufBase(), u32.from(len), null, p as *u8);
+  } else if r.kind == diag.kindDirChanges {
+    // A watched directory's changes (a pipe read's shape): 'at' is 1 for the whole subtree. The buffer takes the
+    // FILE_NOTIFY_INFORMATION records; a completion of 0 bytes is the kernel's buffer overflowing
+    // (ERROR_NOTIFY_ENUM_DIR), which the reader takes as "changes were lost"
+    let room = r.bufRoom();
+    if room == 0usize {return answeredHere(p, diag.outcomeFailed, 0usize, errorInsufficientBuffer);}
+    let want = if room > 0xFFFFFFFFusize {0xFFFFFFFFu32} else {u32.from(room)};
+    let subtree = if r.at != 0u64 {1i32} else {0i32};
+    ok = trust ReadDirectoryChangesW(raw, r.bufBase() + r.bufLen(), want, subtree, dirChangeFilter, null, p as *u8, null);
   } else {
     let room = r.bufRoom();
     if room == 0usize {return answeredHere(p, diag.outcomeFailed, 0usize, errorInsufficientBuffer);}

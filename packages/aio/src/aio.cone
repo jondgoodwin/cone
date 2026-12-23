@@ -743,6 +743,7 @@ const opPipeWrite = 17u32;    // a pipe's write: Result[IoBuf, IoError]
 const opWaitChild = 18u32;    // a child's end: Result[ChildExit, IoError]
 const opAcceptFrom = 21u32;   // accept with the peer's address: Result[Accepted, IoError]
 const opRecvMany = 20u32;     // recvMany: Result[Uni[DatagramBatch], RecvFailed]
+const opDirChanges = 23u32;   // a watched directory's changes (Windows): Result[IoBuf, IoError]
 const opOpen = 22u32;       // a file opened on the blocking pool (Windows, worker port on): Result[File, IoError]
 
 // What aio keeps in a record with the operation, after iocore's OpCore: the
@@ -1266,11 +1267,11 @@ fn roomDue(r: &mut OpCore) u32 {
   var dl = r.deadline;
   var cancelled = false;
   var timed = false;
-  match r.group {
-    case let Some(g) {
+  match &r.group {
+    case let &Some(g) {
       if g.deadline() < dl {dl = g.deadline();}
       if g.isCancelled() {
-        if groupTimedOut(&g) {timed = true;} else {cancelled = true;}
+        if groupTimedOut(g) {timed = true;} else {cancelled = true;}
       }
     }
     else {}
@@ -2515,7 +2516,7 @@ fn answerRec(rp: *OpRec[Ask]) {
   }
   let w = trust (*rp).ask.what;
   let back = trust &mut (*rp).ask.reply as *actors.Reply as &uni actors.Reply;
-  if w == opRecv || w == opRecvAny || w == opReadAt || w == opWriteAt || w == opPipeRead || w == opPipeWrite {
+  if w == opRecv || w == opRecvAny || w == opReadAt || w == opWriteAt || w == opPipeRead || w == opPipeWrite || w == opDirChanges {
     trust actors.answerLentIn[Result[IoBuf, IoError]](back, rp as *Result[IoBuf, IoError], &takeRead);
   } else if w == opWaitChild {
     trust actors.answerLentIn[Result[ChildExit, IoError]](back, rp as *Result[ChildExit, IoError], &takeExit);
@@ -2555,7 +2556,7 @@ fn answerTimedOut(rp: *OpRec[Ask]) {
     case let Some(g) {g.lapse();}
     else {}
   }
-  if w == opRecv || w == opRecvAny || w == opReadAt || w == opWriteAt || w == opPipeRead || w == opPipeWrite {
+  if w == opRecv || w == opRecvAny || w == opReadAt || w == opWriteAt || w == opPipeRead || w == opPipeWrite || w == opDirChanges {
     trust actors.answerNowIn[Result[IoBuf, IoError]](back, Err[IoBuf, IoError](e));
   } else if w == opWaitChild {
     trust actors.answerNowIn[Result[ChildExit, IoError]](back, Err[ChildExit, IoError](e));
@@ -3618,6 +3619,24 @@ pub struct Pipe is Move, Sendable {
     recAwaitable[Result[IoBuf, IoError]](p)
   }
 
+  /// The changes made in the directory this Pipe holds (a handle `adoptRaw` was given, opened with
+  /// FILE_LIST_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS and FILE_FLAG_OVERLAPPED), appended to buf as the system's
+  /// FILE_NOTIFY_INFORMATION records; with `subtree`, those of its whole subtree. An answer whose buffer gained nothing
+  /// means the system's own buffer overflowed and changes were lost. Windows alone: elsewhere it is `read`, which an
+  /// inotify descriptor answers, and `subtree` means nothing.
+  pub fn changes(self: &, buf: IoBuf, subtree: bool) actors.Awaitable[Result[IoBuf, IoError]] {
+    self.changesIn(buf, subtree, IoLimits.none())
+  }
+
+  /// A wait for changes ended if lim says so; then the buffer goes home to its pool.
+  pub fn changesIn(self: &, buf: IoBuf, subtree: bool, lim: IoLimits) actors.Awaitable[Result[IoBuf, IoError]] {
+    // Only Windows has the operation: elsewhere it is the pipe read, which an inotify descriptor answers
+    let p = takeRec(opDirChanges, #if #os == .windows {diag.kindDirChanges} #else {diag.kindPipeRead}, h, lim);
+    setBuf(p as *OpCore, Some[IoBuf](buf));
+    trust (*p).core.at = if subtree {1u64} else {0u64};
+    recAwaitable[Result[IoBuf, IoError]](p)
+  }
+
   /// All of buf, which is moved in; buf comes back in the answer once written. A failed write's buffer goes home.
   pub fn write(self: &, buf: IoBuf) actors.Awaitable[Result[IoBuf, IoError]] {
     self.writeIn(buf, IoLimits.none())
@@ -3702,6 +3721,14 @@ pub fn adoptStderr(end: process.ChildStderr) actors.Awaitable[Result[Pipe, IoErr
 /// Adopt stdin.
 pub fn adoptStdin(end: process.ChildStdin) actors.Awaitable[Result[Pipe, IoError]] {
   controlAwaitable[AdoptPipeJob, Result[Pipe, IoError]](AdoptPipeJob(end.intoRaw(), actors.Reply()))
+}
+
+/// An operating-system handle (Windows) or descriptor (Linux) that behaves as a pipe end for reading, given to aio's
+/// table, which owns it from then on, even when the adopt fails: a directory handle opened for `Pipe.changes`
+/// (Windows), or an inotify descriptor read with `Pipe.read` (Linux). The caller must have given the number away
+/// (never close it afterwards). Its reads are the worker threads', and it closes when the Pipe dies.
+pub fn adoptRaw(raw: usize) actors.Awaitable[Result[Pipe, IoError]] {
+  controlAwaitable[AdoptPipeJob, Result[Pipe, IoError]](AdoptPipeJob(raw, actors.Reply()))
 }
 
 /// A child process (`process.Child.takeProcess`) given to aio's table (Windows' HANDLE is the table's from then

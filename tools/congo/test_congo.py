@@ -266,8 +266,14 @@ def lone_out(test, stem: str, mode: str = "debug") -> Path:
 
 
 def write(path: Path, text: str) -> None:
+    """Write a test's file. A manifest that names no [package] os claims Windows and Linux, so 'congo test'
+    would skip a test's own package on macOS: there, it is written claiming macOS too."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(textwrap.dedent(text).lstrip("\n"), encoding="utf-8")
+    text = textwrap.dedent(text).lstrip("\n")
+    if congo.HOST_OS == "macos" and path.name == "congo.toml" and not re.search(r"^os\s*=", text, re.M):
+        text = re.sub(r"^\[package\][^\n]*\n", lambda m: m.group(0) + 'os = ["windows", "linux", "macos"]\n',
+                      text, count=1, flags=re.M)
+    path.write_text(text, encoding="utf-8")
 
 
 class ChangedDuringBuild(unittest.TestCase):
@@ -362,7 +368,7 @@ class ErrLines(unittest.TestCase):
         sys.modules["cone_suite_run"] = self.suite
         spec.loader.exec_module(self.suite)
         self.tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self.tmp.name)
+        self.dir = Path(self.tmp.name).resolve()
         (self.dir / "mine.cone").write_text("", encoding="utf-8")
 
     def tearDown(self):
@@ -409,12 +415,13 @@ class LibraryNoise(unittest.TestCase):
         self.assertTrue(congo.in_library(pkg))
         self.assertFalse(congo.in_library(mine))
 
-    def test_a_windows_only_package_is_refused_on_linux(self):
+    def test_a_package_is_refused_on_a_system_it_does_not_claim(self):
         pkg = congo.read_manifest(congo.REPO_PACKAGES / "sdl" / "congo.toml")
         with self.assertRaises(congo.CongoError) as caught:
             congo.refuse_host(pkg, "linux")
-        self.assertIn("sdl runs on Windows only", str(caught.exception))
+        self.assertIn("sdl runs on Windows and macOS only", str(caught.exception))
         congo.refuse_host(pkg, "windows")
+        congo.refuse_host(pkg, "macos")
 
 
 class NotNames(unittest.TestCase):
@@ -623,7 +630,7 @@ class Scenarios(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.env = dict(os.environ, CONGO_HOME=str(self.root / "home"))
         self.env.pop("CONEC", None)
         self.env.pop("CONESTD", None)   # a test names its own compiler and library
@@ -2156,7 +2163,7 @@ class Scenarios(unittest.TestCase):
         write(pkg / "congo.toml", head + '[link.linux]\nlibraries = ["a"]\n[extra.linux]\n')
         run = self.congo("build", cwd=pkg, ok=False)
         self.assertIn("[extra] is not part of a Congo manifest, which holds [package],"
-                      " [link] and [build].", run.stderr)
+                      " [link], [native] and [build].", run.stderr)
         write(pkg / "congo.toml", head + '[package.x]\nk = 1\n')
         run = self.congo("build", cwd=pkg, ok=False)
         self.assertIn("'x' is not a [package] key; the keys are name, version, output,"
@@ -3124,7 +3131,7 @@ class Testing(unittest.TestCase):
         folder = self.quiet_packages(self.root)
         other = "macos" if sys.platform != "darwin" else "windows"
         toml = folder / "qtwo" / "congo.toml"
-        base = toml.read_text(encoding="utf-8")
+        base = re.sub(r"(?m)^os = .*\n", "", toml.read_text(encoding="utf-8"))
         write(toml, base + f'os = ["{other}"]\n')
         run = self.congo("test", cwd=folder)
         self.assertIn(f"qtwo: skipped, [package] os is {other} and this is", run.stdout)
@@ -3457,7 +3464,11 @@ class Testing(unittest.TestCase):
             self.assertIn("--- thread", text)
             self.assertEqual(len(list(hangs.glob("sleepy2-nap-*.dmp"))), 1)
         else:
-            self.assertTrue("gdb:" in text or "gdb is not installed" in text, text)
+            if congo.HOST_OS == "macos":
+                self.assertIn("sample:", text)
+                self.assertIn("Call graph:", text)
+            else:
+                self.assertTrue("gdb:" in text or "gdb is not installed" in text, text)
         # Unset, nothing is written
         for old in hangs.glob("*"):
             old.unlink()
@@ -3974,6 +3985,433 @@ class RuntimeLibraries(unittest.TestCase):
         self.assertNotIn("Copying", run.stdout)
 
 
+class NativeLibraries(unittest.TestCase):
+    """[native.<name>]: a package's native libraries by name and version, the
+    system's copy first, else a pinned, hash-verified download kept in a cache
+    (row 1651). Probes of the system are patched; the downloads are file:// URLs."""
+
+    HEAD = '[package]\nname = "nat"\nversion = "0.1.0"\noutput = "library"\n'
+    OPENSSL = textwrap.dedent('''
+        [native.openssl]
+        version = "3.0"
+        licence = "Apache-2.0"
+        install = "apt install libssl-dev"
+        [native.openssl.linux]
+        libraries = ["ssl", "crypto"]
+        [native.openssl.windows]
+        libraries = ["libssl", "libcrypto"]
+        runtime = ["libssl-3", "libcrypto-3"]
+        ''')
+
+    def setUp(self):
+        import unittest.mock
+        self.mock = unittest.mock
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.cache = self.root / "cache"
+        patcher = self.mock.patch.dict(os.environ, {"CONGO_NATIVE_CACHE": str(self.cache)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def natives(self, text: str, system: str = "linux") -> list:
+        import tomllib
+        path = self.root / "congo.toml"
+        write(path, self.HEAD + text)
+        return congo.read_natives(path, tomllib.loads(path.read_text(encoding="utf-8"))["native"],
+                                  system)
+
+    def serve(self, files: dict[str, bytes]) -> tuple[str, dict[str, str]]:
+        """A folder of files as a file:// URL (ending in /), and each file's SHA-256."""
+        folder = self.root / "served"
+        for name, data in files.items():
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_bytes(data)
+        return folder.as_uri() + "/", {n: hashlib.sha256(d).hexdigest() for n, d in files.items()}
+
+    def fetched(self, url: str, hashes: dict[str, str], extra: str = "", version: str = "1.2.3",
+                system: str = "linux") -> str:
+        files = "".join(f'  "{h}  {n}",\n' for n, h in hashes.items())
+        return (f'\n[native.tri]\nversion = "1.0"\nlicence = "MIT"\n'
+                f'[native.tri.{system}]\nlibraries = ["tri"]\n'
+                f'[native.tri.{system}.fetch]\nurl = "{url}"\nversion = "{version}"\n{extra}\n'
+                f'files = [\n{files}]\n')
+
+    def test_the_manifest_is_read_for_one_system(self):
+        [ssl] = self.natives(self.OPENSSL, "linux")
+        self.assertEqual((ssl.name, ssl.version, ssl.licence), ("openssl", "3.0", "Apache-2.0"))
+        self.assertEqual((ssl.libraries, ssl.runtime), (["ssl", "crypto"], []))
+        self.assertEqual((ssl.pkgconfig, ssl.install, ssl.fetch),
+                         ("openssl", "apt install libssl-dev", None))
+        [win] = self.natives(self.OPENSSL, "windows")
+        self.assertEqual((win.libraries, win.runtime),
+                         (["libssl", "libcrypto"], ["libssl-3", "libcrypto-3"]))
+        [mac] = self.natives(self.OPENSSL, "macos")
+        self.assertEqual((mac.libraries, mac.runtime), ([], []))
+        # The plain table applies on every system, and a section adds to it
+        [one] = self.natives('\n[native.z]\nversion = "1"\nlicence = "X"\nlibraries = ["a"]\n'
+                             'pkgconfig = ""\n[native.z.linux]\nlibraries = ["b"]\n', "linux")
+        self.assertEqual((one.libraries, one.pkgconfig), (["a", "b"], ""))
+
+    def test_a_native_table_that_is_wrong_is_refused_whatever_the_system(self):
+        good = '\n[native.z]\nversion = "1.0"\nlicence = "MIT"\n'
+        bad = {
+            "licence": ('\n[native.z]\nversion = "1.0"\n', "licence"),
+            "version": ('\n[native.z]\nlicence = "MIT"\n', "version"),
+            "key": (good + 'speed = 3\n', "speed"),
+            "system": (good + '[native.z.beos]\nlibraries = ["a"]\n', "beos"),
+            "suffix": (good + '[native.z.linux]\nlibraries = ["a.so"]\n', "bare name"),
+            "older": (good + '[native.z.windows.fetch]\nurl = "file:///x/"\nversion = "0.9"\n'
+                      'files = ["' + "0" * 64 + '  a.dll"]\n', "older"),
+            "files": (good + '[native.z.windows.fetch]\nurl = "file:///x/"\nversion = "1.0"\n'
+                      'files = ["abc a.dll"]\n', "64 lower case hex digits"),
+            "hash": (good + '[native.z.windows.fetch]\nurl = "file:///x/"\nversion = "1.0"\n'
+                     'sha256 = "abc"\n', "SHA-256"),
+            "nohash": (good + '[native.z.windows.fetch]\nurl = "file:///x/"\nversion = "1.0"\n',
+                       "sha256"),
+        }
+        for label, (text, said) in bad.items():
+            with self.subTest(label):
+                with self.assertRaisesRegex(congo.CongoError, said):
+                    self.natives(text, "linux")
+
+    def test_versions_are_compared_by_their_numbers(self):
+        at_least = congo.version_at_least
+        self.assertTrue(at_least("3.0.13", "3.0"))
+        self.assertTrue(at_least("3.5.9", "3.5"))
+        self.assertTrue(at_least("3.10", "3.9"))
+        self.assertTrue(at_least("1.1.1w", "1.1.1"))
+        self.assertFalse(at_least("3.0.13", "3.5"))
+        self.assertFalse(at_least("1.1.1", "3.0"))
+        self.assertTrue(at_least("23", "23.0"))
+
+    def test_the_system_copy_is_used_and_reported_with_its_version(self):
+        [ssl] = self.natives(self.OPENSSL)
+        with self.mock.patch.object(congo, "pkgconfig_probe",
+                                    return_value=("3.0.13", [Path("/usr/lib/x86_64-linux-gnu")])):
+            got = congo.resolve_native(ssl, "linux")
+        self.assertEqual((got.source, got.version), ("system", "3.0.13"))
+        self.assertEqual(got.libraries, ["ssl", "crypto"])
+        self.assertEqual(got.report_line(), "openssl\t3.0.13\tsystem pkg-config openssl\tApache-2.0")
+
+    def test_without_pkg_config_the_linkers_search_finds_it_with_no_version(self):
+        [ssl] = self.natives(self.OPENSSL)
+        found = lambda lib, folders, system: Path(f"/usr/lib/lib{lib}.so")
+        with self.mock.patch.object(congo, "pkgconfig_probe", return_value=None), \
+                self.mock.patch.object(congo, "linker_search", side_effect=found):
+            got = congo.resolve_native(ssl, "linux")
+        self.assertEqual((got.source, got.version), ("system", "unknown"))
+        self.assertEqual(got.report_line(), f"openssl\tunknown\tsystem {Path('/usr/lib/libssl.so')}\tApache-2.0")
+
+    def test_a_system_copy_too_old_or_missing_is_refused_with_what_to_install(self):
+        [ssl] = self.natives(self.OPENSSL)
+        with self.mock.patch.object(congo, "pkgconfig_probe", return_value=("1.1.1", [])):
+            with self.assertRaises(congo.MissingLibrary) as old:
+                congo.resolve_native(ssl, "linux")
+        said = str(old.exception)
+        for text in ("openssl", "3.0", "1.1.1", "apt install libssl-dev", "names no download"):
+            self.assertIn(text, said)
+        self.assertTrue(old.exception.needs.startswith("needs openssl"))
+        with self.mock.patch.object(congo, "pkgconfig_probe", return_value=None), \
+                self.mock.patch.object(congo, "linker_search", return_value=None):
+            with self.assertRaises(congo.MissingLibrary) as gone:
+                congo.resolve_native(ssl, "linux")
+        self.assertIn("not found", str(gone.exception))
+        self.assertIn("3.0", str(gone.exception))
+
+    def test_a_windows_library_with_no_download_is_searched_in_paths_and_lib(self):
+        write(self.root / "lib" / "tri.lib", "x")
+        text = '\n[native.tri]\nversion = "1"\nlicence = "MIT"\n[native.tri.windows]\n' \
+               'libraries = ["tri"]\npaths = ["lib"]\n'
+        [tri] = self.natives(text, "windows")
+        got = congo.resolve_native(tri, "windows")
+        self.assertEqual(got.source, "system")
+        self.assertEqual(got.paths, [(self.root / "lib").resolve()])
+        self.assertEqual(got.report_line().split("\t")[:2], ["tri", "unknown"])
+        [tri] = self.natives(text.replace('paths = ["lib"]', 'paths = ["nowhere"]'), "windows")
+        with self.mock.patch.dict(os.environ, {"LIB": ""}):
+            with self.assertRaises(congo.MissingLibrary) as gone:
+                congo.resolve_native(tri, "windows")
+        self.assertIn("LIB", str(gone.exception))
+        with self.mock.patch.dict(os.environ, {"LIB": str(self.root / "lib")}):
+            self.assertEqual(congo.resolve_native(tri, "windows").source, "system")
+
+    def test_a_download_from_a_file_url_is_checked_and_cached(self):
+        url, hashes = self.serve({"libtri.so": b"tri-bytes", "LICENSE": b"MIT"})
+        [tri] = self.natives(self.fetched(url, hashes))
+        with self.mock.patch.object(congo, "pkgconfig_probe", return_value=None), \
+                self.mock.patch.object(congo, "linker_search", return_value=None):
+            got = congo.resolve_native(tri, "linux")
+        self.assertEqual((got.source, got.version), ("fetch", "1.2.3"))
+        self.assertEqual(got.paths[0].parent, self.cache / "tri")
+        self.assertTrue(got.paths[0].name.startswith("1.2.3-"))
+        self.assertEqual((got.paths[0] / "libtri.so").read_bytes(), b"tri-bytes")
+        line = got.report_line().split("\t")
+        self.assertEqual(line[:2], ["tri", "1.2.3"])
+        self.assertTrue(line[2].startswith(f"fetch {url} sha256:"))
+        self.assertEqual(line[3], "MIT")
+
+    def test_a_system_copy_too_old_gives_way_to_the_download(self):
+        url, hashes = self.serve({"libtri.so": b"tri-bytes"})
+        [tri] = self.natives(self.fetched(url, hashes))
+        with self.mock.patch.object(congo, "pkgconfig_probe", return_value=("0.5", [])):
+            got = congo.resolve_native(tri, "linux")
+        self.assertEqual((got.source, got.version), ("fetch", "1.2.3"))
+
+    def test_an_archive_is_extracted_once_and_nothing_escapes_it(self):
+        import zipfile
+        archive = self.root / "served" / "tri-1.2.3.zip"
+        archive.parent.mkdir(parents=True)
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("tri-1.2.3/lib/libtri.a", "archive")
+            z.writestr("tri-1.2.3/bin/tri.dll", "dll")
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        text = (f'\n[native.tri]\nversion = "1.0"\nlicence = "MIT"\n[native.tri.linux]\n'
+                f'libraries = ["tri"]\n[native.tri.linux.fetch]\nurl = "{archive.as_uri()}"\n'
+                f'version = "1.2.3"\nsha256 = "{digest}"\nroot = "tri-1.2.3"\npaths = ["lib", "bin"]\n')
+        [tri] = self.natives(text)
+        with self.mock.patch.object(congo, "pkgconfig_probe", return_value=None), \
+                self.mock.patch.object(congo, "linker_search", return_value=None):
+            got = congo.resolve_native(tri, "linux")
+        self.assertEqual([p.name for p in got.paths], ["lib", "bin"])
+        self.assertEqual((got.paths[0] / "libtri.a").read_text(), "archive")
+        # An archive that names a file outside its own folder is refused
+        evil = self.root / "served" / "evil.zip"
+        with zipfile.ZipFile(evil, "w") as z:
+            z.writestr("../escaped.txt", "no")
+        text = text.replace(archive.as_uri(), evil.as_uri()).replace(
+            digest, hashlib.sha256(evil.read_bytes()).hexdigest()).replace('"1.2.3"', '"1.2.4"')
+        [bad] = self.natives(text)
+        with self.mock.patch.object(congo, "pkgconfig_probe", return_value=None), \
+                self.mock.patch.object(congo, "linker_search", return_value=None):
+            with self.assertRaisesRegex(congo.CongoError, "outside"):
+                congo.resolve_native(bad, "linux")
+        self.assertFalse((self.cache / "tri" / "escaped.txt").exists())
+        self.assertFalse(list(self.cache.rglob("escaped.txt")))
+
+    def test_a_conda_package_is_unpacked_to_its_files(self):
+        # conda-forge's .conda: a zip holding pkg-*.tar.zst (the files) and info-*.tar.zst
+        import io
+        import tarfile
+        import zipfile
+        if not (shutil.which("zstd") or sys.version_info >= (3, 14)):
+            self.skipTest("unpacking a .conda needs the zstd program or Python 3.14")
+        tar_bytes = io.BytesIO()
+        with tarfile.open(fileobj=tar_bytes, mode="w") as t:
+            for name, data in (("lib/libtri.so.3", b"tri-bytes"), ("include/tri.h", b"h")):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                t.addfile(info, io.BytesIO(data))
+            link = tarfile.TarInfo("lib/libtri.so")
+            link.type, link.linkname = tarfile.SYMTYPE, "libtri.so.3"
+            t.addfile(link)
+        plain = self.root / "pkg.tar"
+        plain.write_bytes(tar_bytes.getvalue())
+        if shutil.which("zstd"):
+            subprocess.run([shutil.which("zstd"), "-q", "-f", str(plain), "-o", f"{plain}.zst"],
+                           check=True)
+        else:
+            from compression import zstd
+            Path(f"{plain}.zst").write_bytes(zstd.compress(plain.read_bytes()))
+        archive = self.root / "served" / "tri-1.2.3-h0_0.conda"
+        archive.parent.mkdir(parents=True)
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("metadata.json", "{}")
+            z.write(f"{plain}.zst", "pkg-tri-1.2.3-h0_0.tar.zst")
+            z.writestr("info-tri-1.2.3-h0_0.tar.zst", "not unpacked")
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        text = (f'\n[native.tri]\nversion = "1.0"\nlicence = "MIT"\n[native.tri.linux]\n'
+                f'libraries = ["tri"]\n[native.tri.linux.fetch]\nurl = "{archive.as_uri()}"\n'
+                f'version = "1.2.3"\nsha256 = "{digest}"\npaths = ["lib"]\n')
+        [tri] = self.natives(text)
+        with self.mock.patch.object(congo, "pkgconfig_probe", return_value=None), \
+                self.mock.patch.object(congo, "linker_search", return_value=None):
+            got = congo.resolve_native(tri, "linux")
+        self.assertEqual((got.paths[0] / "libtri.so.3").read_bytes(), b"tri-bytes")
+        self.assertEqual(sorted(p.name for p in got.paths[0].parent.iterdir() if p.name != ".complete"),
+                         ["include", "lib"])
+
+    def test_a_conda_package_with_no_files_inside_is_refused(self):
+        import zipfile
+        archive = self.root / "served" / "empty.conda"
+        archive.parent.mkdir(parents=True)
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("metadata.json", "{}")
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        text = (f'\n[native.tri]\nversion = "1.0"\nlicence = "MIT"\n[native.tri.linux]\n'
+                f'libraries = ["tri"]\n[native.tri.linux.fetch]\nurl = "{archive.as_uri()}"\n'
+                f'version = "1.2.3"\nsha256 = "{digest}"\n')
+        [tri] = self.natives(text)
+        with self.mock.patch.object(congo, "pkgconfig_probe", return_value=None), \
+                self.mock.patch.object(congo, "linker_search", return_value=None):
+            with self.assertRaisesRegex(congo.CongoError, r"holds one pkg-\*\.tar\.zst"):
+                congo.resolve_native(tri, "linux")
+
+    def test_a_download_with_the_wrong_hash_is_refused_and_nothing_is_kept(self):
+        url, hashes = self.serve({"libtri.so": b"tri-bytes"})
+        [tri] = self.natives(self.fetched(url, {"libtri.so": "0" * 64}))
+        with self.mock.patch.object(congo, "pkgconfig_probe", return_value=None), \
+                self.mock.patch.object(congo, "linker_search", return_value=None):
+            with self.assertRaises(congo.CongoError) as bad:
+                congo.resolve_native(tri, "linux")
+        self.assertNotIsInstance(bad.exception, congo.MissingLibrary)
+        self.assertIn(hashes["libtri.so"], str(bad.exception))
+        self.assertEqual([p for p in self.cache.rglob("*") if p.is_file()], [])
+
+    def test_the_cached_copy_serves_a_build_with_no_network_and_is_checked_each_time(self):
+        url, hashes = self.serve({"libtri.so": b"tri-bytes"})
+        [tri] = self.natives(self.fetched(url, hashes))
+        with self.mock.patch.object(congo, "pkgconfig_probe", return_value=None), \
+                self.mock.patch.object(congo, "linker_search", return_value=None):
+            first = congo.resolve_native(tri, "linux")
+            shutil.rmtree(self.root / "served")
+            again = congo.resolve_native(tri, "linux")
+            self.assertEqual(again.paths, first.paths)
+            # A cached file that changed is not used; with no network to replace it, the build stops
+            (first.paths[0] / "libtri.so").write_bytes(b"tampered")
+            with self.assertRaises(congo.MissingLibrary):
+                congo.resolve_native(tri, "linux")
+            self.assertFalse((first.paths[0] / "libtri.so").is_file())
+            # With the network back, the copy is made good
+            self.serve({"libtri.so": b"tri-bytes"})
+            self.assertEqual(congo.resolve_native(tri, "linux").paths, first.paths)
+            self.assertEqual((first.paths[0] / "libtri.so").read_bytes(), b"tri-bytes")
+
+    def test_no_network_and_no_cached_copy_says_what_to_download_from_where(self):
+        url = (self.root / "nowhere").as_uri() + "/"
+        digest = "ab" * 32
+        [tri] = self.natives(self.fetched(url, {"libtri.so": digest}))
+        with self.mock.patch.object(congo, "pkgconfig_probe", return_value=None), \
+                self.mock.patch.object(congo, "linker_search", return_value=None):
+            with self.assertRaises(congo.MissingLibrary) as gone:
+                congo.resolve_native(tri, "linux")
+        said = str(gone.exception)
+        for text in (url + "libtri.so", digest, str(self.cache), "tri", "1.2.3"):
+            self.assertIn(text, said)
+        self.assertTrue(gone.exception.needs.startswith("needs tri"))
+
+    @unittest.skipUnless(sys.platform == "win32", "Authenticode signatures are Windows'")
+    def test_an_unsigned_dll_is_refused_where_a_signer_is_named(self):
+        url, hashes = self.serve({"tri.dll": b"not a signed dll"})
+        [tri] = self.natives(self.fetched(url, hashes, 'signer = "Somebody"\n', system="windows"),
+                             "windows")
+        with self.assertRaisesRegex(congo.CongoError, "signature"):
+            congo.resolve_native(tri, "windows")
+        self.assertEqual([p for p in self.cache.rglob("*.dll")], [])
+
+
+@unittest.skipIf(CONGO_EXE, "the Cone Congo has no [native] tables or 'native' command yet (row 1651 is congo.py's; the port waits on row 1460)")
+class NativeBuilds(unittest.TestCase):
+    """A package that declares a native library, built and reported by Congo
+    itself: the library is built here, served as a file:// folder, fetched,
+    linked, and listed in build/native.txt and by 'congo native'."""
+
+    tearDown = Scenarios.tearDown
+    congo = Scenarios.congo
+    program_output = Scenarios.program_output
+    registry = Scenarios.registry
+
+    def setUp(self):
+        Scenarios.setUp(self)
+        self.cache = self.root / "cache"
+        self.env["CONGO_NATIVE_CACHE"] = str(self.cache)
+
+    def library(self) -> dict[str, bytes]:
+        """tri3: 'triple', which multiplies by three, as a DLL and its import
+        library on Windows, a shared object elsewhere."""
+        work = self.root / "csrc"
+        write(work / "triple.c", "#ifdef _WIN32\n__declspec(dllexport)\n#endif\n"
+                                 "int triple(int n) { return 3 * n; }\n")
+        if sys.platform == "win32":
+            env = congo.Linker.vs_environment()
+            found = shutil.which("cl", path=env["PATH"])
+            _real_subprocess.run([found, "/nologo", "/LD", "triple.c", "/Fe:tri3.dll"], cwd=work,
+                                 env=env, check=True, capture_output=True)
+            return {"tri3.dll": (work / "tri3.dll").read_bytes(),
+                    "tri3.lib": (work / "tri3.lib").read_bytes()}
+        _real_subprocess.run(["cc", "-shared", "-fPIC", "triple.c", "-o", "libtri3.so"], cwd=work,
+                             check=True, capture_output=True)
+        return {"libtri3.so": (work / "libtri3.so").read_bytes()}
+
+    def package(self, packages: Path, url: str, hashes: dict[str, str]) -> None:
+        files = "".join(f'"{h}  {n}", ' for n, h in hashes.items())
+        runtime ='runtime = ["tri3"]\n' if sys.platform == "win32" else ""
+        write(packages / "tri" / "congo.toml", f"""
+            [package]
+            name = "tri"
+            version = "0.1.0"
+            output = "library"
+
+            [native.tri3]
+            version = "1.0"
+            licence = "MIT"
+            pkgconfig = ""
+            [native.tri3.{congo.HOST_OS}]
+            libraries = ["tri3"]
+            {runtime}
+            [native.tri3.{congo.HOST_OS}.fetch]
+            url = "{url}"
+            version = "1.0.0"
+            files = [{files}]
+            """)
+        write(packages / "tri" / "src" / "tri.cone", "mod @c tri;\n\npub extern fn triple(n: i32) i32;\n")
+        write(self.root / "app.cone", """
+            mod app;
+
+            import stdio;
+            import tri;
+
+            fn main() i32 {
+              stdio.print <- tri.triple(14i32);
+              stdio.print <- "\\n";
+              0i32
+            }
+            """)
+
+    def test_a_fetched_library_links_is_reported_and_serves_a_build_with_no_network(self):
+        files = self.library()
+        served = self.root / "served"
+        for name, data in files.items():
+            (served / name).parent.mkdir(parents=True, exist_ok=True)
+            (served / name).write_bytes(data)
+        url = served.as_uri() + "/"
+        hashes = {n: hashlib.sha256(d).hexdigest() for n, d in files.items()}
+        packages = self.root / "cpkgs"
+        self.registry(packages)
+        self.package(packages, url, hashes)
+        # 'congo native' fetches and reports, and builds nothing
+        listed = self.congo("native", "app.cone", cwd=self.root)
+        [line] = listed.stdout.splitlines()
+        # Linux finds a fetched shared library by LD_LIBRARY_PATH, macOS by DYLD_LIBRARY_PATH: a program's own business
+        [folder] = (self.cache / "tri3").glob("1.0.0-*")
+        self.env["DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"] = str(folder)
+        run = self.congo("run", "app.cone", cwd=self.root)
+        self.assertEqual(self.program_output(run), "42\n")
+        report = next((self.root / "home" / "lone").glob("app-*")) / compiler_folder(self.env) / "debug" / ".." / "native.txt"
+        self.assertTrue(report.is_file(), f"no {report}")
+        self.assertEqual(report.read_text(encoding="utf-8").splitlines(), [line])
+        fields = line.split("\t")
+        self.assertEqual(fields[:2], ["tri3", "1.0.0"])
+        self.assertTrue(fields[2].startswith(f"fetch {url} sha256:"), line)
+        self.assertEqual(fields[3], "MIT")
+        # The source gone, a build still works from the cache
+        shutil.rmtree(served)
+        if sys.platform == "win32":
+            run = self.congo("run", "app.cone", cwd=self.root)
+            self.assertEqual(self.program_output(run), "42\n")
+        self.assertEqual(self.congo("native", "app.cone", cwd=self.root).stdout.splitlines(), [line])
+        # The cache gone as well: it fails, saying what to download from where
+        shutil.rmtree(self.cache)
+        again = self.congo("native", "app.cone", cwd=self.root, ok=False)
+        self.assertNotEqual(again.returncode, 0)
+        self.assertIn(url, again.stderr)
+        self.assertIn(str(self.cache), again.stderr)
+
+    def test_a_program_with_no_native_library_has_none_to_report(self):
+        write(self.root / "plain.cone", "mod plain;\n\nfn main() i32 {\n  0i32\n}\n")
+        self.assertEqual(self.congo("native", "plain.cone", cwd=self.root).stdout, "")
+
+
 def entry_points(spv: Path) -> list[str]:
     """The names of a SPIR-V module's GLCompute entry points: each OpEntryPoint
     (opcode 15) whose execution model is GLCompute (5), its name the literal
@@ -4110,7 +4548,7 @@ class GpuKernels(unittest.TestCase):
         self.assertEqual(self.program_output(run), "half of 8 is 4\n")
         lone = lone_out(self, "app")
         self.assertEqual(entry_points(lone / "kern.spv"), ["scale"])
-        self.assertTrue((lone / "app.exe").is_file())
+        self.assertTrue((lone / ("app.exe" if IS_WINDOWS else "app")).is_file())
 
         self.congo("new", "user", cwd=self.root)
         user = self.root / "user"
@@ -4601,11 +5039,11 @@ class BuildCache(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.repo_tmp = tempfile.TemporaryDirectory()
-        repo = Path(cls.repo_tmp.name) / "repo"
+        repo = Path(cls.repo_tmp.name).resolve() / "repo"
         for name in cls.FAKE_PACKAGES:
             shutil.copytree(congo.REPO_PACKAGES / name, repo / "packages" / name,
                             ignore=shutil.ignore_patterns("build", ".congo-shared"))
-        cls.conec = repo / "build" / "x64-release" / congo.REPO_CONEC.name
+        cls.conec = repo / congo.REPO_CONEC.relative_to(congo.REPO)
         cls.conec.parent.mkdir(parents=True)
         shutil.copy(congo.REPO_CONEC, cls.conec)       # with its mode: it must run on Linux
         conestd = congo.conestd_path(congo.REPO_CONEC)
@@ -5424,7 +5862,7 @@ class MsvcEnvironmentCache(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.home = self.root / "home"
         self.saved = os.environ.get("CONGO_HOME")
         os.environ["CONGO_HOME"] = str(self.home)
@@ -5768,7 +6206,7 @@ class IndexRegistries(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         # Hermetic git: no user or system config (credential helpers, autocrlf), and an
         # author for the commits Congo and the tests make
         (self.root / "gitconfig").write_text("")
@@ -6484,7 +6922,7 @@ class UnixLinkLine(unittest.TestCase):
     link keeps them all. Whether the linker keeps what a program needs is the
     Linux gate's to show; this holds only what Congo asks for."""
 
-    def line(self, host: str, release: bool) -> list[str]:
+    def line(self, host: str, release: bool, libraries=(), paths=()) -> list[str]:
         from unittest import mock
         linker = congo.Linker.__new__(congo.Linker)
         linker.tool = "cc"
@@ -6492,7 +6930,7 @@ class UnixLinkLine(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.object(congo, "IS_WINDOWS", False), \
                 mock.patch.object(congo, "HOST_OS", host):
-            return linker.command([Path("a.o")], Path(folder) / "prog", [], [], release=release)
+            return linker.command([Path("a.o")], Path(folder) / "prog", list(libraries), list(paths), release=release)
 
     def test_an_elf_release_link_drops_the_sections_nothing_reaches(self):
         line = self.line("linux", True)
@@ -6514,6 +6952,33 @@ class UnixLinkLine(unittest.TestCase):
 
     def test_the_dynamic_list_that_exports_the_shims_names_stays(self):
         self.assertTrue(any(a.startswith("-Wl,--dynamic-list=") for a in self.line("linux", True)))
+
+    def test_a_mach_o_link_names_no_dynamic_list(self):
+        # Apple's linker has no --dynamic-list, and the shim it exports is Linux's alone
+        for release in (True, False):
+            self.assertFalse(any(a.startswith("-Wl,--dynamic-list") for a in self.line("macos", release)))
+
+    def test_a_mach_o_link_looks_in_homebrews_folder_last(self):
+        # after the packages' own paths, only where a package names a library, and on macOS alone
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as brew, mock.patch.object(congo, "HOMEBREW_LIB", Path(brew)):
+            line = self.line("macos", False, ["SDL3"], [Path("own")])
+            self.assertLess(line.index("-Lown"), line.index(f"-L{brew}"))
+            self.assertNotIn(f"-L{brew}", self.line("macos", False))
+            self.assertNotIn(f"-L{brew}", self.line("linux", False, ["SDL3"]))
+
+    def test_a_native_library_is_looked_for_in_homebrews_folder(self):
+        # what a Mac without pkg-config finds; the package's own paths come first, and Linux does not look there
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as brew, tempfile.TemporaryDirectory() as own, \
+                mock.patch.object(congo, "HOMEBREW_LIB", Path(brew)):
+            there = Path(brew) / "libNoSuchLib.dylib"
+            there.write_bytes(b"")
+            self.assertEqual(congo.linker_search("NoSuchLib", [Path(own)], "macos"), there)
+            self.assertIsNone(congo.linker_search("NoSuchLib", [Path(own)], "linux"))
+            nearer = Path(own) / "libNoSuchLib.dylib"
+            nearer.write_bytes(b"")
+            self.assertEqual(congo.linker_search("NoSuchLib", [Path(own)], "macos"), nearer)
 
 PROBE = """
     mod probe;
@@ -6751,7 +7216,7 @@ class TestTimeLimit(unittest.TestCase):
         with limit_scope(self.id(), 1):
             with self.assertRaises(TestTimedOut):
                 child.wait()
-        self.assertIsNotNone(child.poll())
+        self.assertNotEqual(child.wait(timeout=30), 0)     # killed: it ends, though not at once
 
     def test_a_timeout_the_caller_gave_stays_the_callers(self):
         with limit_scope(self.id(), 60):
@@ -6824,7 +7289,7 @@ class RuntimeStore(unittest.TestCase):
     def setUp(self):
         import unittest.mock
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.addCleanup(self.tmp.cleanup)
         self.store = self.root / "store"
         patch = unittest.mock.patch.dict(os.environ, {"CONGO_DLL_STORE": str(self.store)})

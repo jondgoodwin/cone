@@ -1,0 +1,282 @@
+// ======== Texture coordinates projected from a shape ========
+//
+// Four functions that write a PolyMesh's "uv" corner channel by projecting each
+// corner's position onto a shape, the scale given as a length in metres: one
+// repeat of the texture (u or v going from 0 to 1) covers that length. Each
+// returns a new PolyMesh and leaves its argument alone: the same positions,
+// links and channels, the "uv" corner channel (the one `sculpt` writes) made
+// or, when the mesh has one, every value of it replaced. The work is per
+// corner, so a vertex shared by faces facing different ways has a uv in each.
+// The maths is f32, done in the same order every run, so the same mesh gives
+// the same bits.
+//
+// A `metres` that is not above 0 (and, for the wrapped projections, an axis of
+// no length) projects nothing: an unchanged copy comes back, its uv channel,
+// if any, as it was. `uvPlanar` says so in a list; the others, whose signature
+// has no list for it, are called with a scale the caller has already checked.
+//
+// Conventions (v is up the image, u across it, right-handed space, y up; the
+// island's hand-made maps in pegasus3d's bakedworld disagree in places, which
+// this does not follow):
+// - uvBox: a face goes to the axis its normal is most along (y before z, and
+//   x only when strictly most, on a tie). On the sides, u is read left to
+//   right seen from outside and v is up: a +z face has u = x, a -z face
+//   u = -x, a +x face u = -z, a -x face u = z, and v = y on all four. A top or
+//   bottom face has u = x and v = z (so a bottom face reads mirrored seen from
+//   below). Everything is measured from `origin`.
+// - uvPlanar: u and v are the distances along two axes (made unit), from the
+//   origin, in repeats.
+// - uvCylindrical and uvSpherical turn about an axis (made unit). Angle 0 is
+//   the x axis made perpendicular to the axis (the y axis when the axis lies
+//   nearly along x), so for the y axis it is +x; the angle grows
+//   counterclockwise seen from the axis's tip, which is left to right seen
+//   from outside. The seam is at angle 0. The widest corner radius R is found
+//   over the whole mesh, and the whole turn is given N repeats of u, N the
+//   whole number nearest 2 pi R / metres, at least 1, so the texture closes
+//   without a seam. A face that straddles the seam is unwrapped: its corners'
+//   turns are shifted by whole turns until each is within half a turn of the
+//   one before, and the face then by whole turns until its mean lies in
+//   [0, 1): a face ending at the seam has u = N there, and the face starting
+//   at it 0. A corner on the axis has no angle, and takes the mean u of the
+//   face's other corners.
+// - uvCylindrical: v = the distance along the axis from the origin, in repeats.
+// - uvSpherical: v is the arc length from the south pole (the axis's tail) at
+//   the widest distance from the centre, in repeats, so v runs 0 at the south
+//   pole to pi * radius / metres at the north, and does not wrap. A corner at
+//   the centre has neither angle, and takes the face's means.
+
+// A direction at right angles to the unit vector a: the x axis made
+// perpendicular, or the y axis when a lies nearly along x
+fn perpendicular(a: Vec3) Vec3 {
+  let ref = if a.x.abs() > 0.9 {Vec3(0., 1., 0.)} else {Vec3(1., 0., 0.)};
+  let e = ref - a * a.dot(ref);
+  e * (1. / e.length())
+}
+
+// Corners without a value (def false) take the mean of those with one, or 0
+fn fillMean(vals: &uni List[f32], def: &List[bool]) {
+  var sum: f32 = 0.;
+  var n: f32 = 0.;
+  var i = 0usize;
+  while i < vals.len() {
+    if *def[i] { sum = sum + *vals[i]; n = n + 1.; }
+    i = i + 1usize;
+  }
+  let mean = if n > 0. {sum / n} else {0.};
+  i = 0usize;
+  while i < vals.len() {
+    if !*def[i] { vals.set(i, mean); }
+    i = i + 1usize;
+  }
+}
+
+// Turns (0 to 1 about the axis) of a face's corners made continuous: each
+// defined one shifted by whole turns to lie within half a turn of the defined
+// one before, then all by whole turns so that their mean lies in [0, 1)
+fn unwrapTurns(ts: &uni List[f32], def: &List[bool]) {
+  var prev: f32 = 0.;
+  var have = false;
+  var sum: f32 = 0.;
+  var n: f32 = 0.;
+  var i = 0usize;
+  while i < ts.len() {
+    if *def[i] {
+      var t = *ts[i];
+      if have { t = t - libc.floorf(t - prev + 0.5); }
+      ts.set(i, t);
+      prev = t;
+      have = true;
+      sum = sum + t;
+      n = n + 1.;
+    }
+    i = i + 1usize;
+  }
+  if n > 0. {
+    let shift = libc.floorf(sum / n);
+    i = 0usize;
+    while i < ts.len() {
+      if *def[i] { ts.set(i, *ts[i] - shift); }
+      i = i + 1usize;
+    }
+  }
+}
+
+/// The mesh with its "uv" corner channel projected from a box: each face goes
+/// to the axis its normal is most along, and its u and v are the other two
+/// coordinates of the corner, measured from `origin`, in repeats of `metres`
+/// (the file's header says which way each face reads). A cube 2 m across at
+/// `metres` 1 has uvs spanning 2 on each face.
+pub fn uvBox(m: &PolyMesh, origin: Vec3, metres: f32) PolyMesh {
+  var out = m.clone();
+  if !(metres > 0.) { return out; }
+  let ch = out.addVec2Channel(CornerDomain, "uv", Vec2(0., 0.));
+  if metres > 0. {
+    let inv = 1. / metres;
+    var f = 0u32;
+    while f < u32.from(m.faceCount()) {
+      let n = m.faceNormal(f);
+      let ax = n.x.abs();
+      let ay = n.y.abs();
+      let az = n.z.abs();
+      let hs = m.faceHalfedges(f);
+      var i = 0usize;
+      while i < hs.len() {
+        let h = *hs[i];
+        let d = *m.positions[usize.from(m.toVertex(h))] - origin;
+        var u: f32 = 0.;
+        var v: f32 = 0.;
+        if ax > ay && ax > az {
+          u = if n.x > 0. {-d.z} else {d.z};
+          v = d.y;
+        } else if ay >= az {
+          u = d.x;
+          v = d.z;
+        } else {
+          u = if n.z > 0. {d.x} else {-d.x};
+          v = d.y;
+        }
+        out.setVec2(ch, h, Vec2(u * inv, v * inv));
+        i = i + 1usize;
+      }
+      f = f + 1u32;
+    }
+  }
+  out
+}
+
+/// The mesh with its "uv" corner channel projected onto a plane: u is the
+/// corner's distance from `origin` along `uAxis`, v along `vAxis` (each made
+/// unit; they need not be at right angles), in repeats of `metres`. When an
+/// axis has no length, the two are parallel, or `metres` is not above 0, the
+/// mesh comes back unchanged, and a line saying why is added to
+/// `problems`.
+pub fn uvPlanar(m: &PolyMesh, origin: Vec3, uAxis: Vec3, vAxis: Vec3, metres: f32, problems: &uni List[String]) PolyMesh {
+  let ul = uAxis.length();
+  let vl = vAxis.length();
+  if !(metres > 0.) {
+    problems.push(String.from("uvPlanar: metres must be above 0"));
+    return m.clone();
+  }
+  if !(ul > 0.) || !(vl > 0.) {
+    problems.push(String.from("uvPlanar: an axis has no length"));
+    return m.clone();
+  }
+  let ua = uAxis * (1. / ul);
+  let va = vAxis * (1. / vl);
+  if ua.cross(va).length() < 0.000001 {
+    problems.push(String.from("uvPlanar: the axes are parallel"));
+    return m.clone();
+  }
+  var out = m.clone();
+  let ch = out.addVec2Channel(CornerDomain, "uv", Vec2(0., 0.));
+  let inv = 1. / metres;
+  var h = 0usize;
+  while h < m.halfedgeCount() {
+    let f = m.face(u32.from(h));
+    if f != NoIndex {
+      let d = *m.positions[usize.from(m.toVertex(u32.from(h)))] - origin;
+      out.setVec2(ch, u32.from(h), Vec2(d.dot(ua) * inv, d.dot(va) * inv));
+    }
+    h = h + 1usize;
+  }
+  out
+}
+
+// The turn about an axis and the height along it (the cylinder) or the arc from
+// the south pole (the sphere) of every corner, in repeats; see the header
+fn wrapProject(m: &PolyMesh, centre: Vec3, axisIn: Vec3, metres: f32, sphere: bool) PolyMesh {
+  let alen = axisIn.length();
+  if !(metres > 0.) || !(alen > 0.) { return m.clone(); }
+  var out = m.clone();
+  let ch = out.addVec2Channel(CornerDomain, "uv", Vec2(0., 0.));
+  let a = axisIn * (1. / alen);
+  let e1 = perpendicular(a);
+  let e2 = a.cross(e1);
+  // the widest radius about the axis, and the widest distance from the centre
+  var rMax: f32 = 0.;
+  var dMax: f32 = 0.;
+  var k = 0usize;
+  while k < m.positions.len() {
+    let d = *m.positions[k] - centre;
+    let x = d.dot(e1);
+    let y = d.dot(e2);
+    let r = (x * x + y * y).sqrt();
+    if r > rMax { rMax = r; }
+    let dist = d.length();
+    if dist > dMax { dMax = dist; }
+    k = k + 1usize;
+  }
+  var reps = libc.floorf(2. * pi * rMax / metres + 0.5);
+  if reps < 1. { reps = 1.; }
+  let rEps = 0.00001 * rMax;
+  let dEps = 0.00001 * dMax;
+  var f = 0u32;
+  while f < u32.from(m.faceCount()) {
+    let hs = m.faceHalfedges(f);
+    var ts = List[f32].withCapacity(hs.len());
+    var vs = List[f32].withCapacity(hs.len());
+    var tDef = List[bool].withCapacity(hs.len());
+    var vDef = List[bool].withCapacity(hs.len());
+    var i = 0usize;
+    while i < hs.len() {
+      let d = *m.positions[usize.from(m.toVertex(*hs[i]))] - centre;
+      let x = d.dot(e1);
+      let y = d.dot(e2);
+      let height = d.dot(a);
+      let r = (x * x + y * y).sqrt();
+      if r > rEps && r > 0. {
+        var t = y.atan2(x) / (2. * pi);
+        if t < 0. { t = t + 1.; }
+        ts.push(t);
+        tDef.push(true);
+      } else {
+        ts.push(0.);
+        tDef.push(false);
+      }
+      if sphere {
+        let dist = d.length();
+        if dist > dEps && dist > 0. {
+          let phi = (height / dist).clamp(-1., 1.).acos();
+          vs.push((pi - phi) * dMax / metres);
+          vDef.push(true);
+        } else {
+          vs.push(0.);
+          vDef.push(false);
+        }
+      } else {
+        vs.push(height / metres);
+        vDef.push(true);
+      }
+      i = i + 1usize;
+    }
+    unwrapTurns(&uni ts, &tDef);
+    fillMean(&uni ts, &tDef);
+    fillMean(&uni vs, &vDef);
+    i = 0usize;
+    while i < hs.len() {
+      out.setVec2(ch, *hs[i], Vec2(*ts[i] * reps, *vs[i]));
+      i = i + 1usize;
+    }
+    f = f + 1u32;
+  }
+  out
+}
+
+/// The mesh with its "uv" corner channel projected onto a cylinder about the
+/// line through `origin` along `axis`: v is the distance along the axis, in
+/// repeats of `metres`; u is the turn about it, scaled so that the whole turn
+/// is a whole number of repeats (the number nearest the widest circumference
+/// over `metres`, at least 1) and the texture wraps without a seam. The seam,
+/// unwrapping and the corners on the axis are in the file's header.
+pub fn uvCylindrical(m: &PolyMesh, origin: Vec3, axis: Vec3, metres: f32) PolyMesh {
+  wrapProject(m, origin, axis, metres, false)
+}
+
+/// The mesh with its "uv" corner channel projected onto a sphere about
+/// `centre`, whose poles lie along `axis`: u as `uvCylindrical`'s, at the widest
+/// radius about the axis; v is the arc length from the south pole, in repeats
+/// of `metres`, at the widest distance from the centre, with no wrap. The
+/// corners on the axis (the poles) take the mean u of their face.
+pub fn uvSpherical(m: &PolyMesh, centre: Vec3, axis: Vec3, metres: f32) PolyMesh {
+  wrapProject(m, centre, axis, metres, true)
+}
