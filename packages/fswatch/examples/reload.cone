@@ -1,0 +1,72 @@
+// An actor reloads a text file whenever it changes, and prints it. It watches the file's folder (a watch is of folders:
+// an editor that saves by writing a new file and renaming it over the old one is still seen), and acts only on a batch
+// that names the file. After the file has been reloaded three times it stops; change the file meanwhile:
+//
+//   congo run packages/fswatch/examples/reload.cone -- some/file.txt
+
+mod reload;
+
+import stdio use *;
+import collections use *;
+import fs;
+import path use Path;
+import time use Duration;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import actors;
+import fswatch use *;
+
+fn show(file: &Path) {
+  match fs.readFile(file) {
+    case let Ok(text) { printStr("reloaded: "); printStr(text.view()); printStr("\n"); }
+    case is Err { printStr("reloaded: (cannot read it)\n"); }
+  }
+}
+
+fn names(batch: &List[Change], file: &Path) bool {
+  each c in &*batch {
+    match c {
+      case let Created(p) { if p.view() == file.view() { return true; } }
+      case let Modified(p) { if p.view() == file.view() { return true; } }
+      case let Renamed(r) { if r.to.view() == file.view() { return true; } }
+      else {}
+    }
+  }
+  false
+}
+
+actor Reloader {
+  pub async fn run(self, file: Path, done: OneshotSender[u64]) {
+    var opts = WatchOptions.defaults();
+    opts.debounce = Duration.fromMillis(100i64);   // a half-written file is not read
+    var folders = List[Path]();
+    folders.push(file.parent());
+    match await Watcher.over(&folders, &opts) {
+      case let Ok(w) {
+        var reloads = 0u64;
+        while reloads < 3u64 {
+          match await w.next() {
+            case let Ok(batch) {
+              if names(&batch, &file) { show(&file); reloads = reloads + 1u64; }
+            }
+            case is Err { break; }
+          }
+        }
+        w.close();
+      }
+      case is Err { printStr("cannot watch the folder\n"); }
+    }
+    var d = done;
+    d.send(1u64);
+  }
+}
+
+fn main(argc: i32, argv: **u8) i32 {
+  if argc < 2i32 { eprintStr("usage: reload <file>\n"); return 1i32; }
+  let file = Path.from(String.fromCStr(cstr.fromPtr(*(argv + 1usize))).view());
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  Reloader().run(file, tx);
+  rx.recv();
+  0i32
+}

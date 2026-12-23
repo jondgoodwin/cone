@@ -192,6 +192,7 @@ DOMAINS = [
   ]),
   ("Files and folders", [
    ("fs", "Files and folders, synchronously: read, write, map, list, walk, find by pattern (glob), copy a folder, remove, temp files and folders."),
+   ("fswatch", "Watches folders for changes an actor awaits: the system's own events on Windows and Linux, polling as the fallback; debounced."),
    ("path", "File paths taken apart and put together, as text; asks the file system nothing."),
   ]),
   ("Databases", [
@@ -335,6 +336,7 @@ SUBJECTS = {
  "csv": "spreadsheet excel tsv comma-separated table",
  "openxr": "virtual-reality vr ar xr headset oculus quest",
  "fs": "file files folder directory read write filesystem",
+ "fswatch": "watch watcher file change changes notify inotify reload debounce",
  "path": "filename file-name folder directory",
  "json": "javascript-object-notation parse serialize",
  "yaml": "yml config",
