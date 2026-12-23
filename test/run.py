@@ -1750,8 +1750,10 @@ def report_selection(found: Selection, chosen: list[Scenario], total: int) -> No
 # ---------------------------------------------------------------------------
 
 def default_conec() -> Path:
+    """The repository's own build, where CLAUDE.md's build steps put it: build/x64-release, and on macOS
+    (Apple silicon) build/arm64-release"""
     name = "conec.exe" if IS_WINDOWS else "conec"
-    return REPO / "build" / "x64-release" / name
+    return REPO / "build" / ("arm64-release" if sys.platform == "darwin" else "x64-release") / name
 
 
 def newest_source(root: Path, dirs=(Path("compiler") / "c",),
