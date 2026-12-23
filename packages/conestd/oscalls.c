@@ -12,6 +12,13 @@
  * packages bind: 'cone_futexWait', 'cone_futexWake', 'cone_threadId',
  * 'cone_processors' and 'cone_flushProcessWriteBuffers', and the process
  * package's 'cone_environ' (the variable 'environ', which Cone cannot name).
+ * 'cone_open' is the fs package's, on macOS alone: 'open' is variadic there too,
+ * and Apple's arm64 passes a variadic argument on the stack, where Cone's call
+ * of a function with three parameters passes the third in a register.
+ * 'cone_pipe' and 'cone_spawnProgram' are the process package's, on macOS alone,
+ * whose 'pipe2' came with macOS 27. 'cone_socket', 'cone_accept' and
+ * 'cone_fcntl' are iocore's there: macOS has no 'accept4' and no SOCK_CLOEXEC,
+ * and its 'fcntl' is variadic.
  * Everything else the
  * packages need on Linux and macOS (pthread_create and pthread_join,
  * sched_yield, nanosleep) is POSIX, and the packages bind it by name.
@@ -149,13 +156,17 @@ void cone_flushProcessWriteBuffers(void) {
 #elif defined(__APPLE__)
 
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <mach/mach.h>
 #include <mach/thread_state.h>
 #include <os/os_sync_wait_on_address.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 // As on Linux: sleep while *word holds 'expected', until woken or 'timeoutNs'
 // passes (UINT64_MAX is no limit); 0 only if the timeout passed, 1 for every
@@ -232,6 +243,83 @@ void cone_flushProcessWriteBuffers(void) {
     }
     vm_deallocate(task, (vm_address_t)threads, count * sizeof threads[0]);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
+}
+
+// open(2) with the mode a file it creates is given
+int cone_open(const char *path, int flags, uint32_t mode) {
+    return open(path, flags, (mode_t)mode);
+}
+
+// A pipe whose ends are close-on-exec, and whose write end answers EPIPE with no
+// SIGPIPE: macOS has no sigtimedwait to take a held signal back with. 'pipe' and
+// 'fcntl' are two steps, and a program started between them would hold the ends
+// open; the lock keeps out those cone_spawnProgram starts (not C code's own). Its
+// readers are those who make a descriptor, any number at once; a start writes.
+static pthread_rwlock_t spawnLock = PTHREAD_RWLOCK_INITIALIZER;
+
+int cone_pipe(int *fds) {
+    pthread_rwlock_rdlock(&spawnLock);
+    int rc = pipe(fds);
+    if (rc == 0 && (fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0 || fcntl(fds[1], F_SETFD, FD_CLOEXEC) != 0
+            || fcntl(fds[1], F_SETNOSIGPIPE, 1) != 0)) {
+        int code = errno;
+        close(fds[0]);
+        close(fds[1]);
+        errno = code;
+        rc = -1;
+    }
+    pthread_rwlock_unlock(&spawnLock);
+    return rc;
+}
+
+// 'fcntl' with an int argument (Apple's arm64 passes a variadic one on the stack)
+int cone_fcntl(int fd, int command, int arg) {
+    return fcntl(fd, command, arg);
+}
+
+// A socket, or a connection taken from a listener, non-blocking and close-on-exec,
+// a send on which answers EPIPE with no SIGPIPE; -1 with errno set, nothing left
+// open. An accepted socket has its listener's properties (accept(2)): not
+// blocking and no SIGPIPE. Close-on-exec is the descriptor's, so it is set.
+static int closeOnExec(int fd) {
+    if (fd >= 0 && fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
+        int code = errno;
+        close(fd);
+        errno = code;
+        return -1;
+    }
+    return fd;
+}
+
+int cone_socket(int family, int kind) {
+    pthread_rwlock_rdlock(&spawnLock);
+    int fd = closeOnExec(socket(family, kind, 0));
+    pthread_rwlock_unlock(&spawnLock);
+    int on = 1;
+    if (fd >= 0 && (fcntl(fd, F_SETFL, O_NONBLOCK) != 0
+            || setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on) != 0)) {
+        int code = errno;
+        close(fd);
+        errno = code;
+        return -1;
+    }
+    return fd;
+}
+
+int cone_accept(int listener) {
+    pthread_rwlock_rdlock(&spawnLock);
+    int fd = closeOnExec(accept(listener, NULL, NULL));
+    pthread_rwlock_unlock(&spawnLock);
+    return fd;
+}
+
+// posix_spawnp, never between the two steps of cone_pipe, cone_socket or cone_accept
+int cone_spawnProgram(pid_t *pid, const char *file, const posix_spawn_file_actions_t *actions,
+        const posix_spawnattr_t *attr, char *const *argv, char *const *envp) {
+    pthread_rwlock_wrlock(&spawnLock);
+    int rc = posix_spawnp(pid, file, actions, attr, argv, envp);
+    pthread_rwlock_unlock(&spawnLock);
+    return rc;
 }
 
 #endif

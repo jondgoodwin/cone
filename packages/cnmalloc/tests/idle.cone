@@ -16,12 +16,12 @@ alias HeapFn = &fn @c () usize;
 alias DesignFn = &fn @c () i32;
 
 fn globalHeap() usize {
-  if libc.getenv("CNTEST_GLOBAL") as usize == 0usize { return 0usize; }
+  if trust libc.getenv("CNTEST_GLOBAL") as usize == 0usize { return 0usize; }
   let hf = cnmalloc.cnm_hostSym("cnmalloc_heap");
   let df = cnmalloc.cnm_hostSym("cnmalloc_design");
   if hf == 0usize || df == 0usize { return 0usize; }
-  if (df as *u8 as DesignFn)() != 2i32 { return 0usize; }
-  (hf as *u8 as HeapFn)()
+  if (trust df as *u8 as DesignFn)() != 2i32 { return 0usize; }
+  (trust hf as *u8 as HeapFn)()
 }
 
 struct Job {
@@ -32,9 +32,9 @@ struct Job {
 
 fn word(base: usize, i: usize) *usize { (base + i * 8usize) as *usize }
 
-fn privateBytes() usize { cnmalloc.cnm_hostPrivateBytes() }
+fn privateBytes() usize trust { cnmalloc.cnm_hostPrivateBytes() }
 
-fn worker(arg: usize) u64 {
+fn worker(arg: usize) u64 trust {
   let job = arg as *Job;
   let per = 6000usize;
   let mine = libc.calloc(per, 8usize) as usize;
@@ -57,9 +57,9 @@ fn worker(arg: usize) u64 {
 fn run(mode: usize, wantBack: bool, label: &Array[u8]) {
   let before = privateBytes();
   let g = globalHeap();
-  let h = if g != 0usize { g } else { cnmalloc.cnm_make(8589934592usize, mode, 1000u64, 67108864usize) };
+  let h = if g != 0usize { g } else { trust cnmalloc.cnm_make(8589934592usize, mode, 1000u64, 67108864usize) };
   let job = libc.calloc(1usize, 64usize) as *Job;
-  job.h = h;
+  trust job.h = h;
   var ts = List[thread.Thread[u64]]();
   var t = 0usize;
   while t < 16usize { ts.push(thread.start[usize, u64](job as usize, &worker)); t = t + 1usize; }
@@ -73,11 +73,11 @@ fn run(mode: usize, wantBack: bool, label: &Array[u8]) {
   } else {
     expect(idle > before + 300000000usize, label);
   }
-  libc.free(job as *u8);
-  if g == 0usize { cnmalloc.cnm_destroy(h); }
+  trust libc.free(job as *u8);
+  if g == 0usize { trust cnmalloc.cnm_destroy(h); }
 }
 
-fn main() i32 {
+fn main() i32 trust {
   if globalHeap() != 0usize {
     // the second design (CNTEST_GLOBAL=1): the process's heap and its give-back setting from CNMALLOC; CNIDLE_NEVER=1 when that is giveback=never
     if libc.getenv("CNIDLE_NEVER") as usize != 0usize {

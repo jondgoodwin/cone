@@ -1,6 +1,6 @@
 //! The ioerror package: what went wrong with I/O, the same on every system.
-//! An IoErrorKind is Rust's io::ErrorKind, trimmed to what Windows and Linux
-//! give Cone's I/O packages and named as Cone names; the system's own number
+//! An IoErrorKind is Rust's io::ErrorKind, trimmed to what Windows, Linux
+//! and macOS give Cone's I/O packages and named as Cone names; the system's own number
 //! for a failure stays beside it, for diagnostics, in the error type of the
 //! package that made it (iocore's IoError, fs's FsError, ...). Each system's
 //! numbers are sorted into kinds here, by a table of its own:
@@ -23,10 +23,10 @@
 //! toText(&k)  String() <- k    a kind's words, for a person
 //! osKind(code)                 the kind of the system's own error number: Windows' error number
 //!                              (GetLastError's, Winsock's, an NTSTATUS turned into one) on
-//!                              Windows; on Linux the errno, or a getaddrinfo failure's EAI_
-//!                              number kept as a u32 (gaiNumber)
+//!                              Windows; on Linux and macOS the errno, or a getaddrinfo
+//!                              failure's EAI_ number kept as a u32 (gaiNumber)
 //! errnoKind(e)                 the kind of a C library errno, on the system the program runs on
-//! gaiNumber(rc)  gaiOf(code)  gaiFloor   a getaddrinfo failure (below 0) as a u32 and back
+//! gaiNumber(rc)  gaiOf(code)  gaiFloor   a getaddrinfo failure as a u32 and back
 //! noAddress()                  the system's own number for a host name that has no address
 //! ```
 //!
@@ -197,7 +197,7 @@ fn winKind(code: u32) IoErrorKind {
   else {IoErrorKind.Other}
 }
 
-// The kind of a Linux error number: an errno by errnoKind, a getaddrinfo
+// The kind of a Linux or macOS error number: an errno by errnoKind, a getaddrinfo
 // failure NotFound when the name has no address (EAI_NONAME, EAI_NODATA),
 // else Other
 fn lxKind(code: u32) IoErrorKind {
@@ -212,7 +212,8 @@ fn lxKind(code: u32) IoErrorKind {
 /// The kind of a C library error number (errno) on the system the program
 /// runs on: Linux's, or Windows' C runtime's, whose numbers agree with
 /// Linux's for files but for a few (its ENAMETOOLONG is 38, ENOSYS 40,
-/// ENOTEMPTY 41 and ECANCELED 105: Linux's are 36, 38, 39 and 125)
+/// ENOTEMPTY 41 and ECANCELED 105: Linux's are 36, 38, 39 and 125), or
+/// macOS's, whose numbers from 35 up are its own
 pub fn errnoKind(e: i32) IoErrorKind {
   if e == 2i32 {IoErrorKind.NotFound}                              // ENOENT
   else if e == 1i32 || e == 13i32 {IoErrorKind.PermissionDenied}   // EPERM, EACCES
@@ -233,6 +234,23 @@ pub fn errnoKind(e: i32) IoErrorKind {
       else if e == 41i32 {IoErrorKind.DirectoryNotEmpty}           // ENOTEMPTY
       else if e == 40i32 {IoErrorKind.Unsupported}                 // ENOSYS
       else if e == 105i32 {IoErrorKind.Cancelled}                  // ECANCELED
+      else {IoErrorKind.Other}
+    } #elif #os == .macos {
+      if e == 63i32 {IoErrorKind.InvalidFilename}                  // ENAMETOOLONG
+      else if e == 66i32 {IoErrorKind.DirectoryNotEmpty}           // ENOTEMPTY
+      else if e == 78i32 {IoErrorKind.Unsupported}                 // ENOSYS
+      else if e == 89i32 {IoErrorKind.Cancelled}                   // ECANCELED
+      else if e == 61i32 {IoErrorKind.ConnectionRefused}           // ECONNREFUSED
+      else if e == 54i32 {IoErrorKind.ConnectionReset}             // ECONNRESET
+      else if e == 53i32 {IoErrorKind.ConnectionAborted}           // ECONNABORTED
+      else if e == 57i32 {IoErrorKind.NotConnected}                // ENOTCONN
+      else if e == 48i32 {IoErrorKind.AddressInUse}                // EADDRINUSE
+      else if e == 49i32 {IoErrorKind.AddressNotAvailable}         // EADDRNOTAVAIL
+      else if e == 65i32 {IoErrorKind.HostUnreachable}             // EHOSTUNREACH
+      else if e == 51i32 {IoErrorKind.NetworkUnreachable}          // ENETUNREACH
+      else if e == 50i32 {IoErrorKind.NetworkDown}                 // ENETDOWN
+      else if e == 60i32 {IoErrorKind.TimedOut}                    // ETIMEDOUT
+      else if e == 55i32 {IoErrorKind.NoBufferSpace}               // ENOBUFS
       else {IoErrorKind.Other}
     } #else {
       if e == 36i32 {IoErrorKind.InvalidFilename}                  // ENAMETOOLONG
@@ -255,20 +273,26 @@ pub fn errnoKind(e: i32) IoErrorKind {
   }
 }
 
-/// getaddrinfo's failures, EAI_ numbers, are below 0: kept in a u32 error
-/// number as they are (two's complement), they are the numbers from
-/// `gaiFloor` up, where no errno is.
+/// getaddrinfo's failures, EAI_ numbers, are below 0 on Linux: kept in a u32
+/// error number as they are (two's complement), they are the numbers from
+/// `gaiFloor` up, where no errno is. macOS's are above 0, among its errnos, so
+/// it is their negatives that are kept.
 pub const gaiFloor = 0xFFFFFF00u32;
-const eaiNoName = 0i32 - 2i32;                      // EAI_NONAME
-const eaiNoData = 0i32 - 5i32;                      // EAI_NODATA
+const eaiNoName = #if #os == .macos {8i32} #else {-2i32};      // EAI_NONAME
+const eaiNoData = #if #os == .macos {7i32} #else {-5i32};      // EAI_NODATA
 
-/// A getaddrinfo failure's EAI_ number (below 0) as a u32 error number.
-pub fn gaiNumber(rc: i32) u32 {~u32.from(0i32 - rc) + 1u32}
+/// A getaddrinfo failure's EAI_ number as a u32 error number.
+pub fn gaiNumber(rc: i32) u32 {
+  #if #os == .macos {~u32.from(rc) + 1u32} #else {~u32.from(0i32 - rc) + 1u32}
+}
 
 /// The EAI_ number a u32 error number from `gaiFloor` up holds.
-pub fn gaiOf(code: u32) i32 {0i32 - i32.from(~code + 1u32)}
+pub fn gaiOf(code: u32) i32 {
+  let n = i32.from(~code + 1u32);
+  #if #os == .macos {n} #else {0i32 - n}
+}
 
 /// The system's own number for a host name that has no address (a lookup
 /// that answered with none): WSAHOST_NOT_FOUND on Windows, EAI_NONAME on
-/// Linux. Its kind is NotFound.
+/// Linux and macOS. Its kind is NotFound.
 pub fn noAddress() u32 {#if #os == .windows {11001u32} #else {gaiNumber(eaiNoName)}}
