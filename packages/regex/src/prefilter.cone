@@ -77,6 +77,29 @@ struct Prefilter {
     pf
   }
 
+  // The hit mask of the sixteen positions from `at`, a bit for each (bit i: a literal's first `k` bytes begin at at + i)
+  fn blockBits(self: &, text: &Array[u8], at: usize) u64 {
+    let k = self.k;
+    let a = Vector[u8, 16].load(text, at);
+    var hit = a == *self.v0[0];
+    if k == 1 {
+      var j = 1usize;
+      while j < self.n { hit = hit | (a == *self.v0[j]); j = j + 1; }
+    } else if k == 2 {
+      let b = Vector[u8, 16].load(text, at + 1);
+      hit = hit & (b == *self.v1[0]);
+      var j = 1usize;
+      while j < self.n { hit = hit | ((a == *self.v0[j]) & (b == *self.v1[j])); j = j + 1; }
+    } else {
+      let b = Vector[u8, 16].load(text, at + 1);
+      let c = Vector[u8, 16].load(text, at + 2);
+      hit = hit & (b == *self.v1[0]) & (c == *self.v2[0]);
+      var j = 1usize;
+      while j < self.n { hit = hit | ((a == *self.v0[j]) & (b == *self.v1[j]) & (c == *self.v2[j])); j = j + 1; }
+    }
+    hit.bits()
+  }
+
   /// The first position at or after `from` where one of the literals' first `k` bytes begins, or
   /// noPos if there is none.
   pub fn next(self: &, text: &Array[u8], from: usize) usize {
@@ -125,28 +148,19 @@ struct Prefilter {
     }
     // sixteen positions at a time while the last of them still has k bytes after it
     while i + pfBlock + k - 1 <= len {
-      let a = Vector[u8, 16].load(text, i);
-      var hit = a == *self.v0[0];
-      if k == 1 {
-        var j = 1usize;
-        while j < self.n { hit = hit | (a == *self.v0[j]); j = j + 1; }
-      } else if k == 2 {
-        let b = Vector[u8, 16].load(text, i + 1);
-        hit = hit & (b == *self.v1[0]);
-        var j = 1usize;
-        while j < self.n { hit = hit | ((a == *self.v0[j]) & (b == *self.v1[j])); j = j + 1; }
-      } else {
-        let b = Vector[u8, 16].load(text, i + 1);
-        let c = Vector[u8, 16].load(text, i + 2);
-        hit = hit & (b == *self.v1[0]) & (c == *self.v2[0]);
-        var j = 1usize;
-        while j < self.n { hit = hit | ((a == *self.v0[j]) & (b == *self.v1[j]) & (c == *self.v2[j])); j = j + 1; }
-      }
-      let bits = hit.bits();
+      let bits = self.blockBits(text, i);
       if bits != 0u64 { return i + usize.from(bits.trailingZeros()); }
       i = i + pfBlock;
     }
-    // the tail, a position at a time
+    // the positions left, when the text had room for a whole block: the last block again, which
+    // overlaps positions already tried (they had no hit, so the first hit is still the first)
+    if i + k <= len && len - from >= pfBlock + k - 1 {
+      let j = len - (pfBlock + k - 1);
+      let bits = self.blockBits(text, j);
+      if bits != 0u64 { return j + usize.from(bits.trailingZeros()); }
+      return noPos;
+    }
+    // the tail of a shorter text, a position at a time
     while i + k <= len {
       var j = 0usize;
       while j < self.n {
