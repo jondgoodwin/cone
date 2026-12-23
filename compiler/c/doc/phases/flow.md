@@ -3402,7 +3402,7 @@ row 968) is asked by `flowGateLentAsk` and `pwShapeCall` (`reshapeAskVirtualRecv
 `&mut self` or `&self` proves no single holder; it takes `&uni` from the owner down (httpconn, httpclient, actorhttp's
 adapters), the trait's own methods staying `&`. The `self` of an async generator's body (the frame, `pwIsAsyncFrameSelf`)
 is no shared path to its own locals: only the body reaches them, as under `opaq`; what a local holds through an `Rc[mut]`
-is shared where that is read (`concurrency_async_gen_drop_moved`). A closure BODY that calls a captured `Uni[fn]` is still
+is shared where that is read (`concurrency_async_frame_rc`). A closure BODY that calls a captured `Uni[fn]` is still
 refused: the closure's own environment is reached through a `&` or `&mut` whose owner the body cannot see (there is no `&uni` for a closure's own self;
 `trait_vref_owner_counted`). Under `opaq`
 or a lock nothing is followed, and a reference marked `+ ShapeKeeping` is not asked. Tests:
