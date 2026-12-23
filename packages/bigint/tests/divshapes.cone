@@ -1,0 +1,58 @@
+// divmod reads 32-bit digits straight out of the limbs: for divisors and dividends of every digit
+// count (odd and even), with top limbs at the 32-bit edges, quotient * divisor + remainder must give
+// the dividend back and the remainder must be below the divisor.
+
+mod divshapes;
+
+import testing use *;
+import collections use *;
+import bigint use BigUint;
+
+fn step(state: &uni u64) u64 {
+  *state = *state * 6364136223846793005u64 + 1442695040888963407u64;
+  *state ^ (*state >> 29u64)
+}
+
+fn make(count: usize, top: u64, state: &uni u64) BigUint {
+  var l = List[u64]();
+  var i = 0usize;
+  while i + 1usize < count { l.push(step(state)); i = i + 1usize; }
+  l.push(top);
+  BigUint.fromLimbs(l)
+}
+
+fn main() i32 {
+  let tops = [1u64, 0xFFFFFFFFu64, 0x100000000u64, 0x100000001u64, 0x7FFFFFFFFFFFFFFFu64, 0x8000000000000000u64, 0xFFFFFFFFFFFFFFFFu64, 0xFFFFFFFF00000000u64];
+  var state = 12345u64;
+  var bad = 0i32;
+  var cases = 0i32;
+  var dn = 1usize;
+  while dn <= 5usize {
+    var ti = 0usize;
+    while ti < 8usize {
+      var extra = 0usize;
+      while extra <= 4usize {
+        var tj = 0usize;
+        while tj < 8usize {
+          let d = make(dn, tops[ti], &uni state);
+          let n = make(dn + extra, tops[tj], &uni state);
+          match n.divmod(&d) {
+            case let Ok(qr) {
+              let back = qr.quot.mul(&d).add(&qr.rem);
+              if back.cmp(&n) != 0i32 || qr.rem.cmp(&d) >= 0i32 { bad = bad + 1i32; }
+            }
+            case is Err { bad = bad + 1i32; }
+          }
+          cases = cases + 1i32;
+          tj = tj + 1usize;
+        }
+        extra = extra + 1usize;
+      }
+      ti = ti + 1usize;
+    }
+    dn = dn + 1usize;
+  }
+  expectInt(i64.from(cases), 1600i64, "shapes tried");
+  expectInt(i64.from(bad), 0i64, "quotient * divisor + remainder is the dividend, remainder below divisor");
+  done()
+}

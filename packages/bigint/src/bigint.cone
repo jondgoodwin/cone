@@ -189,28 +189,17 @@ fn mulAddSmall(l: &uni List[u64], m: u64, a: u64) {
   if carry != 0u64 { l.push(carry); }
 }
 
-// A list of limbs as 32-bit digits (one per u64 entry), least significant first, trimmed
-fn toDigits(l: &List[u64]) List[u64] {
-  var d = List[u64].withCapacity(l.len() * 2usize);
-  var i = 0usize;
-  while i < l.len() {
-    d.push(*l[i] & mask32);
-    d.push(*l[i] >> 32u64);
-    i = i + 1usize;
-  }
-  trim(&uni d);
-  d
+// The i-th 32-bit digit of limbs, least significant first: 0 past the end
+fn digitAt(l: &List[u64], i: usize) u64 {
+  let k = i >> 1usize;
+  if k >= l.len() { return 0u64; }
+  (*l[k] >> (u64.from(i & 1usize) * 32u64)) & mask32
 }
 
-fn fromDigits(d: &List[u64]) List[u64] {
-  var l = List[u64].withCapacity((d.len() + 1usize) / 2usize);
-  var i = 0usize;
-  while i < d.len() {
-    l.push(*d[i] | (limbOr0(d, i + 1usize) << 32u64));
-    i = i + 2usize;
-  }
-  trim(&uni l);
-  l
+// The count of 32-bit digits of trimmed limbs (no zero digit on top)
+fn digitCount(l: &List[u64]) usize {
+  let n = l.len() * 2usize;
+  if n > 0usize && (*l[l.len() - 1usize] >> 32u64) == 0u64 { n - 1usize } else { n }
 }
 
 // Divide limbs by a word below 2^32: the quotient limbs (untrimmed) are put in q, which is
@@ -234,38 +223,42 @@ fn divSmall32(l: &List[u64], d: u64, q: &uni List[u64]) u64 {
   rem
 }
 
-// Knuth's Algorithm D: u / v on 32-bit digits, v having at least 2 digits and u at least as many.
-// The quotient and remainder as digit lists (untrimmed)
+// Knuth's Algorithm D: u / v with u and v trimmed limbs, v having at least 2 digits of 32 bits and u
+// at least as many. It reads 32-bit digits straight out of the limbs, works in one scratch list
+// (the normalised divisor, then the normalised dividend), and packs the quotient and the remainder
+// into q and r (emptied first) as trimmed limbs: three allocations in all.
 fn knuthD(u: &List[u64], v: &List[u64], q: &uni List[u64], r: &uni List[u64]) {
-  let n = v.len();
-  let m = u.len() - n;
-  let s = u64.from((*v[n - 1usize]).leadingZeros()) - 32u64;   // 0 to 31: the top digit's lead
-  var vn = List[u64].withCapacity(n);
+  let n = digitCount(v);
+  let ud = digitCount(u);
+  let m = ud - n;
+  let s = u64.from(digitAt(v, n - 1usize).leadingZeros()) - 32u64;   // 0 to 31: the top digit's lead
+  var w = List[u64].withCapacity(n + ud + 1usize);
+  w.resize(n + ud + 1usize, 0u64);            // vn is w[0..n], un is w[n..n+ud+1]
   var i = 0usize;
   while i < n {
-    let lower = if i == 0usize { 0u64 } else { *v[i - 1usize] >> (32u64 - s) };
-    vn.push(((*v[i] << s) | lower) & mask32);
+    let lower = if i == 0usize { 0u64 } else { digitAt(v, i - 1usize) >> (32u64 - s) };
+    w.set(i, ((digitAt(v, i) << s) | lower) & mask32);
     i = i + 1usize;
   }
-  var un = List[u64].withCapacity(u.len() + 1usize);
   i = 0usize;
-  while i <= u.len() {
-    let lower = if i == 0usize { 0u64 } else { *u[i - 1usize] >> (32u64 - s) };
-    let here = if i < u.len() { *u[i] << s } else { 0u64 };
-    un.push((here | lower) & mask32);
+  while i <= ud {
+    let lower = if i == 0usize { 0u64 } else { digitAt(u, i - 1usize) >> (32u64 - s) };
+    let here = if i < ud { digitAt(u, i) << s } else { 0u64 };
+    w.set(n + i, (here | lower) & mask32);
     i = i + 1usize;
   }
   q.clear();
-  q.resize(m + 1usize, 0u64);
-  let top = *vn[n - 1usize];
-  let next = *vn[n - 2usize];
+  q.resize((m + 2usize) / 2usize, 0u64);
+  let top = *w[n - 1usize];
+  let next = *w[n - 2usize];
   var j = m + 1usize;
   while j > 0usize {
     j = j - 1usize;
-    let num = (*un[j + n] << 32u64) | *un[j + n - 1usize];
+    let o = n + j;                              // un[j + k] is w[o + k]
+    let num = (*w[o + n] << 32u64) | *w[o + n - 1usize];
     var qhat = num / top;
     var rhat = num % top;
-    while qhat > mask32 || qhat * next > ((rhat << 32u64) | *un[j + n - 2usize]) {
+    while qhat > mask32 || qhat * next > ((rhat << 32u64) | *w[o + n - 2usize]) {
       qhat = qhat - 1u64;
       rhat = rhat + top;
       if rhat > mask32 { break; }
@@ -275,42 +268,47 @@ fn knuthD(u: &List[u64], v: &List[u64], q: &uni List[u64], r: &uni List[u64]) {
     var borrow = 0u64;
     i = 0usize;
     while i < n {
-      let p = qhat * *vn[i] + mulcarry;
+      let p = qhat * *w[i] + mulcarry;
       mulcarry = p >> 32u64;
       let y = (p & mask32) + borrow;
-      let x = *un[i + j];
-      if x >= y { un.set(i + j, x - y); borrow = 0u64; }
-      else { un.set(i + j, x + 0x100000000u64 - y); borrow = 1u64; }
+      let x = *w[o + i];
+      if x >= y { w.set(o + i, x - y); borrow = 0u64; }
+      else { w.set(o + i, x + 0x100000000u64 - y); borrow = 1u64; }
       i = i + 1usize;
     }
     let y = mulcarry + borrow;
-    let x = *un[j + n];
+    let x = *w[o + n];
     var negative = false;
-    if x >= y { un.set(j + n, x - y); }
-    else { un.set(j + n, (x + 0x100000000u64 - y) & mask32); negative = true; }
+    if x >= y { w.set(o + n, x - y); }
+    else { w.set(o + n, (x + 0x100000000u64 - y) & mask32); negative = true; }
     if negative {
       // qhat was one too large: add the divisor back
       qhat = qhat - 1u64;
       var carry = 0u64;
       i = 0usize;
       while i < n {
-        let t = *un[i + j] + *vn[i] + carry;
-        un.set(i + j, t & mask32);
+        let t = *w[o + i] + *w[i] + carry;
+        w.set(o + i, t & mask32);
         carry = t >> 32u64;
         i = i + 1usize;
       }
-      un.set(j + n, (*un[j + n] + carry) & mask32);
+      w.set(o + n, (*w[o + n] + carry) & mask32);
     }
-    q.set(j, qhat);
+    let k = j >> 1usize;
+    q.set(k, *q[k] | (qhat << (u64.from(j & 1usize) * 32u64)));
   }
+  trim(q);
   // The remainder: un[0..n] shifted back down by s
   r.clear();
+  r.resize((n + 1usize) / 2usize, 0u64);
   i = 0usize;
   while i < n {
-    let hi = (*un[i + 1usize] << (32u64 - s)) & mask32;
-    r.push((*un[i] >> s) | hi);
+    let hi = (*w[n + i + 1usize] << (32u64 - s)) & mask32;
+    let k = i >> 1usize;
+    r.set(k, *r[k] | (((*w[n + i] >> s) | hi) << (u64.from(i & 1usize) * 32u64)));
     i = i + 1usize;
   }
+  trim(r);
 }
 
 // The digit for a value 0 to 35
@@ -961,12 +959,12 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     if limbs.len() == 0usize || (limbs.len() == 1usize && *limbs[0usize] < d) {
       return Ok[QuotRemWord, BigUintError](QuotRemWord(BigUint.zero(), limbOr0(&limbs, 0usize)));
     }
-    let v = toDigits(&BigUint.fromU64(d).limbs);
-    let u = toDigits(&limbs);
-    var qd = List[u64]();
-    var rd = List[u64]();
-    knuthD(&u, &v, &uni qd, &uni rd);
-    Ok[QuotRemWord, BigUintError](QuotRemWord(BigUint(fromDigits(&qd)), limbOr0(&fromDigits(&rd), 0usize)))
+    var v = List[u64]();
+    v.push(d);
+    var q = List[u64]();
+    var r = List[u64]();
+    knuthD(&limbs, &v, &uni q, &uni r);
+    Ok[QuotRemWord, BigUintError](QuotRemWord(BigUint(q), limbOr0(&r, 0usize)))
   }
 
   /// Quotient and remainder: DivideByZero if the divisor is zero
@@ -977,18 +975,16 @@ pub struct BigUint is Eq, Ordered, Hash, Clone {
     if self.cmp(d) < 0i32 {
       return Ok[QuotRem, BigUintError](QuotRem(BigUint.zero(), self.clone()));
     }
-    let v = toDigits(&d.limbs);
-    if v.len() == 1usize {
+    if d.limbs.len() == 1usize && *d.limbs[0usize] <= mask32 {
       var q = List[u64]();
-      let r = divSmall32(&limbs, *v[0usize], &uni q);
+      let r = divSmall32(&limbs, *d.limbs[0usize], &uni q);
       trim(&uni q);
       return Ok[QuotRem, BigUintError](QuotRem(BigUint(q), BigUint.fromU64(r)));
     }
-    let u = toDigits(&limbs);
-    var qd = List[u64]();
-    var rd = List[u64]();
-    knuthD(&u, &v, &uni qd, &uni rd);
-    Ok[QuotRem, BigUintError](QuotRem(BigUint(fromDigits(&qd)), BigUint(fromDigits(&rd))))
+    var q = List[u64]();
+    var r = List[u64]();
+    knuthD(&limbs, &d.limbs, &uni q, &uni r);
+    Ok[QuotRem, BigUintError](QuotRem(BigUint(q), BigUint(r)))
   }
 
   /// Base 10 text: digits only
