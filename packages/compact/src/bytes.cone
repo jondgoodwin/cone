@@ -116,7 +116,8 @@ struct ByteOut {
 struct ByteIn['a] {
   data: &'a Array[u8];
   pos: usize;
-  frames: List[usize];   // each open record, sequence or map: its count, then how many have been given
+  frames: List[usize];   // the room for each open record, sequence or map: its count, then how many have been given
+  top: usize;            // how much of 'frames' is open
   depth: usize;
 
   fn left(self: &) usize { self.data.len - self.pos }
@@ -142,21 +143,43 @@ struct ByteIn['a] {
 
   // A varint: at most 10 bytes, the last holding one bit, and no 0 byte at the end of a longer one
   // (a number has one spelling, so what a corrupt byte changes is seen)
-  fn varint(self: &uni) Result[u64, DataError] {
+  fn varint(self: &uni) Result[u64, DataError] inline {
+    // One byte under 128 is most of what is written: no loop, no count
+    if self.pos < self.data.len {
+      let c = self.data[self.pos];
+      if c < 128u8 {
+        self.pos = self.pos + 1usize;
+        return Ok[u64, DataError](u64.from(c));
+      }
+    }
+    self.varintLong()
+  }
+
+  // The varint of two bytes or more, or the error of one that is cut off. On an error the cursor is after the byte it
+  // refused (or at the end), as 'byte' left it
+  fn varintLong(self: &uni) Result[u64, DataError] {
+    let d = self.data;
+    var p = self.pos;
     var v = 0u64;
     var shift = 0u64;
     var n = 0usize;
     while true {
-      let c = self.byte()?;
+      if p >= d.len {
+        self.pos = p;
+        return self.bad[u64]("the bytes end before the value does");
+      }
+      let c = d[p];
+      p = p + 1usize;
       n = n + 1usize;
-      if n == 10usize && c > 1u8 { return self.bad[u64]("a varint that does not fit 64 bits"); }
+      if n == 10usize && c > 1u8 { self.pos = p; return self.bad[u64]("a varint that does not fit 64 bits"); }
       v = v | (u64.from(c & 127u8) << shift);
       if c < 128u8 {
-        if c == 0u8 && n > 1usize { return self.bad[u64]("a varint written longer than it needs"); }
+        if c == 0u8 && n > 1usize { self.pos = p; return self.bad[u64]("a varint written longer than it needs"); }
         break;
       }
       shift = shift + 7u64;
     }
+    self.pos = p;
     Ok[u64, DataError](v)
   }
 
@@ -169,11 +192,23 @@ struct ByteIn['a] {
     if self.left() < 4usize { return self.bad[u32]("the bytes end before the value does"); }
     let p = self.pos;
     self.pos = p + 4usize;
-    let d = self.data;
-    Ok[u32, DataError](u32.from(d[p]) | (u32.from(d[p + 1usize]) << 8u32) | (u32.from(d[p + 2usize]) << 16u32) | (u32.from(d[p + 3usize]) << 24u32))
+    // The four bytes are in the data: 'left' was at least 4
+    let q = (self.data as *u8) + p;
+    let x = trust { u32.from(*q) | (u32.from(*(q + 1usize)) << 8u32) | (u32.from(*(q + 2usize)) << 16u32) | (u32.from(*(q + 3usize)) << 24u32) };
+    Ok[u32, DataError](x)
   }
 
   fn le64(self: &uni) Result[u64, DataError] {
+    if self.left() >= 8usize {
+      let p = self.pos;
+      self.pos = p + 8usize;
+      let q = (self.data as *u8) + p;
+      let x = trust {
+        (u64.from(*q) | (u64.from(*(q + 1usize)) << 8u64) | (u64.from(*(q + 2usize)) << 16u64) | (u64.from(*(q + 3usize)) << 24u64))
+        | ((u64.from(*(q + 4usize)) << 32u64) | (u64.from(*(q + 5usize)) << 40u64) | (u64.from(*(q + 6usize)) << 48u64) | (u64.from(*(q + 7usize)) << 56u64))
+      };
+      return Ok[u64, DataError](x);
+    }
     let lo = self.le32()?;
     let hi = self.le32()?;
     Ok[u64, DataError](u64.from(lo) | (u64.from(hi) << 32u64))
@@ -222,20 +257,28 @@ struct ByteIn['a] {
   // Opens a record, sequence or map of n members
   fn open(self: &uni, n: usize) Result[void, DataError] {
     self.enter()?;
-    self.frames.push(n);
-    self.frames.push(0usize);
+    let t = self.top;
+    if t + 2usize > self.frames.len() { self.growFrames(); }
+    self.frames[t] = n;
+    self.frames[t + 1usize] = 0usize;
+    self.top = t + 2usize;
     Ok[void, DataError](nil)
+  }
+
+  // Room for more frames: the list's length is its room, 'top' how much of it is open
+  fn growFrames(self: &uni) {
+    let want = if self.frames.len() == 0usize { 32usize } else { self.frames.len() * 2usize };
+    self.frames.resize(want);
   }
 
   // The position of the next member of the innermost open one, or None at its end (closing it)
   fn nextMember(self: &uni) Option[usize] {
-    let k = self.frames.len();
+    let k = self.top;
     if k < 2usize { return None; }
     let n = *self.frames[k - 2usize];
     let at = *self.frames[k - 1usize];
     if at >= n {
-      self.frames.pop();
-      self.frames.pop();
+      self.top = k - 2usize;
       self.leave();
       return None;
     }
