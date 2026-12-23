@@ -195,6 +195,104 @@ fn appendHms(out: &uni String, t: TimeOfDay) inline {
   appendPadded(out, i64.from(t.second()), 2usize);
 }
 
+// Two digits of v (0 to 99) at at and at + 1 of buf
+fn put2(buf: &mut Array[u8, 32], at: usize, v: i64) inline {
+  let tens = v / 10i64;
+  buf[at] = u8.from(tens) + '0';
+  buf[at + 1usize] = u8.from(v - tens * 10i64) + '0';
+}
+
+// An RFC 3339 date-time in UTC, 'YYYY-MM-DDThh:mm:ss[.f]Z', for a year 0000 to 9999, composed in b (a String
+// grows and seals once per append, so one append of the whole is cheaper than one per field). Its length, or 0
+// for a year outside that range, which the general writer takes.
+fn rfc3339Bytes(d: Date, t: TimeOfDay, b: &mut Array[u8, 32]) usize inline {
+  let year = i64.from(d.year());
+  if year < 0i64 || year > 9999i64 { return 0usize; }
+  let hi = year / 100i64;
+  put2(b,0usize, hi);
+  put2(b,2usize, year - hi * 100i64);
+  b[4usize] = '-';
+  put2(b,5usize, i64.from(d.month()));
+  b[7usize] = '-';
+  put2(b,8usize, i64.from(d.day()));
+  b[10usize] = 'T';
+  put2(b,11usize, i64.from(t.hour()));
+  b[13usize] = ':';
+  put2(b,14usize, i64.from(t.minute()));
+  b[16usize] = ':';
+  put2(b,17usize, i64.from(t.second()));
+  var at = 19usize;
+  var frac = i64.from(t.nanosecond());
+  if frac != 0i64 {
+    // The fraction's digits, trailing zeros dropped
+    var width = 9usize;
+    while frac % 10i64 == 0i64 {
+      frac = frac / 10i64;
+      width = width - 1usize;
+    }
+    b[19usize] = '.';
+    var k = 20usize + width;
+    while k > 20usize {
+      k = k - 1usize;
+      let q = frac / 10i64;
+      b[k] = u8.from(frac - q * 10i64) + '0';
+      frac = q;
+    }
+    at = 20usize + width;
+  }
+  b[at] = 'Z';
+  at + 1usize
+}
+
+// The RFC 3339 text of a Timestamp, as DateTime.fromTimestamp(t).rfc3339() gives it, without the divisions of a
+// day count and a day's nanoseconds: whole seconds are split once, the date is read by the Neri-Schneider
+// algorithm (days since 0000-03-01, a few multiplications and no era loop; "Euclidean Affine Functions and their
+// Application to Calendar Algorithms", 2021), valid for every day a Timestamp holds (the years 1677 to 2262)
+fn rfc3339OfTimestamp(t: Timestamp) String {
+  let n = t.unixNanos();
+  var secs = n / nsPerSecond;
+  var frac = n - secs * nsPerSecond;
+  if frac < 0i64 { secs = secs - 1i64; frac = frac + nsPerSecond; }
+  var days = secs / 86400i64;
+  var sod = secs - days * 86400i64;
+  if sod < 0i64 { days = days - 1i64; sod = sod + 86400i64; }
+  let rd = days + 719468i64;                       // days since 0000-03-01, positive over a Timestamp's range
+  let n1 = 4i64 * rd + 3i64;
+  let c = n1 / 146097i64;                          // the century
+  let nc = (n1 - c * 146097i64) / 4i64;            // the day of that century
+  let p2 = 2939745i64 * (4i64 * nc + 3i64);
+  let z = p2 / 4294967296i64;                      // the year of that century
+  let ny = (p2 - z * 4294967296i64) / 2939745i64 / 4i64;  // the day of that year, counted from March 1
+  let n3 = 2141i64 * ny + 197913i64;
+  let m = n3 / 65536i64;
+  let d = (n3 - m * 65536i64) / 2141i64 + 1i64;
+  var year = 100i64 * c + z;
+  var month = m;
+  if ny >= 306i64 { year = year + 1i64; month = month - 12i64; }
+  let hour = sod / 3600i64;
+  let minute = (sod - hour * 3600i64) / 60i64;
+  let date = Date(i32.from(year), i8.from(month), i8.from(d));
+  let tod = TimeOfDay(i8.from(hour), i8.from(minute), i8.from(sod - hour * 3600i64 - minute * 60i64), i32.from(frac));
+  var b = Array[u8, 32]() <- fill 0u8;
+  let len = rfc3339Bytes(date, tod, &mut b);
+  var out = String.withCapacity(32usize);
+  out.appendBytes(&b[0usize ..< len]);
+  out
+}
+
+// RFC 3339 in UTC of a date and time, as DateTime.rfc3339 writes it, appended to out
+fn rfc3339Into(out: &uni TextOut, d: Date, t: TimeOfDay) {
+  var b = Array[u8, 32]() <- fill 0u8;
+  let n = rfc3339Bytes(d, t, &mut b);
+  if n != 0usize { out <- (trust &b[0usize ..< n] as &str); return; }  // ASCII, so a str
+  var s = String.withCapacity(32usize);
+  appendDate(&uni s, d);
+  s.appendByte('T');
+  appendTime(&uni s, t);
+  s.appendByte('Z');
+  out <- s.view();
+}
+
 // hh:mm:ss and, when there is one, the fraction, its trailing zeros dropped
 fn appendTime(out: &uni String, t: TimeOfDay) {
   appendHms(out, t);
@@ -386,6 +484,8 @@ fn scanDateTime(text: &Array[u8], s: &uni Scan) DateTime {
   scanEnd(text, s, "the date-time");
   if s.failed { return DateTime(); }
   // Local time is UTC plus the offset, so UTC is local time less it
+  // (no offset, the usual 'Z': no conversion of the civil date there and back)
+  if offset == 0i64 { return DateTime.fromParts(date, tod); }
   DateTime.fromParts(date, tod) - Duration.fromMinutes(offset)
 }
 
@@ -402,7 +502,42 @@ fn timestampOrFail(dt: DateTime, s: &uni Scan, at: usize) Timestamp {
   }
 }
 
+// Two digits as a number, or -1 when either byte is not a digit
+fn pairAt(text: &Array[u8], at: usize) i64 inline {
+  let a = text[at];
+  let b = text[at + 1usize];
+  if a >= '0' && a <= '9' && b >= '0' && b <= '9' { i64.from(a - '0') * 10i64 + i64.from(b - '0') } else { -1i64 }
+}
+
+// The usual text, 'yyyy-mm-ddThh:mm:ssZ' (twenty bytes, no fraction, the offset 'Z'), taken in one
+// pass with the same checks as scanDateTime. False when the text is any other shape, has a value out
+// of range, or is a year whose day count could near the edge of a Timestamp (before 1678 or after
+// 2261): the general scan then answers, and says why
+fn fastTimestamp(text: &Array[u8], out: &mut Timestamp) bool {
+  if text.len != 20usize { return false; }
+  let c = text[10usize];
+  let z = text[19usize];
+  if text[4usize] != '-' || text[7usize] != '-' || (c != 'T' && c != 't') || text[13usize] != ':'
+    || text[16usize] != ':' || (z != 'Z' && z != 'z') { return false; }
+  let y1 = pairAt(text, 0usize);
+  let y2 = pairAt(text, 2usize);
+  let month = pairAt(text, 5usize);
+  let day = pairAt(text, 8usize);
+  let hour = pairAt(text, 11usize);
+  let minute = pairAt(text, 14usize);
+  let second = pairAt(text, 17usize);
+  if (y1 | y2 | month | day | hour | minute | second) < 0i64 { return false; }
+  let year = y1 * 100i64 + y2;
+  if year < 1678i64 || year > 2261i64 || month < 1i64 || month > 12i64 || day < 1i64
+    || day > daysInMonth(year, month) || hour > 23i64 || minute > 59i64 || second > 59i64 { return false; }
+  let days = daysFromCivil(year, month, day);
+  *out = Timestamp.fromUnixNanos(days * nsPerDay + (hour * 3600i64 + minute * 60i64 + second) * 1000000000i64);
+  true
+}
+
 fn parseTimestamp(text: &Array[u8]) Result[Timestamp, TimeError] {
+  var fast = Timestamp();
+  if fastTimestamp(text, &mut fast) { return Ok[Timestamp, TimeError](fast); }
   var s = newScan();
   let dt = scanDateTime(text, &uni s);
   let t = timestampOrFail(dt, &uni s, 0usize);
