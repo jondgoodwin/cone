@@ -80,17 +80,17 @@ struct Work is Sendable {
   sinkPort: u16;
 }
 
-fn openPort() usize {
+fn openPort() usize trust {
   CreateIoCompletionPort(0xFFFFFFFFFFFFFFFFusize, 0usize, 0usize, 1u32)
 }
 
 // A record answered: its count up by one; a second answer is counted
 fn answered(p: *OpCore) {
-  let n = mem.atomicAdd[u32](&(*(p as *OpRec[Ask])).ask.answers as *u32, 1u32, MemOrder.Relaxed);
+  let n = trust mem.atomicAdd[u32](&(*(p as *OpRec[Ask])).ask.answers as *u32, 1u32, MemOrder.Relaxed);
   if n != 0u32 {doubled.add(1u32);}
 }
 
-fn recvFromOn(pool: &OpPool[Ask], h: Handle) *OpCore {
+fn recvFromOn(pool: &OpPool[Ask], h: Handle) *OpCore trust {
   let r = pool.take(Ask(0u32));
   let c = &mut (*r).core as *OpCore as &uni OpCore;
   c.kind = diag.kindRecvFrom;
@@ -101,10 +101,10 @@ fn recvFromOn(pool: &OpPool[Ask], h: Handle) *OpCore {
 
 fn sendToOn(pool: &OpPool[Ask], h: Handle, port: u16, size: usize) *OpCore {
   let r = pool.take(Ask(0u32));
-  let c = &mut (*r).core as *OpCore as &uni OpCore;
+  let c = trust &mut (*r).core as *OpCore as &uni OpCore;
   c.kind = diag.kindSendTo;
   c.handle = h;
-  (*r).core.setPeer(SocketAddr.localhost(port));
+  trust (*r).core.setPeer(SocketAddr.localhost(port));
   var b = IoBuf(size + 8usize);
   if size == big {
     b.setLen(big);
@@ -166,7 +166,7 @@ fn worker(w: Work) u32 {
   var j = 0usize;
   while j < mine.len() {
     let p = *mine[j];
-    if mem.atomicLoad[u32](&(*(p as *OpRec[Ask])).ask.answers as *u32, MemOrder.Acquire) != 1u32 {unanswered.add(1u32);}
+    if trust (mem.atomicLoad[u32](&(*(p as *OpRec[Ask])).ask.answers as *u32, MemOrder.Acquire) != 1u32) {unanswered.add(1u32);}
     let rec = pool.dissolve(p as *OpRec[Ask]);
     j = j + 1usize;
   }
@@ -174,13 +174,13 @@ fn worker(w: Work) u32 {
   u32.from(mine.len())
 }
 
-fn report(what: &Array[u8], n: u32) {
+fn report(what: &Array[u8], n: u32) trust {
   eprintStr(what as &str);
   eprintUInt(u64.from(n));
   eprintStr("\n");
 }
 
-fn main() i32 {
+fn main() i32 trust {
   #if #os != .windows {
     return skip("Windows only: a datagram start listed after its issue is Windows' (shared.cone, STARTED UNDER THE SHARED LOCK)");
   } #else {
