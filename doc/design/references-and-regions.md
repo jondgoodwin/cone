@@ -562,7 +562,7 @@ represented; this section is what they must add up to.
   one passed in beside such a view, is asked as a writable one, since the method may hold
   a second `Rc` of the owner and store over it. A trait object that is the
   receiver lent as its own owner's, and holds the way back to it (row 968), is asked as
-  a lent owner it may replace (row 1714): code that calls a `Uni[Trait]` or `Uni[fn]` it holds
+  a lent owner it may replace: code that calls a `Uni[Trait]` or `Uni[fn]` it holds
   proves the one holder from the owner down, by `&uni` on each method that reaches it. The
   `self` of an async generator's body is no shared path to its own locals (only the body
   reaches the frame). A view that comes out of a call through a trait object has no known container,

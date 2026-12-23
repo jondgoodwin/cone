@@ -78,3 +78,12 @@ checker counts the closure's own environment as a shared path (the body is reach
 No spelling in the language proves that for a closure body (no `&uni` on a closure's self), so it needs design chat: the frame ruling's reasoning (only the body reaches
 the environment while it runs) fits only where nothing can hold the closure through a shared owner. It breaks sqlite's tests txn, panictxn and examples tour, preparecost,
 and in pegasus3d `pegasus`, `pegasuscore`, `pegasusserver`, `worldstore`, `accounts`, `accountservice` (`summary.txt` below). Pinned as reject cases 5 and 6 of `trait_vref_owner_counted`.
+
+## Counts and sweep coverage (lane 6036)
+The checker stops at 39 errors per compile, so the first sweep could not count httpconn beyond 39 (its sites by file are the ones in the first table; the
+verify logs `build/chk-httpconn-a.log` ... show it shrinking as readers were converted). With httpconn converted, httpclient had 4 refused sites
+(`build/chk-httpclient-a.log`) and actorhttp 32 errors (`build/chk-actorhttp-a.log`, 19 of them 1339). Every package's source, tests and examples are covered by
+`congo test --no-run` (200 packages: `build/sweep13.sum`, `build/r6-<pkg>-sw.log`), and the compiler's own `test/cases`, `doc/manual/examples` (the suite's
+"explain examples") by `test/run.py` (`build/suite-6036.log`). `samples/oslayer`, `samples/webgl` and the Cone Congo (`tools/congo`): see the sweep lines below.
+Sweep lines (lane 6036, branch compiler): `samples/oslayer` `congo check` clean (`build/sw36-oslayer.log`); the Cone Congo `congo.py build` in `tools/congo` builds (`build/sw36-congo.log`);
+`samples/webgl` has no trait object, closure or `Uni[..]` (grep), so no virtual call to refuse; it is a wasm-target sample `conec --checktree` alone cannot emit (Error 1002, `build/sw36-webgl.log`), not a refusal.

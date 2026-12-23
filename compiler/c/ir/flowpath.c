@@ -1401,7 +1401,7 @@ static PathSet *pwNarrowSet(PathSet *set, PathSet *from, INode *trait) {
 // its fields? While the body runs only the body reaches them: the executor and the wakers hold the
 // frame as an opaque handle and follow nothing inside it (as under 'opaq'), so the '&mut' its 'next'
 // is written with (the Iterator's signature) is no shared path to a field of it. What a field holds
-// that others reach (an 'Rc[mut]') is shared where that is read. (Row 1714)
+// that others reach (an 'Rc[mut]') is shared where that is read.
 static int pwIsAsyncFrameSelf(Place *refpl) {
     if (refpl->nsteps != 0 || refpl->deref || refpl->far || pwCurFn == NULL || !yieldAny())
         return 0;
