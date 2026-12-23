@@ -507,7 +507,9 @@ winstr/
   and each path `/LIBPATH:`; elsewhere `-lSDL3` and `-L`. The linker looks in
   `[link] paths` first, then where it always looks: on Windows the folders the
   `LIB` environment variable lists, which Visual Studio's environment sets to
-  the Windows SDK's (so `user32`, `shlwapi` or `synchronization` need no path).
+  the Windows SDK's (so `user32`, `shlwapi` or `synchronization` need no path);
+  on macOS Congo adds Homebrew's `lib` folder after them (`HOMEBREW_PREFIX`'s,
+  else `/opt/homebrew`).
 - **Any package may have `[link]`**, a program's too. A program importing a C
   package names nothing itself: `frame/examples/spin.cone` imports `sdl`
   (through `window`), and its manifest names `SDL3`.
@@ -711,8 +713,8 @@ are linked once: the higher `version` wins, and its section is used.
   `paths`, then in the folders `LIB` lists (as `[link]` does), and a library
   found nowhere stops the link naming it (a program says `needs sdl`).
 - **Linux and macOS**: `pkg-config --modversion` and `--libs-only-L` for the
-  module; failing that, the linker's search (`cc -print-file-name`) and the
-  `paths`, with the version `unknown` (accepted, and reported as unchecked). A
+  module; failing that, the `paths`, on macOS Homebrew's `lib` folder, and the
+  linker's search (`cc -print-file-name`), with the version `unknown` (accepted, and reported as unchecked). A
   library missing, or older than `version`, is fetched if a fetch is named for
   this system. Otherwise the build stops with a message naming the library,
   the version wanted, the version found and the package that usually has it

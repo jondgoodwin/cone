@@ -104,6 +104,7 @@ REPO_PACKAGES = REPO / "packages"
 # The repository's own build of the compiler, where CLAUDE.md's build steps put it: build/x64-release on Windows
 # and Linux, build/arm64-release on macOS (Apple silicon)
 REPO_BUILD = REPO / "build" / ("arm64-release" if HOST_OS == "macos" else "x64-release")
+HOMEBREW_LIB = Path(os.environ.get("HOMEBREW_PREFIX") or "/opt/homebrew") / "lib"     # Apple silicon's default
 REPO_CONEC = REPO_BUILD / ("conec.exe" if IS_WINDOWS else "conec")
 # The fetched-dependencies folder, which tools/deps/fetch.py fills and git
 # ignores: one folder per dependency (deps/openssl/), where Congo looks for a
@@ -2438,6 +2439,10 @@ class Linker:
         # A release link drops the sections no live code reaches, as Windows' /OPT:REF does: the compiler gives every
         # symbol a section of its own for this. The symbols the dynamic list exports stay roots. Debug links are left alone.
         strip_unreached = (["-Wl,-dead_strip"] if HOST_OS == "macos" else ["-Wl,--gc-sections"]) if release else []
+        # Homebrew's folder is not one Apple's linker looks in: a C library a package names (SDL3) is looked for there
+        # after the packages' own paths
+        if HOST_OS == "macos" and libraries and HOMEBREW_LIB.is_dir():
+            paths = [*paths, HOMEBREW_LIB]
         driver = sanitize_cc(self.tool) if SANITIZE[0] else self.tool
         return [driver, *map(str, objs), *extra, str(self.conestd),
                 *(f"-L{p}" for p in paths), *(f"-l{lib}" for lib in libraries),
@@ -2516,14 +2521,14 @@ def pkgconfig_probe(module: str) -> tuple[str, list[Path]] | None:
 def linker_search(lib: str, folders: list[Path], system: str = HOST_OS) -> Path | None:
     """The file the linker would link for a library, or None. Windows: <lib>.lib
     in the folders, then in those LIB lists. Elsewhere: lib<lib>.so (.dylib), or .a, in the
-    folders, then wherever the C compiler looks."""
+    folders, then on macOS in Homebrew's, then wherever the C compiler looks."""
     if system == "windows":
         for folder in (*folders, *env_folders("LIB")):
             if (folder / f"{lib}.lib").is_file():
                 return folder / f"{lib}.lib"
         return None
     names = [f"lib{lib}.dylib" if system == "macos" else f"lib{lib}.so", f"lib{lib}.a"]
-    for folder in folders:
+    for folder in [*folders, HOMEBREW_LIB] if system == "macos" else folders:
         for name in names:
             if (folder / name).is_file():
                 return folder / name
