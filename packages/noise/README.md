@@ -82,7 +82,7 @@ derivative's work. A `value` (or non-empty `d`) of the wrong length gives false 
 writes nothing. The compiler's default target is SSE2, where a four-lane 32-bit
 multiply and a vector floor are many instructions; the batch loops therefore also exist
 compiled for SSE4.1 (`@target`), and the call picks one with `mem.cpuHas("sse4.1")`: same
-bits either way, about 1.3-1.9x faster on the SSE4.1 path. The periodic forms and the other
+bits either way. On the bench VM (AMD EPYC, SSE4.1 path) the batch with the derivative took about 0.27x the time of the point calls. The periodic forms and the other
 fractals have no batch form.
 
 **Domain warp**: `warp2(p, seed, octaves, strength) f32` and `warp3`,
