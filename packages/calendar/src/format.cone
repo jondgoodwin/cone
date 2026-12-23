@@ -244,6 +244,42 @@ fn rfc3339Bytes(d: Date, t: TimeOfDay, b: &mut Array[u8, 32]) usize inline {
   at + 1usize
 }
 
+// The RFC 3339 text of a Timestamp, as DateTime.fromTimestamp(t).rfc3339() gives it, without the divisions of a
+// day count and a day's nanoseconds: whole seconds are split once, the date is read by the Neri-Schneider
+// algorithm (days since 0000-03-01, a few multiplications and no era loop; "Euclidean Affine Functions and their
+// Application to Calendar Algorithms", 2021), valid for every day a Timestamp holds (the years 1677 to 2262)
+fn rfc3339OfTimestamp(t: Timestamp) String {
+  let n = t.unixNanos();
+  var secs = n / nsPerSecond;
+  var frac = n - secs * nsPerSecond;
+  if frac < 0i64 { secs = secs - 1i64; frac = frac + nsPerSecond; }
+  var days = secs / 86400i64;
+  var sod = secs - days * 86400i64;
+  if sod < 0i64 { days = days - 1i64; sod = sod + 86400i64; }
+  let rd = days + 719468i64;                       // days since 0000-03-01, positive over a Timestamp's range
+  let n1 = 4i64 * rd + 3i64;
+  let c = n1 / 146097i64;                          // the century
+  let nc = (n1 - c * 146097i64) / 4i64;            // the day of that century
+  let p2 = 2939745i64 * (4i64 * nc + 3i64);
+  let z = p2 / 4294967296i64;                      // the year of that century
+  let ny = (p2 - z * 4294967296i64) / 2939745i64 / 4i64;  // the day of that year, counted from March 1
+  let n3 = 2141i64 * ny + 197913i64;
+  let m = n3 / 65536i64;
+  let d = (n3 - m * 65536i64) / 2141i64 + 1i64;
+  var year = 100i64 * c + z;
+  var month = m;
+  if ny >= 306i64 { year = year + 1i64; month = month - 12i64; }
+  let hour = sod / 3600i64;
+  let minute = (sod - hour * 3600i64) / 60i64;
+  let date = Date(i32.from(year), i8.from(month), i8.from(d));
+  let tod = TimeOfDay(i8.from(hour), i8.from(minute), i8.from(sod - hour * 3600i64 - minute * 60i64), i32.from(frac));
+  var b = Array[u8, 32]() <- fill 0u8;
+  let len = rfc3339Bytes(date, tod, &mut b);
+  var out = String.withCapacity(32usize);
+  out.appendBytes(&b[0usize ..< len]);
+  out
+}
+
 // RFC 3339 in UTC of a date and time, as DateTime.rfc3339 writes it, appended to out
 fn rfc3339Into(out: &uni TextOut, d: Date, t: TimeOfDay) {
   var b = Array[u8, 32]() <- fill 0u8;

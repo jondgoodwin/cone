@@ -11,3 +11,11 @@ Worktree C:/src/cone-wt-5913, branch lane-5913-textfmt3 (from lane 5901's 9a2cb0
 - rfc3339 parse: only the Z shortcut; no profile. DateTime.fromParts + timestampOf is days*ns; a direct path could skip DateTime for the UTC case in parseTimestamp.
 ## To finish
 Push branch, open NEW PR, VM run of the final head (timed request quiet:false via bench-vm-run.ps1 -BvLane 5913 bash C:/src/zz-pkgsweep-1695/vm-job.sh <master hash> <head hash> 7; master = d284a43bf's descendant origin/master base 'd284a43bf'), table with medians and spreads in PR (rows: url join/serialise, csv pull/readall, markup, f64, rfc3339 format/parse, u64 text/parse, httpdate parse), quality pass, result.json with left list.
+
+## Lane 5929 (successor of 5919)
+- 5919's timed run failed ('bash' not on PATH in the wrapper); request now uses C:/src/zz-pkgsweep-1695/vm-job.ps1 (runs Git bash).
+- New commit: calendar fastTimestamp (20-byte 'yyyy-mm-ddThh:mm:ssZ' read in one pass, same checks; anything else to the general scan); test usualShape in tests/rfc3339.cone (22 texts vs DateTime route + whole-second stride round trip; .out 158). Laptop A/B rfc3339_parse_1M 0.36. calendar/csv/markup/format/url/collections tests pass after merging origin/master (f5aba6bc7).
+- Tried, no gain, reverted: f64 grammar check fused into one pointer pass in core nbrParseFloat (A/B 1.078). f64 parse cost is conestd's fastScan digit loop (m*10+d dependency chain, 17-digit inputs); next idea there is 8-digits-at-a-time SWAR, which needs a conestd (compiler) build and an unaligned 8-byte load: not done.
+- csv pull laptop A/B 0.926 (commit e42bad8cb). url serialise (text()) is one capacity + ~10 appends already; the gap to Rust's url crate (a clone of its serialisation) needs the Url to keep one text: public shape, not done. u64 text (appendUInt) untouched, already optimised.
+- Still needing design chat: csv read-all / markup tree (Rows = List[List[String]], MarkupElement{name:String}) one-String-per-field/node shapes.
+- To finish: read the VM output (timed-output.txt in the lane folder), table (medians, spreads) into PR #2669 body, quality pass, result.json outcome pr.
