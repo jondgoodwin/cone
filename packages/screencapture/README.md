@@ -2,7 +2,8 @@
 
 Captures a window or a monitor of Windows into a picture of a chosen size, frame by frame, so a
 program can show it: as a material on a surface (`render`'s `addGpuTexture`) or, later, as an
-overlay's picture. Windows only (`os = ["windows"]`), Windows 10 version 1903 or later.
+overlay's picture. It captures on Windows 10 version 1903 or later. On macOS it builds but cannot
+capture: the lists are empty and a start is refused, so a program that uses it still runs there.
 
 It uses Windows Graphics Capture (`Windows.Graphics.Capture`), which captures one window as well as a
 monitor, and works on a window that other windows cover or that lies off the screen. The capturing is
@@ -15,6 +16,7 @@ src/scale.cone          scalePixels: the frame to the chosen size on the CPU (bo
 examples/capture.cone   capture <window title | desktop> <w> <h> <out.bmp> [seconds] [shared]: saves a frame, prints the path and ms a frame
 tests/shared.cone       a desktop frame through shared GPU memory against the CPU path's (skips with no monitor or no sharing)
 tests/scale.cone        the scaling, with no display
+tests/elsewhere.cone    off Windows: nothing listed, a start refused with the reason (skips on Windows)
 tests/desktop.cone      the monitors, a desktop capture's size and content, a refused handle (skips with no monitor)
 ```
 
