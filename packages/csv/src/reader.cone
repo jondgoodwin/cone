@@ -63,13 +63,17 @@ pub struct Record['a] {
 
   /// The fields as owned Strings
   pub fn toList(self: &) List[String] {
-    var out = List[String].withCapacity(self.spans.len());
+    let n = self.spans.len();
+    var out = List[String].withCapacity(n);
     var i = 0usize;
-    while i < self.spans.len() {
-      match self.get(i) {
-        case let Some(f) { out.push(String.from(f)); }
-        case is None { }
-      }
+    while i < n {
+      // The span is read in place: no Option, and the bytes copied once, into a String sized to them
+      let sp = &self.spans[i];
+      let sv: &Array[u8] = self.scratch.view();
+      let bytes = if sp.inScratch { sv } else { self.src };
+      var s = String.withCapacity(sp.end - sp.start);
+      s.appendBytes(&bytes[sp.start ..< sp.end]);
+      out.push(s);
       i = i + 1usize;
     }
     out
@@ -257,6 +261,8 @@ pub struct Reader['a] {
     if self.checkUtf8 {
       var i = recStart;
       while i < self.pos {
+        // An ASCII byte is its own width: no call for it
+        if src[i] < 0x80u8 { i = i + 1usize; continue; }
         let k = str.utf8Width(src, i);
         if k == 0usize {
           self.fail(ErrorKind.BadUtf8, i, "the bytes are not UTF-8");
