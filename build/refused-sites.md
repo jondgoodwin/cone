@@ -51,3 +51,30 @@ callers that hold a `&` cannot supply: that is the open question below.
    (c) leaving the sites refused, is a design decision.
 2. An async-frame local `Uni[..]` receiver (`await g.next(b)`: archivestage, actorhttp, 3 tests) is refused as "a path other references share": a design finding
    (the local is one holder; the frame is the shared path) before any code edit.
+
+# Judgement and conversion (lanes 5995 / 5999 / 6004 / 6013, row 1714)
+
+Design chat's ruling of 23 Dec 09:4x answered both open questions above: the proof is carried from the owner down (`&uni`), and an async-frame local is one holder
+(checker fix, `pwIsAsyncFrameSelf`, flowpath.c). Every site below is **one holder**; none is a second holder in package or pegasus3d code.
+
+| package | sites | judgement | done |
+|---|---|---|---|
+| httpconn | clientconn, serverconn, driver (the `Uni[Layer]` reads: `isOpen`, `givesRecords`, `lay(c)`...) | one holder: the Layer is a field of the connection, which the driver owns | the connection readers, `lay`, ServerProto/ClientProto read methods take `&uni` from the owner down (trait `Layer.isOpen` stays `&`) |
+| httpclient | client.cone 235 242 343 630 (`Uni[Http3]`), core.cone `ClientCore.next/on/...` | one holder: the core is the client's own field | `ConnFacts`, `Wire` and the core's methods take `&uni`; tests coredrive/origindrive pass `&uni r.fk` |
+| actorhttp | h3adapt (`Uni[H3ServerConn]`/`Uni[H3ClientConn]`), clientactor | one holder: each adapter holds its connection alone | adapters' wrappers `&uni`; clientquic/clientactor pass the connector `&imm` (it is an `Arc[imm, Uni[H3Connector]]`: nothing reshapes it) |
+| actorhttp | stream.cone 92, serverexchanges.cone 132, responder.cone 367 (`await x.next(..)` on a frame local) | one holder: only the body reaches a frame's locals | cleared by the checker fix, no source change |
+| archivestage | extractor.cone 145 | the same frame local | cleared by the checker fix |
+| h3driver | tests h3actors, h3endpoint, h3value, listenerbusy (`&Uni[H3Connector]`, `&Uni[H3Acceptor]`, `&Uni[ClientProto]` parameters) | one holder (a test's local owner, or `Arc[imm, ..]` shared across threads, nothing reshapes it) | `&imm Uni[..]`; `roomDyn(&uni dyn)` |
+| chatapi, httpdecode, h3driver src | (fail only because they build httpconn) | | clean now |
+| tests: closure_dynamic, ref_owner_field, collection_closure_holds_owner_success, closure_field_call, trait_vref_owner_nested, trait_vref_final | | converted to `&uni`; closure_field_call's `viaRef` takes a local counted owner of the closure (`let keep = b.shared;`) | pass |
+| tests: trait_vref_owner_counted (new), closure_field_call_reject (new) | the `&mut`/counted-owner forms | kept as reject cases (the hole in test form: two counted owners of one value, a `Grc[mut]` owner) | 6 and 2 diagnostics |
+| reject tests with new counts | collection_flow_closure_holds_owner 4, _reshape_global 8, _reshape_global_param 7, _reshape_handed_trait 17, _reshape_virtual_result 9, _view_shared_path 19, _shapekeeping_held 10, region_flow_owner_kinds 21 | each extra diagnostic is the receiver ask at a call through a held virtual | annotated |
+
+## Left refused: a closure BODY that calls a captured `Uni[fn]` (open finding, not a second holder)
+`packages/sqlite/src/sqlite.cone:728` (`transactIn[T]`: `fn(c: &Conn) [var w = work] ... { ...; let r = w(c); ... }`) and
+`C:\src\pegasus3d\accounts\src\accounts.cone:1503` (the same shape with `&uni Ops`). The call is a closure body calling a captured `Uni[fn]`; the
+checker counts the closure's own environment as a shared path (the body is reached through a `&`/`&mut` of an owner it cannot see: the closure may be held in an
+`Rc[mut]`), so the captured function could replace the closure that owns it. There is no second holder in the code: the closure is made, handed to `submit`, and owned once.
+No spelling in the language proves that for a closure body (no `&uni` on a closure's self), so it needs design chat: the frame ruling's reasoning (only the body reaches
+the environment while it runs) fits only where nothing can hold the closure through a shared owner. It breaks sqlite's tests txn, panictxn and examples tour, preparecost,
+and in pegasus3d `pegasus`, `pegasuscore`, `pegasusserver`, `worldstore`, `accounts`, `accountservice` (`summary.txt` below). Pinned as reject cases 5 and 6 of `trait_vref_owner_counted`.
