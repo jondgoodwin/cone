@@ -1,0 +1,767 @@
+// ======== Mesh simplification: quadric error edge collapses taken in bulk ========
+//
+// meshoptimizer's method (Zeux's `meshopt_simplify`, after Garland and Heckbert's quadric
+// error metrics, SIGGRAPH 1997), on an indexed triangle mesh, with no half-edge mesh:
+//
+// - Vertices that sit at one position (bit for bit) are WEDGES of one welded vertex when their
+//   uv, normal or colour differ. 'remap' names the welded vertex (its first wedge), 'wedge'
+//   links the wedges of one position in a ring.
+// - Every vertex has a KIND from the open edges about it (an open edge has no triangle running the
+//   other way between the same two vertices): MANIFOLD, BORDER (one open edge in and one out, one
+//   wedge), SEAM (two wedges, each with one open edge in and one out, the two chains paired: a
+//   uv or normal seam), COMPLEX (a single wedge that is not a clean fan) and LOCKED (three wedges or
+//   more, a seam on a border, a pairing that is not clean). A manifold vertex may collapse onto any
+//   vertex, a border vertex only along a border edge, a seam vertex only along a seam (its wedge
+//   pair goes with it); COMPLEX and LOCKED vertices never move, so a cube's hard edges stay.
+// - Each welded vertex has a quadric: the planes of its triangles, each weighted by the root of the
+//   triangle's area (as meshoptimizer does: the error then grows linearly with the distance, and a
+//   large flat area does not average a bump away), and, for border edges, a plane through the edge
+//   square to its triangle (weight 'BORDER_WEIGHT' x length, mixed with the triangle's own plane), so a
+//   border holds its line. A collapse adds the quadric of the vertex that goes to that of the one it
+//   joins. The error of collapsing a vertex onto another is its quadric at the other's position,
+//   divided by the weight: a mean squared distance, whose root is the distance the surface moves,
+//   in the mesh's units.
+// - A pass lists one collapse for each edge, with the cheaper direction and its error, sorts them
+//   by error (a radix sort on the float's bits), and takes them in that order. A vertex a collapse
+//   touches is locked for the rest of the pass, a collapse that would turn a triangle over is
+//   refused, and the pass ends at the number of triangles asked for, or at the first collapse over
+//   the error budget, or at the first one dearer than 1.5 times the one that would be the last if
+//   each collapse took two triangles (meshoptimizer's rule): a pass that takes more cannot see the
+//   cheaper collapses its own collapses make (the quadrics grow). The triangles that collapsed are
+//   dropped from the index buffer and the next pass starts from what is left, until the target is
+//   met or nothing can collapse.
+// - Last, each manifold vertex that survives moves to the best point of its quadric
+//   (meshoptimizer's solvePositions), unless that is far from where it was, would turn a triangle
+//   over, or costs more error. Every other vertex keeps its source position, bit for bit.
+// Positions are scaled into the unit cube first, as meshoptimizer does, so the f32 quadrics keep
+// their digits; errors are scaled back at the end.
+
+const KIND_MANIFOLD = 0u32;
+const KIND_BORDER = 1u32;
+const KIND_SEAM = 2u32;
+const KIND_COMPLEX = 3u32;
+const KIND_LOCKED = 4u32;
+
+const BORDER_WEIGHT = 10.f;
+
+// A quadric: the sum of w (n . p + d)^2 over planes, as the coefficients of a symmetric form
+struct SimpQuadric {
+  a00: f32;
+  a11: f32;
+  a22: f32;
+  a10: f32;
+  a20: f32;
+  a21: f32;
+  b0: f32;
+  b1: f32;
+  b2: f32;
+  c: f32;
+  w: f32;                         // the sum of the weights
+}
+
+fn quadricOfPlane(n: Vec3, d: f32, w: f32) SimpQuadric {
+  SimpQuadric(w * n.x * n.x, w * n.y * n.y, w * n.z * n.z, w * n.y * n.x, w * n.z * n.x, w * n.z * n.y,
+    w * n.x * d, w * n.y * d, w * n.z * d, w * d * d, w)
+}
+
+fn quadricSum(a: SimpQuadric, b: SimpQuadric) SimpQuadric {
+  SimpQuadric(a.a00 + b.a00, a.a11 + b.a11, a.a22 + b.a22, a.a10 + b.a10, a.a20 + b.a20, a.a21 + b.a21,
+    a.b0 + b.b0, a.b1 + b.b1, a.b2 + b.b2, a.c + b.c, a.w + b.w)
+}
+
+// The mean squared distance of the planes of 'q' from p
+fn quadricError(q: SimpQuadric, p: Vec3) f32 {
+  let r = q.a00 * p.x * p.x + q.a11 * p.y * p.y + q.a22 * p.z * p.z
+    + 2. * (q.a10 * p.x * p.y + q.a20 * p.x * p.z + q.a21 * p.y * p.z + q.b0 * p.x + q.b1 * p.y + q.b2 * p.z) + q.c;
+  if q.w > 0. && r > 0. { r / q.w } else { 0. }
+}
+
+fn canCollapse(k0: u32, k1: u32) bool {
+  if k0 == KIND_MANIFOLD { true } else if k0 == KIND_BORDER { k1 == KIND_BORDER } else if k0 == KIND_SEAM { k1 == KIND_SEAM } else { false }
+}
+
+// The triangles about each vertex, as (next, previous) vertices in the triangle's winding
+struct SimpAdj {
+  off: List[u32];                 // per vertex, plus one: where its entries start
+  nxt: List[u32];
+  prv: List[u32];
+  cur: List[u32];
+}
+
+fn buildAdjacency(a: &uni SimpAdj, idx: &List[u32], nv: usize) {
+  a.off.clear();
+  a.off.resize(nv + 1usize, 0u32);
+  let n = idx.len();
+  var i = 0usize;
+  while i < n {
+    let v = usize.from(*idx[i]);
+    a.off.set(v + 1usize, *a.off[v + 1usize] + 1u32);
+    i = i + 1usize;
+  }
+  i = 0usize;
+  while i < nv {
+    a.off.set(i + 1usize, *a.off[i + 1usize] + *a.off[i]);
+    i = i + 1usize;
+  }
+  a.cur.clear();
+  a.cur.resize(nv, 0u32);
+  i = 0usize;
+  while i < nv {
+    a.cur.set(i, *a.off[i]);
+    i = i + 1usize;
+  }
+  a.nxt.clear();
+  a.nxt.resize(n, 0u32);
+  a.prv.clear();
+  a.prv.resize(n, 0u32);
+  var t = 0usize;
+  while t < n {
+    var e = 0usize;
+    while e < 3usize {
+      let v = usize.from(*idx[t + e]);
+      let k = usize.from(*a.cur[v]);
+      a.cur.set(v, *a.cur[v] + 1u32);
+      a.nxt.set(k, *idx[t + (if e == 2usize { 0usize } else { e + 1usize })]);
+      a.prv.set(k, *idx[t + (if e == 0usize { 2usize } else { e - 1usize })]);
+      e = e + 1usize;
+    }
+    t = t + 3usize;
+  }
+}
+
+// Whether the triangles the collapse of v0 onto v1 leaves (those about v0 not holding v1) would turn over
+fn flipsAfter(a: &SimpAdj, pos: &List[Vec3], cr: &List[u32], v0: u32, v1: u32) bool {
+  let p0 = *pos[usize.from(v0)];
+  let p1 = *pos[usize.from(v1)];
+  var k = usize.from(*a.off[usize.from(v0)]);
+  let end = usize.from(*a.off[usize.from(v0) + 1usize]);
+  while k < end {
+    let x = *cr[usize.from(*a.nxt[k])];
+    let y = *cr[usize.from(*a.prv[k])];
+    if x != v1 && y != v1 && x != y {
+      let px = *pos[usize.from(x)];
+      let e = *pos[usize.from(y)] - px;
+      if e.cross(p0 - px).dot(e.cross(p1 - px)) <= 0. { return true; }
+    }
+    k = k + 1usize;
+  }
+  false
+}
+
+// A quadric's best point, and whether the solve was well conditioned (meshoptimizer's quadricSolve: LDL^T of the 3x3 form)
+struct Solved {
+  p: Vec3;
+  ok: bool;
+}
+
+fn quadricSolve(q: SimpQuadric) Solved {
+  let eps = 1e-6 * q.w;
+  let d0 = q.a00;
+  let l10 = q.a10 / d0;
+  let l20 = q.a20 / d0;
+  let d1 = q.a11 - q.a10 * l10;
+  let dl21 = q.a21 - q.a20 * l10;
+  let l21 = dl21 / d1;
+  let d2 = q.a22 - q.a20 * l20 - dl21 * l21;
+  // L y = -b, D z = y, L^T p = z
+  let y0 = 0. - q.b0;
+  let y1 = 0. - q.b1 - l10 * y0;
+  let y2 = 0. - q.b2 - l20 * y0 - l21 * y1;
+  let z0 = y0 / d0;
+  let z1 = y1 / d1;
+  let z2 = y2 / d2;
+  let pz = z2;
+  let py = z1 - l21 * pz;
+  let px = z0 - l10 * py - l20 * pz;
+  Solved(Vec3(px, py, pz), d0.abs() > eps && d1.abs() > eps && d2.abs() > eps)
+}
+
+// Whether moving v (at its position) to p would turn a triangle about it by more than about 75 degrees (meshoptimizer's
+// hasTriangleFlip: the plain test, over 90, lets a series of near-90 moves flip through)
+fn turnsOver(a: &SimpAdj, pos: &List[Vec3], v: usize, p: Vec3) bool {
+  let p0 = *pos[v];
+  var k = usize.from(*a.off[v]);
+  let end = usize.from(*a.off[v + 1usize]);
+  while k < end {
+    let px = *pos[usize.from(*a.nxt[k])];
+    let e = *pos[usize.from(*a.prv[k])] - px;
+    let n0 = e.cross(p0 - px);
+    let n1 = e.cross(p - px);
+    if n0.dot(n1) <= 0.25 * (n0.lengthSquared() * n1.lengthSquared()).sqrt() { return true; }
+    k = k + 1usize;
+  }
+  false
+}
+
+// The greatest distance from v to a vertex it shares a triangle with
+fn neighbourRadius(a: &SimpAdj, pos: &List[Vec3], v: usize) f32 {
+  let p0 = *pos[v];
+  var r = 0.f;
+  var k = usize.from(*a.off[v]);
+  let end = usize.from(*a.off[v + 1usize]);
+  while k < end {
+    let d1 = (*pos[usize.from(*a.nxt[k])] - p0).lengthSquared();
+    let d2 = (*pos[usize.from(*a.prv[k])] - p0).lengthSquared();
+    if d1 > r { r = d1; }
+    if d2 > r { r = d2; }
+    k = k + 1usize;
+  }
+  r.sqrt()
+}
+
+// Edge loops follow the vertices a pass collapsed
+fn remapLoops(lp: &uni List[u32], cr: &List[u32]) {
+  let n = lp.len();
+  var i = 0usize;
+  while i < n {
+    let l = *lp[i];
+    if l != NoIndex {
+      let r = *cr[usize.from(l)];
+      if usize.from(r) == i {
+        let ll = *lp[usize.from(l)];
+        lp.set(i, if ll != NoIndex { *cr[usize.from(ll)] } else { NoIndex });
+      } else {
+        lp.set(i, r);
+      }
+    }
+    i = i + 1usize;
+  }
+}
+
+// 'order' = the indices 0..n by their error, least first (the float's bits as the key, two passes of 11 bits)
+fn orderByError(err: &List[f32], order: &uni List[u32], tmp: &uni List[u32], counts: &uni List[u32]) {
+  let n = err.len();
+  order.clear();
+  tmp.clear();
+  var i = 0usize;
+  while i < n {
+    order.push(u32.from(i));
+    tmp.push(0u32);
+    i = i + 1usize;
+  }
+  var pass = 0u32;
+  while pass < 2u32 {
+    let shift = 10u32 + 11u32 * pass;
+    counts.clear();
+    counts.resize(2049usize, 0u32);
+    i = 0usize;
+    while i < n {
+      let k = usize.from(((*err[usize.from(*order[i])]).bits() >> shift) & 2047u32);
+      counts.set(k + 1usize, *counts[k + 1usize] + 1u32);
+      i = i + 1usize;
+    }
+    i = 0usize;
+    while i < 2048usize {
+      counts.set(i + 1usize, *counts[i + 1usize] + *counts[i]);
+      i = i + 1usize;
+    }
+    i = 0usize;
+    while i < n {
+      let c = *order[i];
+      let k = usize.from(((*err[usize.from(c)]).bits() >> shift) & 2047u32);
+      tmp.set(usize.from(*counts[k]), c);
+      counts.set(k, *counts[k] + 1u32);
+      i = i + 1usize;
+    }
+    i = 0usize;
+    while i < n {
+      order.set(i, *tmp[i]);
+      i = i + 1usize;
+    }
+    pass = pass + 1u32;
+  }
+}
+
+// Whether source vertices a and b of 'm' carry the same attributes
+fn sameCorner(m: &Mesh, hasN: bool, hasUv: bool, hasC: bool, a: usize, b: usize) bool {
+  if hasN {
+    let x = *m.normals[a];
+    let y = *m.normals[b];
+    if x.x != y.x || x.y != y.y || x.z != y.z { return false; }
+  }
+  if hasUv {
+    let x = *m.uvs[a];
+    let y = *m.uvs[b];
+    if x.x != y.x || x.y != y.y { return false; }
+  }
+  if hasC {
+    let x = *m.colors[a];
+    let y = *m.colors[b];
+    if x.red != y.red || x.green != y.green || x.blue != y.blue || x.alpha != y.alpha { return false; }
+  }
+  true
+}
+
+// The manifold vertices the triangles of 'idx' use go to the best point of their quadric, as meshoptimizer's
+// solvePositions does, so the surface a level keeps is the one the errors measured, not the one the source's
+// corners give. A move is refused if it is farther than the longest edge about the vertex, turns a triangle
+// over, or costs more than 1.5 times the error of the vertex where it is.
+fn placeVertices(adj: &uni SimpAdj, idx: &List[u32], kind: &List[u32], remap: &List[u32], wedge: &List[u32],
+    quad: &List[SimpQuadric], pos: &uni List[Vec3], moved: &uni List[bool]) {
+  let nv = kind.len();
+  buildAdjacency(adj, idx, nv);
+  var sv = 0usize;
+  while sv < nv {
+    if *kind[sv] == KIND_MANIFOLD && *remap[sv] == u32.from(sv) && *wedge[sv] == u32.from(sv) && *adj.off[sv + 1usize] > *adj.off[sv] {
+      let vp = *pos[sv];
+      let qv = *quad[sv];
+      // a point quadric at the vertex steadies the solve
+      let wq = qv.w * 1e-4;
+      let sq = quadricSum(qv, SimpQuadric(wq, wq, wq, 0., 0., 0., 0. - wq * vp.x, 0. - wq * vp.y, 0. - wq * vp.z, wq * vp.lengthSquared(), wq));
+      let sol = quadricSolve(sq);
+      let nr = neighbourRadius(adj, pos, sv);
+      if sol.ok && (sol.p - vp).lengthSquared() <= nr * nr && !turnsOver(adj, pos, sv, sol.p)
+        && quadricError(qv, sol.p) <= quadricError(qv, vp) * 1.5 + 1e-6 {
+        pos.set(sv, sol.p);
+        moved.set(sv, true);
+      }
+    }
+    sv = sv + 1usize;
+  }
+}
+
+/// A simplified mesh, the greatest error of a collapse made (in the mesh's units), and the
+/// triangles of the source dropped for having no area
+struct Simplified {
+  mesh: Mesh;
+  error: f32;
+  degenerate: u32;
+}
+
+// 'm' simplified until it has at most 'floorFaces' triangles, or the next collapse would cost more
+// than 'budget'. 'withNormals': the mesh's normals (or smooth ones made from its triangles, if it has none)
+// are attributes: where they differ at a position the vertex is a seam; without, they are left out and the
+// result has none.
+fn simplifyMesh(m: &Mesh, withNormals: bool, floorFaces: u32, budget: f32) Simplified {
+  let n = m.positions.len();
+  let tris = m.indices.len() / 3usize;
+  var shaded = Mesh();
+  let needNormals = withNormals && m.normals.len() != n;
+  if needNormals {
+    shaded.append(m);
+    shaded.computeSmoothNormals();
+  }
+  // 'src' carries the attributes
+  let src = if needNormals { &shaded } else { m };
+  let hasN = withNormals;
+  let hasUv = m.uvs.len() == n;
+  let hasC = m.colors.len() == n;
+
+  // The box, to scale into the unit cube
+  var lo = Vec3(0., 0., 0.);
+  var hi = Vec3(0., 0., 0.);
+  if n > 0usize {
+    lo = *m.positions[0usize];
+    hi = lo;
+    var i = 1usize;
+    while i < n {
+      let p = *m.positions[i];
+      lo = lo.min(p);
+      hi = hi.max(p);
+      i = i + 1usize;
+    }
+  }
+  let ext = hi - lo;
+  var scale = ext.x;
+  if ext.y > scale { scale = ext.y; }
+  if ext.z > scale { scale = ext.z; }
+  if scale <= 0. { scale = 1.; }
+  let inv = 1. / scale;
+
+  // Work vertices: the source's, with those of one position and equal attributes made one
+  let welded = weldVertices(m);
+  var firstOf = List[u32].withCapacity(welded.positions.len());
+  var i0 = 0usize;
+  while i0 < welded.positions.len() {
+    firstOf.push(NoIndex);
+    i0 = i0 + 1usize;
+  }
+  var wsrc = List[u32].withCapacity(n);          // per work vertex: a source vertex
+  var remap = List[u32].withCapacity(n);
+  var wedge = List[u32].withCapacity(n);
+  var toWork = List[u32].withCapacity(n);
+  var pos = List[Vec3].withCapacity(n);
+  var i1 = 0usize;
+  while i1 < n {
+    let g = usize.from(*welded.map[i1]);
+    let first = *firstOf[g];
+    var found = NoIndex;
+    if first == NoIndex {
+      found = u32.from(wsrc.len());
+      wsrc.push(u32.from(i1));
+      remap.push(found);
+      wedge.push(found);
+      pos.push((*m.positions[i1] - lo) * inv);
+      firstOf.set(g, found);
+    } else {
+      var x = first;
+      var go = true;
+      while go {
+        if sameCorner(src, hasN, hasUv, hasC, usize.from(*wsrc[usize.from(x)]), i1) { found = x; go = false; }
+        else {
+          x = *wedge[usize.from(x)];
+          if x == first { go = false; }
+        }
+      }
+      if found == NoIndex {
+        found = u32.from(wsrc.len());
+        wsrc.push(u32.from(i1));
+        remap.push(first);
+        wedge.push(*wedge[usize.from(first)]);
+        wedge.set(usize.from(first), found);
+        pos.push((*m.positions[i1] - lo) * inv);
+      }
+    }
+    toWork.push(found);
+    i1 = i1 + 1usize;
+  }
+  let nv = wsrc.len();
+
+  // The triangles, less those with no area
+  var idx = List[u32].withCapacity(tris * 3usize);
+  var tid = List[u32].withCapacity(tris);
+  var degenerate = 0u32;
+  var t0 = 0usize;
+  while t0 < tris {
+    let a = *toWork[usize.from(*m.indices[t0 * 3usize])];
+    let b = *toWork[usize.from(*m.indices[t0 * 3usize + 1usize])];
+    let c = *toWork[usize.from(*m.indices[t0 * 3usize + 2usize])];
+    let ra = *remap[usize.from(a)];
+    let rb = *remap[usize.from(b)];
+    let rc = *remap[usize.from(c)];
+    let pa = *pos[usize.from(a)];
+    if ra == rb || rb == rc || ra == rc || (*pos[usize.from(b)] - pa).cross(*pos[usize.from(c)] - pa).lengthSquared() <= 0. {
+      degenerate = degenerate + 1u32;
+    } else {
+      idx.push(a);
+      idx.push(b);
+      idx.push(c);
+      tid.push(u32.from(t0));
+    }
+    t0 = t0 + 1usize;
+  }
+
+  // Kinds, edge loops, quadrics
+  var adj = SimpAdj(List[u32](), List[u32](), List[u32](), List[u32]());
+  buildAdjacency(&uni adj, &idx, nv);
+  var openIn = List[u32].withCapacity(nv);
+  var openOut = List[u32].withCapacity(nv);
+  var loop = List[u32].withCapacity(nv);
+  var loopback = List[u32].withCapacity(nv);
+  var kind = List[u32].withCapacity(nv);
+  var v0 = 0usize;
+  while v0 < nv {
+    openIn.push(0u32);
+    openOut.push(0u32);
+    loop.push(NoIndex);
+    loopback.push(NoIndex);
+    kind.push(KIND_LOCKED);
+    v0 = v0 + 1usize;
+  }
+  var openEdge = List[bool].withCapacity(idx.len());
+  var t1 = 0usize;
+  while t1 < idx.len() {
+    var e = 0usize;
+    while e < 3usize {
+      let a = *idx[t1 + e];
+      let b = *idx[t1 + (if e == 2usize { 0usize } else { e + 1usize })];
+      // is there a triangle with the edge b -> a?
+      var has = false;
+      var k = usize.from(*adj.off[usize.from(b)]);
+      let end = usize.from(*adj.off[usize.from(b) + 1usize]);
+      while k < end && !has {
+        if *adj.nxt[k] == a { has = true; }
+        k = k + 1usize;
+      }
+      openEdge.push(!has);
+      if !has {
+        openOut.set(usize.from(a), *openOut[usize.from(a)] + 1u32);
+        openIn.set(usize.from(b), *openIn[usize.from(b)] + 1u32);
+        if *loop[usize.from(a)] == NoIndex { loop.set(usize.from(a), b); }
+        if *loopback[usize.from(b)] == NoIndex { loopback.set(usize.from(b), a); }
+      }
+      e = e + 1usize;
+    }
+    t1 = t1 + 3usize;
+  }
+  var w0 = 0usize;
+  while w0 < nv {
+    if *remap[w0] == u32.from(w0) {
+      let u = *wedge[w0];
+      if usize.from(u) == w0 {
+        let oi = *openIn[w0];
+        let oo = *openOut[w0];
+        kind.set(w0, if oi == 0u32 && oo == 0u32 { KIND_MANIFOLD } else if oi == 1u32 && oo == 1u32 { KIND_BORDER } else { KIND_COMPLEX });
+      } else if *wedge[usize.from(u)] == u32.from(w0) {
+        let uu = usize.from(u);
+        if *openIn[w0] == 1u32 && *openOut[w0] == 1u32 && *openIn[uu] == 1u32 && *openOut[uu] == 1u32
+          && *remap[usize.from(*loop[w0])] == *remap[usize.from(*loopback[uu])]
+          && *remap[usize.from(*loopback[w0])] == *remap[usize.from(*loop[uu])] {
+          kind.set(w0, KIND_SEAM);
+          kind.set(uu, KIND_SEAM);
+        }
+      }
+    }
+    w0 = w0 + 1usize;
+  }
+  var quad = List[SimpQuadric].withCapacity(nv);
+  var q0 = 0usize;
+  while q0 < nv {
+    quad.push(quadricOfPlane(Vec3(0., 0., 0.), 0., 0.));
+    q0 = q0 + 1usize;
+  }
+  var t2 = 0usize;
+  while t2 < idx.len() {
+    let a = *idx[t2];
+    let b = *idx[t2 + 1usize];
+    let c = *idx[t2 + 2usize];
+    let pa = *pos[usize.from(a)];
+    let pb = *pos[usize.from(b)];
+    let pc = *pos[usize.from(c)];
+    let cp = (pb - pa).cross(pc - pa);
+    let area2 = cp.length();
+    let nrm = cp * (1. / area2);
+    // weighted by the root of the area, as meshoptimizer does (the error then scales linearly, which keeps silhouettes)
+    let tq = quadricOfPlane(nrm, 0. - nrm.dot(pa), area2.sqrt());
+    let ra = usize.from(*remap[usize.from(a)]);
+    let rb = usize.from(*remap[usize.from(b)]);
+    let rc = usize.from(*remap[usize.from(c)]);
+    quad.set(ra, quadricSum(*quad[ra], tq));
+    quad.set(rb, quadricSum(*quad[rb], tq));
+    quad.set(rc, quadricSum(*quad[rc], tq));
+    // a border edge holds its line: a plane through it, square to the triangle
+    var e = 0usize;
+    while e < 3usize {
+      if *openEdge[t2 + e] {
+        let ea = *idx[t2 + e];
+        let eb = *idx[t2 + (if e == 2usize { 0usize } else { e + 1usize })];
+        if *kind[usize.from(ea)] == KIND_BORDER && *kind[usize.from(eb)] == KIND_BORDER {
+          let p0 = *pos[usize.from(ea)];
+          let d = *pos[usize.from(eb)] - p0;
+          let len = d.length();
+          let dir = d * (1. / len);
+          let other = *pos[usize.from(if e == 0usize { c } else if e == 1usize { a } else { b })] - p0;
+          var sq = other - dir * other.dot(dir);
+          let sl = sq.length();
+          if len > 0. && sl > 0. {
+            sq = sq * (1. / sl);
+            var eq = quadricOfPlane(sq, 0. - sq.dot(p0), len * BORDER_WEIGHT);
+            // mixed with the triangle's own plane at the same weight, whose weight is left out of the divisor, so both directions are steady
+            var et = quadricOfPlane(nrm, 0. - nrm.dot(pa), area2.sqrt() * BORDER_WEIGHT);
+            et.w = 0.;
+            eq = quadricSum(eq, et);
+            let ma = usize.from(*remap[usize.from(ea)]);
+            let mb = usize.from(*remap[usize.from(eb)]);
+            quad.set(ma, quadricSum(*quad[ma], eq));
+            quad.set(mb, quadricSum(*quad[mb], eq));
+          }
+        }
+      }
+      e = e + 1usize;
+    }
+    t2 = t2 + 3usize;
+  }
+
+  // The passes
+  let limit = (budget * inv) * (budget * inv);
+  let target = usize.from(floorFaces);
+  var maxErr = 0.f;
+  var cand0 = List[u32]();
+  var cand1 = List[u32]();
+  var candErr = List[f32]();
+  var order = List[u32]();
+  var tmp = List[u32]();
+  var counts = List[u32]();
+  var cr = List[u32].withCapacity(nv);
+  var locked = List[bool].withCapacity(nv);
+  var c0 = 0usize;
+  while c0 < nv {
+    cr.push(u32.from(c0));
+    locked.push(false);
+    c0 = c0 + 1usize;
+  }
+  var moved = List[bool].withCapacity(nv);
+  var mv = 0usize;
+  while mv < nv {
+    moved.push(false);
+    mv = mv + 1usize;
+  }
+  var done = false;
+  while idx.len() / 3usize > target && !done {
+    buildAdjacency(&uni adj, &idx, nv);
+    cand0.clear();
+    cand1.clear();
+    candErr.clear();
+    var t = 0usize;
+    while t < idx.len() {
+      var e = 0usize;
+      while e < 3usize {
+        let ia = *idx[t + e];
+        let ib = *idx[t + (if e == 2usize { 0usize } else { e + 1usize })];
+        let r0 = *remap[usize.from(ia)];
+        let r1 = *remap[usize.from(ib)];
+        let k0 = *kind[usize.from(ia)];
+        let k1 = *kind[usize.from(ib)];
+        let can01 = canCollapse(k0, k1);
+        let can10 = canCollapse(k1, k0);
+        var ok = r0 != r1 && (can01 || can10);
+        // an edge between two vertices is listed once: from the lesser, unless it can run one way only (a border)
+        if ok && r0 > r1 && !(k0 == KIND_BORDER && k1 == KIND_BORDER) { ok = false; }
+        // two border (or seam) vertices must hold the edge between them, or the collapse joins two loops
+        if ok && ((k0 == KIND_BORDER && k1 == KIND_BORDER) || (k0 == KIND_SEAM && k1 == KIND_SEAM))
+          && *loop[usize.from(ia)] != ib && *loopback[usize.from(ia)] != ib { ok = false; }
+        if ok {
+          let ei = quadricError(*quad[usize.from(r0)], *pos[usize.from(ib)]);
+          let ej = quadricError(*quad[usize.from(r1)], *pos[usize.from(ia)]);
+          if can01 && (!can10 || ei <= ej) {
+            cand0.push(ia);
+            cand1.push(ib);
+            candErr.push(ei);
+          } else {
+            cand0.push(ib);
+            cand1.push(ia);
+            candErr.push(ej);
+          }
+        }
+        e = e + 1usize;
+      }
+      t = t + 3usize;
+    }
+    if candErr.len() == 0usize { done = true; } else {
+      orderByError(&candErr, &uni order, &uni tmp, &uni counts);
+      let goal = idx.len() / 3usize - target;
+      var edgeGoal = goal / 2usize;           // most collapses remove two triangles
+      var removed = 0usize;
+      var collapses = 0usize;
+      var k = 0usize;
+      var go = true;
+      while go && k < order.len() {
+        let c = usize.from(*order[k]);
+        k = k + 1usize;
+        let a = *cand0[c];
+        let b = *cand1[c];
+        let err = *candErr[c];
+        // a pass keeps to the cheap collapses: not past 1.5 times the cost of the one that would be the last if every
+        // collapse took two triangles (many are refused: they share a vertex with one taken), unless it has
+        // taken less than a sixth of its goal (meshoptimizer's rule)
+        let errGoal = if edgeGoal < order.len() { 1.5 * *candErr[usize.from(*order[edgeGoal])] } else { 3.4028235e38f };
+        if err > limit {
+          go = false;
+        } else if err > errGoal && err > maxErr && removed > goal / 6usize {
+          go = false;
+        } else if !*locked[usize.from(a)] && !*locked[usize.from(b)] {
+          let isSeam = *kind[usize.from(a)] == KIND_SEAM;
+          var sa = a;
+          var sb = b;
+          var ok = true;
+          if isSeam {
+            sa = *wedge[usize.from(a)];
+            sb = if *loop[usize.from(a)] == b { *loopback[usize.from(sa)] } else { *loop[usize.from(sa)] };
+            ok = sb != NoIndex && *remap[usize.from(sb)] == *remap[usize.from(b)] && !*locked[usize.from(sa)]
+              && !*locked[usize.from(sb)] && sa != sb;
+          }
+          let flips = ok && (flipsAfter(&adj, &pos, &cr, a, b) || (isSeam && flipsAfter(&adj, &pos, &cr, sa, sb)));
+          if flips { edgeGoal = edgeGoal + 1usize; }
+          if ok && !flips {
+            cr.set(usize.from(a), b);
+            locked.set(usize.from(a), true);
+            locked.set(usize.from(b), true);
+            if isSeam {
+              cr.set(usize.from(sa), sb);
+              locked.set(usize.from(sa), true);
+              locked.set(usize.from(sb), true);
+            }
+            let ra = usize.from(*remap[usize.from(a)]);
+            let rb = usize.from(*remap[usize.from(b)]);
+            quad.set(rb, quadricSum(*quad[rb], *quad[ra]));
+            if err > maxErr { maxErr = err; }
+            removed = removed + (if *kind[usize.from(a)] == KIND_BORDER { 1usize } else { 2usize });
+            collapses = collapses + 1usize;
+            if removed >= goal { go = false; }
+          }
+        }
+      }
+      if collapses == 0usize { done = true; } else {
+        remapLoops(&uni loop, &cr);
+        remapLoops(&uni loopback, &cr);
+        // the index buffer, less the triangles that collapsed
+        var w = 0usize;
+        var r = 0usize;
+        while r < idx.len() {
+          let a = *cr[usize.from(*idx[r])];
+          let b = *cr[usize.from(*idx[r + 1usize])];
+          let c = *cr[usize.from(*idx[r + 2usize])];
+          if a != b && b != c && a != c {
+            idx.set(w, a);
+            idx.set(w + 1usize, b);
+            idx.set(w + 2usize, c);
+            tid.set(w / 3usize, *tid[r / 3usize]);
+            w = w + 3usize;
+          }
+          r = r + 3usize;
+        }
+        idx.truncate(w);
+        tid.truncate(w / 3usize);
+        // the next pass starts from the identity again
+        var x = 0usize;
+        while x < nv {
+          cr.set(x, u32.from(x));
+          locked.set(x, false);
+          x = x + 1usize;
+        }
+      }
+    }
+  }
+
+  placeVertices(&uni adj, &idx, &kind, &remap, &wedge, &quad, &uni pos, &uni moved);
+
+  // The result: the vertices still used, the triangles in slot order
+  var out = Mesh();
+  var newId = List[u32].withCapacity(nv);
+  var nid = 0usize;
+  while nid < nv {
+    newId.push(NoIndex);
+    nid = nid + 1usize;
+  }
+  var slots = List[u32].withCapacity(tid.len());
+  var maxSlot = 0u32;
+  var hasSlots = m.groups.len() > 0usize;
+  var s0 = 0usize;
+  while s0 < tid.len() {
+    var slot = 0u32;
+    if hasSlots { slot = slotOfTriangle(m, usize.from(*tid[s0])); }
+    if slot > maxSlot { maxSlot = slot; }
+    slots.push(slot);
+    s0 = s0 + 1usize;
+  }
+  var slotNow = 0u32;
+  while slotNow <= maxSlot {
+    let start = u32.from(out.indices.len());
+    var tt = 0usize;
+    while tt < slots.len() {
+      if *slots[tt] == slotNow {
+        var c = 0usize;
+        while c < 3usize {
+          let wv = usize.from(*idx[tt * 3usize + c]);
+          var nvx = *newId[wv];
+          if nvx == NoIndex {
+            nvx = u32.from(out.positions.len());
+            newId.set(wv, nvx);
+            let s = usize.from(*wsrc[wv]);
+            out.positions.push(if *moved[wv] { *pos[wv] * scale + lo } else { *m.positions[s] });
+            if hasN { out.normals.push(*src.normals[s]); }
+            if hasUv { out.uvs.push(*m.uvs[s]); }
+            if hasC { out.colors.push(*m.colors[s]); }
+          }
+          out.indices.push(nvx);
+          c = c + 1usize;
+        }
+      }
+      tt = tt + 1usize;
+    }
+    let count = u32.from(out.indices.len()) - start;
+    if hasSlots && count > 0u32 { out.addGroup(start, count, slotNow); }
+    slotNow = slotNow + 1u32;
+  }
+  Simplified(out, maxErr.sqrt() * scale, degenerate)
+}
