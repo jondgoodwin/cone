@@ -489,18 +489,27 @@ fn warmBatch(f: &Array[f32], b: usize, cnt: usize, v: Vel) Vel {
   Vel(vA, wA, vB, wB)
 }
 
+/// The velocities and the sum of the new normal impulses of the four contacts of a batch, after the normal half of a pass.
+struct NormalOut {
+  v: Vel;
+  sumN: V4;
+}
+
 /// Makes one solver pass over the contacts of batch `b`, as `solveContact` does over one contact.
 fn solveBatch(f: &mut Array[f32], b: usize, cnt: usize, v: Vel, useBias: bool, reverse: bool, invH: f32, slop: f32, maxPush: f32) Vel {
+  let o = solveNormal(f, b, cnt, v, useBias, reverse, invH, slop, maxPush);
+  solveFriction(f, b, o.v, o.sumN)
+}
+
+// The two halves are separate functions so that each keeps few vectors alive at once: the normal half holds the twelve velocity
+// vectors and the normal, and reads the inertia and the per-contact scales from the rows where it uses them, not up front;
+// the friction half holds the velocities and its own handful.
+
+/// The normal half of a pass: each point of the batch in turn, forward, then in reverse.
+fn solveNormal(f: &mut Array[f32], b: usize, cnt: usize, v: Vel, useBias: bool, reverse: bool, invH: f32, slop: f32, maxPush: f32) NormalOut {
   let n = slot3(f, b, SN);
-  let t1 = slot3(f, b, ST1);
-  let t2 = slot3(f, b, ST2);
   let mA = slot(f, b, SMa);
   let mB = slot(f, b, SMb);
-  let iA = slotM(f, b, SIa);
-  let iB = slotM(f, b, SIb);
-  let biasRate = slot(f, b, SBiasRate);
-  let massScale = slot(f, b, SMassScale);
-  let impScale = slot(f, b, SImpScale);
   let zero = splat(0.);
   let one = splat(1.);
   var vA = v.va;
@@ -523,10 +532,10 @@ fn solveBatch(f: &mut Array[f32], b: usize, cnt: usize, v: Vel, useBias: bool, r
       var scale = one;
       var softv = zero;
       if useBias {
-        let neg = vmax(biasRate * vmin(sep + slop, zero), splat(-maxPush));
+        let neg = vmax(slot(f, b, SBiasRate) * vmin(sep + slop, zero), splat(-maxPush));
         bias = above.select(bias, neg);
-        scale = above.select(one, massScale);
-        softv = above.select(zero, impScale);
+        scale = above.select(one, slot(f, b, SMassScale));
+        softv = above.select(zero, slot(f, b, SImpScale));
       } else {
         bias = above.select(bias, zero);
       }
@@ -541,15 +550,30 @@ fn solveBatch(f: &mut Array[f32], b: usize, cnt: usize, v: Vel, useBias: bool, r
       sumN = sumN + newImp;
       let p = vScale(n, delta);
       vA = vSub(vA, vScale(p, mA));
-      wA = vSub(wA, mulV(iA, vCross(rA, p)));
+      wA = vSub(wA, mulV(slotM(f, b, SIa), vCross(rA, p)));
       vB = vAdd(vB, vScale(p, mB));
-      wB = vAdd(wB, mulV(iB, vCross(rB, p)));
+      wB = vAdd(wB, mulV(slotM(f, b, SIb), vCross(rB, p)));
       k = k + 1usize;
     }
     pass = pass + 1;
   }
+  NormalOut(Vel(vA, wA, vB, wB), sumN)
+}
 
-  // friction at the centre
+/// The friction half of a pass: sliding friction and twist at the centre, and rolling resistance in the lanes that have it.
+fn solveFriction(f: &mut Array[f32], b: usize, v: Vel, sumN: V4) Vel {
+  let n = slot3(f, b, SN);
+  let t1 = slot3(f, b, ST1);
+  let t2 = slot3(f, b, ST2);
+  let mA = slot(f, b, SMa);
+  let mB = slot(f, b, SMb);
+  let iA = slotM(f, b, SIa);
+  let iB = slotM(f, b, SIb);
+  let zero = splat(0.);
+  var vA = v.va;
+  var wA = v.wa;
+  var vB = v.vb;
+  var wB = v.wb;
   let fr = SFric;
   let cA = slot3(f, b, SCa);
   let cB = slot3(f, b, SCb);

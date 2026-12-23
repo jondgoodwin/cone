@@ -15,8 +15,8 @@ const MaxBuildDepth = 40u32;
 const NoOwner = 0xffffffffu32;
 
 fn triBounds(verts: &List[Vec3], idx: &List[u32], t: usize) Aabb3 {
-  Aabb3().enclose(*verts[usize.from(*idx[3usize * t])]).enclose(*verts[usize.from(*idx[3usize * t + 1usize])])
-    .enclose(*verts[usize.from(*idx[3usize * t + 2usize])])
+  boxEnclose(boxEnclose(boxEnclose(Aabb3(), *verts[usize.from(*idx[3usize * t])]), *verts[usize.from(*idx[3usize * t + 1usize])]),
+    *verts[usize.from(*idx[3usize * t + 2usize])])
 }
 
 fn area(b: Aabb3) f32 {
@@ -127,8 +127,8 @@ pub fn meshPrim(verts: List[Vec3], indices: List[u32]) Prim {
     var cb = Aabb3();
     var k = job.lo;
     while k < job.hi {
-      bb = bb.union(*boxes[usize.from(*order[k])]);
-      cb = cb.enclose(*cents[usize.from(*order[k])]);
+      bb = boxUnion(bb, *boxes[usize.from(*order[k])]);
+      cb = boxEnclose(cb, *cents[usize.from(*order[k])]);
       k = k + 1usize;
     }
     let count = job.hi - job.lo;
@@ -153,7 +153,7 @@ pub fn meshPrim(verts: List[Vec3], indices: List[u32]) Prim {
           let ti = usize.from(*order[k]);
           var bi = usize.from(u32.from(((vecGet(*cents[ti], axis) - lo) / span) * f32.from(BvhBins)));
           if bi >= BvhBins { bi = BvhBins - 1usize; }
-          binBox[bi] = binBox[bi].union(*boxes[ti]);
+          binBox[bi] = boxUnion(binBox[bi], *boxes[ti]);
           binCount[bi] = binCount[bi] + 1usize;
           k = k + 1usize;
         }
@@ -164,7 +164,7 @@ pub fn meshPrim(verts: List[Vec3], indices: List[u32]) Prim {
         var accBox = Aabb3();
         var accN = 0usize;
         while b > 0usize {
-          accBox = accBox.union(binBox[b]);
+          accBox = boxUnion(accBox, binBox[b]);
           accN = accN + binCount[b];
           rightBox[b] = accBox;
           rightCount[b] = accN;
@@ -177,7 +177,7 @@ pub fn meshPrim(verts: List[Vec3], indices: List[u32]) Prim {
         var ln = 0usize;
         var s = 0usize;
         while s + 1usize < BvhBins {
-          lb = lb.union(binBox[s]);
+          lb = boxUnion(lb, binBox[s]);
           ln = ln + binCount[s];
           let rn = rightCount[s + 1usize];
           if ln > 0usize && rn > 0usize {
@@ -254,7 +254,7 @@ pub fn meshTrianglesIn(p: &Prim, lb: Aabb3, ids: &uni List[u32], tris: &uni List
         var k = usize.from(nd.first);
         while k < usize.from(nd.first + nd.count) {
           let t = meshTriangle(p, k);
-          let tb = Aabb3().enclose(t.a).enclose(t.b).enclose(t.c);
+          let tb = boxEnclose(boxEnclose(boxEnclose(Aabb3(), t.a), t.b), t.c);
           if boxesOverlap(tb.min, tb.max, lb) { ids.push(*p.triId[k]); tris.push(t); flags.push(*p.edgeActive[k]); }
           k = k + 1usize;
         }
@@ -385,7 +385,7 @@ pub fn heightTrianglesIn(p: &Prim, lb: Aabb3, ids: &uni List[u32], tris: &uni Li
       var s = 0usize;
       while s < 2usize {
         let t = heightCellTriangle(p, i, j, s == 1usize);
-        let tb = Aabb3().enclose(t.a).enclose(t.b).enclose(t.c);
+        let tb = boxEnclose(boxEnclose(boxEnclose(Aabb3(), t.a), t.b), t.c);
         if boxesOverlap(tb.min, tb.max, lb) { ids.push(u32.from(2usize * cell + s)); tris.push(t); flags.push(heightEdgeFlags(p, i, j, s == 1usize)); }
         s = s + 1usize;
       }
