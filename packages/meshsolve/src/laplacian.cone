@@ -1,22 +1,27 @@
 // ======== the cotangent Laplacian and the vertex areas ========
 
-// Every triangle of the mesh, each face cut as PolyMesh.cutFace cuts it, as three vertex
-// numbers a triangle, face after face
-fn meshTriangles(m: &PolyMesh) List[u32] {
-  var out = List[u32]();
-  var f = 0usize;
-  while f < m.faceCount() {
-    let vs = m.faceVertices(u32.from(f));
-    var cut = List[u32]();
-    m.cutFace(u32.from(f), &uni cut);
-    var k = 0usize;
-    while k < cut.len() {
-      out.push(*vs[usize.from(*cut[k])]);
-      k = k + 1usize;
-    }
-    f = f + 1usize;
+// Put the triangles of face f on the end of `out`, the face cut as PolyMesh.cutFace cuts it,
+// as three vertex numbers a triangle. A triangle (nearly every face) is read straight off
+// its three half-edges, with no list made for it; any other face goes by faceVertices and
+// cutFace.
+fn faceTriangles(m: &PolyMesh, f: usize, out: &uni List[u32]) {
+  let h0 = *m.fHalfedge[f];
+  let h1 = *m.hNext[usize.from(h0)];
+  let h2 = *m.hNext[usize.from(h1)];
+  if h1 != h0 && *m.hNext[usize.from(h2)] == h0 {
+    out.push(*m.hVertex[usize.from(h0)]);
+    out.push(*m.hVertex[usize.from(h1)]);
+    out.push(*m.hVertex[usize.from(h2)]);
+    return;
   }
-  out
+  let vs = m.faceVertices(u32.from(f));
+  var cut = List[u32]();
+  m.cutFace(u32.from(f), &uni cut);
+  var k = 0usize;
+  while k < cut.len() {
+    out.push(*vs[usize.from(*cut[k])]);
+    k = k + 1usize;
+  }
 }
 
 // The length of the cross product of two vectors, in f64
@@ -27,6 +32,28 @@ fn crossLength(u: DVec3, w: DVec3) f64 {
   (x * x + y * y + z * z).sqrt()
 }
 
+// The Laplacian's triplets as they are made, and each vertex's diagonal so far
+struct LaplacianParts {
+  rows: List[u32];
+  cols: List[u32];
+  vals: List[f64];
+  diag: List[f64];
+
+  // The corner at vertex a (position pa) with the opposite edge b-d (positions pb, pd)
+  fn corner(self: &mut, b: u32, d: u32, pa: DVec3, pb: DVec3, pd: DVec3) {
+    let u = pb - pa;
+    let w = pd - pa;
+    let cr = crossLength(u, w);
+    if cr > 0.0 {
+      let half = 0.5 * u.dot(w) / cr;
+      rows.push(b); cols.push(d); vals.push(half);
+      rows.push(d); cols.push(b); vals.push(half);
+      diag.set(usize.from(b), *diag[usize.from(b)] - half);
+      diag.set(usize.from(d), *diag[usize.from(d)] - half);
+    }
+  }
+}
+
 /// The cotangent Laplacian of the mesh: a vertexCount x vertexCount matrix. The entry for
 /// an edge i-j is half the sum of the cotangents of the angles opposite it in the
 /// triangles on it (each face cut as PolyMesh.cutFace cuts it), and each diagonal entry is
@@ -34,71 +61,68 @@ fn crossLength(u: DVec3, w: DVec3) f64 {
 /// A triangle with no area adds nothing. The weights are not clamped, so an obtuse
 /// triangle gives a negative one.
 pub fn cotangentLaplacian(m: &PolyMesh) SparseMatrix {
-  let tris = meshTriangles(m);
   let n = m.vertexCount();
-  var rows = List[u32]();
-  var cols = List[u32]();
-  var vals = List[f64]();
-  var diag = List[f64].withCapacity(n);
+  let faces = m.faceCount();
+  // two entries a corner, three corners a triangle, and a diagonal a vertex
+  let cap = 6usize * faces + n;
+  var p = LaplacianParts(List[u32].withCapacity(cap), List[u32].withCapacity(cap),
+    List[f64].withCapacity(cap), List[f64]());
+  p.diag.resize(n, 0.0);
+  var tris = List[u32]();
+  var f = 0usize;
+  while f < faces {
+    tris.clear();
+    faceTriangles(m, f, &uni tris);
+    var t = 0usize;
+    while t + 2usize < tris.len() {
+      let a0 = *tris[t];
+      let a1 = *tris[t + 1usize];
+      let a2 = *tris[t + 2usize];
+      let p0 = DVec3.from(*m.positions[usize.from(a0)]);
+      let p1 = DVec3.from(*m.positions[usize.from(a1)]);
+      let p2 = DVec3.from(*m.positions[usize.from(a2)]);
+      // each corner in turn; its opposite edge is the other two vertices
+      p.corner(a1, a2, p0, p1, p2);
+      p.corner(a2, a0, p1, p2, p0);
+      p.corner(a0, a1, p2, p0, p1);
+      t = t + 3usize;
+    }
+    f = f + 1usize;
+  }
   var i = 0usize;
   while i < n {
-    diag.push(0.0);
+    p.rows.push(u32.from(i)); p.cols.push(u32.from(i)); p.vals.push(*p.diag[i]);
     i = i + 1usize;
   }
-  var t = 0usize;
-  while t + 2usize < tris.len() {
-    var c = 0usize;
-    while c < 3usize {
-      // the corner at vertex a; its opposite edge is b-d
-      let a = *tris[t + c];
-      let b = *tris[t + (c + 1usize) % 3usize];
-      let d = *tris[t + (c + 2usize) % 3usize];
-      let pa = DVec3.from(*m.positions[usize.from(a)]);
-      let u = DVec3.from(*m.positions[usize.from(b)]) - pa;
-      let w = DVec3.from(*m.positions[usize.from(d)]) - pa;
-      let cr = crossLength(u, w);
-      if cr > 0.0 {
-        let half = 0.5 * u.dot(w) / cr;
-        rows.push(b); cols.push(d); vals.push(half);
-        rows.push(d); cols.push(b); vals.push(half);
-        diag.set(usize.from(b), *diag[usize.from(b)] - half);
-        diag.set(usize.from(d), *diag[usize.from(d)] - half);
-      }
-      c = c + 1usize;
-    }
-    t = t + 3usize;
-  }
-  i = 0usize;
-  while i < n {
-    rows.push(u32.from(i)); cols.push(u32.from(i)); vals.push(*diag[i]);
-    i = i + 1usize;
-  }
-  SparseMatrix.fromTriplets(n, rows.view(), cols.view(), vals.view())
+  SparseMatrix.fromTriplets(n, p.rows.view(), p.cols.view(), p.vals.view())
 }
 
 /// A third of the area of the triangles round each vertex, a list of vertexCount values
 /// that sums to the mesh's area (each face cut as PolyMesh.cutFace cuts it)
 pub fn vertexAreas(m: &PolyMesh) List[f64] {
-  let tris = meshTriangles(m);
-  var out = List[f64].withCapacity(m.vertexCount());
-  var i = 0usize;
-  while i < m.vertexCount() {
-    out.push(0.0);
-    i = i + 1usize;
-  }
-  var t = 0usize;
-  while t + 2usize < tris.len() {
-    let pa = DVec3.from(*m.positions[usize.from(*tris[t])]);
-    let pb = DVec3.from(*m.positions[usize.from(*tris[t + 1usize])]);
-    let pc = DVec3.from(*m.positions[usize.from(*tris[t + 2usize])]);
-    let third = crossLength(pb - pa, pc - pa) / 6.0;
-    var c = 0usize;
-    while c < 3usize {
-      let v = usize.from(*tris[t + c]);
-      out.set(v, *out[v] + third);
-      c = c + 1usize;
+  let n = m.vertexCount();
+  var out = List[f64]();
+  out.resize(n, 0.0);
+  var tris = List[u32]();
+  var f = 0usize;
+  while f < m.faceCount() {
+    tris.clear();
+    faceTriangles(m, f, &uni tris);
+    var t = 0usize;
+    while t + 2usize < tris.len() {
+      let v0 = usize.from(*tris[t]);
+      let v1 = usize.from(*tris[t + 1usize]);
+      let v2 = usize.from(*tris[t + 2usize]);
+      let pa = DVec3.from(*m.positions[v0]);
+      let pb = DVec3.from(*m.positions[v1]);
+      let pc = DVec3.from(*m.positions[v2]);
+      let third = crossLength(pb - pa, pc - pa) / 6.0;
+      out.set(v0, *out[v0] + third);
+      out.set(v1, *out[v1] + third);
+      out.set(v2, *out[v2] + third);
+      t = t + 3usize;
     }
-    t = t + 3usize;
+    f = f + 1usize;
   }
   out
 }
