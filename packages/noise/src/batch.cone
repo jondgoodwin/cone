@@ -63,7 +63,7 @@ fn blend3V(a: V4, b: V4, c: V4, d: V4, e: V4, f: V4, g: V4, h: V4, u: V4, v: V4,
 }
 
 // gradient3 at four points (x, y, z a lane each) under `seed`; the derivative only when `wantD`
-fn gradient3Lanes(px: V4, py: V4, pz: V4, seed: u32, wantD: bool) Lanes3 {
+fn gradient3Lanes(px: V4, py: V4, pz: V4, seed: u32, wantD: bool) Lanes3 inline {
   let fx = px.floor();
   let fy = py.floor();
   let fz = pz.floor();
@@ -162,21 +162,80 @@ fn lengthsOk(n: usize, value: &uni Array[f32], d: &uni Array[Vec3]) bool inline 
   value.len == n && (d.len == 0usize || d.len == n)
 }
 
-/// 3-D gradient noise at every point of `points`, four at a time: `value[i]` is what `gradient3(points[i], seed)`
-/// gives, every bit of it. When `d` is not empty, `d[i]` is that call's derivative, every bit; leave `d` empty to
-/// compute the value alone, which costs about half as much. Points must be within 2^31 of the origin in each
-/// coordinate, as `gradient3`'s must. Returns false, writing nothing, when `value` is not as long as `points` or `d`
-/// is neither empty nor as long as `points`.
-pub fn gradient3Batch(points: &Array[Vec3], seed: u32, value: &uni Array[f32], d: &uni Array[Vec3]) bool {
+// The loops are written twice, once for the portable target and once for a processor with SSE4.1 (a floor instruction
+// and a four-lane 32-bit multiply, which the portable target makes of many instructions); the public call picks one by
+// `mem.cpuHas`. The kernel both call is `inline`, so each copy is compiled for its own target.
+fn gradient3Run(points: &Array[Vec3], seed: u32, wantD: bool, value: &uni Array[f32], d: &uni Array[Vec3]) {
   let n = points.len;
-  if !lengthsOk(n, value, d) { return false; }
-  let wantD = d.len != 0usize;
   var i = 0usize;
   while i < n {
     let r = gradient3Lanes(loadX(points, i, n), loadY(points, i, n), loadZ(points, i, n), seed, wantD);
     storeGroup(r, i, n, wantD, value, d);
     i = i + 4usize;
   }
+}
+fn @target("sse4.1") gradient3Run41(points: &Array[Vec3], seed: u32, wantD: bool, value: &uni Array[f32], d: &uni Array[Vec3]) {
+  let n = points.len;
+  var i = 0usize;
+  while i < n {
+    let r = gradient3Lanes(loadX(points, i, n), loadY(points, i, n), loadZ(points, i, n), seed, wantD);
+    storeGroup(r, i, n, wantD, value, d);
+    i = i + 4usize;
+  }
+}
+
+// Octaves of gradient3Lanes at four points
+fn fbmLanes(x: V4, y: V4, z: V4, seed: u32, octaves: i32, lacunarity: f32, gain: f32, wantD: bool) Lanes3 inline {
+  var sum = V4() <- fill 0.;
+  var dx = V4() <- fill 0.;
+  var dy = V4() <- fill 0.;
+  var dz = V4() <- fill 0.;
+  var amp: f32 = 1.;
+  var freq: f32 = 1.;
+  var o = 0;
+  while o < octaves {
+    let r = gradient3Lanes(x * freq, y * freq, z * freq, hash1(o, seed), wantD);
+    let s = amp * 1. * freq;
+    sum = sum + amp * r.v;
+    if wantD {
+      dx = dx + s * r.dx;
+      dy = dy + s * r.dy;
+      dz = dz + s * r.dz;
+    }
+    amp = amp * gain;
+    freq = freq * lacunarity;
+    o = o + 1;
+  }
+  Lanes3(sum, dx, dy, dz)
+}
+fn fbm3Run(points: &Array[Vec3], seed: u32, octaves: i32, lacunarity: f32, gain: f32, wantD: bool, value: &uni Array[f32], d: &uni Array[Vec3]) {
+  let n = points.len;
+  var i = 0usize;
+  while i < n {
+    let r = fbmLanes(loadX(points, i, n), loadY(points, i, n), loadZ(points, i, n), seed, octaves, lacunarity, gain, wantD);
+    storeGroup(r, i, n, wantD, value, d);
+    i = i + 4usize;
+  }
+}
+fn @target("sse4.1") fbm3Run41(points: &Array[Vec3], seed: u32, octaves: i32, lacunarity: f32, gain: f32, wantD: bool, value: &uni Array[f32], d: &uni Array[Vec3]) {
+  let n = points.len;
+  var i = 0usize;
+  while i < n {
+    let r = fbmLanes(loadX(points, i, n), loadY(points, i, n), loadZ(points, i, n), seed, octaves, lacunarity, gain, wantD);
+    storeGroup(r, i, n, wantD, value, d);
+    i = i + 4usize;
+  }
+}
+
+/// 3-D gradient noise at every point of `points`, four at a time: `value[i]` is what `gradient3(points[i], seed)`
+/// gives, every bit of it. When `d` is not empty, `d[i]` is that call's derivative, every bit; leave `d` empty to
+/// compute the value alone, which costs about half as much. Points must be within 2^31 of the origin in each
+/// coordinate, as `gradient3`'s must. Returns false, writing nothing, when `value` is not as long as `points` or `d`
+/// is neither empty nor as long as `points`.
+pub fn gradient3Batch(points: &Array[Vec3], seed: u32, value: &uni Array[f32], d: &uni Array[Vec3]) bool {
+  if !lengthsOk(points.len, value, d) { return false; }
+  let wantD = d.len != 0usize;
+  if mem.cpuHas("sse4.1") { gradient3Run41(points, seed, wantD, value, d); } else { gradient3Run(points, seed, wantD, value, d); }
   true
 }
 
@@ -185,36 +244,8 @@ pub fn gradient3Batch(points: &Array[Vec3], seed: u32, value: &uni Array[f32], d
 /// not empty (leave it empty for the value alone, which costs about half as much). Returns false, writing nothing,
 /// when `value` is not as long as `points` or `d` is neither empty nor as long as `points`.
 pub fn fbm3Batch(points: &Array[Vec3], seed: u32, octaves: i32, lacunarity: f32, gain: f32, value: &uni Array[f32], d: &uni Array[Vec3]) bool {
-  let n = points.len;
-  if !lengthsOk(n, value, d) { return false; }
+  if !lengthsOk(points.len, value, d) { return false; }
   let wantD = d.len != 0usize;
-  var i = 0usize;
-  while i < n {
-    let x = loadX(points, i, n);
-    let y = loadY(points, i, n);
-    let z = loadZ(points, i, n);
-    var sum = V4() <- fill 0.;
-    var dx = V4() <- fill 0.;
-    var dy = V4() <- fill 0.;
-    var dz = V4() <- fill 0.;
-    var amp: f32 = 1.;
-    var freq: f32 = 1.;
-    var o = 0;
-    while o < octaves {
-      let r = gradient3Lanes(x * freq, y * freq, z * freq, hash1(o, seed), wantD);
-      let s = amp * 1. * freq;
-      sum = sum + amp * r.v;
-      if wantD {
-        dx = dx + s * r.dx;
-        dy = dy + s * r.dy;
-        dz = dz + s * r.dz;
-      }
-      amp = amp * gain;
-      freq = freq * lacunarity;
-      o = o + 1;
-    }
-    storeGroup(Lanes3(sum, dx, dy, dz), i, n, wantD, value, d);
-    i = i + 4usize;
-  }
+  if mem.cpuHas("sse4.1") { fbm3Run41(points, seed, octaves, lacunarity, gain, wantD, value, d); } else { fbm3Run(points, seed, octaves, lacunarity, gain, wantD, value, d); }
   true
 }

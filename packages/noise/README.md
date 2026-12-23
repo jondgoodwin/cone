@@ -79,7 +79,11 @@ range.
 or `fbm3(points[i], ...)` gives, bit for bit, four points at a time in a
 `Vector[f32, 4]`. Pass an empty `d` to compute the value alone, which skips the
 derivative's work. A `value` (or non-empty `d`) of the wrong length gives false and
-writes nothing. The periodic forms and the other fractals have no batch form.
+writes nothing. The compiler's default target is SSE2, where a four-lane 32-bit
+multiply and a vector floor are many instructions; the batch loops therefore also exist
+compiled for SSE4.1 (`@target`), and the call picks one with `mem.cpuHas("sse4.1")`: same
+bits either way, about 1.3-1.9x faster on the SSE4.1 path. The periodic forms and the other
+fractals have no batch form.
 
 **Domain warp**: `warp2(p, seed, octaves, strength) f32` and `warp3`,
 Quilez's two-level warp f(p + s r), r = f(p + s q + c), q = f(p + c'), f an
