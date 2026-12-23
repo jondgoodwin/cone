@@ -1,0 +1,38 @@
+// Row 1707: the old form of lifetime_band_struct_impl_promises_more, its trait object not marked
+// '+ ShapeKeeping'. 'top' lends a global and 'pick' a slice of the cursor's array, and the checker cannot
+// see into 'pick' and 'note' to know they change nothing a view reaches, so each call through the
+// unmarked reference is refused while 't' is held. The marked form is the success test.
+
+mod lifetime_band_struct_impl_promises_more_unmarked;
+
+struct R { pub n: i64; }
+
+let THREE: R = R(3);
+var @threadlocal NOTED: i64 = 0;
+
+trait Source {
+  pub fn top(self: &) &R;
+  pub fn pick(self: &, b: &R) &R;
+  pub fn note(self: &, x: &'static R);
+}
+
+struct Cursor['a] is Source {
+  pub items: &'a Array[R];
+  pub fn top(self: &) &'static R { &THREE }
+  pub fn pick(self: &, b: &'b R) &'a R { &items[0usize] }
+  pub fn note(self: &, x: &R) { NOTED = x.n; }
+}
+
+fn through(s: &<Source, b: &R) i64 {
+  let t = s.top();
+  let p = s.pick(b);   //~ ErrorShapeReshape
+  s.note(&THREE);   //~ ErrorShapeReshape
+  t.n * 1000 + p.n
+}
+
+fn main() {
+  let a: Array[R, 2] = [R(7), R(9)];
+  let c = Cursor(&[]a);
+  let five = R(5);
+  let got = through(&c, &five);
+}

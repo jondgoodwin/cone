@@ -1,0 +1,141 @@
+// Times buildLods on a 129 x 129 heightfield (32768 triangles), three levels, as the package sweep
+// (row 1672) does, and prints "OUT levels ..." then the nanoseconds a pass takes. usage: lodbench [rounds]
+mod lodbench;
+
+import stdio use *;
+import time use Instant;
+import collections use *;
+import geomath use *;
+import mesh use { Mesh };
+import autolod use *;
+import fs;
+import path use Path;
+
+fn heightfield(g: i32) Mesh {
+  var m = Mesh();
+  var j = 0;
+  while j < g {
+    var i = 0;
+    while i < g {
+      let x = f32.from(i) * 0.1;
+      let z = f32.from(j) * 0.1;
+      m.positions.push(Vec3(x, 0.4 * sin(x * 1.7) * cos(z * 1.3) + 0.1 * sin((x + z) * 4.1), z));
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+  j = 0;
+  while j + 1 < g {
+    var i = 0;
+    while i + 1 < g {
+      let a = u32.from(j * g + i);
+      let b = u32.from((j + 1) * g + i);
+      let c = u32.from(j * g + i + 1);
+      let d = u32.from((j + 1) * g + i + 1);
+      m.indices.push(a); m.indices.push(b); m.indices.push(c);
+      m.indices.push(c); m.indices.push(b); m.indices.push(d);
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+  m
+}
+
+// meshoptimizer's output (the Rust harness writes the indices as decimal text) measured as the levels are
+fn meshoptMeasured(m: &Mesh, count: i64, name: String) {
+  var text = String();
+  match fs.readFile(&Path.fromString(name)) {
+    case var Ok(r) { text <-> r; }
+    case let Err(e) { print <- "no file\n"; return; }
+  }
+  var level = Mesh();
+  level.append(m);
+  level.indices.clear();
+  let bytes = text.viewMut();
+  var cur = 0u32;
+  var inNum = false;
+  var i = 0usize;
+  while i <= bytes.len() {
+    let b = if i < bytes.len() { bytes[i] } else { 32u8 };
+    if b >= 48u8 && b <= 57u8 {
+      cur = cur * 10u32 + u32.from(b - 48u8);
+      inNum = true;
+    } else {
+      if inNum { level.indices.push(cur); }
+      cur = 0u32;
+      inNum = false;
+    }
+    i = i + 1usize;
+  }
+  let toOriginal = meshDistance(&level, m, 600usize);
+  let fromOriginal = meshDistance(m, &level, 600usize);
+  print <- "OUT meshopt ", count, " triangles ", i64.from(level.indices.len() / 3usize), " measured ", f64.from(if toOriginal > fromOriginal { toOriginal } else { fromOriginal }), " toOriginal ", f64.from(toOriginal), " fromOriginal ", f64.from(fromOriginal), "\n";
+}
+
+fn main() i32 {
+  let m = heightfield(129);
+  var spent = 0i64;
+  var passes = 0i64;
+  while spent < 350000000i64 {
+    var s = LodSettings();
+    s.levels = 3u32;
+    let t0 = Instant.now();
+    let set = buildLods(&m, &s, 0., 0., false);
+    spent = spent + t0.elapsed().nanos();
+    if passes == 0i64 {
+      print <- "OUT levels";
+      var k = 0usize;
+      while k < set.levels.len() { print <- " ", i64.from(set.levels[k].triangles); k = k + 1usize; }
+      print <- "\n";
+      var s2 = LodSettings();
+      s2.levels = 3u32;
+      s2.measure = true;
+      let set2 = buildLods(&m, &s2, 0., 0., false);
+      k = 1usize;
+      while k < set2.levels.len() {
+        print <- "OUT level ", i64.from(k), " budget ", f64.from(set2.levels[k].budget), " error ", f64.from(set2.levels[k].error), " measured ", f64.from(set2.levels[k].measured), "\n";
+        k = k + 1usize;
+      }
+      // to the triangle counts of the budget levels, with no error budget to stop at: the error each way
+      var goals = List[u32]();
+      goals.push(3000u32); goals.push(2000u32); goals.push(1400u32); goals.push(1000u32);
+      goals.push(700u32); goals.push(500u32); goals.push(350u32); goals.push(250u32);
+      var gi = 0usize;
+      while gi < goals.len() {
+        // meshoptimizer's output at this count, if the Rust harness left it in build/ (DUMPDIR)
+        var mname = String();
+        mname <- "../../build/meshopt-"; mname.appendInt(i64.from(*goals[gi])); mname <- ".txt";
+        meshoptMeasured(&m, i64.from(*goals[gi]), mname);
+        var s3 = LodSettings();
+        s3.levels = 2u32;
+        s3.pixelError = 100000.;
+        s3.minTriangles = *goals[gi];
+        s3.measure = true;
+        let set3 = buildLods(&m, &s3, 0., 0., false);
+        if set3.levels.len() > 1usize {
+          print <- "OUT count ", i64.from(*goals[gi]), " triangles ", i64.from(set3.levels[1usize].triangles), " error ", f64.from(set3.levels[1usize].error), " measured ", f64.from(set3.levels[1usize].measured), "\n";
+        }
+        gi = gi + 1usize;
+      }
+    }
+    passes += 1i64;
+  }
+  // the time to reduce to 500 triangles with no error budget to stop at: the same work for every simplifier, so the
+  // times compare (meshoptimizer's side is LODT=500)
+  var spent5 = 0i64;
+  var passes5 = 0i64;
+  while spent5 < 350000000i64 {
+    var s5 = LodSettings();
+    s5.levels = 2u32;
+    s5.pixelError = 100000.;
+    s5.minTriangles = 500u32;
+    let t5 = Instant.now();
+    let set5 = buildLods(&m, &s5, 0., 0., false);
+    spent5 = spent5 + t5.elapsed().nanos();
+    if passes5 == 0i64 { print <- "OUT equal500 triangles ", i64.from(set5.levels[1usize].triangles), "\n"; }
+    passes5 += 1i64;
+  }
+  print <- "OUT ns500 "; printInt(spent5 / passes5); print <- "\n";
+  printInt(spent / passes); print <- "\n";
+  0i32
+}

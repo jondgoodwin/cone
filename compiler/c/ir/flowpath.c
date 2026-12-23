@@ -4260,14 +4260,15 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
             ru = 0;
         VarDclNode *mine[3];
         int nmine = loanShapeRootVars(loan, mine);
-        // An owner lent as the receiver of its own method is asked as any argument is: what the
-        // receiver holds may lead back to the owner, which the method then stores over
-        // ('t.task.run()'). Not where it cannot, a unique owner whose receiver holds no way back
-        // to one (a node's method called through its owner, 'left.insert(v)'). A virtual call's
-        // receiver (a trait object, an owned closure called) is not asked yet
+        // An owner lent as the receiver of its own method (a trait object's, an owned closure
+        // called) is asked as any argument is (reshapeAskVirtualRecv; not yet, row 1707 part B): what the receiver holds may lead back to the
+        // owner, which the method then stores over ('t.task.run()'). Not where it cannot: an
+        // owner held in a local's own storage, nothing there borrowing it back, or a unique
+        // owner whose receiver holds no way back to one ('left.insert(v)')
         int ownrecv = loan == recvloan && reshapeIsOwner(cont);
         int sk = ownrecv && meth && nargs > 0
-            && ((call->flags & FlagVDisp) || reshapeOwnerAbove(cont, iexpGetTypeDcl(nodesGet(call->args, 0))));
+            && ((reshapeAskVirtualRecv ? loanShapeOwnStorage(loan) : (call->flags & FlagVDisp) != 0)
+                || reshapeOwnerAbove(cont, iexpGetTypeDcl(nodesGet(call->args, 0))));
         int gv = loanShapeGlobalView(loan);
         // A call that is no named function (a function value, a virtual method) may be any function, a
         // library's that stores over this type through its private global among them (row 1616)
@@ -4370,7 +4371,12 @@ static void pwShapeCall(FnCallNode *call, FnDclNode *meth, Place *recvpl, PathSe
             notes.calleronly = 1;
             noted = 1;
         }
-        if (loanThroughSharedOwner(loan)) {
+        // A view from behind a trait object may be into what a shared owner held there reaches
+        // (row 1707): nothing says the way to it passes none. Not for a call made on the view
+        // itself ('cause.toText(out)' of Error.report), as a view held by its receiver alone is not
+        // asked (pwOwnHolder)
+        if (loanThroughSharedOwner(loan)
+                || (loanUnseen(loan) && !(nargs > 0 && argsets[0] && pathSetHasLoan(argsets[0], loan)))) {
             notes.sharedpath = 1;
             noted = 1;
         }

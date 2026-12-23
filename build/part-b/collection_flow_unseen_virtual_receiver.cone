@@ -1,0 +1,82 @@
+// A virtual receiver that holds the way back to its owner (row 968, folded into row 1707). A task is
+// kept in an 'Rc[mut]' of a control block and holds the block back; its method replaces the task in
+// the block, so the task that is running dies under its own method. Called through the block with the
+// receiver alone, or with another view live beside it, in every form: a mutable trait object, a
+// read-only one ('self: &', which holds the 'Rc[mut]' and so can write through it), and an owned
+// closure. The checker cannot see what the method does, so the call is refused. Under ASan each of these
+// was a heap-use-after-free before.
+
+mod collection_flow_unseen_virtual_receiver;
+
+import stdio use *;
+
+// a mutable trait object
+trait Runner { pub fn run(self: &mut); }
+struct Task is Runner {
+  pub n: i64;
+  pub back: Option[Rc[mut, Tcb]];
+  pub fn run(self: &mut) {
+    match back {
+      case let Some(t) { t.task = Rc[mut, Task](100, None[Rc[mut, Tcb]]); }
+      else {}
+    }
+    n += 1;
+    printInt(n);
+  }
+}
+struct Tcb { pub task: Rc[mut, Runner]; }
+fn make() Rc[mut, Tcb] {
+  let t = Rc[mut, Tcb](Rc[mut, Task](0, None[Rc[mut, Tcb]]));
+  let task = Rc[mut, Task](7, Some(t));
+  t.task = task;
+  t
+}
+fn goMut(t: Rc[mut, Tcb]) { t.task.run(); }   //~ ErrorShapeReshape
+fn goMutBeside(t: Rc[mut, Tcb]) { var k = 1i64; let r = &k; printInt(*r); t.task.run(); }   //~ ErrorShapeReshape
+
+// a read-only trait object that holds an 'Rc[mut]'
+trait RunnerRo { pub fn run(self: &); }
+struct TaskRo is RunnerRo {
+  pub n: i64;
+  pub back: Option[Rc[mut, TcbRo]];
+  pub fn run(self: &) {
+    match back {
+      case let Some(t) { t.task = Rc[mut, TaskRo](100, None[Rc[mut, TcbRo]]); }
+      else {}
+    }
+    printInt(n);
+  }
+}
+struct TcbRo { pub task: Rc[mut, RunnerRo]; }
+fn makeRo() Rc[mut, TcbRo] {
+  let t = Rc[mut, TcbRo](Rc[mut, TaskRo](0, None[Rc[mut, TcbRo]]));
+  let task = Rc[mut, TaskRo](7, Some(t));
+  t.task = task;
+  t
+}
+fn goRo(t: Rc[mut, TcbRo]) { t.task.run(); }   //~ ErrorShapeReshape
+fn goRoBeside(t: Rc[mut, TcbRo]) { var k = 1i64; let r = &k; printInt(*r); t.task.run(); }   //~ ErrorShapeReshape
+
+// an owned closure that holds the block and replaces its own owner
+struct Bell { pub ring: Uni[fn()]; }
+struct Held { pub n: i64; }
+fn reset(b: Rc[mut, Bell]) { b.ring = Uni[fn()](fn() {}); }
+fn makeBell() Rc[mut, Bell] {
+  let b = Rc[mut, Bell](Uni[fn()](fn() {}));
+  let me = b;
+  let h = Held(7);
+  b.ring = Uni[fn()](fn() [to = me, held = h] {
+    reset(to);
+    printInt(held.n);
+  });
+  b
+}
+fn goBell(b: Rc[mut, Bell]) { b.ring(); }   //~ ErrorShapeReshape
+
+fn main() {
+  goMut(make());
+  goMutBeside(make());
+  goRo(makeRo());
+  goRoBeside(makeRo());
+  goBell(makeBell());
+}
