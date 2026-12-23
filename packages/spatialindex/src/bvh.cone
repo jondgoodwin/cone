@@ -31,12 +31,16 @@ pub struct Bvh[T: Copy] {
   pairs: PairBook;
   moved: List[u32];
   pendingRemoved: List[Pair[T]];
+  // A four-wide copy of 'tree' for the queries, made by 'rebuild' and 'refit' and
+  // valid while 'wideOk'; any other change to the tree drops it (see widetree.cone)
+  wide: WideTree;
+  wideOk: bool;
 
   /// An empty tree whose leaf boxes are fat by `margin` on every side
   /// (0 makes them exact).
   pub fn create(margin: f32) Bvh[T] {
     Bvh[T](Items[T].create(), BvhTree.create(), margin, PairBook.create(),
-      List[u32](), List[Pair[T]]())
+      List[u32](), List[Pair[T]](), WideTree.create(), false)
   }
 
   /// How many items are in the tree.
@@ -73,6 +77,7 @@ pub struct Bvh[T: Copy] {
 
   /// Puts an item in and gives the [`Proxy`] that names it.
   pub fn insert(self: &uni, box: Aabb3, handle: T) Proxy {
+    wideOk = false;
     let p = items.add(box, handle);
     let leaf = tree.newLeaf(p.slot, box.expand(margin));
     (trust *items.cell(usize.from(p.slot))).x = leaf;
@@ -84,6 +89,7 @@ pub struct Bvh[T: Copy] {
   /// Removes the item; false if the proxy was already gone.
   pub fn remove(self: &uni, p: Proxy) bool {
     if !items.alive(p) {return false;}
+    wideOk = false;
     let si = usize.from(p.slot);
     let leaf = (trust *items.cell(si)).x;
     tree.removeLeaf(leaf);
@@ -137,6 +143,7 @@ pub struct Bvh[T: Copy] {
       Vec3(if d.x > 0. {nb.max.x + d.x} else {nb.max.x},
         if d.y > 0. {nb.max.y + d.y} else {nb.max.y},
         if d.z > 0. {nb.max.z + d.z} else {nb.max.z}));
+    wideOk = false;
     tree.removeLeaf(leaf);
     tree.nodes[usize.from(leaf)].box = nb;
     tree.insertLeaf(leaf);
@@ -152,6 +159,7 @@ pub struct Bvh[T: Copy] {
   pub fn moveRefit(self: &uni, p: Proxy, box: Aabb3) bool {
     if !items.alive(p) {return false;}
     let si = usize.from(p.slot);
+    wideOk = false;
     (trust *items.cell(si)).box = box;
     let leaf = (trust *items.cell(si)).x;
     tree.nodes[usize.from(leaf)].box = box.expand(margin);
@@ -165,6 +173,7 @@ pub struct Bvh[T: Copy] {
   pub fn setBox(self: &uni, p: Proxy, box: Aabb3) bool {
     if !items.alive(p) {return false;}
     let si = usize.from(p.slot);
+    wideOk = false;
     (trust *items.cell(si)).box = box;
     tree.nodes[usize.from((trust *items.cell(si)).x)].box = box.expand(margin);
     flagMoved(p.slot);
@@ -172,7 +181,16 @@ pub struct Bvh[T: Copy] {
   }
 
   /// Recomputes every internal box from the leaves (after `setBox`).
-  pub fn refit(self: &uni) {tree.refitAll();}
+  pub fn refit(self: &uni) {
+    tree.refitAll();
+  }
+
+  // Copies the binary tree into 'wide'. The four-wide walks need a stack of about
+  // three entries a level; a tree too deep for it keeps the binary walk.
+  fn makeWide(self: &uni) {
+    wide.collapse(&tree);
+    wideOk = 3i32 * wide.depth + 4i32 <= 192i32;
+  }
 
   /// Rebuilds the whole tree by binned SAH from the items' present boxes.
   pub fn rebuild(self: &uni) {
@@ -302,19 +320,19 @@ pub struct Bvh[T: Copy] {
   /// go on through every hit; answer a negative number to stop. The reach starts at `maxT`.
   pub fn rayCast[F: fn(h: T, p: Proxy, t: f32) f32](self: &, ray: Ray3, maxT: f32, visit: &uni F) {
     if tree.root == NONE {return;}
-    let r = RayQ.from(ray);
+    let r = RayP.from(ray);
     var limit = maxT;
     var stack = Array[u32, 192]() <- fill 0u32;
     var sp = 1usize;
     stack[0usize] = tree.root;
-    if rayBox(&r, &tree.nodes[usize.from(tree.root)].box, limit) < 0. {return;}
+    if rayBoxP(&r, &tree.nodes[usize.from(tree.root)].box, limit) < 0. {return;}
     while sp > 0usize {
       sp = sp - 1usize;
       let n = usize.from(stack[sp]);
       if tree.nodes[n].b == NONE {
         let slot = tree.nodes[n].a;
         let it = (trust *items.cell(usize.from(slot)));
-        let t = rayBox(&r, &it.box, limit);
+        let t = rayBoxP(&r, &it.box, limit);
         if t >= 0. {
           let res = visit(it.handle, items.proxyOf(slot), t);
           if res < 0. {return;}
@@ -324,8 +342,8 @@ pub struct Bvh[T: Copy] {
       else {
         let c1 = tree.nodes[n].a;
         let c2 = tree.nodes[n].b;
-        let t1 = rayBox(&r, &tree.nodes[usize.from(c1)].box, limit);
-        let t2 = rayBox(&r, &tree.nodes[usize.from(c2)].box, limit);
+        let t1 = rayBoxP(&r, &tree.nodes[usize.from(c1)].box, limit);
+        let t2 = rayBoxP(&r, &tree.nodes[usize.from(c2)].box, limit);
         // the nearer on top of the stack
         if t1 >= 0. && t2 >= 0. {
           if t1 <= t2 {
