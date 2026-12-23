@@ -1,0 +1,39 @@
+// Row 1707 (the old form of collection_reshape_virtual_result_success 'otherType', rows 914): a view
+// into a list held behind an 'Rc[mut]', kept past a call through a virtual reference that is not
+// marked '+ ShapeKeeping'. 'count' reads here, but the checker cannot see into a trait object's method
+// and the same signature may wipe the list (a 'Holder' whose 'count' replaced '*rc' frees what 'v'
+// points at: a use-after-free under ASan on master). The marked form is the success test.
+
+mod collection_flow_unseen_other_type;
+
+import stdio use *;
+import collections use *;
+
+trait Firster {
+  pub fn first(self: &) &i32;
+  pub fn count(self: &) i32;
+}
+
+struct Holder {
+  pub rc: Rc[mut, List[i32]];
+  pub fn first(self: &) &i32 { return &(*rc)[0usize]; }
+  pub fn count(self: &) i32 { return (*rc)[0usize] + 100i32; }
+}
+
+fn make(n: i32) List[i32] {
+  var l = List[i32]();
+  l.push(n);
+  l
+}
+
+fn otherType(h: &<Firster, o2: Rc[mut, List[i32]]) {
+  let v = h.first();
+  let n = h.count();                                  //~ ErrorShapeReshape
+  print <- "otherType = ", *v, " ", n, "\n";
+}
+
+fn main() {
+  let o = Rc[mut, List[i32]](make(1i32));
+  let held = Holder(o);
+  otherType(&held, o);
+}

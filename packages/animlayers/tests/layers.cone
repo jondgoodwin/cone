@@ -220,7 +220,68 @@ fn testLook() {
   near(angleOf(p4.rotation(HEAD)), 0., 0.00001, "weight 0: no turn");
 }
 
+fn farOf(a: Quat, b: Quat) f32 {
+  let s: f32 = if a.dot(b) < 0. { -1. } else { 1. };
+  let dx = (a.x - b.x * s).abs(); let dy = (a.y - b.y * s).abs(); let dz = (a.z - b.z * s).abs(); let dw = (a.w - b.w * s).abs();
+  dx.max(dy).max(dz.max(dw))
+}
+
+// compose writes each layer into the pose in place; it must give what the chain of poseik's blendMasked and addPose
+// gives (each bone within 1e-5): bones the mask leaves at 0, bones whose two rotations are close (a straight blend) and
+// bones far apart (the spherical one) are all in the run
+fn testComposeMatchesChain() {
+  let s = humanoid(1.75);
+  let n = s.boneCount();
+  var base = s.restPose();
+  var over = s.restPose();
+  var delta = zeroPose(n);
+  var mk = BoneMask.all(n, 1.);
+  var i = 0usize;
+  while i < n {
+    let f = f32.from(i);
+    base.setRotation(i, Quat.angleAxis(0.05 * f, Vec3(0., 1., 0.)) * base.rotation(i));
+    // every third bone's override is close to the base (0.01 rad), the others turn 0.2 to 1.5 rad
+    let turn = if i % 3usize == 0usize { 0.01 } else { 0.2 + 0.1 * f };
+    over.setRotation(i, Quat.angleAxis(turn, Vec3(1., 0., 0.)) * base.rotation(i));
+    over.setTranslation(i, (*base.locals[i]).translation + Vec3(0., 0.01 * f, 0.));
+    deltaRotate(&uni delta, i, Quat.angleAxis(0.02 * f, Vec3(0., 0., 1.)));
+    mk.set(i, if i % 4usize == 3usize { 0. } else { 0.25 + 0.25 * f32.from(i % 4usize) });
+    i = i + 1usize;
+  }
+  var stack = LayerStack.make(&s);
+  let lo = stack.addOverride("over", mk.clone(), &over);
+  stack.setWeight(lo, 0.6);
+  let la = stack.addAdditive("add", BoneMask.all(n, 1.));
+  stack.setPose(la, delta.clone());
+  stack.setWeight(la, 0.7);
+  let lo2 = stack.addOverride("over2", BoneMask.all(n, 1.), &base);
+  stack.setWeight(lo2, 0.3);
+  let got = stack.compose(&base);
+  // the chain, as compose did it before: a new pose at each layer
+  let zero = zeroPose(n);
+  var want = base.clone();
+  want = blendMasked(&want, &over, 0.6, &mk.w);
+  let added = addPose(&want, &zero, &delta, 1.);
+  want = blendMasked(&want, &added, 0.7, &BoneMask.all(n, 1.).w);
+  want = blendMasked(&want, &base, 0.3, &BoneMask.all(n, 1.).w);
+  var worstR: f32 = 0.;
+  var worstP: f32 = 0.;
+  i = 0usize;
+  while i < n {
+    worstR = worstR.max(farOf(got.rotation(i), want.rotation(i)));
+    worstP = worstP.max((*got.locals[i]).translation.distance((*want.locals[i]).translation));
+    i = i + 1usize;
+  }
+  near(worstR, 0., 0.00001, "compose: every bone's rotation is the chain's, to 1e-5");
+  near(worstP, 0., 0.000001, "compose: every bone's translation is the chain's");
+  var unit: f32 = 0.;
+  i = 0usize;
+  while i < n { let q = got.rotation(i); unit = unit.max((q.dot(q) - 1.).abs()); i = i + 1usize; }
+  near(unit, 0., 0.00001, "compose: every rotation has length 1");
+}
+
 fn main() i32 {
+  testComposeMatchesChain();
   testMask();
   testAdditive();
   testOverride();

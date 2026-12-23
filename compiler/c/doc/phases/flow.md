@@ -2513,14 +2513,22 @@ view is left dangling.
   reference the call was made through instead (`reshapeReachOwnerMode`), and that reaches any
   container (`ReachVirtual`): the call is handed something that may reach it, and its body is not
   visible. A closure that captured the list by `&mut`, or a struct that holds it, is the case; a
-  read-only virtual reference writes nothing it reaches and is not asked, except that an
-  unmarked read-only reference to an erased closure (`rcIsClosureTrait`: a trait with a
+  read-only virtual reference is asked only where the view's way passes a shared owner or comes
+  out of a call through a trait object (`notes->sharedpath`, set by `loanThroughSharedOwner` or
+  by a loan with `loanUnseen` that the receiver itself does not carry): `reshapeCallBody` then
+  sets `rcRecvRO` to the unmarked read-only reference (the call's receiver, or one passed in
+  as an argument) and `rcWalk` reaches `ReachVirtual | ReachBorrowed` through it as it does
+  for a closure (row 1707: `collection_flow_unseen_trait_object`). A call made on the view itself is not asked
+  (`collection_flow_unseen_success`). An unmarked read-only reference to an erased closure
+  (`rcIsClosureTrait`: a trait with a
   `callsig`) reaches `ReachVirtual | ReachBorrowed` as past a shared `mut` owner (bit 8 of
   `ind`, in `rcWalk`'s read-only early return): the closure may hold an `Rc[mut]` and write
   through it, so a call that runs one is asked of a borrow reached through a shared owner (row
   1066: `Engine.say` calling `self.twin()` while a view of an `Rc[mut, Voice]`'s list is live;
   tests `collection_flow_closure_holds_owner`, `collection_closure_holds_owner_success`). A
-  trait's own `&<Trait` stays unasked (`Error.report` must keep compiling).
+  trait's own `&<Trait` is unasked where the view's way passes no shared owner and the loan
+  is not an unseen one (`Error.report` must keep compiling: `cause.toText(out)` is made on the
+  view itself, which the receiver carries).
   **A closure called directly** (row 1205: `tw()` for a local `Uni[imm, Twin]` or `&<Twin`, whose
   `self` is read-only) has the closure as the call's receiver, and `reshapeCallBody`'s argument loop
   replaced the receiver by its virtual reference only for a `MayWrite` `self`, so the view was never
@@ -3381,6 +3389,24 @@ closure's is made up. Its advice is to copy what is needed out of the result bef
 there being no path of the caller's to make `imm` or `uni` (`loanShapeAdvice`). A closure called
 directly needs none of this, its captures being known (`pwReachCaptured`, above). Tests: `collection_flow_reshape_virtual_result`,
 `collection_reshape_virtual_result_success`.
+
+**Row 1707: a call the checker cannot see into is assumed to reshape.** An unseen loan (the result of a
+virtual call, or one the walk above marked for a trait) was asked of the containers a later call's
+arguments reach by *type*, which a read-only `&<Trait` names none of. Now `pwShapeCall` marks such a
+loan's notes `sharedpath` (but for a call made on the view itself, whose receiver carries the loan),
+so `reshapeCallBody` asks the unmarked read-only virtual reference (`rcRecvRO`) as a writable one,
+whether it is the call's receiver (`h.wipe()`) or passed in (`poke(h)`): the trait is the
+container (`rcIsVirtualCont`), and the call, handed one, is `ReshapeUnseen`. Not yet: a virtual call's
+receiver lent as its own owner's (a trait object holding a second `Rc` of the owner that replaces it,
+row 968) is still skipped by `flowGateLentAsk` and `pwShapeCall`; the ask is built and switched off
+(`reshapeAskVirtualRecv`, row 1707 part B), as about 80 sites in httpconn, httpclient and actorhttp
+hold a `Uni[Trait]` or `Uni[fn]` and call it through `&mut self`, which are to be `&uni` first. Under `opaq`
+or a lock nothing is followed, and a reference marked `+ ShapeKeeping` is not asked. Tests:
+`collection_flow_unseen_trait_object`, `collection_flow_unseen_other_type` (refused),
+`collection_flow_unseen_success` (kept; the forms that need a `+ ShapeKeeping` mark are written with it). Not closed here: the marker side (a function value, or a
+read-only held virtual that stores into a global; rows 1105, 1106, 1125): counting such calls in
+`shapeinfer.c` refuses `TextError` and `ContextError` as `AnyError` in every program that imports
+`collections`, since the trace and region hooks are globals reaching `List`/`String`.
 
 What it does not follow: types are compared as types, so two `List[Pt]` are not told apart
 (the point: it is never a proof of aliasing, only that nothing proves it absent);
