@@ -123,7 +123,8 @@ def congo_command(root: Path, is_standin: bool) -> list[str]:
 def clean_env(root: Path, home: Path, is_standin: bool) -> dict[str, str]:
     system = os.environ.get("SystemRoot", r"C:\Windows")
     git = shutil.which("git")
-    folders = [str(root / "bin"), str(Path(system) / "System32"), system]
+    folders = [str(root / "bin"), str(Path(system) / "System32"), system,
+               str(Path(system) / "System32" / "WindowsPowerShell" / "v1.0")]  # congo builds cn.lib with it
     if git:
         folders.append(str(Path(git).parent))
     if is_standin:
