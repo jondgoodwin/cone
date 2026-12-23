@@ -443,7 +443,7 @@ fn thinning() {
 
 // A 33 x 33 heightfield of gentle waves with a uv seam down its middle column (the right half's uvs are 10
 // further on): the levels fall in triangles and stay within the budget, the border and the seam hold, and no
-// vertex is made up (each is a vertex of the source, as meshoptimizer's collapses leave them)
+// vertex strays: each lies on the source's surface within the budget (the simplifier places a vertex at its quadric's best point)
 fn heightfieldLevels() {
   let g = 33;
   var m = Mesh();
@@ -499,20 +499,24 @@ fn heightfieldLevels() {
     let lm = &set.levels[i].mesh;
     var v = 0usize;
     while v < lm.positions.len() {
-      var found = false;
+      // a vertex a level has (it may be placed off the source's vertices) is on the source's surface, within the budget
+      var near = 3.4028235e38f;
       var w = 0usize;
-      while w < m.positions.len() && !found {
-        if (*lm.positions[v] - *m.positions[w]).lengthSquared() == 0. { found = true; }
+      while w < m.indices.len() / 3usize {
+        let q = closestOnTriangle(*lm.positions[v], *m.positions[usize.from(*m.indices[w * 3usize])],
+          *m.positions[usize.from(*m.indices[w * 3usize + 1usize])], *m.positions[usize.from(*m.indices[w * 3usize + 2usize])]);
+        let d = (*lm.positions[v]).distanceSquared(q);
+        if d < near { near = d; }
         w = w + 1usize;
       }
-      if !found { made = true; }
+      if near.sqrt() > set.levels[i].budget * 2.5 + 0.0001 { made = true; }
       v = v + 1usize;
     }
     i = i + 1usize;
   }
   expect(falling, "the heightfield's triangle counts fall level by level");
   expect(within, "each heightfield level lies within 2.5 x its error budget of level 0 (measured)");
-  expect(!made, "every vertex of a level is a vertex of the source");
+  expect(!made, "every vertex of a level lies on the source's surface within 2.5 x the level's budget");
   let lm = &set.levels[last].mesh;
   let bb = lm.bounds();
   let bb0 = m.bounds();

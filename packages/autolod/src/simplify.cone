@@ -43,6 +43,7 @@ const KIND_COMPLEX = 3u32;
 const KIND_LOCKED = 4u32;
 
 const BORDER_WEIGHT = 10.f;
+const PLACE_EACH_PASS = true;
 
 // A quadric: the sum of w (n . p + d)^2 over planes, as the coefficients of a symmetric form
 struct SimpQuadric {
@@ -290,6 +291,34 @@ fn sameCorner(m: &Mesh, hasN: bool, hasUv: bool, hasC: bool, a: usize, b: usize)
     if x.red != y.red || x.green != y.green || x.blue != y.blue || x.alpha != y.alpha { return false; }
   }
   true
+}
+
+// The manifold vertices the triangles of 'idx' use go to the best point of their quadric, as meshoptimizer's
+// solvePositions does, so the surface a level keeps is the one the errors measured, not the one the source's
+// corners give. A move is refused if it is farther than the longest edge about the vertex, turns a triangle
+// over, or costs more than 1.5 times the error of the vertex where it is.
+fn placeVertices(adj: &uni SimpAdj, idx: &List[u32], kind: &List[u32], remap: &List[u32], wedge: &List[u32],
+    quad: &List[SimpQuadric], pos: &uni List[Vec3], moved: &uni List[bool]) {
+  let nv = kind.len();
+  buildAdjacency(adj, idx, nv);
+  var sv = 0usize;
+  while sv < nv {
+    if *kind[sv] == KIND_MANIFOLD && *remap[sv] == u32.from(sv) && *wedge[sv] == u32.from(sv) && *adj.off[sv + 1usize] > *adj.off[sv] {
+      let vp = *pos[sv];
+      let qv = *quad[sv];
+      // a point quadric at the vertex steadies the solve
+      let wq = qv.w * 1e-4;
+      let sq = quadricSum(qv, SimpQuadric(wq, wq, wq, 0., 0., 0., 0. - wq * vp.x, 0. - wq * vp.y, 0. - wq * vp.z, wq * vp.lengthSquared(), wq));
+      let sol = quadricSolve(sq);
+      let nr = neighbourRadius(adj, pos, sv);
+      if sol.ok && (sol.p - vp).lengthSquared() <= nr * nr && !turnsOver(adj, pos, sv, sol.p)
+        && quadricError(qv, sol.p) <= quadricError(qv, vp) * 1.5 + 1e-6 {
+        pos.set(sv, sol.p);
+        moved.set(sv, true);
+      }
+    }
+    sv = sv + 1usize;
+  }
 }
 
 /// A simplified mesh, the greatest error of a collapse made (in the mesh's units), and the
@@ -552,6 +581,12 @@ fn simplifyMesh(m: &Mesh, withNormals: bool, floorFaces: u32, budget: f32) Simpl
     locked.push(false);
     c0 = c0 + 1usize;
   }
+  var moved = List[bool].withCapacity(nv);
+  var mv = 0usize;
+  while mv < nv {
+    moved.push(false);
+    mv = mv + 1usize;
+  }
   var done = false;
   while idx.len() / 3usize > target && !done {
     buildAdjacency(&uni adj, &idx, nv);
@@ -668,6 +703,7 @@ fn simplifyMesh(m: &Mesh, withNormals: bool, floorFaces: u32, budget: f32) Simpl
         }
         idx.truncate(w);
         tid.truncate(w / 3usize);
+        if PLACE_EACH_PASS { placeVertices(&uni adj, &idx, &kind, &remap, &wedge, &quad, &uni pos, &uni moved); }
         // the next pass starts from the identity again
         var x = 0usize;
         while x < nv {
@@ -679,33 +715,7 @@ fn simplifyMesh(m: &Mesh, withNormals: bool, floorFaces: u32, budget: f32) Simpl
     }
   }
 
-  // The surviving manifold vertices go to the best point of their quadric, as meshoptimizer's solvePositions does,
-  // so the surface a level keeps is the one the errors measured, not the one the source's corners give
-  var moved = List[bool].withCapacity(nv);
-  var mv = 0usize;
-  while mv < nv {
-    moved.push(false);
-    mv = mv + 1usize;
-  }
-  buildAdjacency(&uni adj, &idx, nv);
-  var sv = 0usize;
-  while sv < nv {
-    if *kind[sv] == KIND_MANIFOLD && *remap[sv] == u32.from(sv) && *wedge[sv] == u32.from(sv) && *adj.off[sv + 1usize] > *adj.off[sv] {
-      let vp = *pos[sv];
-      let qv = *quad[sv];
-      // a point quadric at the vertex steadies the solve
-      let wq = qv.w * 1e-4;
-      let sq = quadricSum(qv, SimpQuadric(wq, wq, wq, 0., 0., 0., 0. - wq * vp.x, 0. - wq * vp.y, 0. - wq * vp.z, wq * vp.lengthSquared(), wq));
-      let sol = quadricSolve(sq);
-      let nr = neighbourRadius(&adj, &pos, sv);
-      if sol.ok && (sol.p - vp).lengthSquared() <= nr * nr && !turnsOver(&adj, &pos, sv, sol.p)
-        && quadricError(qv, sol.p) <= quadricError(qv, vp) * 1.5 + 1e-6 {
-        pos.set(sv, sol.p);
-        moved.set(sv, true);
-      }
-    }
-    sv = sv + 1usize;
-  }
+  placeVertices(&uni adj, &idx, &kind, &remap, &wedge, &quad, &uni pos, &uni moved);
 
   // The result: the vertices still used, the triangles in slot order
   var out = Mesh();
