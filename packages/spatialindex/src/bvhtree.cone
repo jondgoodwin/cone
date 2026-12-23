@@ -326,86 +326,68 @@ struct BvhTree {
     var mid = lo + (hi - lo) / 2usize;
     var done = false;
     if ext.x > 0. || ext.y > 0. || ext.z > 0. {
-      // binned SAH over the three axes. One pass over the items bins them on
-      // all three axes at once (bins 0 to 15 are x's, 16 to 31 y's, 32 to 47 z's)
-      let sx = if ext.x > 0. {16. / ext.x} else {0.};
-      let sy = if ext.y > 0. {16. / ext.y} else {0.};
-      let sz = if ext.z > 0. {16. / ext.z} else {0.};
-      var counts = Array[u32, 48]() <- fill 0u32;
-      var boxes = Array[Aabb3, 48]() <- fill Aabb3();
+      // binned SAH on the axis the centroids spread over most (as the bvh crate
+      // does): one pass over the items bins them, then one sweep costs the splits
+      var axis = 0i32;
+      if ext.y > ext.x && ext.y >= ext.z {axis = 1i32;}
+      else if ext.z > ext.x && ext.z > ext.y {axis = 2i32;}
+      let lo0 = axisOf(cb.min, axis);
+      let scale = 16. / axisOf(ext, axis);
+      var counts = Array[u32, 16]() <- fill 0u32;
+      var boxes = Array[Aabb3, 16]() <- fill Aabb3();
       i = lo;
       while i < hi {
-        let c = work[i].cent;
-        let bx = work[i].box;
-        let b0 = binOf(c.x, cb.min.x, sx);
-        let b1 = 16usize + binOf(c.y, cb.min.y, sy);
-        let b2 = 32usize + binOf(c.z, cb.min.z, sz);
-        counts[b0] = counts[b0] + 1u32;
-        boxes[b0] = boxes[b0].union(bx);
-        counts[b1] = counts[b1] + 1u32;
-        boxes[b1] = boxes[b1].union(bx);
-        counts[b2] = counts[b2] + 1u32;
-        boxes[b2] = boxes[b2].union(bx);
+        let b = binOf(axisOf(work[i].cent, axis), lo0, scale);
+        counts[b] = counts[b] + 1u32;
+        boxes[b] = boxes[b].union(work[i].box);
         i = i + 1usize;
       }
       var bestCost = FAR;
-      var bestAxis = 0i32;
       var bestSplit = 0usize;
-      var axis = 0i32;
-      while axis < 3i32 {
-        let lenA = axisOf(ext, axis);
-        if lenA > 0. {
-          let o = usize.from(axis) * 16usize;
-          // right-to-left areas of the bins from k to 15. An empty bin changes
-          // neither the box nor the count, so its entry is the one carried over
-          var rightArea = Array[f32, 16]() <- fill 0.;
-          var rightCount = Array[u32, 16]() <- fill 0u32;
-          var acc = Aabb3();
-          var cnt = 0u32;
-          var accArea = 0.f;
-          var k = 15usize;
-          while k > 0usize {
-            if counts[o + k] > 0u32 {
-              acc = acc.union(boxes[o + k]);
-              cnt = cnt + counts[o + k];
-              accArea = area(acc);
+      // right-to-left areas of the bins from k to 15. An empty bin changes
+      // neither the box nor the count, so its entry is the one carried over
+      var rightArea = Array[f32, 16]() <- fill 0.;
+      var rightCount = Array[u32, 16]() <- fill 0u32;
+      var acc = Aabb3();
+      var cnt = 0u32;
+      var accArea = 0.f;
+      var k = 15usize;
+      while k > 0usize {
+        if counts[k] > 0u32 {
+          acc = acc.union(boxes[k]);
+          cnt = cnt + counts[k];
+          accArea = area(acc);
+        }
+        rightArea[k] = accArea;
+        rightCount[k] = cnt;
+        k = k - 1usize;
+      }
+      // left-to-right; split between bin s-1 and s. A split after an empty
+      // bin has the same items on each side as the split before it (same
+      // cost, and a tie never wins), so only splits after a used bin are costed
+      var la = Aabb3();
+      var lc = 0u32;
+      var s = 1usize;
+      while s < 16usize {
+        if counts[s - 1usize] > 0u32 {
+          la = la.union(boxes[s - 1usize]);
+          lc = lc + counts[s - 1usize];
+          if rightCount[s] > 0u32 {
+            let cost = area(la) * f32.from(lc) + rightArea[s] * f32.from(rightCount[s]);
+            if cost < bestCost {
+              bestCost = cost;
+              bestSplit = s;
             }
-            rightArea[k] = accArea;
-            rightCount[k] = cnt;
-            k = k - 1usize;
-          }
-          // left-to-right; split between bin s-1 and s. A split after an empty
-          // bin has the same items on each side as the split before it (same
-          // cost, and a tie never wins), so only splits after a used bin are costed
-          var la = Aabb3();
-          var lc = 0u32;
-          var s = 1usize;
-          while s < 16usize {
-            if counts[o + s - 1usize] > 0u32 {
-              la = la.union(boxes[o + s - 1usize]);
-              lc = lc + counts[o + s - 1usize];
-              if rightCount[s] > 0u32 {
-                let cost = area(la) * f32.from(lc) + rightArea[s] * f32.from(rightCount[s]);
-                if cost < bestCost {
-                  bestCost = cost;
-                  bestAxis = axis;
-                  bestSplit = s;
-                }
-              }
-            }
-            s = s + 1usize;
           }
         }
-        axis = axis + 1i32;
+        s = s + 1usize;
       }
       if bestCost < FAR {
         // partition: bins below bestSplit first
-        let lo0 = axisOf(cb.min, bestAxis);
-        let scale = 16. / axisOf(ext, bestAxis);
         var l = lo;
         var r = hi;
         while l < r {
-          if binOf(axisOf(work[l].cent, bestAxis), lo0, scale) < bestSplit {
+          if binOf(axisOf(work[l].cent, axis), lo0, scale) < bestSplit {
             l = l + 1usize;
           }
           else {
