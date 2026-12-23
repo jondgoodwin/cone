@@ -551,6 +551,25 @@ represented; this section is what they must add up to.
   owns itself (`s.held = s.buf.view()`) is the case where the holder cannot move:
   `var t = s`, a by-value argument or a store of it is refused (`loanSelfMoved`),
   as lending it writably (`&mut s`) already was.
+- **A call the checker cannot see into** (a method of a trait object, a closure or
+  function value called, code it cannot read) is assumed to reshape whatever a
+  shared owner (`Rc[mut, ..]`, `Arc[mut, ..]`), a raw pointer or a global reaches,
+  and a live view into such a value across it is refused: prove-or-refuse (row
+  1707). A view into a list or enum held through a shared owner is allowed only
+  while the checker can prove nothing reshapes it; where it cannot, it refuses,
+  and the author copies out what is needed first, or holds the data once (`&uni`
+  or one owner). A receiver that is a trait object (owned, or a read-only `&<Trait`)
+  is asked as a writable one, since the method may hold a second `Rc` of the owner
+  and store over it; so is a read-only `&<Trait` passed in beside such a view. A
+  view that comes out of a call through a trait object has no known container,
+  and is refused across a later call made through a reference to the same trait
+  (a call made on the view itself, as `Error.report` makes on each cause, is not
+  asked). Under `opaq` or a lock nothing is followed, as before. A call the checker
+  can see keeps what it proves (the callee's own summary, and a `+ ShapeKeeping`
+  mark where the checker verified it). Not yet closed: a function value or a
+  read-only held virtual that stores into a global (rows 1105, 1106, 1125), which
+  need the marker's inference to count such calls without refusing every program
+  that has a trace or region hook.
 - **Arenas** are holders. The borrow of an arena may be shorter than the arena,
   and what is stored inside must outlive the arena, or at least what its
   finalizers read (two lifetimes, handle and insides, 7 Nov; only a finalizer
