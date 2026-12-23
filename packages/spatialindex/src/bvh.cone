@@ -321,6 +321,10 @@ pub struct Bvh[T: Copy] {
   /// reported) to look only for nearer hits; answer anything beyond the reach in force (say FAR) to
   /// go on through every hit; answer a negative number to stop. The reach starts at `maxT`.
   pub fn rayCast[F: fn(h: T, p: Proxy, t: f32) f32](self: &, ray: Ray3, maxT: f32, visit: &uni F) {
+    if wideOk {
+      rayCastWide(ray, maxT, visit);
+      return;
+    }
     if tree.root == NONE {return;}
     let r = RayP.from(ray);
     var limit = maxT;
@@ -392,6 +396,66 @@ pub struct Bvh[T: Copy] {
       if visit(h, p, t) {FAR} else {-1.}
     };
     rayCast(ray, maxT, &uni wrap);
+  }
+
+  // 'rayCast' over the four-wide copy. A node's hit lanes go on the stack farthest
+  // first, each with its entry distance, so the nearest comes off first; one that
+  // the reach has since shrunk past is dropped when it comes off. An item lane is
+  // tested then, against the reach in force.
+  fn rayCastWide[F: fn(h: T, p: Proxy, t: f32) f32](self: &, ray: Ray3, maxT: f32, visit: &uni F) {
+    if wide.root == NONE {return;}
+    let r = RayP.from(ray);
+    let rv = RayV.from(&r);
+    var limit = maxT;
+    var stack = Array[u32, 192]() <- fill 0u32;
+    var dist = Array[f32, 192]() <- fill 0.f;
+    var sp = 1usize;
+    stack[0usize] = wide.root;
+    while sp > 0usize {
+      sp = sp - 1usize;
+      if dist[sp] > limit {continue;}
+      let c = stack[sp];
+      if (c & LEAF) != 0u32 {
+        let slot = c & SLOT;
+        let it = (trust *items.cell(usize.from(slot)));
+        let t = rayBoxP(&r, &it.box, limit);
+        if t >= 0. {
+          let res = visit(it.handle, items.proxyOf(slot), t);
+          if res < 0. {return;}
+          if res < limit {limit = res;}
+        }
+      }
+      else {
+        let nd = wide.nodes[usize.from(c)];
+        let h = rayLanes(&rv, &nd, limit);
+        // the hit lanes, farthest first
+        var ids = Array[u32, 4]() <- fill 0u32;
+        var ts = Array[f32, 4]() <- fill 0.f;
+        var n = 0usize;
+        var bits = h.bits;
+        while bits != 0u64 {
+          let lane = usize.from(bits.trailingZeros());
+          bits = bits & (bits - 1u64);
+          let t = h.near[lane];
+          var k = n;
+          while k > 0usize && ts[k - 1usize] < t {
+            ids[k] = ids[k - 1usize];
+            ts[k] = ts[k - 1usize];
+            k = k - 1usize;
+          }
+          ids[k] = nd.child[lane];
+          ts[k] = t;
+          n = n + 1usize;
+        }
+        var i = 0usize;
+        while i < n {
+          stack[sp] = ids[i];
+          dist[sp] = ts[i];
+          sp = sp + 1usize;
+          i = i + 1usize;
+        }
+      }
+    }
   }
 
   // 'rayAll' over the four-wide copy: no order to keep, so a node's hit lanes go
