@@ -1,10 +1,10 @@
-// ======== Mesh levels of detail: decimation by screen-space error ========
+// ======== Mesh levels of detail: simplification by screen-space error ========
 //
 // 'buildLods' makes the coarser levels of a mesh. The method is the industry's
 // (Simplygon, Unreal's automatic LOD generation, Unity's LOD generator, Blender's
 // decimate): edge collapse by quadric error metrics (Garland and Heckbert, SIGGRAPH
-// 1997), here 'simplifyMesh' (simplify.cone: meshoptimizer's bulk collapses, no vertex
-// moves), run to an ERROR BUDGET rather than to a triangle count, the budget set by
+// 1997), here 'simplifyMesh' (simplify.cone: meshoptimizer's bulk collapses, the kept
+// vertices placed at the quadric's best point once, after the last pass), run to an ERROR BUDGET rather than to a triangle count, the budget set by
 // how large the level will be seen.
 //
 // THE BUDGET. A level is used for projected sizes from its threshold up to the
@@ -12,7 +12,7 @@
 // largest, at the finer neighbour's threshold S, one pixel is 2 R / S object-space
 // units (R the object's bounding radius, S its projected diameter in pixels), so
 // a level may move the surface by 'pixelError' pixels there, 'pixelError' x 2 R /
-// S units. Level k is therefore decimated from the original until the next
+// S units. Level k is therefore simplified from the original until the next
 // collapse would cost more than that, and its triangle count falls out of the
 // error, not the other way about: a flat part of a mesh loses most of its
 // triangles in the first level, a detailed part keeps its own. The error of a
@@ -20,7 +20,9 @@
 // the surface from the planes the vertex stands for, a root-mean-square, so the
 // largest distance on a smooth surface is about 1.6 times it; 'errorFactor' (0.6) takes
 // that off, so the measured largest distance ('LodLevel.measured') is near the pixel
-// budget. A thin part (a twig) can be moved further than its mean: it is a few
+// budget. Rechecked for the bulk collapses with end placement (lane 5826, the bunny at
+// the default settings, 600 samples each way): level 1 measures 1.08 times its pixel
+// budget and level 2 1.07 (master's collapses: .92 and .79), so 0.6 holds. A thin part (a twig) can be moved further than its mean: it is a few
 // pixels wide and its move is its own width, not a hole in the silhouette.
 //
 // EVERY LEVEL IS MADE FROM THE ORIGINAL, not from the level before, so the error
@@ -47,7 +49,7 @@
 //   (not carried; render computes none).
 //
 // WELDING. A mesh holds a vertex once for each different (uv, normal) it needs, but
-// decimation needs the surface in one piece. 'simplifyMesh' welds vertices at the same
+// simplification needs the surface in one piece. 'simplifyMesh' welds vertices at the same
 // position (bit for bit), the differing uvs and normals kept as wedges of the one
 // vertex. Vertices where the surface is not a clean fan (an edge shared the same way
 // by two triangles: double-sided cards, three faces on an edge) are not moved, and
@@ -64,7 +66,7 @@
 // the piece's number (so the pieces kept at level 2 are among those kept at level 1,
 // and nothing flickers between levels), each kept one scaled about its centre by
 // 1 / sqrt(share) so that the covered area, and the look of the crown, stays. The
-// large pieces (the trunk) are not thinned. The thinned mesh is then decimated as
+// large pieces (the trunk) are not thinned. The thinned mesh is then simplified as
 // any other. A part that is a regular pattern of small pieces (roof tiles) must not
 // be thinned: it is opt-in.
 
@@ -82,7 +84,7 @@ pub struct LodSettings {
   pub errorFactor: f32 = 0.6;
   /// A level is kept only with at most this share of the one before's triangles.
   pub minShare: f32 = 0.8;
-  /// And never decimated below this many.
+  /// And never simplified below this many.
   pub minTriangles: u32 = 12u32;
   /// The chain's.
   pub hysteresis: f32 = 0.15;
@@ -651,7 +653,7 @@ fn fromPoly(p: &PolyMesh, hasUv: bool, hasColor: bool, hasSlots: bool, hasNormal
       made.push(found);
       c = c + 1usize;
     }
-    // A face of more than three corners (a decimated mesh has none) is fanned
+    // A face of more than three corners (a simplified mesh has none) is fanned
     var slot = 0u32;
     if hasSlots { slot = u32.from(p.float(slotCh, u32.from(f)) + 0.5); }
     if slot > maxSlot { maxSlot = slot; }
@@ -715,18 +717,18 @@ pub fn boundingSphereOf(m: &Mesh, center: &uni Vec3, radius: &uni f32) {
   *radius = r2.sqrt();
 }
 
-// One decimation of 'input' to 'budget': the mesh and the greatest collapse error
-struct Decimation {
+// One simplification of 'input' to 'budget': the mesh and the greatest collapse error
+struct Reduction {
   mesh: Mesh;
   error: f32;
 }
 
 // 'm' simplified (simplify.cone) to 'budget', then through the half-edge mesh and back (toPoly, fromPoly)
 // on the small result, which makes the crease normals and the welding of the corners as before
-fn decimateInput(m: &Mesh, withNormals: bool, floorFaces: u32, budget: f32, creaseCos: f32) Decimation {
+fn reduceInput(m: &Mesh, withNormals: bool, floorFaces: u32, budget: f32, creaseCos: f32) Reduction {
   let s = simplifyMesh(m, withNormals, floorFaces, budget);
   let input = toPoly(&s.mesh, withNormals);
-  Decimation(fromPoly(&input.poly, input.hasUv, input.hasColor, input.hasSlots, input.hasNormals, creaseCos), s.error)
+  Reduction(fromPoly(&input.poly, input.hasUv, input.hasColor, input.hasSlots, input.hasNormals, creaseCos), s.error)
 }
 
 // The triangles of 'm' that have no area (two corners welded together, or a zero cross product)
@@ -804,11 +806,11 @@ pub fn buildLods(source: &Mesh, settings: &LodSettings, objectRadius: f32, partR
       thinnedMesh = thinned(source, &pieces, smallRadius, keep);
     }
     let levelSource = if doThin { &thinnedMesh } else { source };
-    var best = decimateInput(levelSource, true, floorFaces, budget, creaseCos);
+    var best = reduceInput(levelSource, true, floorFaces, budget, creaseCos);
     var recomputed = false;
     // Seams that stop it saving anything: again with the normals out of the seams, recomputed by crease angle
     if settings.recomputeNormals && f32.from(best.mesh.triangleCount()) > f32.from(lastTriangles) * settings.minShare {
-      var second = decimateInput(levelSource, false, floorFaces, budget, creaseCos);
+      var second = reduceInput(levelSource, false, floorFaces, budget, creaseCos);
       if second.mesh.triangleCount() < best.mesh.triangleCount() {
         best = second;
         recomputed = true;
