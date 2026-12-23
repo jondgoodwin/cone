@@ -1,0 +1,151 @@
+// Rays that make a slab test compute a NaN must still find the boxes they touch: a walk that keeps one box too many costs a
+// leaf test, one that drops a box loses a hit. Two cases:
+//  1. rays parallel to an axis, with origins on integer grid planes, so they lie in box faces and in tree nodes' planes
+//     (boxes have integer corners); the tree's answer and the scan's equal what #2640's slab test (IEEE minimum and maximum) finds;
+//  2. a ray whose direction is infinite along x (its reciprocal is 0) against a box that is infinite along x: 0 times infinity
+//     is NaN in both slabs of that axis, and the box is touched.
+
+mod raynan;
+
+import testing use *;
+import collections use List;
+import geomath use *;
+import noise;
+import rigidcollide use *;
+
+struct Rng { state: u32; }
+
+fn nextu(r: &uni Rng, n: u32) u32 {
+  r.state = noise.pcg(r.state + 1u32);
+  (r.state >> 8u32) % n
+}
+
+fn sameIds(a: &List[u32], b: &List[u32]) bool {
+  if a.len() != b.len() { return false; }
+  var i = 0usize;
+  while i < a.len() {
+    if *a[i] != *b[i] { return false; }
+    i = i + 1usize;
+  }
+  true
+}
+
+fn recip(x: f32) f32 { if x.abs() > 1.0e-20 { 1. / x } else { 1.0e20 } }
+
+// The boxes the ray from o with direction d touches within maxT, by the slab test as #2640 wrote it (IEEE minimum and maximum,
+// a direction under 1e-20 read as 1e-20), over the list of boxes. Ids ascending.
+fn expected(boxes: &List[Aabb3], o: Vec3, d: Vec3, maxT: f32, out: &uni List[u32]) {
+  out.clear();
+  let inv = Vec3(recip(d.x), recip(d.y), recip(d.z));
+  var i = 0usize;
+  while i < boxes.len() {
+    let b = *boxes[i];
+    let x1 = (b.min.x - o.x) * inv.x;
+    let x2 = (b.max.x - o.x) * inv.x;
+    let y1 = (b.min.y - o.y) * inv.y;
+    let y2 = (b.max.y - o.y) * inv.y;
+    let z1 = (b.min.z - o.z) * inv.z;
+    let z2 = (b.max.z - o.z) * inv.z;
+    let tmin = 0.f.max(x1.min(x2)).max(y1.min(y2)).max(z1.min(z2));
+    let tmax = maxT.min(x1.max(x2)).min(y1.max(y2)).min(z1.max(z2));
+    if tmin <= tmax { out.push(u32.from(i)); }
+    i = i + 1usize;
+  }
+}
+
+fn along(ax: usize, x: f32, other: f32) Vec3 {
+  Vec3(if ax == 0usize { x } else { other }, if ax == 1usize { x } else { other }, if ax == 2usize { x } else { other })
+}
+
+// 60 bodies, the one numbered 7 infinite along axis ax; 60 rays from points inside it, each with direction dirAlong along ax and
+// 0 on the other axes. Returns how many times the tree, and how many times the scan, answered with body 7.
+fn infCase(ax: usize, dirAlong: f32, inf: f32) Vec3 {
+  var wide = SweepAndPrune();
+  var wideScan = SweepAndPrune();
+  var j = 0u32;
+  while j < 60u32 {
+    let b = if j == 7u32 { Aabb3(along(ax, -inf, 4.), along(ax, inf, 6.)) }
+            else { Aabb3(along(ax, f32.from(j) * 3., 0.), along(ax, f32.from(j) * 3. + 1., 1.)) };
+    wide.add(j, b, 1u32, 1u32, false);
+    wideScan.add(j, b, 1u32, 1u32, false);
+    j = j + 1u32;
+  }
+  var ia = List[u32]();
+  var ib = List[u32]();
+  var hitsTree = 0.f;
+  var hitsScan = 0.f;
+  var n = 0usize;
+  while n < 60usize {
+    wideScan.update(0u32, Aabb3(Vec3(0., 0., 0.), Vec3(1., 1., 1.)));
+    let o = along(ax, f32.from(n) - 30., 5.);
+    let d = along(ax, dirAlong, 0.);
+    wide.queryRay(o, d, 1000., 1u32, &uni ia);
+    wideScan.queryRay(o, d, 1000., 1u32, &uni ib);
+    var t = 0usize;
+    while t < ia.len() { if *ia[t] == 7u32 { hitsTree = hitsTree + 1.; } t = t + 1usize; }
+    t = 0usize;
+    while t < ib.len() { if *ib[t] == 7u32 { hitsScan = hitsScan + 1.; } t = t + 1usize; }
+    n = n + 1usize;
+  }
+  Vec3(hitsTree, hitsScan, 0.)
+}
+
+fn main() i32 {
+  var r = Rng(11u32);
+  var tree = SweepAndPrune();
+  var scan = SweepAndPrune();
+  var boxes = List[Aabb3]();
+  var i = 0u32;
+  while i < 200u32 {
+    let lo = Vec3(f32.from(nextu(&uni r, 12u32)), f32.from(nextu(&uni r, 12u32)), f32.from(nextu(&uni r, 12u32)));
+    let b = Aabb3(lo, lo + Vec3(f32.from(1u32 + nextu(&uni r, 3u32)), f32.from(1u32 + nextu(&uni r, 3u32)), f32.from(1u32 + nextu(&uni r, 3u32))));
+    boxes.push(b);
+    tree.add(i, b, 1u32, 1u32, false);
+    scan.add(i, b, 1u32, 1u32, false);
+    i = i + 1u32;
+  }
+  let anchor = *boxes[0];
+  var want = List[u32]();
+  var ia = List[u32]();
+  var ib = List[u32]();
+  var wrongTree = 0.f;
+  var wrongScan = 0.f;
+  var found = 0.f;
+  var q = 0usize;
+  while q < 600usize {
+    scan.update(0u32, anchor);
+    let ax = q % 3usize;
+    let fwd = (q / 3usize) % 2usize == 0usize;
+    let o = Vec3(f32.from(nextu(&uni r, 16u32)) - 2., f32.from(nextu(&uni r, 16u32)) - 2., f32.from(nextu(&uni r, 16u32)) - 2.);
+    let d = Vec3(if ax == 0usize { if fwd { 1. } else { -1. } } else { 0. },
+                     if ax == 1usize { if fwd { 1. } else { -1. } } else { 0. },
+                     if ax == 2usize { if fwd { 1. } else { -1. } } else { 0. });
+    let maxT = f32.from(1u32 + nextu(&uni r, 20u32));
+    expected(&boxes, o, d, maxT, &uni want);
+    tree.queryRay(o, d, maxT, 1u32, &uni ia);
+    scan.queryRay(o, d, maxT, 1u32, &uni ib);
+    if !sameIds(&ia, &want) { wrongTree = wrongTree + 1.; }
+    if !sameIds(&ib, &want) { wrongScan = wrongScan + 1.; }
+    if want.len() > 0usize { found = found + 1.; }
+    q = q + 1usize;
+  }
+  expectFloat(f64.from(wrongTree), 0., 0., "axis-parallel rays in face and node planes: the tree finds every box touched");
+  expectFloat(f64.from(wrongScan), 0., 0., "axis-parallel rays in face and node planes: the scan finds every box touched");
+  expectBool(found > 300., true, "the rays touch boxes");
+
+  // a NaN slab: a direction infinite along one axis (its reciprocal is 0) against a box infinite along that axis
+  let zero = anchor.min.x - anchor.min.x;
+  let inf = 1.f / zero;
+  var ax = 0usize;
+  while ax < 3usize {
+    var sgn = 0usize;
+    while sgn < 2usize {
+      let res = infCase(ax, if sgn == 0usize { inf } else { -inf }, inf);
+      expectFloat(f64.from(res.x), 60., 0., "an infinite ray along an infinite box: the tree keeps it, 60 of 60");
+      expectFloat(f64.from(res.y), 60., 0., "an infinite ray along an infinite box: the scan keeps it, 60 of 60");
+      sgn = sgn + 1usize;
+    }
+    ax = ax + 1usize;
+  }
+  done()
+}
