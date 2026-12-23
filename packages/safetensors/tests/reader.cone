@@ -189,5 +189,59 @@ fn main() i32 {
   refused(&file("{\"a\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[4,0]}}", more.view()), "a range that runs backwards");
   refused(&file("{\"a\":{\"dtype\":\"F32\",\"data_offsets\":[0,4]}}", more.view()), "a tensor without a shape");
   refused(&file("{\"a\":{\"shape\":[1],\"data_offsets\":[0,4]}}", more.view()), "a tensor without a dtype");
+
+  // A name used twice: the second member reads as the first one's value, as it always has (the lookup by name
+  // finds the first member of that name), and the name finds the first
+  var twice = List[u8]();
+  var tz = 0usize;
+  while tz < 16usize { twice.push(0u8); tz = tz + 1usize; }
+  match parseSafetensors(file("{\"a\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]},\"a\":{\"dtype\":\"F32\",\"shape\":[2],\"data_offsets\":[4,12]}}", twice.view()).view()) {
+    case let Ok(st) {
+      expectUInt(u64.from(st.tensors.len()), 2u64, "a name twice: two entries");
+      expectUInt(u64.from(st.tensors[1usize].elements()), 1u64, "a name twice: the second reads as the first");
+      expectUInt(u64.from(orZ(st.indexOf("a"), 99usize)), 0u64, "a name twice: the name finds the first");
+    }
+    case is Err { expect(false, "a name twice parses"); }
+  }
+
+  // A header of 300 tensors of one F32 each: every one found by name, with its own place
+  var head = String.from("{\"__metadata__\":{\"fmt\":\"pt\"}");
+  var n = 0usize;
+  while n < 300usize {
+    head <- ",\"t";
+    head <- n;
+    head <- "\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[";
+    head <- n * 4usize;
+    head <- ",";
+    head <- n * 4usize + 4usize;
+    head <- "]}";
+    n = n + 1usize;
+  }
+  head <- "}";
+  var many = List[u8]();
+  var mz = 0usize;
+  while mz < 1200usize { many.push(u8.from(mz & 255usize)); mz = mz + 1usize; }
+  match parseSafetensors(file(head.view(), many.view()).view()) {
+    case let Ok(st) {
+      expectUInt(u64.from(st.tensors.len()), 300u64, "300 tensors");
+      var found = 0usize;
+      var at = 0usize;
+      while at < 300usize {
+        var nm = String.from("t");
+        nm <- at;
+        match st.find(nm.view()) {
+          case let Some(t) { if t.begin == 8usize + head.len() + at * 4usize && t.bytes() == 4usize { found = found + 1usize; } }
+          case is None {}
+        }
+        at = at + 1usize;
+      }
+      expectUInt(u64.from(found), 300u64, "each of 300 tensors found by name at its own place");
+      match st.meta("fmt") {
+        case let Some(v) { expectStr(v, "pt", "the metadata"); }
+        case is None { expect(false, "the metadata"); }
+      }
+    }
+    case is Err { expect(false, "300 tensors parse"); }
+  }
   done()
 }
