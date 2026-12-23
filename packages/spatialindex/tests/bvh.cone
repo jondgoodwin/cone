@@ -396,6 +396,39 @@ fn main() i32 {
   expectInt(checkQueries(&uni s, &uni rng, 100., 30i32), 0i64, "queries after moveRefit and refit");
   let drifted = s.idx.sahCost();
 
+  // refit after the shape changed (the order the last refit found must not be used again)
+  var q = 0;
+  while q < 40 {
+    addTo(&uni s, randomBox(&uni rng, 100., 4.));
+    q = q + 1;
+  }
+  j = 0usize;
+  while j < s.boxes.len() {
+    if *s.live[j] && rng.next() % 5u64 == 0u64 {
+      expect(s.idx.remove(*s.proxies[j]), "remove before a refit");
+      s.live.set(j, false);
+    }
+    else if *s.live[j] && rng.next() % 3u64 == 0u64 {
+      let nb = randomBox(&uni rng, 100., 4.);
+      s.idx.setBox(*s.proxies[j], nb);
+      s.boxes.set(j, nb);
+    }
+    j = j + 1usize;
+  }
+  s.idx.refit();
+  expectInt(checkQueries(&uni s, &uni rng, 100., 30i32), 0i64, "queries after inserts, removes, setBox and refit");
+  j = 0usize;
+  while j < s.boxes.len() {
+    if *s.live[j] && rng.next() % 3u64 == 0u64 {
+      let nb = randomBox(&uni rng, 100., 4.);
+      s.idx.setBox(*s.proxies[j], nb);
+      s.boxes.set(j, nb);
+    }
+    j = j + 1usize;
+  }
+  s.idx.refit();
+  expectInt(checkQueries(&uni s, &uni rng, 100., 30i32), 0i64, "queries after a second refit of the new shape");
+
   // rebuild by SAH: exact, and no worse in quality than the drifted tree
   s.idx.rebuild();
   expectInt(checkQueries(&uni s, &uni rng, 100., 30i32), 0i64, "queries after rebuild");
@@ -463,6 +496,37 @@ fn main() i32 {
   sl.live[10usize] = false;
   sl.idx.remove(*sl.proxies[10usize]);
   expectInt(checkLattice(&uni sl), 0i64, "lattice rays after a remove");
+
+  // boxes spaced by a growing factor (a lopsided tree, with distances over many
+  // orders of magnitude): queries must still be right. The tree stays balanced, so
+  // it is never deeper than the four-wide walks' 64-entry stack allows (depth 20)
+  var deep = makeScene();
+  var dbx = List[Aabb3]();
+  var dhh = List[u64]();
+  var dp = List[Proxy]();
+  var dx = 1.f;
+  i = 0;
+  while i < 150 {
+    dbx.push(Aabb3(v3(dx, -1., -1.), v3(dx + 0.5, 1., 1.)));
+    dhh.push(u64.from(i));
+    dx = dx * 1.3;
+    i = i + 1;
+  }
+  deep.idx.insertBulk(dbx.view(), dhh.view(), &uni dp);
+  i = 0;
+  while i < 150 {
+    deep.boxes.push(*dbx[usize.from(i)]);
+    deep.live.push(true);
+    deep.proxies.push(*dp[usize.from(i)]);
+    i = i + 1;
+  }
+  expectInt(checkRay(&uni deep, Ray3(v3(-5., 0., 0.), v3(1., 0., 0.)), 1.0e30f), 0i64, "ray down a deep tree");
+  expectInt(checkRay(&uni deep, Ray3(v3(1.0e12f, 0., 0.), v3(-1., 0., 0.)), 1.0e30f), 0i64, "ray back down a deep tree");
+  expectInt(checkRay(&uni deep, Ray3(v3(100., 5., 0.), v3(0., -1., 0.)), 100.), 0i64, "ray across a deep tree");
+  var dgot = 0;
+  var dc = fn(h: u64, p: Proxy) bool { dgot = dgot + 1; true };
+  deep.idx.overlapAabb(Aabb3(v3(0., -2., -2.), v3(1.0e30f, 2., 2.)), &uni dc);
+  expectInt(i64.from(dgot), 150i64, "box over a deep tree");
   let moved = Aabb3(v3(0.2, 0.2, 0.2), v3(1.2, 1.2, 1.2));
   sl.boxes[20usize] = moved;
   sl.idx.move(*sl.proxies[20usize], moved, v3(0., 0., 0.));

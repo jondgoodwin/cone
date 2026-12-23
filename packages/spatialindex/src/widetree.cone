@@ -29,19 +29,21 @@ struct WideNode {
   hiy: V4;
   hiz: V4;
   child: Array[u32, 4];
-  // the binary node whose box each lane holds, so a refit can copy the boxes again
-  src: Array[u32, 4];
 }
 
 struct WideTree {
   nodes: List[WideNode];
+  // for each node, the binary node whose box each lane holds, so a refit can copy
+  // the boxes again (kept apart from the nodes, so that a node is 112 bytes)
+  src: List[Array[u32, 4]];
   root: u32;
   depth: i32;
 
-  fn create() WideTree {WideTree(List[WideNode](), NONE, 0i32)}
+  fn create() WideTree {WideTree(List[WideNode](), List[Array[u32, 4]](), NONE, 0i32)}
 
   fn clear(self: &uni) {
     nodes.clear();
+    src.clear();
     root = NONE;
     depth = 0i32;
   }
@@ -49,11 +51,13 @@ struct WideTree {
   // Collapses the binary tree 'bt' into this one
   fn collapse(self: &uni, bt: &BvhTree) {
     nodes.clear();
+    src.clear();
     depth = 0i32;
     root = NONE;
     if bt.root == NONE {return;}
     // about a third as many wide nodes as binary ones: one growth at most
     nodes.reserve(bt.nodes.len() / 3usize + 8usize);
+    src.reserve(bt.nodes.len() / 3usize + 8usize);
     if bt.nodes[usize.from(bt.root)].b == NONE {
       // one item: a root with a single lane
       root = 0u32;
@@ -65,8 +69,10 @@ struct WideTree {
       node.hiy[0usize] = bt.nodes[usize.from(bt.root)].box.max.y;
       node.hiz[0usize] = bt.nodes[usize.from(bt.root)].box.max.z;
       node.child[0usize] = LEAF | bt.nodes[usize.from(bt.root)].a;
-      node.src[0usize] = bt.root;
+      var sa = Array[u32, 4]() <- fill NONE;
+      sa[0usize] = bt.root;
       nodes.push(node);
+      src.push(sa);
       depth = 1i32;
       return;
     }
@@ -101,6 +107,7 @@ struct WideTree {
       count = count + 1usize;
     }
     var node = emptyNode();
+    var sa = Array[u32, 4]() <- fill NONE;
     var i = 0usize;
     while i < count {
       let k = usize.from(kid[i]);
@@ -111,12 +118,13 @@ struct WideTree {
       node.hix[i] = b.max.x;
       node.hiy[i] = b.max.y;
       node.hiz[i] = b.max.z;
-      node.src[i] = kid[i];
+      sa[i] = kid[i];
       node.child[i] = if bt.nodes[k].b == NONE {LEAF | bt.nodes[k].a} else {make(bt, kid[i], level + 1i32)};
       i = i + 1usize;
     }
     let idx = u32.from(nodes.len());
     nodes.push(node);
+    src.push(sa);
     idx
   }
 
@@ -126,10 +134,11 @@ struct WideTree {
     var n = 0usize;
     while n < nodes.len() {
       let nd = &uni nodes[n];
+      let sa = *src[n];
       var i = 0usize;
       while i < 4usize {
         if nd.child[i] != NONE {
-          let b = bt.nodes[usize.from(nd.src[i])].box;
+          let b = bt.nodes[usize.from(sa[i])].box;
           nd.lox[i] = b.min.x;
           nd.loy[i] = b.min.y;
           nd.loz[i] = b.min.z;
@@ -147,7 +156,7 @@ struct WideTree {
 fn emptyNode() WideNode {
   WideNode(V4() <- fill EMPTY_LO, V4() <- fill EMPTY_LO, V4() <- fill EMPTY_LO,
     V4() <- fill EMPTY_HI, V4() <- fill EMPTY_HI, V4() <- fill EMPTY_HI,
-    Array[u32, 4]() <- fill NONE, Array[u32, 4]() <- fill NONE)
+    Array[u32, 4]() <- fill NONE)
 }
 
 // -------- a ray prepared for many box tests, with no branch --------
