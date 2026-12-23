@@ -11,6 +11,10 @@
 //   (0.5, 0.5, 0); another 0.5 s on, B is fully in (A is dropped) and C is
 //   half in: weights (B 0.5, C 0.5), the value 0.5 * 20 + 0.5 * 30 = 25. The
 //   weights sum to 1 throughout.
+// ROTATION BLEND. Half way through a fade, rotations of 0 and 90 degrees about y
+//   make 45 degrees (y = sin 22.5, w = cos 22.5), in a quaternion track and in a
+//   transform track, whose positions (2, 4, 6) and (4, 8, 10) make (3, 6, 8) and
+//   whose scales 1 and 3 make 2.
 // QUEUE. A is a 1 s one-shot ramp 0 to 1 (value = t), B a one-shot holding 5.
 //   Queue B behind A with a 0.5 s fade and step by 0.125 s: the fade starts
 //   when A has 0.5 s left (A at 0.5), so after one more step A is at 0.625
@@ -42,6 +46,7 @@ import keyframetracks use *;
 const T1 = 1u32;
 const X = 1030u32;
 const R = 1031u32;
+const M = 1032u32;
 
 fn near(got: f32, want: f32, within: f32, label: &Array[u8]) bool {
   expectFloat(f64.from(got), f64.from(want), f64.from(within), label)
@@ -159,6 +164,45 @@ fn testFades() {
   sw.play(sa);
   sw.crossFade(sb, 0., EASE_LINEAR);
   near(value(&sw), 20., 0.00001, "crossFade of 0 s switches at once");
+}
+
+fn testBlendRotation() {
+  let y = Vec3(0., 1., 0.);
+  let turned = Quat.angleAxis(radians(90.), y);
+  let mid = Quat.angleAxis(radians(45.), y);
+  var ac = Clip.make("a", LOOP_LOOP);
+  var at = Track.make(TK_QUAT);
+  at.addQuat(0., Quat.identity(), INTERP_LINEAR);
+  ac.addTrack(T1, R, at);
+  var am = Track.make(TK_TRANSFORM);
+  am.addTransform(0., Transform3(Vec3(2., 4., 6.), Quat.identity(), Vec3(1., 1., 1.)), INTERP_LINEAR);
+  ac.addTrack(T1, M, am);
+  ac.length = 4.;
+  var bc = Clip.make("b", LOOP_LOOP);
+  var bt = Track.make(TK_QUAT);
+  bt.addQuat(0., turned, INTERP_LINEAR);
+  bc.addTrack(T1, R, bt);
+  var bm = Track.make(TK_TRANSFORM);
+  bm.addTransform(0., Transform3(Vec3(4., 8., 10.), turned, Vec3(3., 3., 3.)), INTERP_LINEAR);
+  bc.addTrack(T1, M, bm);
+  bc.length = 4.;
+  var p = Player.make();
+  let a = p.addClip(ac);
+  let b = p.addClip(bc);
+  p.play(a);
+  p.crossFade(b, 1., EASE_LINEAR);
+  p.update(0.5);
+  let got = p.evaluate();
+  let q = got.getQuat(T1, R, Quat.identity());
+  near(q.y, mid.y, 0.0001, "a half-faded rotation is 45 degrees: y");
+  near(q.w, mid.w, 0.0001, "and w");
+  let x = got.getTransform(T1, M, Transform3(Vec3(0., 0., 0.), Quat.identity(), Vec3(0., 0., 0.)));
+  near(x.translation.x, 3., 0.0001, "the transform's position x");
+  near(x.translation.y, 6., 0.0001, "position y");
+  near(x.translation.z, 8., 0.0001, "position z");
+  near(x.rotation.y, mid.y, 0.0001, "the transform's rotation is 45 degrees: y");
+  near(x.rotation.w, mid.w, 0.0001, "and w");
+  near(x.scale.x, 2., 0.0001, "its scale");
 }
 
 fn testQueue() {
@@ -349,6 +393,7 @@ fn testEvents() {
 
 fn main() i32 {
   testFades();
+  testBlendRotation();
   testQueue();
   testQueueOrder();
   testLayers();
