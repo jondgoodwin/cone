@@ -156,17 +156,19 @@ pub struct Huffman is Default {
       // for FastBits - l1 of them) begin a literal code that fits in them. The second code is read from the
       // entry at j >> l1 (its unknown high bits zero, which a code that fits in the known ones does not care
       // about). Downwards, so the entry at j >> l1 (below j) is still a single one.
+      // No branch on the data (about half the entries are literals, and a test of them mispredicts): the pair is
+      // computed for every entry, and the entry stays as it was unless both are literals that fit.
       var j = FastSize;
       while j > 0usize {
         j = j - 1usize;
         let e1 = out[j];
-        if (e1 & 256u32) != 0u32 {
-          let l1 = e1 & 15u32;
-          let e2 = out[j >> usize.from(l1)];
-          if (e2 & 256u32) != 0u32 && l1 + (e2 & 15u32) <= FastBits {
-            out[j] = (e1 & 0x00FF0000u32) | ((e2 & 0x00FF0000u32) << 8u32) | 1280u32 | (l1 + (e2 & 15u32));
-          }
-        }
+        let l1 = e1 & 15u32;
+        let e2 = out[j >> usize.from(l1)];
+        let s = l1 + (e2 & 15u32);
+        let both = (e1 & e2) >> 8u32;
+        let fits = ((32u32 + FastBits - s) >> 5u32) & 1u32;
+        let dbl = (e1 & 0x00FF0000u32) | ((e2 & 0x00FF0000u32) << 8u32) | 1280u32 | s;
+        out[j] = if (both & fits) != 0u32 { dbl } else { e1 };
       }
     }
     true
