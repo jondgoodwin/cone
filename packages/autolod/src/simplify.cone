@@ -22,7 +22,10 @@
 //   by error (a radix sort on the float's bits), and takes them in that order. A vertex a collapse
 //   touches is locked for the rest of the pass, a collapse that would turn a triangle over is
 //   refused, and the pass ends at the number of triangles asked for or at the first collapse over
-//   the error budget. The triangles that collapsed are dropped from the index buffer and the next
+//   the error budget, or when it has taken a third of the triangles ('PASS_DIV'): a pass that
+//   takes more cannot see the cheaper collapses its own collapses make (the quadrics grow), and
+//   the error at equal triangle counts is 2-4x worse (465 triangles of the bench heightfield: .319
+//   to .124, meshoptimizer .131). The triangles that collapsed are dropped from the index buffer and the next
 //   pass starts from what is left, until the target is met or nothing can collapse.
 // Positions are scaled into the unit cube first, as meshoptimizer does, so the f32 quadrics keep
 // their digits; errors are scaled back at the end.
@@ -34,6 +37,7 @@ const KIND_COMPLEX = 3u32;
 const KIND_LOCKED = 4u32;
 
 const BORDER_WEIGHT = 10.f;
+const PASS_DIV = 3usize;
 
 // A quadric: the sum of w (n . p + d)^2 over planes, as the coefficients of a symmetric form
 struct SimpQuadric {
@@ -520,7 +524,9 @@ fn simplifyMesh(m: &Mesh, withNormals: bool, floorFaces: u32, budget: f32) Simpl
     }
     if candErr.len() == 0usize { done = true; } else {
       orderByError(&candErr, &uni order, &uni tmp, &uni counts);
-      let goal = idx.len() / 3usize - target;
+      var goal = idx.len() / 3usize - target;
+      let passCap = idx.len() / 3usize / PASS_DIV + 1usize;
+      if goal > passCap { goal = passCap; }
       var removed = 0usize;
       var collapses = 0usize;
       var k = 0usize;
