@@ -35,3 +35,5 @@ Ideas for the successor, cheapest first (each compile costs a long queue, so pro
  2. Try `[F + 'static]` or a written lifetime on F's parameters, if the manual's line 620-625 reading allows it.
  3. Make the views not borrow `self`: decode the literal's name/value into scratch lists that are local to the call (a `var name = List[u8]()` kept in a struct passed by value, or fields moved out with `<->` before the loop and back after), and for table views copy; this still fails if the F bound keeps views of local lists mutated per iteration, so it likely does not help.
  If none works, `blocked` with the question for design chat: the decided `&uni F` form cannot be written.
+
+Correction: run4.log holds only the http2 item; the sse lineends and pieces runs never ran (the batch was cut off). They are still unrun.
