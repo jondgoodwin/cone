@@ -97,7 +97,7 @@ DOMAINS = [
   ]),
   ("Worlds, input and interfaces", [
    ("window", "A window to render into, opened through SDL, and the glue of a render loop around it."),
-   ("screencapture", "Capturing a window or a monitor of Windows into a picture of a chosen size, frame by frame, with Windows Graphics Capture; a gpu texture can be filled from it."),
+   ("screencapture", "Capturing a window or a monitor of Windows into a picture of a chosen size, frame by frame, with Windows Graphics Capture; a gpu texture can be filled from it. On macOS it builds but captures nothing."),
    ("sdl", "Raw bindings to SDL3: video, windows, Vulkan surfaces, clocks, the event queue and audio streams."),
    ("input", "The keyboard and the mouse as a program reads them: raw events, state, and named actions with bindings."),
    ("controls", "Cameras steered by input actions, giving back a pose."),
