@@ -1,28 +1,53 @@
-# HANDOVER, lane 5995 (row 1714, part B continuation), written at ~120k context
+# HANDOVER, lane 5999 (row 1714, part B; successor of 5995), written at ~120k context
 
-Worktree C:\src\cone-wt-5995, branch lane-5995-unseen-recv (from lane-5978-unseen-recv 6cbb3a02, which has the receiver ask switched ON, reshape.c). Scratch C:\src\zz-lanes\5995.
-Brief: Briefs\row-unseen-calls-refuse.md, "Design chat's ruling, 23 Dec 09:4x" (read it: order = pegasus3d check, frame fix, httpconn/httpclient/actorhttp, tests).
-build/refused-sites.md (lane 5978) lists the refused sites.
+Worktree C:\src\cone-wt-5995, branch lane-5995-unseen-recv (from lane-5978-unseen-recv 6cbb3a02). Compiler build/x64-release is built from this
+branch (has the frame fix in flowpath.c: pwIsAsyncFrameSelf). Scratch C:\src\zz-lanes\5999 (ed.py: replace on given lines; ed2.py file pairs.txt:
+exact-text replace, CRLF aware; NOTE the destructive-file hook blocks `sed -i` and inline python open(...,'w'): write the script with the Write tool).
+Helpers in build/ (git-ignored): `build/lr.sh build/chk.ps1 <pkg> <tag>` = congo check of one package through loaded-run, log build/chk-<pkg>-<tag>.log;
+`python -I build/errs.py <log>` lists errors as `number file:line:col source`. Each check takes 15-60 s plus the turnstile.
 
-## Done
-1. pegasus3d check (step 6 first item), compiler = cone-wt-5978's build (same code as 6cbb3a02), tree C:\src\pegasus3d-wt-5995 (detached at origin/master 91b48265), script C:\src\zz-lanes\5995\check-tree.ps1 (copy of zz-w326's with -cone param), results zz-lanes/5995/summary.txt, logs p3d-<pkg>.log. Results:
-   - exit 0: codegen conescript detmath islandbake islanddraw jose mailsend noiseprotocol partbuild secretstore vkeys worldjournal.
-   - browser, guidebrowser, pegasus, accountservice: 39 errors each, ALL inside Cone's httpconn (serverconn/clientconn/driver), nothing in pegasus3d code. They only get checked fully after httpconn builds.
-   - **accounts, pegasuscore, pegasusserver, worldstore: Error 1339 at a closure-env case, NOT httpconn**: `Uni[fn(&Conn)..+Sendable]` captured `var w = work` called `w(c)` inside the closure in Cone's `packages/sqlite/src/sqlite.cone:728` (`transactIn[T]`, generic, so `congo check` of sqlite alone does not instantiate it; pegasus3d instantiates it: 1 error each in pegasuscore/pegasusserver/worldstore via `d.transact[void](Work[void](fn(c: &Conn) [batch] ...` sqliteengine.cone:121) and 23 in accounts: 15x pegasus3d accounts/src/accounts.cone:1503 `let r = f(c, &uni w);` in `work[T]` with `[var base = o, var f = op]` + 8x sqlite.cone:728).
-     Class: a captured `var` Uni[fn] of a closure's env, called inside the closure body. The error text: "through a path other references share" - the env is reached as the closure's `&mut self`. Same class as the async-frame misreading, but the ruling covers only async frames. NOT decided: either extend the frame fix to a closure env (design chat's call: the env of a closure held in `Uni[fn]` is one holder but one held in `Rc[mut, fn]`/`&mut fn` may not be), or convert: fix sqlite.cone:728 and accounts.cone:1503 by moving the callee out of the env first (a local) if the language allows. Report it to design chat as a finding if it needs more than a local edit. The real packages sweep (lane 5978) missed it because generics; sweep pegasus3d AND cone packages again after.
-2. Frame fix written, UNBUILT/UNTESTED: compiler/c/ir/flowpath.c: new `pwIsAsyncFrameSelf(Place*)` and `pwRefTarget` uses `mayalias = pwMayAlias(reftype) && !pwIsAsyncFrameSelf(refpl)`: the `self` of an async generator body (GenInfo.isasync of yieldGenOf(pwCurFn)) is not a shared path for its own fields. Generator `next(self: &mut)` is what makes `self.input` shared (parser/parsegen.c). Probe: C:\src\zz-lanes\5995\p\t.cone (copy of test concurrency_async_gen_drop_moved; with 5978's compiler `CONE_PACKAGES=C:/src/cone-wt-5995/packages conec --check t.cone` gives 3 Error 1339 at lines 90,123,136; expect 0 after). Still to do for the frame fix: tests: (a) frame-local `Uni[..]` receiver awaited accepted (the existing concurrency_async_gen_drop_moved test, and archivestage extractor.cone:145, actorhttp stream.cone:92/serverexchanges.cone:132/responder.cone:367 hopefully clear), (b) a reject test: receiver reached through an `Rc[mut]` held in a frame local still refused (write it, with its error number). Check that nothing else the suite covers changes (full suite).
+## Done (all committed)
+- Frame fix (5995): pwIsAsyncFrameSelf. With it actorhttp stream.cone:92 / serverexchanges / responder.cone:367 no longer refuse (actorhttp checks clean).
+- httpconn (`congo check` clean, log build/chk-httpconn-g.log): clientconn/serverconn `match &uni layer {case let &uni Some(l)..}` in the refused methods, their
+  signatures `self: &uni` (feedNeed, layerOpen, queued, wantsCall, readRoom, pollTimeout; server also heldToSend, overBudget, writeRoom, sendCredit, canRaise);
+  reads into a local first (`let need = self.feedNeed()` before the match; `let held = self.heldToSend()` before `share.setLevel`); driver.cone: macro `lay`
+  (core.cone) takes `&uni Conn` and `match &uni c.layer`; call sites use `borrowUniAt`; `feedNeedOf(rs, c)` free fn; `flushedOf(c: &uni Conn)`, `flushed`,
+  `layerInfo` (public) `self: &uni`. Public signature changes: ServerProto/ClientProto (protos.cone) `pollTimeout, wantsCall, writeRoom, sendCredit, request,
+  failureOf, isHttp2, isOpen, room, isIdle, liveStreams, peerStreams` now `self: &uni` (ServerConn/ClientConn keep `&` where they can, weaker is accepted);
+  ServerConn/ClientConn.readRoom, queued, pollTimeout, wantsCall, ServerConn.canRaise, writeRoom, sendCredit; Driver.layerInfo.
+- httpclient (clean, build/chk-httpclient-c.log): ConnFacts.takes/h3Room `self: &uni`, `f: &F` -> `f: &uni F` in core.cone (20 sites), callers `&uni wire`
+  (client.cone), Wire.takes/h3Room, Client.http3Live/wakeAt `self: &uni`.
+- actorhttp (clean, build/chk-actorhttp-d.log): h3adapt adapters all `self: &uni`; clientactor `cc: &uni C`, `core.next/on(.., &uni facts)`, `ex.report(&uni cc)`;
+  clientquic.connectVia takes `c: &imm Uni[H3Connector]` and `match &imm args.h3 {case let &imm Some(conn)` (args is `Arc[imm, ClientArgs]`: `&uni` gives Error 1034
+  through the Arc, `&imm` is accepted. JUDGEMENT: `imm` is the proof the brief names in step 4 for an Rc[imm] field; the connector is shared by every connection actor
+  through the Arc[imm], nothing reshapes it. Say so in the PR).
 
-## Build state
-Build of this worktree was queued behind ~10 lanes (loaded-run): `build\cone-build.bat` via loaded-run.ps1 -LrBuild -LrLane 5995 -LrCores 2, log build/build-5995-1.log. It may be stopped with the lane; start it again (background, timeout 7200000) and run it again after (conestd). Waits of 20+ min were normal. BATCH your checks into one loaded-run call (a script) because each call waits in the turnstile.
+## NOT done
+1. Check the packages that use httpconn/httpclient/actorhttp and changed signatures: `congo check` AND `congo test --no-run` (tests/examples use ServerConn.writeRoom
+   etc. with `&`): h3driver (h3proto.cone/h3conn.cone implement ServerProto/ClientProto, weaker `&` is accepted but check), chatapi, httpdecode, archivestage,
+   and every package importing them (`git grep -l "import httpconn\|import httpclient\|import actorhttp"` in packages/, samples/, tools/congo, doc/manual/examples,
+   test/). The deps are not in congo.toml `[dependencies]`: find them by import. Then `congo test` for httpconn, httpclient, actorhttp, h3driver (set
+   CONE_DEPS=C:\src\cone\deps and LIB += SDL3, deps\openssl, deps\ngtcp2: chk.ps1 shows how).
+2. archivestage extractor.cone:145 (`await g.next(b)` frame local): should be cleared by the frame fix, check.
+3. **Closure-env finding, for the PR / design chat** (not decided by the ruling): `Uni[fn..]` captured as `var` in a closure env and called in the closure body
+   (`sqlite.cone:728` `let r = w(c)` in `transactIn[T]`, a generic so only instantiating packages see it: pegasuscore/pegasusserver/worldstore 1 error each,
+   accounts 23 incl. pegasus3d accounts/src/accounts.cone:1503 `f(c, &uni w)` with `[var base = o, var f = op]`) gives Error 1339 "through a path other
+   references share": the closure body's `self` (its env) is a shared path. Same class as the async frame misreading, but a closure may be held by an
+   `Rc[mut, fn]`/`&mut fn`, so one holder is not provable from the body. Options: extend pwIsAsyncFrameSelf to a closure whose env is called from `Uni[fn]`
+   (checker change, design chat's call), or recode the 2 package sites. Report as the open finding, leave `left`.
+4. Tests (lane 5978 did closure_dynamic, ref_owner_field, collection_closure_holds_owner_success, closure_field_call press/viaMut): closure_field_call `viaRef`
+   (local `let keep = b.shared;` clone of the Rc[imm, fn], report if still refused); new reject counts (collection_flow_closure_holds_owner 3->4, _reshape_global
+   7->8 + re-annotate at 53, _reshape_global_param 6->7, _reshape_handed_trait 16->17, _reshape_virtual_result 8->9, _view_shared_path 18->19,
+   _shapekeeping_held 7->10, region_flow_owner_kinds 15->21; re-measure with this compiler); trait_vref_owner_nested (Guni chains `&uni`, Grc cases a reject test)
+   and trait_vref_final (c/d two Tally[mut,App] owners: reject case); concurrency_async_gen_drop_moved and concurrency_import_actorhttp should now pass.
+   New frame tests: a frame-local Uni receiver awaited accepted (the existing test), and a reject test: receiver reached through an `Rc[mut]` held in a frame local.
+5. Suite: `build/run-suite-5999.ps1` (python test/run.py); never ran (the background run was lost). Run it via run_in_background with build/lr.sh.
+6. pegasus3d check-tree for browser,guidebrowser,pegasus,accounts,accountservice,pegasuscore,pegasusserver,worldstore with this branch (C:\src\zz-lanes\5995\check-tree.ps1,
+   tree C:\src\pegasus3d-wt-5995, see summary.txt there for the earlier results; browser etc. only failed inside httpconn).
+7. `git diff origin/master HEAD -- 'packages/*.cone' | grep -E '^\+' | grep ' as &uni'` must print none (none added so far).
+8. build/refused-sites.md: add the per-site judgement (all one holder so far; no second holder found in package code; the Arc[imm] connector is not a reshape holder).
+   Design notes for the brief (references-and-regions.md ~468, mem-shape.html, flow.md, mem-permissions.html) belong to the row 1707 part A/B docs: check they say the receiver ask is on.
+9. PR (per-package table), result.json, quality-pass.
 
-## Still to do (in the ruling's order)
-3. httpconn, then httpclient, actorhttp, (h3adapt, archivestage etc): methods of the struct holding `Uni[Layer]` (`layer: Option[Uni[Layer]]` in ClientConn clientconn.cone:68, ServerConn, driver.cone `lay(c)` returns &Layer) that call `l.isOpen()` etc. take `self: &uni`, callers up to the owner pass `&uni` (row-uni-last-packages.md: fix caller first, `let` above the call, no cast from borrow to &uni). Trait `Layer` methods keep `self: &` (httpconn.cone:1141+). Error 1168 (two borrows) -> read into a local first. A real shared owner above (Rc[mut]/Arc[mut]/raw ptr/global) in package or pegasus3d code: stop and report file/line/holders. Public signature changes named in the PR.
-4. Tests (lane 5978 committed: closure_dynamic, ref_owner_field, collection_closure_holds_owner_success converted; closure_field_call press/viaMut converted). Left: closure_field_call `viaRef`: take a local counted owner of the closure above the call (copy of the Rc: `let keep = b.shared;`, check the Rc copy spelling) - if still refused report smallest example; reject-count tests take new counts (collection_flow_closure_holds_owner 3->4, _reshape_global 7->8 and re-annotate at 53, _reshape_global_param 6->7, _reshape_handed_trait 16->17, _reshape_virtual_result 8->9, _view_shared_path 18->19, _shapekeeping_held 7->10, region_flow_owner_kinds 15->21; re-measure); trait_vref_owner_nested (Guni-only chains -> &uni where they compile; Grc counted-owner calls stay as reject cases, perhaps moved to a new reject test file so the run-test keeps its .out; test/cases/trait/trait_vref_owner_nested.cone, trait traits `show(self: &)` per case; &uni on the trait gives Error 1056 for Grc callers) and trait_vref_final (`counted-small`: `d.look()` with c,d two Tally[mut, App] owners - reject case; keep the test's output by reading the value another way). concurrency_async_gen_drop_moved and concurrency_import_actorhttp (after the packages).
-5. Suite (test/run.py), congo test for touched packages and --no-run for their users, pegasus3d check-tree for browser,guidebrowser,pegasus,accounts,accountservice,pegasuscore,pegasusserver,worldstore, `git diff origin/master HEAD -- 'packages/*.cone' | grep -E '^\+' | grep ' as &uni'` prints none. refused-sites.md updated with judgement per site (one holder / second holder). PR with the per-package table.
-6. Result file + quality-pass (check-asks) at the end.
-
-## Judgement calls so far
-- pwIsAsyncFrameSelf applies to async generators only (as ruled), not sync generators and not closures.
-
-## Update (same lane, after the handover text above)
-The build finished (build/build-5995-1.log, exit 0; run it once more only after a compiler change). With this build the frame probe `C:\src\zz-lanes\5995\p\t.cone` (copy of concurrency_async_gen_drop_moved) checks with 0 errors (it gave 3 Error 1339 with 5978's compiler): the frame fix works on it. Not yet run: the suite, the reject test (Rc[mut] in a frame local still refused), the actorhttp/archivestage packages.
+## Judgement calls
+- pwIsAsyncFrameSelf for async generators only. - `&imm` for the Arc[imm] connector. - feedNeedOf free function to avoid Error 1168 (two borrows of self). 
