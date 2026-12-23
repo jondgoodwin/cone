@@ -504,7 +504,7 @@ struct Dfa {
   /// The end of the leftmost-first match that begins at or after `from` (or, with
   /// `earliest`, the end of the first match to end at all); noPos if none; gaveUp if the
   /// cache was too much for this search.
-  pub fn forward(self: &mut, g: &Graph, dp: &DfaProg, text: &Array[u8], from: usize, earliest: bool, prefix: &Array[u8]) usize {
+  pub fn forward(self: &mut, g: &Graph, dp: &DfaProg, text: &Array[u8], from: usize, earliest: bool, prefix: &Array[u8], pf: &Prefilter) usize {
     resetPos = noPos;
     let tlen = text.len;
     if dp.uniWord && from > 0 && from <= tlen && text[from - 1] >= 0x80u8 { return gaveUp; }
@@ -513,14 +513,18 @@ struct Dfa {
     if s == giveUpT { return gaveUp; }
     var last = noPos;
     let skip = prefix.len > 0 && !dp.looks;
+    let filt = pf.k > 0 && !dp.looks;
+    // one test in the loop for either way of jumping to a candidate (a prefix excludes a prefilter: see Regex.compile)
+    let jump = skip || filt;
+    let stayOn = !filt && !dp.looks;
     var p = from;
     while p < tlen {
-      if skip && s == *init[0] {
-        let at = findPrefix(text, p, prefix);
+      if jump && s == *init[0] {
+        let at = if skip { findPrefix(text, p, prefix) } else { pf.next(text, p) };
         if at == noPos { return noPos; }
         p = at;
       }
-      if miss < 32 && !dp.looks && s == *init[0] {
+      if miss < 32 && stayOn && s == *init[0] {
         // in the first state: skip the bytes that leave it as it was; a text where that finds
         // runs shorter than four bytes (nearly every byte starts a match) stops trying; a run of
         // four or more earns one try back
@@ -532,7 +536,7 @@ struct Dfa {
       let c = usize.from(*dp.classMap[usize.from(text[p])]);
       var t = *table[usize.from(s) * stride + c];
       let fl = flushes;
-      let atInit = miss < 32 && !dp.looks && s == *init[0];
+      let atInit = miss < 32 && stayOn && s == *init[0];
       if t == unknownT {
         progress = p - from;
         t = compute(g, dp, s, c);

@@ -167,7 +167,7 @@ fn main() i32 {
   let data = readData();
   let d = data.view();
   expectBool(d.len() > 600000usize, true, "the data file was read");
-  var lines = 0u64; var bad = 0u64; var badIs = 0u64;
+  var lines = 0u64; var bad = 0u64; var badIs = 0u64; var badEmb = 0u64;
   var singles = List[u32]();
   var ls = 0usize;
   var i = 0usize;
@@ -187,6 +187,13 @@ fn main() i32 {
             && same(d1.view(), c3.view()) && same(d2.view(), c3.view()) && same(d3.view(), c3.view())
             && same(d4.view(), c5.view()) && same(d5.view(), c5.view());
       if !ok { bad += 1u64; if bad < 6u64 { printStr("fails, line "); printUInt(lines + 1u64); printStr("\n"); } }
+      // the same strings among chars below U+0300 (the text is copied there, composed between)
+      var emb = String.from("ab\U000000E9\n");
+      emb.append(c1.view()); emb.append("\n\U000000E8\n"); emb.append(c4.view()); emb.append("\nz");
+      var want = String.from("ab\U000000E9\n");
+      want.append(n1.view()); want.append("\n\U000000E8\n"); want.append(n4.view()); want.append("\nz");
+      let ne = unicode.toNfc(emb.view());
+      if !same(ne.view(), want.view()) { badEmb += 1u64; if badEmb < 6u64 { printStr("embedded fails, line "); printUInt(lines + 1u64); printStr("\n"); } }
       let isOk = unicode.isNfc(c1.view()) == same(n1.view(), c1.view())
               && unicode.isNfc(c2.view()) == same(n2.view(), c2.view())
               && unicode.isNfc(c3.view()) == same(n3.view(), c3.view())
@@ -202,6 +209,7 @@ fn main() i32 {
   expectUInt(lines, 17200u64, "lines of Part 0 and Part 1");
   expectUInt(bad, 0u64, "lines whose NFC and NFD invariants fail");
   expectUInt(badIs, 0u64, "lines where isNfc disagrees with toNfc");
+  expectUInt(badEmb, 0u64, "lines whose NFC fails among chars below U+0300");
 
   // Part 1's closing invariant, over every code point but the surrogates and Hangul
   // syllables (the algorithm decomposes those; Part 1 lists only some of them)

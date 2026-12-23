@@ -142,8 +142,8 @@
 // past ASCII the DFA gives the search to the Pike VM (as Rust's regex-automata does), since
 // whether a position is a word boundary depends on the whole character on either side.
 //
-// Method choices. Left out for now, each to come as its own step: literal prefilters beyond a
-// pattern's own leading literal (which is scanned for with a plain loop), a cache hidden in the Regex, a
+// Method choices. Left out for now, each to come as its own step: literal prefilters beyond the pattern's own leading literal (scanned for with a plain
+// loop) and the alternation-of-words prefilter in prefilter.cone, a cache hidden in the Regex, a
 // closure form of `replaceAll`, `\p{..}` named properties (they need the general-category and
 // script tables as class sets) and Unicode case-insensitive matching.
 
@@ -274,6 +274,11 @@ pub struct Regex {
     }
     var prefix = List[u8]();
     collectPrefix(&p, root, &uni prefix);
+    var pf = Prefilter.none();
+    if prefix.len() == 0 && !nullable(&p, root) {
+      var starts = List[List[u8]]();
+      if collectStarts(&p, root, &uni starts) { pf = Prefilter.build(&starts); }
+    }
     var names = List[GroupName]();
     var k = 0usize;
     while k < p.names.len() {
@@ -289,7 +294,7 @@ pub struct Regex {
     let seed = startStates(&insts, &trans, start, &uni seedLo, &uni seedHi);
     let dp = makeDfaProg(&insts, &trans, start);
     let anchored = anchoredAtText(&insts, start);
-    Ok[Regex, RegexError](Regex(Program(insts, trans, start, 2 * usize.from(p.groups), prefix, seed, seedLo, seedHi, nullable(&p, root), anchored, dp), p.groups, names, bytesMode))
+    Ok[Regex, RegexError](Regex(Program(insts, trans, start, 2 * usize.from(p.groups), prefix, seed, seedLo, seedHi, nullable(&p, root), anchored, dp, pf), p.groups, names, bytesMode))
   }
 
   /// Give the lazy DFAs this many bytes of cache (shared by the two directions) instead of

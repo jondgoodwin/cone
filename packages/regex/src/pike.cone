@@ -125,7 +125,13 @@ struct Pike {
     if from <= tlen && n * (tlen - from + 1) <= backtrackBudget {
       return backtrack(prog, text, from, tlen, false);
     }
-    if !pikeRun(prog, text, from, earliest, 2) { return false; }
+    // the match's bounds: by the lazy DFAs when they take this text, else by the Pike VM
+    var r = 2u32;
+    if from <= tlen && n <= dfaMaxStates && tlen - from >= minText && (dfas.len() == 0 || dfasOk()) {
+      r = dfaSearch(prog, text, from, earliest);
+      if r == 0 { return false; }
+    }
+    if r != 1 && !pikeRun(prog, text, from, earliest, 2) { return false; }
     let s = *result[0];
     let e = *result[1];
     if n * (e - s + 1) <= backtrackBudget {
@@ -141,7 +147,7 @@ struct Pike {
     let dp = &prog.dp;
     if dfas.len() == 0 { dfas.push(Dfa.empty()); dfas.push(Dfa.empty()); }
     if !(&dfas[0usize]).ready { (&mut dfas[0usize]).setup(&dp.fwd, dp, false, if nslots == 0 { dp.budget } else { dp.budget / 2 }); }
-    let e = (&mut dfas[0usize]).forward(&dp.fwd, dp, text, from, earliest, prog.prefix.view());
+    let e = (&mut dfas[0usize]).forward(&dp.fwd, dp, text, from, earliest, prog.prefix.view(), &prog.pf);
     if e == gaveUp { return 2; }
     if e == noPos { return 0; }
     if nslots == 0 { return 1; }
