@@ -147,14 +147,17 @@ float3 integrateTransmittance(AtmosphereParams p, float viewHeight, float viewZe
     float3 dir = float3(safeSqrt(1.0 - viewZenithCos * viewZenithCos), viewZenithCos, 0.0);
     float tMax = raySphereNearest(pos, dir, p.planet.y);
     float3 depth = float3(0.0, 0.0, 0.0);
-    const int N = 40;
-    float dt = tMax / N;
+    // Steps that begin small (the air is thick near the ground), sampled at their middles
+    const int N = 64;
     for (int i = 0; i < N; i++) {
-        float t = (float(i) + 0.3) * dt;
-        float h = length(pos + dir * t) - p.planet.x;
+        float u0 = float(i) / float(N);
+        float u1 = float(i + 1) / float(N);
+        float t0 = u0 * u0 * tMax;
+        float t1 = u1 * u1 * tMax;
+        float h = length(pos + dir * (0.5 * (t0 + t1))) - p.planet.x;
         float3 rs; float ms; float3 ext;
         sampleMedium(p, max(h, 0.0), rs, ms, ext);
-        depth += ext * dt;
+        depth += ext * (t1 - t0);
     }
     return exp(-depth);
 }

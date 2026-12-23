@@ -55,7 +55,7 @@ float3 filmic(float3 x) {
 
 void put(uint2 id, float3 radiance) {
     float3 c = srgb(filmic(radiance * bench.cam.w));
-    image[id] = float4(c, 1.0);
+    image.Store(id, float4(c, 1.0));
 }
 
 [shader("compute")]
