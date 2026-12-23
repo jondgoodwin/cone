@@ -69,7 +69,7 @@ extern {
 }
 
 // The test's port: Linux's epoll instance, macOS's kqueue, Windows' completion port
-fn openPort() usize {
+fn openPort() usize trust {
   #if #os == .windows {
     CreateIoCompletionPort(0xFFFFFFFFFFFFFFFFusize, 0usize, 0usize, 1u32)
   } #elif #os == .macos {
@@ -79,7 +79,7 @@ fn openPort() usize {
   }
 }
 
-fn closePort(port: usize) {
+fn closePort(port: usize) trust {
   #if #os == .windows {
     CloseHandle(port);
   } #else {
@@ -94,7 +94,7 @@ fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool {
     var bytes = 0u32;
     var key = 0usize;
     var ovp = 0usize;
-    GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
+    trust GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
     if ovp == 0usize {return false;}
     sh.udpCompleted(ovp as *OpCore, bytes, out);
     true
@@ -165,10 +165,10 @@ fn startChild(code: u32, seconds: u32) usize {
     si[0] = 104usize;
     var pi = Array[usize, 3]() <- fill 0usize;
     // CREATE_NO_WINDOW; no inherited handles
-    if CreateProcessW(null, &mut cmd as *u16, null, null, 0i32, 0x08000000u32, null, null, &mut si as *u8, &mut pi as *u8) == 0i32 {
+    if trust (CreateProcessW(null, &mut cmd as *u16, null, null, 0i32, 0x08000000u32, null, null, &mut si as *u8, &mut pi as *u8) == 0i32) {
       return 0usize;
     }
-    CloseHandle(pi[1]);
+    trust CloseHandle(pi[1]);
     pi[0]
   } #else {
     var path = Array[u8, 16]() <- fill 0u8;
@@ -206,7 +206,7 @@ fn startChild(code: u32, seconds: u32) usize {
 // End a running child from outside
 fn kill(raw: usize) {
   #if #os == .windows {
-    TerminateProcess(raw, 7u32);
+    trust TerminateProcess(raw, 7u32);
   } #else {
     lxKill(i32.from(raw), 9i32);
   }
@@ -248,7 +248,7 @@ fn adoptKid(lp: &uni Loop, code: u32, seconds: u32) Kid {
 
 fn waitOn(pool: &OpPool[Ask], h: Handle) *OpCore {
   let r = pool.take(Ask(1u64));
-  let c = &mut (*r).core as *OpCore as &uni OpCore;
+  let c = trust &mut (*r).core as *OpCore as &uni OpCore;
   c.kind = diag.kindWaitChild;
   c.handle = h;
   r as *OpCore
@@ -261,7 +261,7 @@ fn gone(pool: &OpPool[Ask], p: *OpCore) {
   let buf, batch = core.(buf, batch);
 }
 
-fn st(p: *OpCore) u64 {u64.from((p as &OpCore).status)}
+fn st(p: *OpCore) u64 trust {u64.from((p as &OpCore).status)}
 
 // A second wait on a child fails with: Windows ERROR_WAIT_NO_CHILDREN, Linux ECHILD
 fn noChildrenCode() u64 {#if #os == .windows {128u64} #else {10u64}}
@@ -288,7 +288,7 @@ fn waitOne(lp: &uni Loop, port: usize, sh: &Shared, pool: &OpPool[Ask], h: Handl
   p
 }
 
-fn main() i32 {
+fn main() i32 trust {
   initAll();
   let port = openPort();
   var lp = Loop.mustMake();

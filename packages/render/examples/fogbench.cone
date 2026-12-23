@@ -1,0 +1,173 @@
+// fogbench: what the froxel fog's extra media cost on the GPU. A scene of 90 blocks over a sea,
+// lit by a sun with the cascaded shadows on, drawn through ImageFx with the fog on and 0, 1, 4 and
+// 8 extra media (half of them confined to a box), at 1920 x 1080 and at 1440 x 1600 (one eye of a
+// headset), with GPU timestamps round the whole frame. The frame includes the scene, the shadows
+// and the post, which do not change with the media: the media's cost is the frame's time with
+// them less the frame's time with none. The rounds alternate between the counts, so a load on the
+// laptop moves them together; the median of each count over many frames is reported.
+//
+//   congo run packages/render/examples/fogbench.cone
+//
+// GPU_POWER_PREFERENCE=low-power runs it on the integrated GPU where there are two.
+
+mod fogbench;
+
+import stdio use *;
+import libc;
+import geomath use *;
+import collections use *;
+import mesh use Mesh;
+import gpu use *;
+import render use *;
+
+const ROUNDS = 12u32;
+const FRAMES = 12u32;
+
+fn rand(state: &uni u32) f32 {
+  *state = *state * 1664525u32 + 1013904223u32;
+  f32.from((*state >> 8u32) & 0xFFFFu32) / 65536.
+}
+
+// A sea to the horizon and 90 blocks of every height and width, the nearest 150 away and the farthest beyond 3 km
+fn blocks(sea: MeshHandle, cube: MeshHandle, water: MaterialHandle, stone: MaterialHandle, pale: MaterialHandle, eye: Vec3) DrawList {
+  var list = DrawList();
+  list.add(sea, water, Mat4.fromTrs(Vec3(0., 0., 0.), Quat.identity(), Vec3(30000., 1., 30000.)));
+  var seed = 12345u32;
+  var i = 0u32;
+  while i < 90u32 {
+    let distance = 150. + 3000. * rand(&uni seed) * rand(&uni seed);
+    let across = (rand(&uni seed) - 0.5) * 2.4 * distance;
+    let height = 4. + 120. * rand(&uni seed) * rand(&uni seed);
+    let width = 3. + 20. * rand(&uni seed);
+    let material = if (i & 1u32) == 0u32 { stone } else { pale };
+    list.add(cube, material, Mat4.fromTrs(Vec3(eye.x + across, height * 0.5 + 0.5, eye.z - distance),
+      Quat.angleAxis(rand(&uni seed) * 3., Vec3(0., 1., 0.)), Vec3(width, height, width)));
+    i = i + 1u32;
+  }
+  list
+}
+
+// The fog with 'count' extra media: alternately a mist bank in a box in front of the camera and a low valley fog everywhere
+fn fogWith(count: u32, eye: Vec3) FxSettings {
+  var s = FxSettings.off();
+  s.fog = FogSettings.high();
+  s.fog.density = 0.0016;
+  s.fog.heightDensity = 0.004;
+  s.fog.heightFalloff = 0.02;
+  s.fog.anisotropy = 0.3;
+  s.fog.maxDistance = 2400.;
+  var i = 0u32;
+  while i < count {
+    var m = FogMedium(density: 0.0004, heightDensity: 0.003, heightFalloff: 0.05, anisotropy: 0.2);
+    if (i & 1u32) == 0u32 {
+      m.box = Some(FogBox(centre: Vec3(eye.x + f32.from(i) * 40. - 120., 20., eye.z - 600.), half: Vec3(300., 20., 300.)));
+    }
+    s.fog.addMedium(m);
+    i = i + 1u32;
+  }
+  s
+}
+
+fn middleOf(times: &List[f64]) f64 {
+  var t = times.clone();
+  t.sort();
+  *t[t.len() / 2usize]
+}
+
+// Time the frame with 0, 1, 4 and 8 media at 'w' x 'h'; print one line
+fn measure(device: &uni Device, w: u32, h: u32) {
+  let targetDesc = TextureDescriptor(w, h, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_COPY_SRC);
+  var color = device.createTexture(&targetDesc);
+  var renderer = Renderer.create(device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var post = Post.create(device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, w, h);
+  var fx = ImageFx.create(device, &renderer, &uni post);
+  if !renderer.isValid() || !post.isValid() || !fx.isValid() {
+    print <- "no renderer\n";
+    return;
+  }
+  let cubeMesh = Mesh.cube(1.);
+  let cube = renderer.addMesh(device, &cubeMesh);
+  var planeMesh = Mesh.plane(1, 1.);
+  let sea = renderer.addMesh(device, &planeMesh);
+  let water = renderer.addMaterial(device, &Material.plain(Color(0.05, 0.12, 0.2, 1.)));
+  let stone = renderer.addMaterial(device, &Material.plain(Color(0.3, 0.28, 0.25, 1.)));
+  let pale = renderer.addMaterial(device, &Material.plain(Color(0.8, 0.75, 0.6, 1.)));
+  let eye = Vec3(300., 30., -400.);
+  var camera = Camera.make();
+  camera.fov = 1.0471976;
+  camera.near = 0.1;
+  camera.far = 6000.;
+  camera.lookAt(eye, Vec3(eye.x, eye.y, eye.z - 100.), Vec3(0., 1., 0.));
+  let list = blocks(sea, cube, water, stone, pale, eye);
+  let sun = Light.directional(Vec3(-0.4, -0.7, -0.3).normalize(), Color(3., 3., 3., 1.), Color(0.3, 0.35, 0.45, 1.));
+  var shadows = ShadowSettings.high();
+  renderer.setShadows(device, &shadows);
+  var queries = device.createQuerySet(QUERY_TYPE_TIMESTAMP, 2u32);
+  var resolved = device.createBuffer(256u64, BUFFER_USAGE_QUERY_RESOLVE | BUFFER_USAGE_COPY_SRC);
+  var readback = device.createBuffer(16u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
+  let ticks = readback.mappedRange() as *u64;
+  let counts = [0u32, 1u32, 4u32, 8u32];
+  var off = FxSettings.off();
+  var all = [List[f64](), List[f64](), List[f64](), List[f64](), List[f64]()];
+  var round = 0u32;
+  while round < ROUNDS {
+    var k = 0usize;
+    while k < 5usize {
+      // k 0..3: the counts; k 4: the fog off
+      var s = if k < 4usize { fogWith(counts[k], eye) } else { off };
+      fx.configure(&s);
+      fx.cutHistory();
+      var f = 0u32;
+      while f < FRAMES {
+        renderer.time = 1. + f32.from(f) * 0.016666668;
+        var encoder = device.createCommandEncoder();
+        encoder.writeTimestamp(&queries, 0u32);
+        fx.render(device, &uni encoder, &uni renderer, &uni post, &camera, &sun, &list, &color);
+        encoder.writeTimestamp(&queries, 1u32);
+        encoder.resolveQuerySet(&queries, 0u32, 2u32, &resolved, 0u64);
+        encoder.copyBufferToBuffer(&resolved, 0u64, &readback, 0u64, 16u64);
+        device.queue.submit(encoder.finish());
+        device.endFrame();
+        device.waitIdle();
+        if round > 0u32 && f >= 4u32 {
+          all[k].push(f64.from(trust *(ticks + 1usize) - trust *ticks) * f64.from(device.timestampPeriod) * 1.0e-6);
+        }
+        f = f + 1u32;
+      }
+      k = k + 1usize;
+    }
+    round = round + 1u32;
+  }
+  print <- w; print <- "x"; print <- h; print <- "  frame ms, fog off "; print <- middleOf(&all[4usize]);
+  var k = 0usize;
+  while k < 4usize {
+    print <- "; "; print <- counts[k]; print <- " media "; print <- middleOf(&all[k]);
+    print <- " (+"; print <- middleOf(&all[k]) - middleOf(&all[0usize]); print <- " over none)";
+    k = k + 1usize;
+  }
+  print <- "\n";
+}
+
+fn main() i32 {
+  var instance = Instance.create("render fogbench");
+  var none = Surface.none();
+  var preference = POWER_PREFERENCE_HIGH_PERFORMANCE;
+  let env = trust libc.getenv("GPU_POWER_PREFERENCE");
+  if (env as usize) != 0usize {
+    if trust libc.strcmp(cstr.fromPtr(env), "low-power") == 0i32 { preference = POWER_PREFERENCE_LOW_POWER; }
+  }
+  var adapter = instance.requestAdapter(&none, preference);
+  if !adapter.isValid() {
+    print <- "No GPU\n";
+    return 1i32;
+  }
+  print <- "Adapter: "; printStr(adapter.name.view()); print <- "\n";
+  var device = adapter.requestDevice();
+  if device.timestampPeriod <= 0. {
+    print <- "The device keeps no timestamps\n";
+    return 1i32;
+  }
+  measure(&uni device, 1920u32, 1080u32);
+  measure(&uni device, 1440u32, 1600u32);
+  0i32
+}
