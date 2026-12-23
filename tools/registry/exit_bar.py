@@ -127,6 +127,12 @@ def clean_env(root: Path, home: Path, is_standin: bool) -> dict[str, str]:
                str(Path(system) / "System32" / "WindowsPowerShell" / "v1.0")]  # congo builds cn.lib with it
     if git:
         folders.append(str(Path(git).parent))
+        # Git for Windows' own helpers (git.exe in mingw64\bin spawns upload-pack through the MSYS runtime in
+        # usr\bin); without it a fetch from a local registry crashes git with 0xC0000005.
+        for up in Path(git).parents:
+            if (up / "usr" / "bin").is_dir():
+                folders.append(str(up / "usr" / "bin"))
+                break
     if is_standin:
         folders.append(str(Path(sys.executable).parent))
     env = {k: v for k, v in os.environ.items()
