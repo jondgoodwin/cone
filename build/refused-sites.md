@@ -6,6 +6,9 @@ Every refusal is Error 1339 (ErrorShapeReshape). Cause for all: a call through a
 receiver is reached through a shared path (`self: &`, `self: &mut`, `&Option[Uni[..]]`, a local of an async frame) is asked as
 a lent owner it may replace. `&mut` is shared, so one holder is not proven; `&uni` proves it. `&` read-only paths prove nothing either.
 
+**History note (lane 6049):** from here to "Judgement and conversion" is lane 5978's first record, kept as it was; "none judged yet" and the "open questions" were
+answered by design chat's ruling of 23 Dec 09:4x, and every site was then judged one holder (the sections "Judgement and conversion" and "Left refused" below are current).
+
 Not refused: every other package (0 errors, 190 packages checked clean), `samples/oslayer`, `tools/congo` (not re-run: not changed since part A, which was clean).
 pegasus3d not run yet.
 
