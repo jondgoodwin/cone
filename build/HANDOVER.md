@@ -23,3 +23,6 @@ Build of this worktree was queued behind ~10 lanes (loaded-run): `build\cone-bui
 
 ## Judgement calls so far
 - pwIsAsyncFrameSelf applies to async generators only (as ruled), not sync generators and not closures.
+
+## Update (same lane, after the handover text above)
+The build finished (build/build-5995-1.log, exit 0; run it once more only after a compiler change). With this build the frame probe `C:\src\zz-lanes\5995\p\t.cone` (copy of concurrency_async_gen_drop_moved) checks with 0 errors (it gave 3 Error 1339 with 5978's compiler): the frame fix works on it. Not yet run: the suite, the reject test (Rc[mut] in a frame local still refused), the actorhttp/archivestage packages.
