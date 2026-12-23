@@ -1,0 +1,113 @@
+// The noise package's batch forms, gradient3Batch and fbm3Batch, against the point calls they stand beside.
+// Only a failure prints.
+//
+// - Bits: for every point, the batch's value, and its derivative when asked for, equal gradient3's and
+//   fbm3's in every bit, as the same arithmetic in the same order on four points at a time.
+//   The points are a spread of negative, large, small and exactly integer coordinates; the
+//   counts take in the whole fours and each tail (0 to 9 points, and 37), which the batch makes
+//   from a fifth group of fewer than four.
+// - Without the derivative (an empty `d`) the values are the same bits as with it.
+// - Seeds and octaves: fbm3Batch over 0 to 6 octaves, lacunarity 2 and 1.7, gain 0.5 and 0.8, two seeds.
+// - Lengths: a `value` or a `d` of the wrong length is refused (the call returns false) and writes nothing.
+
+mod batch;
+
+import testing use *;
+import collections use *;
+import geomath use *;
+import noise use *;
+
+// A number from a seed, from -40 to 40, now and then an exact integer or a tiny one
+fn coord(s: u32) f32 {
+  let h = pcg(s);
+  let base = toSigned(h) * 40.;
+  let kind = (h >> 3u32) & 7u32;
+  if kind == 0u32 { f32.from(i32.from(base)) } else if kind == 1u32 { base * 0.0001 } else { base }
+}
+
+fn points(n: usize, salt: u32) List[Vec3] {
+  var ps = List[Vec3]();
+  var i = 0usize;
+  while i < n {
+    let s = u32.from(i) * 3u32 + salt;
+    ps.push(Vec3(coord(s), coord(s + 100000u32), coord(s + 200000u32)));
+    i = i + 1usize;
+  }
+  ps
+}
+
+fn bitsOf(a: f32, b: f32) bool { a.bits() == b.bits() }
+
+// How many points of the batch differ from the point call in any bit of the value, or (when withD) of the derivative
+fn gradientMisses(n: usize, withD: bool, seed: u32) usize {
+  let ps = points(n, seed);
+  var value = List[f32]();
+  value.resize(n, 0.);
+  var d = List[Vec3]();
+  if withD { d.resize(n, Vec3(7., 7., 7.)); }
+  let ok = gradient3Batch(ps.view(), seed, value.viewUni(), d.viewUni());
+  var miss = if ok { 0usize } else { n + 1usize };
+  var i = 0usize;
+  while i < n {
+    let r = gradient3(*ps[i], seed);
+    if !bitsOf(value[i], r.value) { miss = miss + 1usize; }
+    if withD && !(bitsOf(d[i].x, r.d.x) && bitsOf(d[i].y, r.d.y) && bitsOf(d[i].z, r.d.z)) { miss = miss + 1usize; }
+    i = i + 1usize;
+  }
+  miss
+}
+
+fn fbmMisses(n: usize, withD: bool, seed: u32, octaves: i32, lacunarity: f32, gain: f32) usize {
+  let ps = points(n, seed + 5u32);
+  var value = List[f32]();
+  value.resize(n, 0.);
+  var d = List[Vec3]();
+  if withD { d.resize(n, Vec3(7., 7., 7.)); }
+  let ok = fbm3Batch(ps.view(), seed, octaves, lacunarity, gain, value.viewUni(), d.viewUni());
+  var miss = if ok { 0usize } else { n + 1usize };
+  var i = 0usize;
+  while i < n {
+    let r = fbm3(*ps[i], seed, octaves, lacunarity, gain);
+    if !bitsOf(value[i], r.value) { miss = miss + 1usize; }
+    if withD && !(bitsOf(d[i].x, r.d.x) && bitsOf(d[i].y, r.d.y) && bitsOf(d[i].z, r.d.z)) { miss = miss + 1usize; }
+    i = i + 1usize;
+  }
+  miss
+}
+
+fn main() i32 {
+  let counts = [0usize, 1usize, 2usize, 3usize, 4usize, 5usize, 6usize, 7usize, 8usize, 9usize, 37usize, 1000usize];
+  var c = 0usize;
+  while c < 12usize {
+    let n = counts[c];
+    expectUInt(u64.from(gradientMisses(n, true, 7u32)), 0u64, "gradient3Batch with its derivative equals gradient3, every bit");
+    expectUInt(u64.from(gradientMisses(n, false, 7u32)), 0u64, "gradient3Batch value only equals gradient3's value");
+    expectUInt(u64.from(gradientMisses(n, true, 4000000000u32)), 0u64, "and under a seed of large bits");
+    c = c + 1usize;
+  }
+  var oc = 0;
+  while oc <= 6 {
+    expectUInt(u64.from(fbmMisses(37usize, true, 7u32, oc, 2., 0.5)), 0u64, "fbm3Batch with its derivative equals fbm3, every bit");
+    expectUInt(u64.from(fbmMisses(37usize, false, 7u32, oc, 2., 0.5)), 0u64, "fbm3Batch value only equals fbm3's value");
+    expectUInt(u64.from(fbmMisses(9usize, true, 123u32, oc, 1.7, 0.8)), 0u64, "other lacunarity, gain and seed");
+    oc = oc + 1;
+  }
+  expectUInt(u64.from(fbmMisses(1000usize, true, 7u32, 6, 2., 0.5)), 0u64, "fbm3Batch over 1000 points, 6 octaves");
+
+  // wrong lengths are refused and nothing is written
+  let ps = points(5usize, 1u32);
+  var short = List[f32]();
+  short.resize(4usize, 9.);
+  var none = List[Vec3]();
+  expect(!gradient3Batch(ps.view(), 7u32, short.viewUni(), none.viewUni()), "gradient3Batch: value shorter than points is refused");
+  expectFloat(f64.from(short[0]), 9.0, 0.0, "and writes nothing");
+  var full = List[f32]();
+  full.resize(5usize, 9.);
+  var dshort = List[Vec3]();
+  dshort.resize(3usize, Vec3(9., 9., 9.));
+  expect(!gradient3Batch(ps.view(), 7u32, full.viewUni(), dshort.viewUni()), "gradient3Batch: a d that is neither empty nor as long as points is refused");
+  expect(!fbm3Batch(ps.view(), 7u32, 3, 2., 0.5, short.viewUni(), none.viewUni()), "fbm3Batch: value shorter than points is refused");
+  expect(!fbm3Batch(ps.view(), 7u32, 3, 2., 0.5, full.viewUni(), dshort.viewUni()), "fbm3Batch: a wrong d is refused");
+  expectFloat(f64.from(full[4]), 9.0, 0.0, "and writes nothing");
+  done()
+}

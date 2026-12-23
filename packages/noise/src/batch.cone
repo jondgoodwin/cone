@@ -1,0 +1,251 @@
+// ======== Batch forms: gradient3 and fbm3 over an array of points, four at a time ========
+//
+// The point calls compute one point and its derivative. A batch call takes four points through the same arithmetic
+// at once, each in a lane of a Vector[f32, 4] (hashes in a Vector[u32, 4]): every float operation is the point
+// call's, in the same order, so a lane holds the bits the point call gives (conec generates no fused multiply-add
+// for the portable target, and does not reorder float sums), and the integer hashes wrap exactly as before.
+// The derivative's work is skipped when the caller asks for the value alone.
+
+alias V4 = Vector[f32, 4];
+alias U4 = Vector[u32, 4];
+alias I4 = Vector[i32, 4];
+
+// What a group of four points gives: value and the three derivative components, a lane each
+struct Lanes3 {
+  v: V4;
+  dx: V4;
+  dy: V4;
+  dz: V4;
+}
+
+// A lattice corner's hash words x, y, z (the fourth is not used), a lane each
+struct Corner3 {
+  x: U4;
+  y: U4;
+  z: U4;
+}
+
+fn fadeV(t: V4) V4 inline { t * t * t * (t * (t * 6. - 15.) + 10.) }
+fn fadeDV(t: V4) V4 inline { 30. * t * t * (t * (t - 2.) + 1.) }
+
+// toSigned of each lane
+fn signedV(h: U4) V4 inline { V4.from(I4.from(h >> 8u32)) * 0.00000011920928955078125 - 1. }
+
+// pcg4d of (x, y, z, seed) for four lattice points, given the first step (v * 1664525 + 1013904223) already taken on
+// each of the four words: the corners that share an axis coordinate share that step. Gives the first three words of
+// the result, which is all a gradient takes; the last round's fourth word is therefore not made.
+fn corner(sx: U4, sy: U4, sz: U4, sw: U4) Corner3 inline {
+  var x = sx;
+  var y = sy;
+  var z = sz;
+  var w = sw;
+  x = x + y * w;
+  y = y + z * x;
+  z = z + x * y;
+  w = w + y * z;
+  x = x ^ (x >> 16u32);
+  y = y ^ (y >> 16u32);
+  z = z ^ (z >> 16u32);
+  w = w ^ (w >> 16u32);
+  x = x + y * w;
+  y = y + z * x;
+  z = z + x * y;
+  Corner3(x, y, z)
+}
+
+fn step(v: U4) U4 inline { v * 1664525u32 + 1013904223u32 }
+
+// Trilinear blend of eight corner values by u, v, w: blend3 of lattice.cone, term for term
+fn blend3V(a: V4, b: V4, c: V4, d: V4, e: V4, f: V4, g: V4, h: V4, u: V4, v: V4, w: V4) V4 inline {
+  a + (b - a) * u + (c - a) * v + (e - a) * w
+    + (a - b - c + d) * u * v + (a - c - e + g) * v * w + (a - b - e + f) * w * u
+    + (b - a + c - d + e - f - g + h) * u * v * w
+}
+
+// gradient3 at four points (x, y, z a lane each) under `seed`; the derivative only when `wantD`
+fn gradient3Lanes(px: V4, py: V4, pz: V4, seed: u32, wantD: bool) Lanes3 inline {
+  let fx = px.floor();
+  let fy = py.floor();
+  let fz = pz.floor();
+  let ix = I4.from(fx);
+  let iy = I4.from(fy);
+  let iz = I4.from(fz);
+  let one = I4() <- fill 1;
+  // the lattice coordinates as hash words, after the first step
+  let ax0 = step(U4.from(ix));
+  let ax1 = step(U4.from(ix + one));
+  let ay0 = step(U4.from(iy));
+  let ay1 = step(U4.from(iy + one));
+  let az0 = step(U4.from(iz));
+  let az1 = step(U4.from(iz + one));
+  let aw = U4() <- fill (seed * 1664525u32 + 1013904223u32);
+  let tx = px - fx;
+  let ty = py - fy;
+  let tz = pz - fz;
+  let u = fadeV(tx);
+  let v = fadeV(ty);
+  let w = fadeV(tz);
+  let sx = tx - 1.;
+  let sy = ty - 1.;
+  let sz = tz - 1.;
+  let ha = corner(ax0, ay0, az0, aw);
+  let hb = corner(ax1, ay0, az0, aw);
+  let hc = corner(ax0, ay1, az0, aw);
+  let hd = corner(ax1, ay1, az0, aw);
+  let he = corner(ax0, ay0, az1, aw);
+  let hf = corner(ax1, ay0, az1, aw);
+  let hg = corner(ax0, ay1, az1, aw);
+  let hh = corner(ax1, ay1, az1, aw);
+  let gax = signedV(ha.x); let gay = signedV(ha.y); let gaz = signedV(ha.z);
+  let gbx = signedV(hb.x); let gby = signedV(hb.y); let gbz = signedV(hb.z);
+  let gcx = signedV(hc.x); let gcy = signedV(hc.y); let gcz = signedV(hc.z);
+  let gdx = signedV(hd.x); let gdy = signedV(hd.y); let gdz = signedV(hd.z);
+  let gex = signedV(he.x); let gey = signedV(he.y); let gez = signedV(he.z);
+  let gfx = signedV(hf.x); let gfy = signedV(hf.y); let gfz = signedV(hf.z);
+  let ggx = signedV(hg.x); let ggy = signedV(hg.y); let ggz = signedV(hg.z);
+  let ghx = signedV(hh.x); let ghy = signedV(hh.y); let ghz = signedV(hh.z);
+  let va = gax * tx + gay * ty + gaz * tz;
+  let vb = gbx * sx + gby * ty + gbz * tz;
+  let vc = gcx * tx + gcy * sy + gcz * tz;
+  let vd = gdx * sx + gdy * sy + gdz * tz;
+  let ve = gex * tx + gey * ty + gez * sz;
+  let vf = gfx * sx + gfy * ty + gfz * sz;
+  let vg = ggx * tx + ggy * sy + ggz * sz;
+  let vh = ghx * sx + ghy * sy + ghz * sz;
+  let value = blend3V(va, vb, vc, vd, ve, vf, vg, vh, u, v, w);
+  if !wantD { return Lanes3(value, tx, tx, tx); }
+  let k4 = va - vb - vc + vd;
+  let k5 = va - vc - ve + vg;
+  let k6 = va - vb - ve + vf;
+  let k7 = vb - va + vc - vd + ve - vf - vg + vh;
+  Lanes3(value,
+    blend3V(gax, gbx, gcx, gdx, gex, gfx, ggx, ghx, u, v, w)
+      + fadeDV(tx) * ((vb - va) + k4 * v + k6 * w + k7 * v * w),
+    blend3V(gay, gby, gcy, gdy, gey, gfy, ggy, ghy, u, v, w)
+      + fadeDV(ty) * ((vc - va) + k4 * u + k5 * w + k7 * u * w),
+    blend3V(gaz, gbz, gcz, gdz, gez, gfz, ggz, ghz, u, v, w)
+      + fadeDV(tz) * ((ve - va) + k5 * v + k6 * u + k7 * u * v))
+}
+
+// The index of lane k of the group starting at i: past the end, the last point (the lane's result is not stored)
+fn at(i: usize, k: usize, n: usize) usize inline { if i + k < n { i + k } else { n - 1usize } }
+
+fn loadX(points: &Array[Vec3], i: usize, n: usize) V4 inline {
+  V4() <- points[at(i, 0usize, n)].x, points[at(i, 1usize, n)].x, points[at(i, 2usize, n)].x, points[at(i, 3usize, n)].x
+}
+fn loadY(points: &Array[Vec3], i: usize, n: usize) V4 inline {
+  V4() <- points[at(i, 0usize, n)].y, points[at(i, 1usize, n)].y, points[at(i, 2usize, n)].y, points[at(i, 3usize, n)].y
+}
+fn loadZ(points: &Array[Vec3], i: usize, n: usize) V4 inline {
+  V4() <- points[at(i, 0usize, n)].z, points[at(i, 1usize, n)].z, points[at(i, 2usize, n)].z, points[at(i, 3usize, n)].z
+}
+
+// Write the lanes of a group that are points (not padding)
+fn storeGroup(r: Lanes3, i: usize, n: usize, wantD: bool, value: &uni Array[f32], d: &uni Array[Vec3]) {
+  if i + 4usize <= n {
+    r.v.store(value, i);
+  } else {
+    var k = 0usize;
+    while i + k < n { value[i + k] = r.v[k]; k = k + 1usize; }
+  }
+  if wantD {
+    var k = 0usize;
+    while k < 4usize && i + k < n {
+      d[i + k] = Vec3(r.dx[k], r.dy[k], r.dz[k]);
+      k = k + 1usize;
+    }
+  }
+}
+
+// Whether the output lengths are as a batch call needs: a value for every point, and a derivative for every point or none
+fn lengthsOk(n: usize, value: &uni Array[f32], d: &uni Array[Vec3]) bool inline {
+  value.len == n && (d.len == 0usize || d.len == n)
+}
+
+// The loops are written twice, once for the portable target and once for a processor with SSE4.1 (a floor instruction
+// and a four-lane 32-bit multiply, which the portable target makes of many instructions); the public call picks one by
+// `mem.cpuHas`. The kernel both call is `inline`, so each copy is compiled for its own target.
+fn gradient3Run(points: &Array[Vec3], seed: u32, wantD: bool, value: &uni Array[f32], d: &uni Array[Vec3]) {
+  let n = points.len;
+  var i = 0usize;
+  while i < n {
+    let r = gradient3Lanes(loadX(points, i, n), loadY(points, i, n), loadZ(points, i, n), seed, wantD);
+    storeGroup(r, i, n, wantD, value, d);
+    i = i + 4usize;
+  }
+}
+fn @target("sse4.1") gradient3Run41(points: &Array[Vec3], seed: u32, wantD: bool, value: &uni Array[f32], d: &uni Array[Vec3]) {
+  let n = points.len;
+  var i = 0usize;
+  while i < n {
+    let r = gradient3Lanes(loadX(points, i, n), loadY(points, i, n), loadZ(points, i, n), seed, wantD);
+    storeGroup(r, i, n, wantD, value, d);
+    i = i + 4usize;
+  }
+}
+
+// Octaves of gradient3Lanes at four points
+fn fbmLanes(x: V4, y: V4, z: V4, seed: u32, octaves: i32, lacunarity: f32, gain: f32, wantD: bool) Lanes3 inline {
+  var sum = V4() <- fill 0.;
+  var dx = V4() <- fill 0.;
+  var dy = V4() <- fill 0.;
+  var dz = V4() <- fill 0.;
+  var amp: f32 = 1.;
+  var freq: f32 = 1.;
+  var o = 0;
+  while o < octaves {
+    let r = gradient3Lanes(x * freq, y * freq, z * freq, hash1(o, seed), wantD);
+    let s = amp * 1. * freq;
+    sum = sum + amp * r.v;
+    if wantD {
+      dx = dx + s * r.dx;
+      dy = dy + s * r.dy;
+      dz = dz + s * r.dz;
+    }
+    amp = amp * gain;
+    freq = freq * lacunarity;
+    o = o + 1;
+  }
+  Lanes3(sum, dx, dy, dz)
+}
+fn fbm3Run(points: &Array[Vec3], seed: u32, octaves: i32, lacunarity: f32, gain: f32, wantD: bool, value: &uni Array[f32], d: &uni Array[Vec3]) {
+  let n = points.len;
+  var i = 0usize;
+  while i < n {
+    let r = fbmLanes(loadX(points, i, n), loadY(points, i, n), loadZ(points, i, n), seed, octaves, lacunarity, gain, wantD);
+    storeGroup(r, i, n, wantD, value, d);
+    i = i + 4usize;
+  }
+}
+fn @target("sse4.1") fbm3Run41(points: &Array[Vec3], seed: u32, octaves: i32, lacunarity: f32, gain: f32, wantD: bool, value: &uni Array[f32], d: &uni Array[Vec3]) {
+  let n = points.len;
+  var i = 0usize;
+  while i < n {
+    let r = fbmLanes(loadX(points, i, n), loadY(points, i, n), loadZ(points, i, n), seed, octaves, lacunarity, gain, wantD);
+    storeGroup(r, i, n, wantD, value, d);
+    i = i + 4usize;
+  }
+}
+
+/// 3-D gradient noise at every point of `points`, four at a time: `value[i]` is what `gradient3(points[i], seed)`
+/// gives, every bit of it. When `d` is not empty, `d[i]` is that call's derivative, every bit; leave `d` empty to
+/// compute the value alone, which costs about half as much. Points must be within 2^31 of the origin in each
+/// coordinate, as `gradient3`'s must. Returns false, writing nothing, when `value` is not as long as `points` or `d`
+/// is neither empty nor as long as `points`.
+pub fn gradient3Batch(points: &Array[Vec3], seed: u32, value: &uni Array[f32], d: &uni Array[Vec3]) bool {
+  if !lengthsOk(points.len, value, d) { return false; }
+  let wantD = d.len != 0usize;
+  if mem.cpuHas("sse4.1") { gradient3Run41(points, seed, wantD, value, d); } else { gradient3Run(points, seed, wantD, value, d); }
+  true
+}
+
+/// `octaves` octaves of 3-D fractal Brownian motion at every point of `points`, four at a time: `value[i]` is what
+/// `fbm3(points[i], seed, octaves, lacunarity, gain)` gives, every bit of it, and `d[i]` its derivative when `d` is
+/// not empty (leave it empty for the value alone, which costs about half as much). Returns false, writing nothing,
+/// when `value` is not as long as `points` or `d` is neither empty nor as long as `points`.
+pub fn fbm3Batch(points: &Array[Vec3], seed: u32, octaves: i32, lacunarity: f32, gain: f32, value: &uni Array[f32], d: &uni Array[Vec3]) bool {
+  if !lengthsOk(points.len, value, d) { return false; }
+  let wantD = d.len != 0usize;
+  if mem.cpuHas("sse4.1") { fbm3Run41(points, seed, octaves, lacunarity, gain, wantD, value, d); } else { fbm3Run(points, seed, octaves, lacunarity, gain, wantD, value, d); }
+  true
+}
