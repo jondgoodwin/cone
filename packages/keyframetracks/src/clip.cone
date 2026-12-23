@@ -101,7 +101,7 @@ fn keyLanes(bs: &List[Binding], ix: &List[usize], ks: &List[usize], more: usize,
 
 fn alphaLanes(al: &List[f32]) V4 { V4() <- ld(al, 0usize), ld(al, 1usize), ld(al, 2usize), ld(al, 3usize) }
 
-// Four quaternion tracks on a linear segment: each lane's two keys blended by Quat.slerp's series (what slerpQuat takes when the keys are within about 26 degrees, `dot >= 0.9`), normalised. A lane with a wider turn or an eased progress outside 0..1 goes through slerpQuat itself.
+// Four quaternion tracks on a linear segment, each lane's two keys blended as slerpQuat blends them: straight when the dot is at least 0.9995, else by Quat.slerp's series (`dot >= 0.9`, keys within about 52 degrees), normalised. A lane with a wider turn or an eased progress outside 0..1 goes through slerpQuat itself.
 fn blendQuats(bs: &List[Binding], ix: &List[usize], ks: &List[usize], als: &List[f32], out: &uni Sample) {
   let ax = keyLanes(bs, ix, ks, 0usize, 0usize); let ay = keyLanes(bs, ix, ks, 0usize, 1usize);
   let az = keyLanes(bs, ix, ks, 0usize, 2usize); let aw = keyLanes(bs, ix, ks, 0usize, 3usize);
@@ -115,11 +115,17 @@ fn blendQuats(bs: &List[Binding], ix: &List[usize], ks: &List[usize], als: &List
   let topp = splat(1.) - al;
   let sqT = al * al; let sqD = topp * topp;
   var ct = splat(1.); var cd = splat(1.);
-  var q = 8usize;
-  while q > 0usize {
-    q = q - 1usize;
-    ct = splat(1.) + (splat(slerpU[q]) * sqT - splat(slerpV[q])) * dm1 * ct;
-    cd = splat(1.) + (splat(slerpU[q]) * sqD - splat(slerpV[q])) * dm1 * cd;
+  // the series only when a lane needs it: keys a frame apart are mostly all near
+  if da[0usize] < 0.9995 || da[1usize] < 0.9995 || da[2usize] < 0.9995 || da[3usize] < 0.9995 {
+    var q = 8usize;
+    while q > 0usize {
+      q = q - 1usize;
+      ct = splat(1.) + (splat(slerpU[q]) * sqT - splat(slerpV[q])) * dm1 * ct;
+      cd = splat(1.) + (splat(slerpU[q]) * sqD - splat(slerpV[q])) * dm1 * cd;
+    }
+    let near = da >= splat(0.9995);
+    ct = near.select(splat(1.), ct);
+    cd = near.select(splat(1.), cd);
   }
   let ctw = neg.select(splat(0.) - al, al) * ct;
   let cdw = topp * cd;
