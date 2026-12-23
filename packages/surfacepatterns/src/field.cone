@@ -9,7 +9,8 @@
 /// deep over that range), base colour (linear), roughness, and `cavity`, the
 /// ambient light the pattern's own geometry shuts out that a horizon search
 /// over a height map would not see well (a mortar joint's depth, a crack):
-/// 1 open, lower shut
+/// 1 open, lower shut. It also says how metallic the spot is (`metal`) and how
+/// opaque (`alpha`): a pattern with neither gives 0 and 1.
 pub struct PatternTexel {
   /// The height, 0 to 1.
   pub height: f32;
@@ -19,6 +20,11 @@ pub struct PatternTexel {
   pub rough: f32;
   /// The ambient light left open, 1 fully open.
   pub cavity: f32;
+  /// How metallic the spot is, 0 (not) to 1 (bare metal); `finishField` writes it to the ORM map's blue channel.
+  pub metal: f32;
+  /// How opaque the spot is, 0 (see-through) to 1, straight (the colour is not multiplied by it);
+  /// `finishField` writes it to the colour map's fourth channel when any texel's is below 1.
+  pub alpha: f32;
 }
 
 /// A square tile of PatternTexels, `size` texels a side and `tileMetres`
@@ -46,7 +52,7 @@ pub struct PatternField {
   pub fn empty(size: i32, tileMetres: f32, relief: f32) PatternField {
     let n = usize.from(size * size);
     var texels = List[PatternTexel].withCapacity(n);
-    texels.resize(n, PatternTexel(0., Color(0., 0., 0., 1.), 0., 0.));
+    texels.resize(n, PatternTexel(0., Color(0., 0., 0., 1.), 0., 0., 0., 1.));
     PatternField(size, tileMetres, relief, texels)
   }
 }
@@ -74,20 +80,34 @@ pub fn fillGrid[T, F: fn(x: i32, y: i32) T](out: &uni List[T], width: usize, f: 
 /// The field's maps: the normal from its height (whose 0 to 1 spans
 /// `relief` metres of the tile's `tileMetres`), ambient occlusion as the
 /// horizon search (`occlusionRadius` tile units, `occlusionSteps` steps a
-/// direction) times the pattern's cavity, base colour (sRGB), ORM, and the
-/// height. The wear and grime masks of the TextureSet are all zero: these
-/// patterns carry their weathering in their colour.
+/// direction) times the pattern's cavity, base colour (sRGB), ORM (the texels'
+/// metal in its blue channel), and the height. The base colour map has a
+/// fourth channel, the texels' alpha (straight, linear, not sRGB-encoded),
+/// only when some texel's alpha is below 1; otherwise it has three. The wear
+/// and grime masks of the TextureSet are all zero: these patterns carry their
+/// weathering in their colour.
 pub fn finishField(f: &uni PatternField, occlusionRadius: f32, occlusionSteps: i32) TextureSet {
   let size = f.size;
   let depth = f.relief / f.tileMetres;
-  var baseColor = TexelMap.withCapacity(size, size, 3);
+  // Alpha widens the colour map only when a texel uses it
+  var hasAlpha = false;
+  let all = f.texels.view();
+  var i = 0usize;
+  while i < all.len() {
+    if all[i].alpha < 1. { hasAlpha = true; }
+    i = i + 1usize;
+  }
+  var colourChannels = 3;
+  if hasAlpha { colourChannels = 4; }
+  let colourStride = usize.from(colourChannels);
+  var baseColor = TexelMap.withCapacity(size, size, colourChannels);
   var orm = TexelMap.withCapacity(size, size, 3);
   var normal = TexelMap.withCapacity(size, size, 3);
   var heightMap = TexelMap.withCapacity(size, size, 1);
   var wearMask = TexelMap.withCapacity(size, size, 1);
   var grimeMask = TexelMap.withCapacity(size, size, 1);
   let cells = usize.from(size * size);
-  baseColor.pixels.resize(cells * 3usize, 0u8);
+  baseColor.pixels.resize(cells * colourStride, 0u8);
   orm.pixels.resize(cells * 3usize, 0u8);
   normal.pixels.resize(cells * 3usize, 0u8);
   heightMap.pixels.resize(cells, 0u8);
@@ -106,13 +126,14 @@ pub fn finishField(f: &uni PatternField, occlusionRadius: f32, occlusionSteps: i
   // Base colour, ORM and normal in one pass, a row of each to a pass (zipped
   // cursors over three buffers), since all three read the finished height
   // field and the texels
-  parallel each y, colourRow, ormRow, normalRow in baseColor.pixels.mutChunks(width * 3usize).zip(orm.pixels.mutChunks(width * 3usize)).zip(normal.pixels.mutChunks(width * 3usize)).indexed() {
+  parallel each y, colourRow, ormRow, normalRow in baseColor.pixels.mutChunks(width * colourStride).zip(orm.pixels.mutChunks(width * 3usize)).zip(normal.pixels.mutChunks(width * 3usize)).indexed() {
     each x in 0usize ..< width {
       let t = texels[usize.from(y) * width + x];
       let c = t.colour;
-      colourRow[x * 3usize] = unitByte(srgbEncode(c.red));
-      colourRow[x * 3usize + 1usize] = unitByte(srgbEncode(c.green));
-      colourRow[x * 3usize + 2usize] = unitByte(srgbEncode(c.blue));
+      colourRow[x * colourStride] = unitByte(srgbEncode(c.red));
+      colourRow[x * colourStride + 1usize] = unitByte(srgbEncode(c.green));
+      colourRow[x * colourStride + 2usize] = unitByte(srgbEncode(c.blue));
+      if hasAlpha { colourRow[x * colourStride + 3usize] = unitByte(t.alpha); }
       var ao = 1.f;
       if occlusionSteps > 0 {
         ao = occlusionTexel(field, i32.from(x), i32.from(y), occlusionRadius, occlusionSteps, depth);
@@ -120,6 +141,7 @@ pub fn finishField(f: &uni PatternField, occlusionRadius: f32, occlusionSteps: i
       ao = ao * t.cavity;
       ormRow[x * 3usize] = unitByte(ao);
       ormRow[x * 3usize + 1usize] = unitByte(t.rough);
+      ormRow[x * 3usize + 2usize] = unitByte(t.metal);
       let n = normalTexel(field, i32.from(x), i32.from(y), depth);
       normalRow[x * 3usize] = unitByte(n.x * 0.5 + 0.5);
       normalRow[x * 3usize + 1usize] = unitByte(n.y * 0.5 + 0.5);
