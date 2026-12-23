@@ -2,7 +2,8 @@
  * structs arm64 Apple's C ABI tells apart (homogeneous float aggregates of up
  * to four members, nested, in an array and over 16 bytes; five floats, which
  * are not one; small integer structs), chars and shorts the caller widens, and
- * arguments that run out of registers and are packed on the stack; and C
+ * arguments that run out of registers and are packed on the stack; enums, which
+ * to C are integers; and C
  * calling Cone's C-named functions the same way. Compiled by the platform's C
  * compiler, so every call across meets C's own convention. */
 
@@ -26,6 +27,24 @@ int64_t flt5_code(Flt5 v) { return (int64_t)(v.a * 10000 + v.b * 1000 + v.c * 10
 int64_t rgb_code(Rgb c) { return c.r * 100 + c.g * 10 + c.b; }
 int64_t int3_code(Int3 v) { return v.a * 100 + v.b * 10 + v.c; }
 int64_t narrow_code(int8_t a, uint8_t b, int16_t c, uint16_t d) { return ((int64_t)a * 1000 + b) * 100000 + (int64_t)c * 100000 + d; }
+
+/* Enums: integers. 'Small' and 'Offset' stand for enums of a fixed type (C23's
+ * 'enum Small : uint8_t'), which cross as that type does */
+typedef enum { KindNone, KindFull, KindLines } Kind;
+typedef uint8_t Small;
+typedef int16_t Offset;
+int32_t kind_code(Kind k) { return (int32_t)k; }
+Kind kind_next(Kind k) { return (Kind)(k + 1); }
+int32_t small_code(Small s, Offset n) { return (int32_t)s * 1000 + n; }
+Small small_make(int32_t n) { return (Small)n; }
+int64_t eight_then_kind(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g, int64_t h,
+        Kind k, uint32_t i, int32_t j) {
+    return (a + b + c + d + e + f + g + h) * 1000000 + (int64_t)k * 100000 + (int64_t)i * 1000 + j;
+}
+int64_t eight_then_small(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g, int64_t h,
+        Small s, Offset n, uint8_t u, Kind k) {
+    return (a + b + c + d + e + f + g + h) * 10000000 + (int64_t)s * 10000 + (int64_t)n * 10 + u + (int64_t)k * 100000000;
+}
 
 /* The registers run out: eight doubles fill the SIMD registers, so the Dbl4
  * goes on the stack whole; eight integers fill the integer registers, so the
@@ -65,6 +84,9 @@ int64_t c_via_cone_flt5(void) { Flt5 v = { 1, 2, 3, 4, 5 }; return flt5_code(con
 int64_t c_via_cone_rgb(void) { Rgb c = { 1, 2, 3 }; return rgb_code(cone_rgb(c)); }
 int64_t c_via_cone_narrow(void) { return cone_narrow(-5, 200, -300); }
 int64_t c_via_cone_eight(void) { Int3 v = { 1, 2, 3 }; return cone_eight_then_narrow(1, 1, 1, 1, 1, 1, 1, 1, -7, -42, 9, v); }
+int64_t cone_eight_then_kind(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g, int64_t h,
+        Kind k, Small s, Offset n, int32_t i);
+int64_t c_via_cone_kind(void) { return cone_eight_then_kind(1, 1, 1, 1, 1, 1, 1, 1, KindLines, 200, -300, 69); }
 
 /* A callback Cone hands C: C builds the struct itself and calls it */
 typedef Dbl4 (*Dbl4Fn)(Dbl4, double);

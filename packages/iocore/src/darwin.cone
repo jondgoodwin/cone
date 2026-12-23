@@ -1,0 +1,325 @@
+// macOS: what it does its own way, in one place. Everything else is linux.cone's:
+// the two systems tell a program the same thing ("this socket can"), so the
+// queues, the tries and the cancels are one code, and what stands here answers
+// for the calls macOS does not have.
+//
+// The loop is a kqueue, with a user event that other threads wake it by (for
+// Linux's eventfd) and a one-shot timer that ends its wait on time (for its
+// timerfd). A socket is registered once for reading and once for writing, both
+// with EV_CLEAR, which is epoll's edge trigger: an event for every arrival and
+// every change from not ready to ready, and none for what is left after a part
+// is read. 'macWait' gives each event the form epoll's has (EpollEvent), a
+// socket ready both ways as two of them.
+//
+// A CHILD. There is no pidfd. What stands for one is a kqueue of the child's
+// own, which watches for its exit (EVFILT_PROC): it is a descriptor, it can be
+// watched by the loop's kqueue or the worker port's as a socket is, and closing
+// it is all the closing there is. The handle's raw value holds it and the
+// process id too, which waitpid needs (rawChild).
+//
+// Sockets are made and accepted by conestd (cone_socket, cone_accept): macOS
+// has no accept4 and no SOCK_CLOEXEC, and a program started between the making
+// and the marking would hold the socket open.
+
+#if #os == .macos {
+
+// <sys/event.h>: struct kevent
+struct KEvent {
+  /// What is watched: a descriptor, a process id, or a number of the watcher's own.
+  pub ident: usize;
+  /// The kind of watch (EVFILT_READ, EVFILT_WRITE, ...).
+  pub filter: i16;
+  /// What to do when registering (EV_ADD, ...), what came when taken (EV_EOF, EV_ERROR).
+  pub flags: u16;
+  /// The filter's own flags (NOTE_EXIT, ...).
+  pub fflags: u32;
+  /// The filter's own number: a timer's period, an EV_ERROR's errno.
+  pub data: i64;
+  /// The watcher's datum, given back with each event.
+  pub udata: usize;
+}
+
+// struct timespec
+struct KTime {
+  /// Whole seconds.
+  pub sec: i64;
+  /// Nanoseconds added to `sec`, 0 to 999,999,999.
+  pub nsec: i64;
+}
+
+// struct msghdr
+struct MsgHdrMac {
+  /// msg_name: the address to receive into; null for a connected socket.
+  pub name: *u8;
+  /// msg_namelen: the length of the address at `name`, in bytes.
+  pub namelen: u32;
+  /// Padding that the C struct has after msg_namelen; always 0.
+  pub pad0: u32;
+  /// msg_iov: the array of segments sent or received into.
+  pub iov: *Span;
+  /// msg_iovlen: how many segments `iov` holds.
+  pub iovlen: i32;
+  /// Padding that the C struct has after msg_iovlen; always 0.
+  pub pad1: i32;
+  /// msg_control: ancillary data; always null here.
+  pub control: *u8;
+  /// msg_controllen: the length of the ancillary data; always 0 here.
+  pub controllen: u32;
+  /// msg_flags: flags the kernel sets on a received message (MSG_TRUNC, a cut one).
+  pub flags: i32;
+}
+
+extern {
+  fn @c kqueue() i32 trust;
+  fn @c kevent(kq: i32, changes: *KEvent, nchanges: i32, events: *KEvent, nevents: i32, timeout: *KTime) i32;
+  fn @c cone_open(path: cstr, flags: i32, mode: u32) i32;
+  fn @c cone_socket(family: i32, kind: i32) i32 trust;
+  fn @c cone_accept(listener: i32) i32 trust;
+  fn @c("recvmsg") macRecvmsg(fd: i32, msg: *MsgHdrMac, flags: i32) i64;
+  fn @c("sendmsg") macSendmsg(fd: i32, msg: *MsgHdrMac, flags: i32) i64;
+  fn @c("waitid") macWaitid(idtype: i32, id: u32, info: *u8, options: i32) i32;
+  fn @c("waitpid") macWaitpid(pid: i32, status: *i32, options: i32) i32;
+  fn @c("pthread_self") macPthreadSelf() *u8 trust;
+  fn @c("pthread_mach_thread_np") macMachThread(thread: *u8) u32;
+  fn @c("thread_info") macThreadInfo(thread: u32, flavor: u32, info: *i32, count: *u32) i32;
+}
+
+const evfiltRead = -1i16;
+const evfiltWrite = -2i16;
+const evfiltProc = -5i16;
+const evfiltTimer = -7i16;
+const evfiltUser = -10i16;
+const evAdd = 0x0001u16;
+const evDelete = 0x0002u16;
+const evEnable = 0x0004u16;
+const evOneshot = 0x0010u16;
+const evClear = 0x0020u16;
+const evReceipt = 0x0040u16;                        // answer each change in the list of events: EV_ERROR and its errno, 0 for done
+const evError = 0x4000u16;
+const evEof = 0x8000u16;
+const noteTrigger = 0x01000000u32;
+const noteExit = 0x80000000u32;
+const noteNseconds = 0x00000004u32;
+const noteCritical = 0x00000020u32;                 // do not put this timer off to end it with others
+
+const msgTruncMac = 0x10i32;                        // msg_flags: the datagram was cut
+const soSndBufMac = 0x1001i32;
+const pPid = 1i32;                                  // P_PID
+const wNoWait = 0x20i32;                            // WNOWAIT: look, and leave the child to be waited for
+const wExitedMac = 4i32;                            // WEXITED
+const esrch = 3i32;
+const echild = 10i32;
+
+// The user events of a child's kqueue
+const childEnded = 1usize;                          // triggered for a child that had ended before it could be watched
+const childReaped = 2usize;                         // there once the child has been waited for, and never triggered
+
+// One change made to a kqueue: 0, or the error number
+fn macChange(kq: i32, ident: usize, filter: i16, flags: u16, fflags: u32, data: i64, udata: usize) i32 {
+  var c = KEvent(ident, filter, flags | evReceipt, fflags, data, udata);
+  var now = KTime(0i64, 0i64);
+  if trust kevent(kq, &mut c as *KEvent, 1i32, &mut c as *KEvent, 1i32, &mut now as *KTime) < 0i32 {return lastErrno();}
+  if (c.flags & evError) != 0u16 {i32.from(c.data)} else {0i32}
+}
+
+// ---------------------------------------------------------------------------
+// The loop's kqueue
+// ---------------------------------------------------------------------------
+
+// A kqueue with its wake in it (the timer is added when it is first armed): 0
+// and the descriptor, or the error number. Not inherited by a program started
+// here, so it is not marked close-on-exec
+fn macOpen() u32, usize {
+  let kq = kqueue();
+  if kq < 0i32 {return u32.from(lastErrno()), 0usize;}
+  let code = macChange(kq, usize.from(datumWake), evfiltUser, evAdd | evClear, 0u32, 0i64, 0usize);
+  if code != 0i32 {
+    sysClose(kq);
+    return u32.from(code), 0usize;
+  }
+  0u32, usize.from(kq)
+}
+
+// The wait on kqueue kq ended, or the next one: any thread
+fn macRing(kq: i32) {
+  var t = KEvent(usize.from(datumWake), evfiltUser, 0u16, noteTrigger, 0i64, 0usize);
+  trust kevent(kq, &mut t as *KEvent, 1i32, null, 0i32, null);
+}
+
+// The timer set to end the wait in ns nanoseconds, in place of what it was set
+// to. NOTE_CRITICAL: see actors' portArm, where what it saves was measured
+fn macArm(kq: i32, ns: i64) {
+  var t = KEvent(usize.from(datumTimer), evfiltTimer, evAdd | evOneshot, noteNseconds | noteCritical, ns, 0usize);
+  trust kevent(kq, &mut t as *KEvent, 1i32, null, 0i32, null);
+}
+
+// raw watched by kq for the datum, edge triggered: for reading and writing
+// both, or a child's kqueue for its one event
+fn macWatch(kq: i32, raw: usize, entry: u32, gen: u32) u32 {
+  let datum = (usize.from(gen) << 32usize) | usize.from(entry);
+  let fd = usize.from(fdOf(raw));
+  let code = macChange(kq, fd, evfiltRead, evAdd | evClear, 0u32, 0i64, datum);
+  if code != 0i32 || pidOf(raw) != 0i32 {return u32.from(code);}
+  u32.from(macChange(kq, fd, evfiltWrite, evAdd | evClear, 0u32, 0i64, datum))
+}
+
+fn macUnwatch(kq: i32, raw: usize) {
+  let fd = usize.from(fdOf(raw));
+  macChange(kq, fd, evfiltRead, evDelete, 0u32, 0i64, 0usize);
+  if pidOf(raw) == 0i32 {macChange(kq, fd, evfiltWrite, evDelete, 0u32, 0i64, 0usize);}
+}
+
+// What event e says, in epoll's bits. The end of what can be read is EPOLLRDHUP
+// with EPOLLIN. The end of what can be written is EPOLLOUT alone: this side's
+// own half-close makes one too, which says nothing of the reads, and the write
+// tried for it finds out the rest
+fn macBits(e: &KEvent) u32 {
+  if e.filter == evfiltWrite {return epollOut;}
+  if (e.flags & evEof) != 0u16 {epollIn | epollRdHup} else {epollIn}
+}
+
+/// macOS: the readiness event at `e` (a struct kevent of the worker port's, as actors' events hook is given it) in
+/// the bits `Shared.udpReady` takes.
+pub fn eventBits(e: usize) u32 {
+  let ev = trust *(e as *KEvent);
+  macBits(&ev)
+}
+
+// One wait, for at most timeout milliseconds (below 0: no limit): how many
+// events it took, or below 0. They are taken into the block at 'events' and
+// given epoll's form in place, each written over what has been read already (an
+// EpollEvent is the smaller)
+fn macWait(kq: i32, events: *EpollEvent, max: i32, timeout: i32) i32 {
+  let from = events as *KEvent;
+  var limit = KTime(i64.from(timeout / 1000i32), i64.from(timeout % 1000i32) * 1000000i64);
+  let got = trust kevent(kq, null, 0i32, from, max, if timeout < 0i32 {null} else {&mut limit as *KTime});
+  var k = 0usize;
+  while i32.from(k) < got {
+    let e = trust *(from + k);
+    let own = e.filter == evfiltUser || e.filter == evfiltTimer;
+    let datum = if own {e.ident} else {e.udata};
+    trust *(events + k) = EpollEvent(macBits(&e), u32.from(datum & 0xFFFFFFFFusize), u32.from(datum >> 32usize));
+    k = k + 1usize;
+  }
+  got
+}
+
+// The calling thread's time so far, in nanoseconds: in user mode, then in the
+// kernel; zeros if the system cannot say. A thread_basic_info is 10 words, the
+// first four these: seconds and microseconds, twice
+fn macThreadTimes() u64, u64 {
+  var info = Array[i32, 10]() <- fill 0i32;
+  var count = 10u32;
+  if trust macThreadInfo(macMachThread(macPthreadSelf()), 3u32, &mut info as *i32, &mut count as *u32) != 0i32 {
+    return 0u64, 0u64;
+  }
+  u64.from(info[0]) * 1000000000u64 + u64.from(info[1]) * 1000u64, u64.from(info[2]) * 1000000000u64 + u64.from(info[3]) * 1000u64
+}
+
+// ---------------------------------------------------------------------------
+// Sockets
+// ---------------------------------------------------------------------------
+
+// A datagram socket is made to take the largest datagram there is: its send
+// buffer is the limit (EMSGSIZE past it), and starts at 9,216 bytes
+fn macSocket(family: i32, kind: i32) i32 {
+  let s = cone_socket(family, kind);
+  if s >= 0i32 && kind == sockDgram {
+    var size = 65535i32;
+    trust setsockopt(usize.from(s), solSocketLx, soSndBufMac, &mut size as *u8, 4i32);
+  }
+  s
+}
+
+// One datagram, as recvfrom with Linux's MSG_TRUNC answers it, which macOS's
+// takes no notice of: a datagram cut to the room is one byte longer than it
+fn macRecvfrom(fd: i32, buf: *u8, room: usize, addr: *u8, len: *u32) i64 {
+  var span = Span(buf, room);
+  var msg = MsgHdrMac(addr, trust *len, 0u32, &mut span as *Span, 1i32, 0i32, null, 0u32, 0i32);
+  let n = trust macRecvmsg(fd, &mut msg as *MsgHdrMac, 0i32);
+  if n < 0i64 {return n;}
+  trust *len = msg.namelen;
+  if (msg.flags & msgTruncMac) != 0i32 {i64.from(room) + 1i64} else {n}
+}
+
+// A gather, its segments cnt at spans: sendmsg
+fn macSendSpans(fd: i32, spans: *Span, cnt: usize) i64 {
+  var msg = MsgHdrMac(null, 0u32, 0u32, spans, i32.from(cnt), 0i32, null, 0u32, 0i32);
+  trust macSendmsg(fd, &mut msg as *MsgHdrMac, 0i32)
+}
+
+// ---------------------------------------------------------------------------
+// A child (A CHILD, above)
+// ---------------------------------------------------------------------------
+
+fn rawChild(kq: i32, pid: i32) i64 {(i64.from(pid) << 32i64) | i64.from(kq)}
+
+// The process id in a child's raw value; 0 for any other descriptor
+fn pidOf(raw: usize) i32 {i32.from((raw >> 32usize) & 0x7FFFFFFFusize)}
+
+// A kqueue that watches for process pid's end, as a raw value: or -1 with errno
+// set. A child that has ended and is not yet waited for cannot be watched
+// (ESRCH, as for a process there is not), so waitid is asked, without taking
+// it, and the kqueue is given an event of its own for it. That wait does not
+// block: a process of ours that cannot be watched is ending or has ended
+fn macChildOpen(pid: i64) i64 {
+  if pid <= 0i64 || pid > 0x7FFFFFFFi64 {
+    trust *libc.errno() = 22i32;                    // EINVAL
+    return -1i64;
+  }
+  let kq = kqueue();
+  if kq < 0i32 {return -1i64;}
+  var code = macChange(kq, usize.from(pid), evfiltProc, evAdd, noteExit, 0i64, 0usize);
+  if code == esrch {
+    var si = Array[i32, 32]() <- fill 0i32;
+    var rc = trust macWaitid(pPid, u32.from(pid), &mut si as *u8, wExitedMac | wNoWait);
+    while rc < 0i32 && lastErrno() == eintr {rc = trust macWaitid(pPid, u32.from(pid), &mut si as *u8, wExitedMac | wNoWait);}
+    if rc == 0i32 {
+      code = macChange(kq, childEnded, evfiltUser, evAdd, 0u32, 0i64, 0usize);
+      if code == 0i32 {code = macChange(kq, childEnded, evfiltUser, 0u16, noteTrigger, 0i64, 0usize);}
+    }
+  }
+  if code != 0i32 {
+    sysClose(kq);
+    trust *libc.errno() = code;
+    return -1i64;
+  }
+  rawChild(kq, i32.from(pid))
+}
+
+// The child of raw waited for, without blocking, as linux.cone's reapChild
+// answers. Its id may be another process's once it has been waited for, so that
+// is remembered, in its kqueue, and a second wait fails as Linux's does. The
+// exit event may come before waitpid can answer: then it blocks, for that long
+fn macReapChild(raw: usize) u32, usize, u32 {
+  let kq = fdOf(raw);
+  let pid = pidOf(raw);
+  if macChange(kq, childReaped, evfiltUser, evEnable, 0u32, 0i64, 0usize) == 0i32 {return reapFailed, 0usize, u32.from(echild);}
+  var status = 0i32;
+  var w = trust macWaitpid(pid, &mut status as *i32, wNoHang);
+  while w < 0i32 && lastErrno() == eintr {w = trust macWaitpid(pid, &mut status as *i32, wNoHang);}
+  if w == 0i32 {
+    var e = KEvent(0usize, 0i16, 0u16, 0u32, 0i64, 0usize);
+    var now = KTime(0i64, 0i64);
+    if trust kevent(kq, null, 0i32, &mut e as *KEvent, 1i32, &mut now as *KTime) < 1i32 {return reapNot, 0usize, 0u32;}
+    w = trust macWaitpid(pid, &mut status as *i32, 0i32);
+    while w < 0i32 && lastErrno() == eintr {w = trust macWaitpid(pid, &mut status as *i32, 0i32);}
+  }
+  if w < 0i32 {return reapFailed, 0usize, u32.from(lastErrno());}
+  macChange(kq, childReaped, evfiltUser, evAdd, 0u32, 0i64, 0usize);
+  let signal = status & 0x7Fi32;
+  if signal != 0i32 {return reapDone, 0usize, u32.from(signal);}
+  reapDone, usize.from((status >> 8i32) & 0xFFi32), 0u32
+}
+
+}
+
+#if #os != .macos {
+
+/// Linux and Windows: aio imports eventBits on every system and calls it only on macOS. Elsewhere the event's
+/// value already is its bits, as an epoll event's are.
+pub fn eventBits(e: usize) u32 {
+  u32.from(u64.from(e))
+}
+
+}

@@ -580,6 +580,14 @@ C declaration for each target. A C-named body's incoming bool is then trusted
 to be 0 or 1. A `bool` field is one byte holding 0 or 1, as a C `bool` field
 is, so a struct holding one needs nothing more.
 
+An **enum with no payload** is C's enum: it crosses as the integer its tag is,
+with that integer's marks, although its LLVM type is a struct of one
+(`genlCAbiEnumTag`, which `structEnumIsTagOnly` answers). On arm64 Apple this
+decides where the arguments after it are: past the eighth integer argument, an
+integer takes its own size on the stack, and a struct of one takes eight bytes.
+On wasm32 it crosses whole and unmarked, as every struct does there. An enum
+with a payload crosses as any struct does.
+
 Only a Cone **struct** is lowered (`StructTag` whose LLVM type is a struct). A
 slice, a virtual reference, a tuple or an array has no C counterpart and keeps
 Cone's convention — a slice's pointer and length arrive as two arguments, which

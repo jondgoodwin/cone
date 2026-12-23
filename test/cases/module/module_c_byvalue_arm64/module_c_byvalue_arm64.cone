@@ -4,7 +4,8 @@
 // aggregates of up to four members, nested, in an array and over 16 bytes, in
 // SIMD registers; five floats, which are not one, through memory; small
 // integer structs in integer registers; a char and a short the caller widens;
-// and arguments that run out of registers and are packed on the stack. Each is
+// enums with no payload, which are C's; and arguments that run out of registers
+// and are packed on the stack. Each is
 // exercised both ways: Cone calling C, and C calling Cone's own C-named
 // functions, directly and through a callback, and Cone calling them through a
 // reference, '&fn @c (...)', as a direct call does. The same program runs on
@@ -20,6 +21,9 @@ struct Dbl4 { pub a: f64; pub b: f64; pub c: f64; pub d: f64; }
 struct Flt5 { pub a: f32; pub b: f32; pub c: f32; pub d: f32; pub e: f32; }
 struct Rgb { pub r: u8; pub g: u8; pub b: u8; }
 struct Int3 { pub a: i32; pub b: i32; pub c: i32; }
+pub enum Kind: u32 { None, Full, Lines }
+pub enum Small: u8 { Low = 1, High = 200 }
+pub enum Offset: i16 { Minus = -300, Plus = 300 }
 
 extern {
   fn @c quad_code(q: Quad) i64;
@@ -33,6 +37,14 @@ extern {
   fn @c eight_then_dbl4(d1: f64, d2: f64, d3: f64, d4: f64, d5: f64, d6: f64, d7: f64, d8: f64, v: Dbl4) i64;
   fn @c eight_then_narrow(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64,
     i: i8, j: i16, k: u8, v: Int3) i64;
+  fn @c kind_code(k: Kind) i32;
+  fn @c kind_next(k: Kind) Kind;
+  fn @c small_code(s: Small, n: Offset) i32;
+  fn @c small_make(n: i32) Small;
+  fn @c eight_then_kind(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64,
+    k: Kind, i: u32, j: i32) i64;
+  fn @c eight_then_small(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64,
+    s: Small, n: Offset, u: u8, k: Kind) i64;
 
   fn @c quad_make(n: i32) Quad;
   fn @c arr4_make(n: i32) Arr4;
@@ -50,6 +62,7 @@ extern {
   fn @c c_via_cone_rgb() i64;
   fn @c c_via_cone_narrow() i64;
   fn @c c_via_cone_eight() i64;
+  fn @c c_via_cone_kind() i64;
   fn @c c_apply_dbl4(f: &fn @c (v: Dbl4, k: f64) Dbl4) i64;
   fn @c c_apply_quad(f: &fn @c (q: Quad) Quad) i64;
 }
@@ -69,6 +82,10 @@ pub fn @c cone_rgb(c: Rgb) Rgb {
 }
 pub fn @c cone_narrow(a: i8, b: u8, c: i16) i16 {
   i16.from(a) + i16.from(b) + c
+}
+pub fn @c cone_eight_then_kind(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64,
+    k: Kind, s: Small, n: Offset, i: i32) i64 {
+  if k == Kind.Lines && s == Small.High && n == Offset.Minus {a + b + c + d + e + f + g + h + i64.from(i)} else {-1i64}
 }
 pub fn @c cone_eight_then_narrow(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64,
     i: i8, j: i16, k: u8, v: Int3) i64 {
@@ -92,6 +109,14 @@ fn main() trust {
   show("narrow_code", narrow_code(-3, 250, -2, 60000));
   show("eight_then_dbl4", eight_then_dbl4(1., 1., 1., 1., 1., 1., 1., 1., Dbl4(1., 2., 3., 4.)));
   show("eight_then_narrow", eight_then_narrow(1, 1, 1, 1, 1, 1, 1, 1, -7, -42, 9, Int3(1, 2, 3)));
+
+  // An enum with no payload is C's enum: in a register, and in the four bytes of its own on the stack that C reads
+  show("kind_code", i64.from(kind_code(Kind.Lines)));
+  show("kind_next", i64.from(kind_code(kind_next(Kind.Full))));
+  show("small_code", i64.from(small_code(Small.High, Offset.Minus)));
+  show("small_make", i64.from(small_code(small_make(200), Offset.Plus)));
+  show("eight_then_kind", eight_then_kind(1, 1, 1, 1, 1, 1, 1, 1, Kind.Full, 23u32, -45));
+  show("eight_then_small", eight_then_small(1, 1, 1, 1, 1, 1, 1, 1, Small.High, Offset.Minus, 7u8, Kind.Lines));
 
   // C returns structs to Cone
   let q = quad_make(1);
@@ -118,6 +143,7 @@ fn main() trust {
   show("c_via_cone_rgb", c_via_cone_rgb());
   show("c_via_cone_narrow", c_via_cone_narrow());
   show("c_via_cone_eight", c_via_cone_eight());
+  show("c_via_cone_kind", c_via_cone_kind());
   show("c_apply_dbl4", c_apply_dbl4(&cone_dbl4));
   show("c_apply_quad", c_apply_quad(&cone_quad));
 

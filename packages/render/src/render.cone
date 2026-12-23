@@ -111,7 +111,8 @@
 //! Coordinates are geomath's and gpu's: right-handed, y up, the camera looking
 //! down its -z, clip space's y up and depth from 0 to 1. Faces wind
 //! counterclockwise seen from the front, as mesh's generators and sculpt's
-//! operators make them, and back faces are culled.
+//! operators make them, and back faces are culled, except those of a
+//! `PbrMaterial` with `twoSided`, which are drawn with their normals flipped.
 
 // HOW THE GUIDE'S PARTS WORK. The guide above says what each part is for; this is what is under it.
 //
@@ -425,6 +426,18 @@ const BOUND_PBRX_BLEND = 14u32;
 const BOUND_PBRX_SKINNED_BLEND = 15u32;
 const BOUND_PBRX_TANGENT = 16u32;
 const BOUND_PBRX_GLASS = 17u32;
+// The no-cull twins of the physically based pipelines, for a PbrMaterial with `twoSided`
+const BOUND_PBR_TWO = 18u32;
+const BOUND_PBR_SWAY_TWO = 19u32;
+const BOUND_PBR_SKINNED_TWO = 20u32;
+const BOUND_PBR_BLEND_TWO = 21u32;
+const BOUND_PBR_SKINNED_BLEND_TWO = 22u32;
+const BOUND_PBRX_TWO = 23u32;
+const BOUND_PBRX_SKINNED_TWO = 24u32;
+const BOUND_PBRX_BLEND_TWO = 25u32;
+const BOUND_PBRX_SKINNED_BLEND_TWO = 26u32;
+const BOUND_PBRX_TANGENT_TWO = 27u32;
+const BOUND_PBRX_GLASS_TWO = 28u32;
 
 // The draw list's layers, in the order they are drawn: opaque meshes, then
 // lines, then (after the sky) what is see-through
@@ -580,6 +593,18 @@ pub struct Renderer {
   /// The physically based pipeline for a mesh with a SWAY stream
   /// drawn with a flutter material: a fourth vertex buffer, the colors.
   pub pbrSwayPipeline: RenderPipeline;
+  /// The no-cull twins of `pbrPipeline`, the sway, skinned, see-through and
+  /// skinned see-through physically based pipelines, which draw a
+  /// `PbrMaterial` with `twoSided`.
+  pub pbrTwoPipeline: RenderPipeline;
+  /// The no-cull twin of `pbrSwayPipeline`.
+  pub pbrSwayTwoPipeline: RenderPipeline;
+  /// The no-cull twin of `pbrSkinnedPipeline`.
+  pub pbrSkinnedTwoPipeline: RenderPipeline;
+  /// The no-cull twin of `pbrBlendPipeline`.
+  pub pbrBlendTwoPipeline: RenderPipeline;
+  /// The no-cull twin of `pbrSkinnedBlendPipeline`.
+  pub pbrSkinnedBlendTwoPipeline: RenderPipeline;
   /// The sun's shadows: off until `setShadows`.
   pub shadow: ShadowState;
   /// The point and spot lights: none until some are added.
@@ -792,6 +817,23 @@ pub struct Renderer {
       blendEnabled: true, colorSrcFactor: BLEND_FACTOR_ONE, colorDstFactor: BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
       alphaSrcFactor: BLEND_FACTOR_ONE, alphaDstFactor: BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
     var pbrSkinnedBlendPipeline = device.createRenderPipeline(&pbrSkinnedBlendDesc);
+    // Their two-sided twins (`PbrMaterial.twoSided`): the same pipelines, with
+    // no face culled; a back face's normal is flipped by the shader
+    var pbrTwoDesc = pbrDesc;
+    pbrTwoDesc.cullMode = CULL_MODE_NONE;
+    var pbrTwoPipeline = device.createRenderPipeline(&pbrTwoDesc);
+    var pbrSwayTwoDesc = pbrSwayDesc;
+    pbrSwayTwoDesc.cullMode = CULL_MODE_NONE;
+    var pbrSwayTwoPipeline = device.createRenderPipeline(&pbrSwayTwoDesc);
+    var pbrSkinnedTwoDesc = pbrSkinnedDesc;
+    pbrSkinnedTwoDesc.cullMode = CULL_MODE_NONE;
+    var pbrSkinnedTwoPipeline = device.createRenderPipeline(&pbrSkinnedTwoDesc);
+    var pbrBlendTwoDesc = pbrBlendDesc;
+    pbrBlendTwoDesc.cullMode = CULL_MODE_NONE;
+    var pbrBlendTwoPipeline = device.createRenderPipeline(&pbrBlendTwoDesc);
+    var pbrSkinnedBlendTwoDesc = pbrSkinnedBlendDesc;
+    pbrSkinnedBlendTwoDesc.cullMode = CULL_MODE_NONE;
+    var pbrSkinnedBlendTwoPipeline = device.createRenderPipeline(&pbrSkinnedBlendTwoDesc);
     // The sky: one triangle at the far plane, where nothing nearer was
     // drawn (depth tested less or equal against the cleared 1, not written)
     let skyBuffers = [VertexBufferLayout(arrayStride: 12u64, attributes: &positionAttr)];
@@ -832,7 +874,8 @@ pub struct Renderer {
       instances, FIRST_INSTANCES, List[f32](), List[DrawKey](), List[DrawBatch](), 0u32,
       Pool[PipelineSlot](), litSkinnedPipeline, pbrSkinnedPipeline, bones, FIRST_BONES, boneBases,
       List[u32](), 0u32, litBlendPipeline, pbrBlendPipeline, litSkinnedBlendPipeline, pbrSkinnedBlendPipeline, 0u32,
-      pbrSwayPipeline, shadow, lights, List[ProbeSlot](), Visibility.create(0.25), List[HiZ](),
+      pbrSwayPipeline, pbrTwoPipeline, pbrSwayTwoPipeline, pbrSkinnedTwoPipeline, pbrBlendTwoPipeline,
+      pbrSkinnedBlendTwoPipeline, shadow, lights, List[ProbeSlot](), Visibility.create(0.25), List[HiZ](),
       List[DrawItem](), List[SceneCapture](), ReflectionSettings.medium(), List[RtScene](),
       CausticVolume.none(), List[TextureView]());
     var w = Image(1, 1, 3, List[u8]());
@@ -850,6 +893,8 @@ pub struct Renderer {
       && instances.isValid() && litSkinnedPipeline.isValid() && pbrSkinnedPipeline.isValid() && bones.isValid()
       && boneBases.isValid() && litBlendPipeline.isValid() && pbrBlendPipeline.isValid()
       && litSkinnedBlendPipeline.isValid() && pbrSkinnedBlendPipeline.isValid() && pbrSwayPipeline.isValid()
+      && pbrTwoPipeline.isValid() && pbrSwayTwoPipeline.isValid() && pbrSkinnedTwoPipeline.isValid()
+      && pbrBlendTwoPipeline.isValid() && pbrSkinnedBlendTwoPipeline.isValid()
       && shadow.isValid() && lights.isValid()
   }
 
@@ -2141,19 +2186,39 @@ pub struct Renderer {
           sway = !blend && !skinned && !extended && mslot.pbr.flutter > 0. && m.sway.isValid();
           // A mesh with tangents follows them in an anisotropic highlight
           tangented = extended && !blend && !skinned && m.tangents.isValid();
+          // A two-sided material (`PbrMaterial.twoSided`) is drawn by the no-cull twin of the pipeline
+          let two = mslot.pbr.twoSided;
           let want = if extended {
             if blend {
-              if skinned { BOUND_PBRX_SKINNED_BLEND } else if glassTraced { BOUND_PBRX_GLASS } else { BOUND_PBRX_BLEND }
+              if skinned { if two { BOUND_PBRX_SKINNED_BLEND_TWO } else { BOUND_PBRX_SKINNED_BLEND } }
+              else if glassTraced { if two { BOUND_PBRX_GLASS_TWO } else { BOUND_PBRX_GLASS } }
+              else { if two { BOUND_PBRX_BLEND_TWO } else { BOUND_PBRX_BLEND } }
             } else {
-              if skinned { BOUND_PBRX_SKINNED } else if tangented { BOUND_PBRX_TANGENT } else { BOUND_PBRX }
+              if skinned { if two { BOUND_PBRX_SKINNED_TWO } else { BOUND_PBRX_SKINNED } }
+              else if tangented { if two { BOUND_PBRX_TANGENT_TWO } else { BOUND_PBRX_TANGENT } }
+              else { if two { BOUND_PBRX_TWO } else { BOUND_PBRX } }
             }
           } else if blend {
-            if skinned { BOUND_PBR_SKINNED_BLEND } else { BOUND_PBR_BLEND }
+            if skinned { if two { BOUND_PBR_SKINNED_BLEND_TWO } else { BOUND_PBR_SKINNED_BLEND } }
+            else { if two { BOUND_PBR_BLEND_TWO } else { BOUND_PBR_BLEND } }
           } else {
-            if skinned { BOUND_PBR_SKINNED } else if sway { BOUND_PBR_SWAY } else { BOUND_PBR }
+            if skinned { if two { BOUND_PBR_SKINNED_TWO } else { BOUND_PBR_SKINNED } }
+            else if sway { if two { BOUND_PBR_SWAY_TWO } else { BOUND_PBR_SWAY } }
+            else { if two { BOUND_PBR_TWO } else { BOUND_PBR } }
           };
           if bound != want {
-            if want == BOUND_PBR { pass.setPipeline(&pbrPipeline); }
+            if want == BOUND_PBR_TWO { pass.setPipeline(&pbrTwoPipeline); }
+            else if want == BOUND_PBR_SWAY_TWO { pass.setPipeline(&pbrSwayTwoPipeline); }
+            else if want == BOUND_PBR_SKINNED_TWO { pass.setPipeline(&pbrSkinnedTwoPipeline); }
+            else if want == BOUND_PBR_BLEND_TWO { pass.setPipeline(&pbrBlendTwoPipeline); }
+            else if want == BOUND_PBR_SKINNED_BLEND_TWO { pass.setPipeline(&pbrSkinnedBlendTwoPipeline); }
+            else if want == BOUND_PBRX_TWO { pass.setPipeline(&ext[extActive].opaqueTwoPipeline); }
+            else if want == BOUND_PBRX_SKINNED_TWO { pass.setPipeline(&ext[extActive].skinnedTwoPipeline); }
+            else if want == BOUND_PBRX_TANGENT_TWO { pass.setPipeline(&ext[extActive].tangentTwoPipeline); }
+            else if want == BOUND_PBRX_BLEND_TWO { pass.setPipeline(&ext[extActive].blendTwoPipeline); }
+            else if want == BOUND_PBRX_GLASS_TWO { pass.setPipeline(&ext[extActive].glassTwoPipeline); }
+            else if want == BOUND_PBRX_SKINNED_BLEND_TWO { pass.setPipeline(&ext[extActive].skinnedBlendTwoPipeline); }
+            else if want == BOUND_PBR { pass.setPipeline(&pbrPipeline); }
             else if want == BOUND_PBR_SWAY { pass.setPipeline(&pbrSwayPipeline); }
             else if want == BOUND_PBR_SKINNED { pass.setPipeline(&pbrSkinnedPipeline); }
             else if want == BOUND_PBR_BLEND { pass.setPipeline(&pbrBlendPipeline); }
