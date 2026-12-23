@@ -775,7 +775,30 @@ pub struct HpackDecoder {
   /// error, out is as it was.
   pub fn decode(self: &uni, block: &Array[u8], out: &uni List[HeaderField]) Result[usize, HpackError] {
     let start = out.len();
-    if failed {return self.refuse(out, start, HpackErrorKind.Malformed, "an earlier block failed: the table is lost");}
+    var keep = fn(name: &Array[u8], value: &Array[u8], sensitive: bool) {
+      out.push(HeaderField(String.fromBytes(name), String.fromBytes(value), sensitive));
+    };
+    let r = self.decodeWith(block, &mut keep);
+    match r {
+      case let Err(e) {out.truncate(start);}
+      case let Ok(n) {}
+    }
+    r
+  }
+
+  /// Decode a whole header block, calling visit with each field in order as
+  /// views of its name and value, and whether it is sensitive (a never-indexed
+  /// literal): Ok with the list's size, or why not (see the package guide,
+  /// HPACK ERRORS). No String is made for a field: the views point into the
+  /// block, the table or the decoder's scratch, and are valid only during the
+  /// call to visit, so a visitor that keeps a field copies it. The block is
+  /// always decoded whole, to keep the table in step with the peer's encoder
+  /// (RFC 7541, section 4.3), so visit cannot stop it. Once the list passes
+  /// maxHeaderListSize, visit is no longer called, the decoding goes on, and
+  /// the result is TooLarge. On any error the caller drops what visit was
+  /// given, which may be a prefix of the block's fields.
+  pub fn decodeWith[F: fn(name: &Array[u8], value: &Array[u8], sensitive: bool)](self: &uni, block: &Array[u8], visit: &mut F) Result[usize, HpackError] {
+    if failed {return self.refuse(HpackErrorKind.Malformed, "an earlier block failed: the table is lost");}
     var pos = 0usize;
     var total = 0usize;       // the list's size so far
     var over = false;         // past maxHeaderListSize: decoded, not kept
@@ -784,38 +807,38 @@ pub struct HpackDecoder {
       let b = block[pos];
       if (b & 0xE0u8) == 0x20u8 {
         // A dynamic table size update: only before the first field
-        if fields {return self.refuse(out, start, HpackErrorKind.Malformed, "a table size update after a field");}
+        if fields {return self.refuse(HpackErrorKind.Malformed, "a table size update after a field");}
         var n = 0usize;
         match decodeInteger(block, &uni pos, 5u32) {
           case let Ok(v) {n = usize.from(v);}
-          case let Err(e) {return self.refuse(out, start, HpackErrorKind.Malformed, e);}
+          case let Err(e) {return self.refuse(HpackErrorKind.Malformed, e);}
         }
-        if n > allowed {return self.refuse(out, start, HpackErrorKind.Malformed, "a table size update past SETTINGS_HEADER_TABLE_SIZE");}
+        if n > allowed {return self.refuse(HpackErrorKind.Malformed, "a table size update past SETTINGS_HEADER_TABLE_SIZE");}
         table.setMaxSize(n);
         updateOwed = false;
         continue;
       }
-      if updateOwed {return self.refuse(out, start, HpackErrorKind.Malformed, "a block after a smaller SETTINGS_HEADER_TABLE_SIZE does not begin with a table size update");}
+      if updateOwed {return self.refuse(HpackErrorKind.Malformed, "a block after a smaller SETTINGS_HEADER_TABLE_SIZE does not begin with a table size update");}
       fields = true;
       if (b & 0x80u8) != 0u8 {
         // An indexed field: its size is known before anything is copied
         var index = 0usize;
         match decodeInteger(block, &uni pos, 7u32) {
           case let Ok(v) {index = usize.from(v);}
-          case let Err(e) {return self.refuse(out, start, HpackErrorKind.Malformed, e);}
+          case let Err(e) {return self.refuse(HpackErrorKind.Malformed, e);}
         }
-        if index == 0usize {return self.refuse(out, start, HpackErrorKind.Malformed, "an index of 0");}
-        if index > staticTableLen + table.len() {return self.refuse(out, start, HpackErrorKind.Malformed, "an index past the tables' ends");}
+        if index == 0usize {return self.refuse(HpackErrorKind.Malformed, "an index of 0");}
+        if index > staticTableLen + table.len() {return self.refuse(HpackErrorKind.Malformed, "an index past the tables' ends");}
         let size = if index <= staticTableLen {staticName(index).len() + staticValue(index).len() + entryOverhead}
           else {table.entrySize(index - staticTableLen - 1usize)};
         total = total + size;
-        if total > cfg.headerListAbortSize {return self.abandon(out, start);}
+        if total > cfg.headerListAbortSize {return self.abandon();}
         if total > cfg.maxHeaderListSize {over = true;}
         if !over {
-          if index <= staticTableLen {out.push(HeaderField.make(staticName(index), staticValue(index)));}
+          if index <= staticTableLen {visit(staticName(index), staticValue(index), false);}
           else {
             let i = index - staticTableLen - 1usize;
-            out.push(HeaderField.make(table.name(i), table.value(i)));
+            visit(table.name(i), table.value(i), false);
           }
         }
         continue;
@@ -826,36 +849,35 @@ pub struct HpackDecoder {
       var nameIndex = 0usize;
       match decodeInteger(block, &uni pos, if incremental {6u32} else {4u32}) {
         case let Ok(v) {nameIndex = usize.from(v);}
-        case let Err(e) {return self.refuse(out, start, HpackErrorKind.Malformed, e);}
+        case let Err(e) {return self.refuse(HpackErrorKind.Malformed, e);}
       }
       name.clear();
       value.clear();
       if nameIndex == 0usize {
         let budget = self.budget(total);
         match decodeString(block, &uni pos, budget, &uni name) {
-          case let Err(why) {return self.refuse(out, start, HpackErrorKind.Malformed, why);}
-          case let Ok(st) {if st == StringStatus.TooLong {return self.abandon(out, start);}}
+          case let Err(why) {return self.refuse(HpackErrorKind.Malformed, why);}
+          case let Ok(st) {if st == StringStatus.TooLong {return self.abandon();}}
         }
       } else {
-        if nameIndex > staticTableLen + table.len() {return self.refuse(out, start, HpackErrorKind.Malformed, "a name's index past the tables' ends");}
+        if nameIndex > staticTableLen + table.len() {return self.refuse(HpackErrorKind.Malformed, "a name's index past the tables' ends");}
         let nm = if nameIndex <= staticTableLen {staticName(nameIndex)} else {table.name(nameIndex - staticTableLen - 1usize)};
         name.appendSlice(trust nm as &Array[u8]);
       }
       let budget = self.budget(total + name.len());
       match decodeString(block, &uni pos, budget, &uni value) {
-        case let Err(why) {return self.refuse(out, start, HpackErrorKind.Malformed, why);}
-        case let Ok(st) {if st == StringStatus.TooLong {return self.abandon(out, start);}}
+        case let Err(why) {return self.refuse(HpackErrorKind.Malformed, why);}
+        case let Ok(st) {if st == StringStatus.TooLong {return self.abandon();}}
       }
       total = total + name.len() + value.len() + entryOverhead;
-      if total > cfg.headerListAbortSize {return self.abandon(out, start);}
+      if total > cfg.headerListAbortSize {return self.abandon();}
       if total > cfg.maxHeaderListSize {over = true;}
       if !over {
-        out.push(HeaderField(String.fromBytes(name.view()), String.fromBytes(value.view()), never));
+        visit(name.view(), value.view(), never);
       }
       if incremental {table.addBytes(name.view(), value.view());}
     }
     if over {
-      out.truncate(start);
       return Err[usize, HpackError](HpackError.make(HpackErrorKind.TooLarge, "the header list is past maxHeaderListSize"));
     }
     Ok[usize, HpackError](total)
@@ -868,14 +890,13 @@ pub struct HpackDecoder {
     if used >= cfg.headerListAbortSize {0usize} else {cfg.headerListAbortSize - used}
   }
 
-  // Fail the block: out as it was, and, for a connection error, the table lost
-  fn refuse(self: &uni, out: &uni List[HeaderField], start: usize, kind: HpackErrorKind, why: &str) Result[usize, HpackError] {
-    out.truncate(start);
+  // Fail the block; for a connection error, the table is lost
+  fn refuse(self: &uni, kind: HpackErrorKind, why: &str) Result[usize, HpackError] {
     failed = true;
     Err[usize, HpackError](HpackError.make(kind, why))
   }
 
-  fn abandon(self: &uni, out: &uni List[HeaderField], start: usize) Result[usize, HpackError] {
-    self.refuse(out, start, HpackErrorKind.Abandoned, "the header list is past headerListAbortSize")
+  fn abandon(self: &uni) Result[usize, HpackError] {
+    self.refuse(HpackErrorKind.Abandoned, "the header list is past headerListAbortSize")
   }
 }

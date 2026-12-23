@@ -117,7 +117,7 @@ fn equalRun(huffman: bool) {
     }
     var seen = List[HeaderField]();
     var visit = fn(n: &Array[u8], v: &Array[u8], sensitive: bool) {seen.push(HeaderField(String.fromBytes(n), String.fromBytes(v), sensitive));};
-    match dView.decodeWith(block.view(), &uni visit) {
+    match dView.decodeWith(block.view(), &mut visit) {
       case let Ok(s) {if s != sizeOwned {badSizes = badSizes + 1u64;}}
       case let Err(e) {badSizes = badSizes + 1u64;}
     }
@@ -163,7 +163,7 @@ fn tooLarge() {
   var calls = 0u64;
   var visit = fn(n: &Array[u8], v: &Array[u8], s: bool) {calls = calls + 1u64;};
   var kind = HpackErrorKind.Malformed;
-  match dView.decodeWith(block.view(), &uni visit) {
+  match dView.decodeWith(block.view(), &mut visit) {
     case let Ok(s) {expect(false, "a list past maxHeaderListSize is TooLarge");}
     case let Err(e) {kind = e.kind;}
   }
@@ -183,7 +183,7 @@ fn tooLarge() {
   encodeIndexed(&uni next, 63usize);
   var names2 = String();
   var visit2 = fn(n: &Array[u8], v: &Array[u8], s: bool) {names2.appendBytes(n); names2.appendByte(',');};
-  match dView.decodeWith(next.view(), &uni visit2) {
+  match dView.decodeWith(next.view(), &mut visit2) {
     case let Ok(s) {expectUInt(u64.from(s), 190u64, "the next block's size");}
     case let Err(e) {expect(false, "the next block decodes");}
   }
@@ -199,14 +199,14 @@ fn malformed() {
   block.push(0x80u8);   // an indexed field of index 0
   var calls = 0u64;
   var visit = fn(n: &Array[u8], v: &Array[u8], s: bool) {calls = calls + 1u64;};
-  match d.decodeWith(block.view(), &uni visit) {
+  match d.decodeWith(block.view(), &mut visit) {
     case let Ok(s) {expect(false, "index 0 is an error");}
     case let Err(e) {expect(e.isConnectionError(), "index 0 is a connection error");}
   }
   expectUInt(calls, 1u64, "the visitor saw the prefix");
   var again = List[u8]();
   literalBlock(&uni again, "next", "two");
-  match d.decodeWith(again.view(), &uni visit) {
+  match d.decodeWith(again.view(), &mut visit) {
     case let Ok(s) {expect(false, "a later block is refused");}
     case let Err(e) {expect(e.isConnectionError(), "a later block is refused: the table is lost");}
   }
@@ -227,7 +227,7 @@ fn evicting() {
   encodeLiteral(&uni block, Indexing.Incremental, 62usize, "", v.view(), false);
   var got = String();
   var visit = fn(n: &Array[u8], val: &Array[u8], s: bool) {got.appendBytes(n); got.appendByte('=');};
-  match d.decodeWith(block.view(), &uni visit) {
+  match d.decodeWith(block.view(), &mut visit) {
     case let Ok(s) {expectUInt(u64.from(s), 152u64, "the list's size");}
     case let Err(e) {expect(false, "the block decodes");}
   }

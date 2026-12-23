@@ -336,8 +336,7 @@ pub struct Reader {
           continue;
         }
       }
-      var j = i;
-      while j < bytes.len && bytes[j] != cr && bytes[j] != lf {j = j + 1usize;}
+      let j = lineEnd(bytes, i);
       let run = &bytes[i ..< j];
       // Room for the run: what the bound leaves beside the line held and the data gathered. The byte that
       // passes the bound is held, then the Reader takes no more (pending is the bound and one).
@@ -395,6 +394,7 @@ pub struct Reader {
 
   fn field(self: &uni, name: &Array[u8], value: &Array[u8]) {
     if same(name, "data") {
+      dataBuf.reserve(value.len + 1usize);
       dataBuf.appendBytes(value);
       dataBuf.appendByte(lf);
       dataSet = true;
@@ -450,6 +450,36 @@ pub struct Reader {
 }
 
 // Whether a field name is the lower-case word
+// A word at any byte address, moved as bytes through a local, which the optimiser makes one unaligned load
+// ('mem.readRaw[u64]' would promise the word's alignment).
+fn loadWord(p: *u8) u64 inline {
+  var g = 0u64;
+  trust mem.moveRaw[u8]((&uni g) as *u8, p, 8usize);
+  g
+}
+
+// Where the first CR or LF is in bytes from 'from' on, or bytes.len when there is none. Eight bytes at a
+// time (row 1694, part 4b; the byte loop cost about 1 ns a byte of a 1000-byte line): a byte of a word
+// xor 0x0A is zero where the byte is LF, and (x - 0x01..) & ~x & 0x80.. flags a zero byte, exactly in the
+// lowest flagged byte (a borrow can only spoil a byte above a true zero), so the lowest flag is the first
+// CR or LF in the word. The bytes after the last whole word are read one at a time.
+fn lineEnd(bytes: &Array[u8], from: usize) usize {
+  let n = bytes.len;
+  let p = bytes as *u8;
+  var j = from;
+  while j + 8usize <= n {
+    let w = loadWord(p + j);
+    let x = w ^ 0x0A0A0A0A0A0A0A0Au64;
+    let y = w ^ 0x0D0D0D0D0D0D0D0Du64;
+    let m = ((x - 0x0101010101010101u64) & ~x & 0x8080808080808080u64) |
+      ((y - 0x0101010101010101u64) & ~y & 0x8080808080808080u64);
+    if m != 0u64 {return j + usize.from(m.trailingZeros() >> 3u32);}
+    j = j + 8usize;
+  }
+  while j < n && bytes[j] != cr && bytes[j] != lf {j = j + 1usize;}
+  j
+}
+
 fn same(name: &Array[u8], word: &str) bool {
   let w = word as &Array[u8];
   if name.len != w.len {return false;}
