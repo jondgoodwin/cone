@@ -9,8 +9,25 @@ import testing use *;
 import collections use String;
 import ioerror use *;
 
-// The system's number: Windows' or Linux's
-fn n(win: u32, lx: u32) u32 {#if #os == .windows {win} #else {lx}}
+// macOS's number for the same error as Linux's
+fn mac(lx: u32) u32 {
+  if lx == 39u32 {return 66u32;}                          // ENOTEMPTY
+  if lx == 111u32 {return 61u32;}                         // ECONNREFUSED
+  if lx == 104u32 {return 54u32;}                         // ECONNRESET
+  if lx == 110u32 {return 60u32;}                         // ETIMEDOUT
+  if lx == 125u32 {return 89u32;}                         // ECANCELED
+  if lx == 71u32 {return 100u32;}                         // EPROTO
+  if lx == 105u32 {return 55u32;}                         // ENOBUFS
+  lx
+}
+
+// The system's number: Windows', macOS's or Linux's
+fn n(win: u32, lx: u32) u32 {#if #os == .windows {win} #elif #os == .macos {mac(lx)} #else {lx}}
+
+// EAI_NONAME, EAI_AGAIN and EAI_NODATA: below 0 on Linux, above it on macOS
+const noName = #if #os == .macos {8i32} #else {-2i32};
+const again = #if #os == .macos {2i32} #else {-3i32};
+const noData = #if #os == .macos {7i32} #else {-5i32};
 
 fn main() i32 {
   expect(osKind(n(2u32, 2u32)) == IoErrorKind.NotFound, "not found");
@@ -21,15 +38,15 @@ fn main() i32 {
   expect(osKind(n(6u32, 9u32)) == IoErrorKind.InvalidInput, "a handle that names nothing");
   expect(osKind(n(10055u32, 105u32)) == IoErrorKind.NoBufferSpace, "WSAENOBUFS, ENOBUFS");
   expect(osKind(n(31u32, 71u32)) == IoErrorKind.Other, "a number no kind names");
-  expect(osKind(n(11001u32, gaiNumber(0i32 - 2i32))) == IoErrorKind.NotFound, "a host name with no address");
+  expect(osKind(n(11001u32, gaiNumber(noName))) == IoErrorKind.NotFound, "a host name with no address");
   expect(osKind(noAddress()) == IoErrorKind.NotFound, "the number for a name with no address is NotFound");
-  expectUInt(u64.from(noAddress()), #if #os == .windows {11001u64} #else {0xFFFFFFFEu64}, "...WSAHOST_NOT_FOUND, EAI_NONAME");
-  expectUInt(u64.from(gaiNumber(0i32 - 2i32)), 0xFFFFFFFEu64, "EAI_NONAME kept as a u32");
-  expect(gaiNumber(0i32 - 3i32) >= gaiFloor, "an EAI_ number is from gaiFloor up");
-  expectInt(i64.from(gaiOf(gaiNumber(0i32 - 5i32))), -5i64, "and comes back");
+  expectUInt(u64.from(noAddress()), #if #os == .windows {11001u64} #else {u64.from(gaiNumber(noName))}, "...WSAHOST_NOT_FOUND, EAI_NONAME");
+  expectUInt(u64.from(gaiNumber(noName)), #if #os == .macos {0xFFFFFFF8u64} #else {0xFFFFFFFEu64}, "EAI_NONAME kept as a u32");
+  expect(gaiNumber(again) >= gaiFloor, "an EAI_ number is from gaiFloor up");
+  expectInt(i64.from(gaiOf(gaiNumber(noData))), i64.from(noData), "and comes back");
   expect(errnoKind(2i32) == IoErrorKind.NotFound, "errno ENOENT");
   expect(errnoKind(17i32) == IoErrorKind.AlreadyExists, "errno EEXIST");
-  expect(errnoKind(#if #os == .windows {41i32} #else {39i32}) == IoErrorKind.DirectoryNotEmpty, "errno ENOTEMPTY, the C library's own");
+  expect(errnoKind(i32.from(n(41u32, 39u32))) == IoErrorKind.DirectoryNotEmpty, "errno ENOTEMPTY, the C library's own");
   let inUse = IoErrorKind.AddressInUse;
   let other = osKind(n(31u32, 71u32));
   expect((String() <- toText(&inUse)).view() == "address in use", "a kind's words");

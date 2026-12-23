@@ -522,12 +522,13 @@ pub fn isLink(path: &Path) bool {
 
 // -------- whole files --------
 
-// The error number for a file that would not open: Windows answers EACCES
-// for a folder, which is EISDIR in POSIX's terms. Called straight after the
-// failure, before errno changes.
+// The error number for a file that would not open or be removed: Windows answers
+// EACCES for a folder, and macOS's unlink EPERM, which is EISDIR in Linux's terms.
+// Called straight after the failure, before errno changes.
 fn openErrno(path: &Path) i32 {
   let code = lastErrno();
-  if code == posix.EACCES && isDir(path) {posix.EISDIR} else {code}
+  let folderCode = #if #os == .macos {posix.EPERM} #else {posix.EACCES};
+  if code == folderCode && isDir(path) {posix.EISDIR} else {code}
 }
 
 /// The whole of a file, its bytes as they are: text or not, NULs included
@@ -639,7 +640,7 @@ const modeBits = 0xFFFu32;          // the permission bits and setuid, setgid, s
 const ownerWrite = 0x80u32;         // 0o200, S_IWUSR; also Windows' _S_IWRITE
 const winReadable = 0x100i32;       // _S_IREAD
 const winWritable = 0x180i32;       // _S_IREAD | _S_IWRITE
-const atFdCwd = -100i32;            // AT_FDCWD
+const atFdCwd = #if #os == .macos {-2i32} #else {-100i32};   // AT_FDCWD
 const utf8CodePage = 65001u32;      // CP_UTF8
 const invalidUtf8Fails = 8u32;      // MB_ERR_INVALID_CHARS
 const fileWriteAttributes = 0x100u32;
@@ -1593,7 +1594,7 @@ extern {
 }
 
 const linkTextMax = 4096usize;
-const eNameTooLong = 36i32;   // ENAMETOOLONG on Linux, the only system that reads a link here
+const eNameTooLong = #if #os == .macos {63i32} #else {36i32};   // ENAMETOOLONG; Windows reads no link here
 
 // Make 'to' a link with the text 'from' holds (POSIX); on Windows a link is an error
 fn copyLink(from: &Path, to: &Path) Result[void, FsError] {
@@ -1770,17 +1771,20 @@ extern {
   fn @c _lseeki64(fd: i32, offset: i64, whence: i32) i64 trust;
   // Linux: the C library's
   fn @c("open") posixOpen(path: cstr, flags: i32, mode: u32) i32 trust;
+  // macOS: conestd's oscalls.c, since 'open' is variadic and Apple's arm64 passes its mode another way
+  fn @c cone_open(path: cstr, flags: i32, mode: u32) i32 trust;
   fn @c("read") posixRead(fd: i32, p: *u8, n: usize) i64;
   fn @c("write") posixWrite(fd: i32, p: *u8, n: usize) i64;
   fn @c("close") posixClose(fd: i32) i32 trust;
   fn @c("fsync") posixFsync(fd: i32) i32 trust;
 }
 
-// open(2)'s flags: O_RDONLY, O_RDWR and O_TRUNC are the same on Windows's runtime and Linux; the rest differ
+// open(2)'s flags: O_RDONLY, O_WRONLY and O_RDWR are the same everywhere, O_TRUNC on Windows's runtime and Linux;
+// the rest differ. macOS's O_TRUNC is Linux's O_APPEND, so no flag may be used without asking the system
 const openRead = 0i32;              // O_RDONLY
 const openWriteOnly = 1i32;         // O_WRONLY
 const openReadWrite = 2i32;         // O_RDWR
-const openTruncate = 0x200i32;      // O_TRUNC
+const openTruncate = #if #os == .macos {0x400i32} #else {0x200i32};   // O_TRUNC
 const seekStart = 0i32;             // SEEK_SET
 const seekCurrent = 1i32;           // SEEK_CUR
 const seekFromEnd = 2i32;           // SEEK_END
@@ -1788,16 +1792,16 @@ const eintr = 4i32;                 // EINTR
 const oneChunk = 0x40000000usize;   // the most one call is asked for: _read/_write count in 32 bits, so a larger count goes in 1 GiB pieces (write loops; read answers fewer)
 
 // O_APPEND: every write goes to the end of the file
-fn appendFlag() i32 { #if #os == .windows { 0x8i32 } #else { 0x400i32 } }
+fn appendFlag() i32 { #if #os == .windows { 0x8i32 } #elif #os == .macos { 0x8i32 } #else { 0x400i32 } }
 
 // O_EXCL: with O_CREAT, fail if the path is there (CREATE_NEW on Windows)
-fn exclusiveFlag() i32 { #if #os == .windows { 0x400i32 } #else { 0x80i32 } }
+fn exclusiveFlag() i32 { #if #os == .windows { 0x400i32 } #elif #os == .macos { 0x800i32 } #else { 0x80i32 } }
 
 // O_CREAT
-fn createFlag() i32 { #if #os == .windows { 0x100i32 } #else { 0x40i32 } }
+fn createFlag() i32 { #if #os == .windows { 0x100i32 } #elif #os == .macos { 0x200i32 } #else { 0x40i32 } }
 
-// _O_BINARY | _O_NOINHERIT on Windows (no line-end changes, not passed to child programs); O_CLOEXEC on Linux
-fn plainFlags() i32 { #if #os == .windows { 0x8080i32 } #else { 0x80000i32 } }
+// _O_BINARY | _O_NOINHERIT on Windows (no line-end changes, not passed to child programs); O_CLOEXEC on Linux and macOS
+fn plainFlags() i32 { #if #os == .windows { 0x8080i32 } #elif #os == .macos { 0x1000000i32 } #else { 0x80000i32 } }
 
 fn openFd(path: &Path, flags: i32) i32 { openFdMode(path, flags, 0x1B6u32) }
 
@@ -1817,6 +1821,7 @@ fn openFdMode(path: &Path, flags: i32, mode: u32) i32 {
     trust *libc.errno() = saved;
     fd
   }
+  #elif #os == .macos { cone_open(c.cstr(), flags | plainFlags(), mode) }
   #else { posixOpen(c.cstr(), flags | plainFlags(), mode) }
 }
 
@@ -2060,7 +2065,7 @@ extern {
   fn @c statvfs(path: cstr, buf: *u8) i32;
 }
 
-const eagain = 11i32;                      // EAGAIN (EWOULDBLOCK) on Linux, where flock answers it
+const eagain = #if #os == .macos {35i32} #else {11i32};   // EAGAIN (EWOULDBLOCK), where flock answers it
 const lockExclusive = 2i32;                // LOCK_EX
 const lockNoWait = 4i32;                   // LOCK_NB
 const winLockExclusive = 2u32;             // LOCKFILE_EXCLUSIVE_LOCK
@@ -2407,9 +2412,10 @@ pub fn freeSpace(path: &Path) Result[u64, FsError] {
       trust libc.free(buf);
       return fail[u64]("freeSpace", path, code);
     }
-    // struct statvfs: f_bsize, f_frsize, f_blocks, f_bfree, f_bavail, each 8 bytes (x86-64 and aarch64 Linux)
+    // struct statvfs: f_bsize, f_frsize, f_blocks, f_bfree, f_bavail, each 8 bytes (x86-64 and aarch64 Linux);
+    // on macOS the first two are 8 bytes and the counts 4
     let frsize = trust *((buf as usize + 8usize) as *u64);
-    let bavail = trust *((buf as usize + 32usize) as *u64);
+    let bavail = #if #os == .macos {u64.from(trust *((buf as usize + 24usize) as *u32))} #else {trust *((buf as usize + 32usize) as *u64)};
     trust libc.free(buf);
     Ok[u64, FsError](frsize * bavail)
   }

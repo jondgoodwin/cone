@@ -74,8 +74,8 @@ var @threadlocal fctl: usize = 0usize;
 
 fn at(p: *u8, i: usize) *u8 { ((p as usize) + i) as *u8 }
 fn word(base: usize, i: usize) *usize { (base + i * 8usize) as *usize }
-fn ld(base: usize, i: usize) usize { mem.atomicLoad[usize](word(base, i), MemOrder.SeqCst) }
-fn st(base: usize, i: usize, v: usize) { mem.atomicStore[usize](word(base, i), v, MemOrder.SeqCst); }
+fn ld(base: usize, i: usize) usize { trust mem.atomicLoad[usize](word(base, i), MemOrder.SeqCst) }
+fn st(base: usize, i: usize, v: usize) { trust mem.atomicStore[usize](word(base, i), v, MemOrder.SeqCst); }
 
 fn spinUntil(c: usize, i: usize) {
   while ld(c, i) == 0usize { cnmalloc.cnm_hostYield(); }
@@ -104,7 +104,7 @@ fn @c hookAfter(cl: usize) {
   }
 }
 
-fn freer(arg: usize) u64 {
+fn freer(arg: usize) u64 trust {
   let c = arg;
   fctl = c;
   let grouped = ld(c, cGrouped) != 0usize;
@@ -131,16 +131,16 @@ fn waitFor(c: usize, i: usize, want: usize) bool {
 fn cleanup(coll: Collect) { coll(1i32); coll(1i32); }
 
 fn stamp(p: *u8, size: usize, v: usize) {
-  *(p as *usize) = size;
-  *word(p as usize, size / 8usize - 1usize) = v;
+  trust *(p as *usize) = size;
+  trust *word(p as usize, size / 8usize - 1usize) = v;
 }
 
-fn cellOk(p: *u8, size: usize, v: usize) bool {
+fn cellOk(p: *u8, size: usize, v: usize) bool trust {
   *(p as *usize) == size && *word(p as usize, size / 8usize - 1usize) == v && cnmalloc.cnm_hostMsize(p as usize) == size
 }
 
 // a 512-class cell, stamped, checked and freed; whether it is on the page 'page' (an address >> 16)
-fn takeB(c: usize, page: usize, v: usize) {
+fn takeB(c: usize, page: usize, v: usize) trust {
   let b = libc.malloc(512usize);
   if b as usize == 0usize { st(c, cErrs, ld(c, cErrs) + 1usize); return; }
   stamp(b, 512usize, v);
@@ -149,7 +149,7 @@ fn takeB(c: usize, page: usize, v: usize) {
   libc.free(b);
 }
 
-fn violationRound(c: usize, cells: usize, coll: Collect, round: usize) {
+fn violationRound(c: usize, cells: usize, coll: Collect, round: usize) trust {
   cleanup(coll);
   var n = 0usize;
   while n < 64usize { *word(cells, n) = libc.malloc(1024usize) as usize; n = n + 1usize; }
@@ -191,28 +191,28 @@ fn violationRound(c: usize, cells: usize, coll: Collect, round: usize) {
 fn controlRound(c: usize, cells: usize, coll: Collect) usize {
   cleanup(coll);
   var n = 0usize;
-  while n < 128usize { *word(cells, n) = libc.malloc(1024usize) as usize; n = n + 1usize; }   // page 1 full and detached, page 2 attached
+  while n < 128usize { trust *word(cells, n) = libc.malloc(1024usize) as usize; n = n + 1usize; }   // page 1 full and detached, page 2 attached
   n = 1usize;
-  while n < 64usize { libc.free(*word(cells, n) as *u8); n = n + 1usize; }
+  while n < 64usize { trust libc.free(trust *word(cells, n) as *u8); n = n + 1usize; }
   let before = ld(c, cReached);
-  st(c, cTarget, *word(cells, 0usize));
+  st(c, cTarget, trust *word(cells, 0usize));
   st(c, cDone, 0usize);
   st(c, cArmOr, 0usize); st(c, cArmAfter, 0usize);
   st(c, cCmd, 1usize);
   if !waitFor(c, cDone, 1usize) { st(c, cErrs, ld(c, cErrs) + 1usize); }
   let count = ld(c, cReached) - before;   // the hook count this try saw; 1 is the fast path the control assumes
   n = 64usize;
-  while n < 128usize { libc.free(*word(cells, n) as *u8); n = n + 1usize; }
+  while n < 128usize { trust libc.free(trust *word(cells, n) as *u8); n = n + 1usize; }
   count
 }
 
 fn envNum(name: cstr, dflt: usize) usize {
-  let p = libc.getenv(name);
+  let p = trust libc.getenv(name);
   if p as usize == 0usize { return dflt; }
   var v = 0usize;
   var i = 0usize;
   while true {
-    let c = usize.from(*at(p, i));
+    let c = usize.from(trust *at(p, i));
     if c < 48usize || c > 57usize { break; }
     v = v * 10usize + (c - 48usize);
     i = i + 1usize;
@@ -221,8 +221,8 @@ fn envNum(name: cstr, dflt: usize) usize {
 }
 
 fn putStr(buf: *u8, pos: usize, s: cstr) usize {
-  let n = strlen(s);
-  copyLit(at(buf, pos), s, n);
+  let n = trust strlen(s);
+  trust copyLit(at(buf, pos), s, n);
   pos + n
 }
 
@@ -232,7 +232,7 @@ fn putNum(buf: *u8, pos: usize, v: usize) usize {
   while t >= 10usize { t = t / 10usize; digits = digits + 1usize; }
   var x = v;
   var i = digits;
-  while i > 0usize { i = i - 1usize; *at(buf, pos + i) = u8.from(48usize + x % 10usize); x = x / 10usize; }
+  while i > 0usize { i = i - 1usize; trust *at(buf, pos + i) = u8.from(48usize + x % 10usize); x = x / 10usize; }
   pos + digits
 }
 
@@ -246,7 +246,7 @@ fn errLine(label: cstr, a: usize, mid: cstr, b: usize, tail: cstr, c: usize) {
 }
 
 // The retry line names the hook count each failed control try saw, so a count above 1 recurring in gate logs shows.
-fn retryLine(retries: usize, counts: usize, ok: usize, errs: usize) {
+fn retryLine(retries: usize, counts: usize, ok: usize, errs: usize) trust {
   let buf = libc.malloc(256usize);
   var n = 0usize;
   n = putStr(buf, n, "lfstale: control tries that took the other way and were retried "); n = putNum(buf, n, retries);
@@ -263,17 +263,17 @@ fn retryLine(retries: usize, counts: usize, ok: usize, errs: usize) {
 }
 
 fn emitLine(buf: *u8, n: usize) {
-  *at(buf, n) = 10u8;
-  cnmalloc.cnm_hostErr(buf as usize, n + 1usize);
+  trust *at(buf, n) = 10u8;
+  trust cnmalloc.cnm_hostErr(buf as usize, n + 1usize);
   // CNTEST_LOG=<file>: the same line appended there, since congo shows a passing test's stderr to nobody
-  let lf = libc.getenv("CNTEST_LOG");
+  let lf = trust libc.getenv("CNTEST_LOG");
   if lf as usize != 0usize {
-    cnmalloc.cnm_hostAppend(lf as *u8, buf as usize, n + 1usize);
+    trust cnmalloc.cnm_hostAppend(lf as *u8, buf as usize, n + 1usize);
   }
-  libc.free(buf);
+  trust libc.free(buf);
 }
 
-fn main() i32 {
+fn main() i32 trust {
   let setHooks = cnmalloc.cnm_hostSym("cnmalloc_lfSetHooks");
   if setHooks == 0usize { return testing.skip("lfstale: the cnmalloc shim is not linked: cnmalloc_lfSetHooks was not found (the shim is not linked or, on Linux, not exported by the link)"); }
   let collect = cnmalloc.cnm_hostSym("cnmalloc_collect");
