@@ -430,19 +430,21 @@ pub struct Reader {
     }
   }
 
-  // An empty line: the block's event, if it had data
+  // An empty line: the block's event, if it had data. The event's strings are made at their own size and the
+  // Reader's buffers keep their room, so the next block's lines are gathered without growing them again
+  // (row 1694, part 4b: moving the buffers out made every event regrow its data buffer by realloc, and the
+  // profile put malloc, realloc and free at about 35% of the reader).
   fn dispatch(self: &uni, out: &uni List[Event]) {
     if dataSet {
-      var d = String();
-      d <-> dataBuf;
-      d.truncate(d.len() - 1usize);
-      var name = String();
-      name <-> eventType;
+      let dv = dataBuf.view() as &Array[u8];
+      var d = String.withCapacity(dv.len - 1usize);
+      d.appendBytes(&dv[0usize ..< dv.len - 1usize]);
+      var name = String.withCapacity(eventType.len());
+      name.appendBytes(eventType.view() as &Array[u8]);
       out.push(Event(name, d, seenId.clone(), blockRetry));
-    } else {
-      eventType.clear();
-      dataBuf.clear();
     }
+    eventType.clear();
+    dataBuf.clear();
     dataSet = false;
     blockRetry = -1i64;
   }
