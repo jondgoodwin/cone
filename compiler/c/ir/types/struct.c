@@ -2555,7 +2555,7 @@ static void structHookInherited(StructNode *node, uint32_t fldpos, uint32_t fldc
 // happened yet depends on which of the two was reached first: a variant is bound
 // in the module ahead of the enum that declares it, and resolving the variant is
 // what demands the enum.
-static int structEnumIsTagOnly(StructNode *node) {
+int structEnumIsTagOnly(StructNode *node) {
     INode **nodesp;
     uint32_t cnt;
     for (nodelistFor(&node->fields, cnt, nodesp)) {
