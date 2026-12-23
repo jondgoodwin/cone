@@ -507,7 +507,9 @@ winstr/
   and each path `/LIBPATH:`; elsewhere `-lSDL3` and `-L`. The linker looks in
   `[link] paths` first, then where it always looks: on Windows the folders the
   `LIB` environment variable lists, which Visual Studio's environment sets to
-  the Windows SDK's (so `user32`, `shlwapi` or `synchronization` need no path).
+  the Windows SDK's (so `user32`, `shlwapi` or `synchronization` need no path);
+  on macOS Congo adds Homebrew's `lib` folder after them (`HOMEBREW_PREFIX`'s,
+  else `/opt/homebrew`).
 - **Any package may have `[link]`**, a program's too. A program importing a C
   package names nothing itself: `frame/examples/spin.cone` imports `sdl`
   (through `window`), and its manifest names `SDL3`.

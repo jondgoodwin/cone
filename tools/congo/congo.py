@@ -100,6 +100,7 @@ REPO_PACKAGES = REPO / "packages"
 # The repository's own build of the compiler, where CLAUDE.md's build steps put it: build/x64-release on Windows
 # and Linux, build/arm64-release on macOS (Apple silicon)
 REPO_BUILD = REPO / "build" / ("arm64-release" if HOST_OS == "macos" else "x64-release")
+HOMEBREW_LIB = Path(os.environ.get("HOMEBREW_PREFIX") or "/opt/homebrew") / "lib"     # Apple silicon's default
 REPO_CONEC = REPO_BUILD / ("conec.exe" if IS_WINDOWS else "conec")
 # The fetched-dependencies folder, which tools/deps/fetch.py fills and git
 # ignores: one folder per dependency (deps/openssl/), where Congo looks for a
@@ -2249,6 +2250,10 @@ class Linker:
         # A release link drops the sections no live code reaches, as Windows' /OPT:REF does: the compiler gives every
         # symbol a section of its own for this. The symbols the dynamic list exports stay roots. Debug links are left alone.
         strip_unreached = (["-Wl,-dead_strip"] if HOST_OS == "macos" else ["-Wl,--gc-sections"]) if release else []
+        # Homebrew's folder is not one Apple's linker looks in: a C library a package names (SDL3) is looked for there
+        # after the packages' own paths
+        if HOST_OS == "macos" and libraries and HOMEBREW_LIB.is_dir():
+            paths = [*paths, HOMEBREW_LIB]
         driver = sanitize_cc(self.tool) if SANITIZE[0] else self.tool
         return [driver, *map(str, objs), *extra, str(self.conestd),
                 *(f"-L{p}" for p in paths), *(f"-l{lib}" for lib in libraries),

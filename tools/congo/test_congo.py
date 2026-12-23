@@ -415,12 +415,13 @@ class LibraryNoise(unittest.TestCase):
         self.assertTrue(congo.in_library(pkg))
         self.assertFalse(congo.in_library(mine))
 
-    def test_a_windows_only_package_is_refused_on_linux(self):
+    def test_a_package_is_refused_on_a_system_it_does_not_claim(self):
         pkg = congo.read_manifest(congo.REPO_PACKAGES / "sdl" / "congo.toml")
         with self.assertRaises(congo.CongoError) as caught:
             congo.refuse_host(pkg, "linux")
-        self.assertIn("sdl runs on Windows only", str(caught.exception))
+        self.assertIn("sdl runs on Windows and macOS only", str(caught.exception))
         congo.refuse_host(pkg, "windows")
+        congo.refuse_host(pkg, "macos")
 
 
 class NotNames(unittest.TestCase):
@@ -6494,7 +6495,7 @@ class UnixLinkLine(unittest.TestCase):
     link keeps them all. Whether the linker keeps what a program needs is the
     Linux gate's to show; this holds only what Congo asks for."""
 
-    def line(self, host: str, release: bool) -> list[str]:
+    def line(self, host: str, release: bool, libraries=(), paths=()) -> list[str]:
         from unittest import mock
         linker = congo.Linker.__new__(congo.Linker)
         linker.tool = "cc"
@@ -6502,7 +6503,7 @@ class UnixLinkLine(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.object(congo, "IS_WINDOWS", False), \
                 mock.patch.object(congo, "HOST_OS", host):
-            return linker.command([Path("a.o")], Path(folder) / "prog", [], [], release=release)
+            return linker.command([Path("a.o")], Path(folder) / "prog", list(libraries), list(paths), release=release)
 
     def test_an_elf_release_link_drops_the_sections_nothing_reaches(self):
         line = self.line("linux", True)
@@ -6529,6 +6530,15 @@ class UnixLinkLine(unittest.TestCase):
         # Apple's linker has no --dynamic-list, and the shim it exports is Linux's alone
         for release in (True, False):
             self.assertFalse(any(a.startswith("-Wl,--dynamic-list") for a in self.line("macos", release)))
+
+    def test_a_mach_o_link_looks_in_homebrews_folder_last(self):
+        # after the packages' own paths, only where a package names a library, and on macOS alone
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as brew, mock.patch.object(congo, "HOMEBREW_LIB", Path(brew)):
+            line = self.line("macos", False, ["SDL3"], [Path("own")])
+            self.assertLess(line.index("-Lown"), line.index(f"-L{brew}"))
+            self.assertNotIn(f"-L{brew}", self.line("macos", False))
+            self.assertNotIn(f"-L{brew}", self.line("linux", False, ["SDL3"]))
 
 PROBE = """
     mod probe;

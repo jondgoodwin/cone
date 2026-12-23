@@ -137,7 +137,7 @@ python3 test/run.py --conec build/arm64-release/conec
   thread libraries are part of macOS's `libSystem`.
 - A test whose output differs on the Mac has `name.macos.out` beside `name.out`.
 - Congo runs on macOS, with `conec` at `build/arm64-release/conec`. `congo test` skips a package whose
-  `[package] os` does not list `"macos"`, and none does yet.
+  `[package] os` does not list `"macos"`.
 - The minimum is macOS 14.4: conestd waits and wakes with `os_sync_wait_on_address`.
 
 ## Validating a change
@@ -161,7 +161,9 @@ prints what would run; a group, scenario, check name or `tag:<phase>` narrows it
 `sdl` and everything over it (`window`, `gpu`, `render`, `input`, `controls`, `noise`'s `parity` and
 `bake`, `vulkan`'s `runtime` test) link `SDL3.lib` and run with `SDL3.dll`: put the `lib\x64` folder
 of SDL3's development kit (here `C:\libs\SDL3-3.4.16\lib\x64`) on `LIB` before `congo test` or
-`congo run`; Congo copies `SDL3.dll` beside each program.
+`congo run`; Congo copies `SDL3.dll` beside each program. On macOS, `brew install sdl3 vulkan-loader
+mesa` installs what they need: `mesa` has the Vulkan driver (KosmicKrisp). MoltenVK alone does not do:
+the loader lists it only to an instance that asks for portability drivers, and `gpu`'s does not.
 
 For a compiler change:
 
