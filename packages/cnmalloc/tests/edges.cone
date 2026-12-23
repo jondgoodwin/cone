@@ -18,38 +18,38 @@ alias HeapFn = &fn @c () usize;
 alias DesignFn = &fn @c () i32;
 
 fn globalHeap() usize {
-  if libc.getenv("CNTEST_GLOBAL") as usize == 0usize { return 0usize; }
+  if trust libc.getenv("CNTEST_GLOBAL") as usize == 0usize { return 0usize; }
   let hf = cnmalloc.cnm_hostSym("cnmalloc_heap");
   let df = cnmalloc.cnm_hostSym("cnmalloc_design");
   if hf == 0usize || df == 0usize { return 0usize; }
-  if (df as *u8 as DesignFn)() != 2i32 { return 0usize; }
-  (hf as *u8 as HeapFn)()
+  if (trust df as *u8 as DesignFn)() != 2i32 { return 0usize; }
+  (trust hf as *u8 as HeapFn)()
 }
 
 fn drop(h: usize) {
-  if h != globalHeap() { cnmalloc.cnm_destroy(h); }
+  if h != globalHeap() { trust cnmalloc.cnm_destroy(h); }
 }
 
 fn heap(mode: usize, delay: u64) usize {
   let g = globalHeap();
   if g != 0usize { return g; }
-  cnmalloc.cnm_make(1073741824usize, mode, delay, 67108864usize)
+  trust cnmalloc.cnm_make(1073741824usize, mode, delay, 67108864usize)
 }
 
 fn at(p: *u8, i: usize) *u8 { ((p as usize) + i) as *u8 }
 
 fn fill(p: *u8, n: usize, v: u8) {
   var i = 0usize;
-  while i < n { *at(p, i) = v; i = i + 1usize; }
+  while i < n { trust *at(p, i) = v; i = i + 1usize; }
 }
 
 fn same(p: *u8, n: usize, v: u8) bool {
   var i = 0usize;
-  while i < n { if *at(p, i) != v { return false; } i = i + 1usize; }
+  while i < n { if trust *at(p, i) != v { return false; } i = i + 1usize; }
   true
 }
 
-fn classTable() {
+fn classTable() trust {
   let h = heap(1usize, 1000u64);
   var bad = 0i64;
   var tooBig = 0i64;
@@ -82,7 +82,7 @@ fn classTable() {
 
 // Row 451: the answer the heap region gives under CONE_HEAP_CLASS_SIZE=1 (shim's 'cnmalloc_sizeFor': the class
 // size of the request) keeps core's 'size' promise and is the cell malloc hands out.
-fn sizeAnswer() {
+fn sizeAnswer() trust {
   let h = heap(1usize, 1000u64);
   var bad = 0i64;      // an answer under the request, not idempotent, falling, or not the cell malloc gives
   var prev = 0usize;
@@ -103,7 +103,7 @@ fn sizeAnswer() {
   drop(h);       // (row 550) was cnm_destroy: under CNTEST_GLOBAL=1 that released the PROCESS's heap, and the next test's first allocation faulted
 }
 
-fn aligned() {
+fn aligned() trust {
   let h = heap(1usize, 1000u64);
   var bad = 0i64;
   var a = 1usize;
@@ -128,7 +128,7 @@ fn aligned() {
   drop(h);
 }
 
-fn apiEdges() {
+fn apiEdges() trust {
   let h = heap(1usize, 1000u64);
   // realloc(NULL, n) is malloc(n)
   let p = cnmalloc.cnm_realloc(h, 0usize as *u8, 50usize);
@@ -174,7 +174,7 @@ fn apiEdges() {
   drop(h);
 }
 
-fn largeBlocks() {
+fn largeBlocks() trust {
   let h = heap(1usize, 1000u64);
   let p = cnmalloc.cnm_malloc(h, 100000usize);
   fill(p, 100000usize, 0xABu8);
@@ -223,7 +223,7 @@ fn largeBlocks() {
   drop(h);
 }
 
-fn foreign() {
+fn foreign() trust {
   let h = heap(1usize, 1000u64);
   // the C runtime's own malloc, so the block is the C runtime's even when the program links cn.lib (libc.malloc is then the shim's)
   var q = cnmalloc.cnm_hostForeignMalloc(100usize) as *u8;
@@ -241,7 +241,7 @@ fn foreign() {
 }
 
 // a block from ucrtbase's own _aligned_malloc must be freed and sized by ucrtbase's aligned functions (plain free would corrupt its heap)
-fn foreignAligned() {
+fn foreignAligned() trust {
   let h = heap(1usize, 1000u64);
   let p = cnmalloc.cnm_hostForeignAligned(100usize, 64usize) as *u8;
   expect(p as usize != 0usize && !cnmalloc.cnm_owns(h, p as usize), "a block from the C runtime's _aligned_malloc is foreign");
@@ -259,9 +259,9 @@ fn foreignAligned() {
 // outgrows its reservation on every second doubling: 5 moves (copying 128K+512K+2M+8M+32M = 44695552 bytes)
 // and 5 grows in place. At 32 its first reservation is 2 MiB, so 128K..2M grow in place (5), the 4 MiB move
 // takes a reservation of 4M + 64M (the cap), and the rest grow in place: 1 move (2097152 bytes) and 9 grows.
-fn word(out: *u64, i: usize) u64 { *((out as usize + i * 8usize) as *u64) }
+fn word(out: *u64, i: usize) u64 { trust *((out as usize + i * 8usize) as *u64) }
 
-fn doubling(reserveN: usize) *u64 {
+fn doubling(reserveN: usize) *u64 trust {
   let h = cnmalloc.cnm_make_lr(1073741824usize, 1usize, 1000u64, 67108864usize, reserveN);
   var p = cnmalloc.cnm_malloc(h, 65536usize);
   fill(p, 65536usize, 0x5Au8);
@@ -281,7 +281,7 @@ fn doubling(reserveN: usize) *u64 {
   out
 }
 
-fn largeReserveSetting() {
+fn largeReserveSetting() trust {
   let a = doubling(2usize);
   expectUInt(word(a, 368usize), 5, "reserve 2: 5 grows in place");
   expectUInt(word(a, 369usize), 5, "reserve 2: 5 moves");
@@ -309,7 +309,7 @@ fn layout() {
 
 // row 426: the batch calls the workers' cache uses. Cells taken in a batch stay counted as used (live, and their
 // pages active) until a batch free gives them back, and a page retires only when its last cell comes back.
-fn pageCount(h: usize, cl: usize) u64 {
+fn pageCount(h: usize, cl: usize) u64 trust {
   let out = libc.calloc(400usize, 8usize) as *u64;
   cnmalloc.cnm_stats(h, out, 400usize);
   let v = *((out as usize + (cl * 5usize + 3usize) * 8usize) as *u64);
@@ -317,7 +317,7 @@ fn pageCount(h: usize, cl: usize) u64 {
   v
 }
 
-fn liveCount(h: usize, cl: usize) u64 {
+fn liveCount(h: usize, cl: usize) u64 trust {
   let out = libc.calloc(400usize, 8usize) as *u64;
   cnmalloc.cnm_stats(h, out, 400usize);
   let v = *((out as usize + (cl * 5usize + 2usize) * 8usize) as *u64);
@@ -325,7 +325,7 @@ fn liveCount(h: usize, cl: usize) u64 {
   v
 }
 
-fn batches() {
+fn batches() trust {
   let h = heap(0usize, 1000u64);                  // giveback=now: a page retires the moment it empties
   let cl = cnmalloc.cnm_class_of(h, 1024usize);
   expectUInt(u64.from(cnmalloc.cnm_class_size(h, cl)), 1024, "the 1024-byte class");
