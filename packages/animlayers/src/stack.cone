@@ -16,6 +16,28 @@ pub fn zeroPose(count: usize) Pose {
   p
 }
 
+// poseik's blendMasked, written into `a` instead of a new pose (a layer's blend makes no list and copies nothing). A bone the mask or the weight leaves at 0 is left as it is, and a bone whose two rotations are within about 4 degrees of each other takes the normalised straight blend, which is within 1e-5 of the spherical one there and costs no series.
+fn blendMaskedInto(a: &uni Pose, b: &Pose, t: f32, mask: &List[f32]) {
+  var i = 0usize;
+  while i < a.count() {
+    let w = t * (*mask[i]);
+    if w > 0. {
+      let ta = *a.locals[i];
+      let tb = *b.locals[i];
+      let d = ta.rotation.dot(tb.rotation);
+      var r = ta.rotation;
+      if d >= 0.9995 {
+        r = Quat(ta.rotation.x + (tb.rotation.x - ta.rotation.x) * w, ta.rotation.y + (tb.rotation.y - ta.rotation.y) * w,
+          ta.rotation.z + (tb.rotation.z - ta.rotation.z) * w, ta.rotation.w + (tb.rotation.w - ta.rotation.w) * w).normalize();
+      } else {
+        r = ta.rotation.slerp(tb.rotation, w).normalize();
+      }
+      a.locals.set(i, Transform3(ta.translation.lerp(tb.translation, w), r, ta.scale.lerp(tb.scale, w)));
+    }
+    i = i + 1usize;
+  }
+}
+
 /// Add a turn to a delta pose: bone `b` turns by `q` more, in its parent's frame, after what it already has
 pub fn deltaRotate(p: &uni Pose, b: usize, q: Quat) {
   p.setRotation(b, (q * p.rotation(b)).normalize());
@@ -131,9 +153,9 @@ pub struct LayerStack {
         if l.kind == LAYER_ADDITIVE {
           // addPose at weight 1 puts the whole delta on; the masked blend then scales it by weight times mask
           let added = addPose(&out, &zero, &l.pose, 1.);
-          out = blendMasked(&out, &added, l.weight, &l.mask.w);
+          blendMaskedInto(&uni out, &added, l.weight, &l.mask.w);
         } else {
-          out = blendMasked(&out, &l.pose, l.weight, &l.mask.w);
+          blendMaskedInto(&uni out, &l.pose, l.weight, &l.mask.w);
         }
       }
       i = i + 1usize;

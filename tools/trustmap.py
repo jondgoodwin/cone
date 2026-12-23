@@ -19,7 +19,7 @@ is marked. A site in a tests/ or examples/ file itself is counted apart: it is
 test code's, not the package's. `generic` lines give every generic template and
 how many instances were made; one that no run instantiated is a blind spot.
 
-    python tools/trustmap.py [--conec PATH] [--jobs N] [--only a,b] [--out DIR]
+    python tools/trustmap.py [--conec PATH] [--jobs N] [--only a,b] [--packages-dir DIR] [--out DIR]
                              [--no-tests] [--aggregate-only]
 
 Exits 1, with the tables still written, where a package, test or example did
@@ -144,6 +144,8 @@ def run_everything(args, out):
     collector = Collector(out / "raw.jsonl")
     install(collector, conec)
     registry = congo.open_registry()
+    if PACKAGES.resolve() != (REPO / "packages").resolve():     # a folder of its own: searched too
+        registry = congo.Registry([PACKAGES] + registry.folders, congo.registry_indexes())
     mine = {n: p for n, p in registry.packages.items() if p.root.parent.resolve() == PACKAGES.resolve()}
     names = sorted(mine)
     if args.only:
@@ -216,6 +218,10 @@ def normal(file):
     path = Path(file)
     try:
         return path.resolve().relative_to(REPO).as_posix()
+    except (ValueError, OSError):
+        pass
+    try:       # in a --packages-dir outside the repository: spelled as if it were the repository's packages/
+        return "packages/" + path.resolve().relative_to(PACKAGES.resolve()).as_posix()
     except (ValueError, OSError):
         return None
 
@@ -381,10 +387,14 @@ def main():
     ap.add_argument("--conec")
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--only", help="comma-separated package names")
+    ap.add_argument("--packages-dir", default=str(REPO / "packages"),
+                    help="the folder of packages to read (default: the repository's)")
     ap.add_argument("--out", default=str(REPO / "build" / "trustmap"))
     ap.add_argument("--no-tests", action="store_true", help="the packages' own source only")
     ap.add_argument("--aggregate-only", action="store_true")
     args = ap.parse_args()
+    global PACKAGES
+    PACKAGES = Path(args.packages_dir)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     if not args.aggregate_only:

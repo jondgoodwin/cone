@@ -220,7 +220,7 @@ pub fn prepareContact(w: &uni World, ci: usize) {
 
 /// Applies the impulses the contact `ci` kept to the two bodies.
 pub fn warmStartContact(w: &uni World, ci: usize) {
-  let c = w.cache[ci];
+  let c = &w.cache[ci];                            // by reference: a Contact is about 400 bytes
   let pa = w.bodies.borrowMutAt(c.a).unwrap();     // the body pointers, once per contact
   let pb = w.bodies.borrowMutAt(c.b).unwrap();
   let mA = pa.invMass;
@@ -283,8 +283,26 @@ pub fn solveContact(w: &uni World, ci: usize, useBias: bool, reverse: bool, invH
   let maxPush = w.settings.maxPush;
   let slop = w.settings.linearSlop;
 
-  // Non-penetration
+  // Non-penetration. The separation, and so the bias and the softness a point gets, is the same on both
+  // passes (the bodies' displacements do not change inside this call): it is worked out once for each point.
+  var biasOf = [0.f, 0.f, 0.f, 0.f];
+  var scaleOf = [1.f, 1.f, 1.f, 1.f];
+  var softOf = [0.f, 0.f, 0.f, 0.f];
   var k = 0usize;
+  while k < c.count {
+    // the separation now: its value when the manifold was made, moved by how
+    // far the two bodies have since gone apart at their anchors
+    let d = (dpB - dpA) + (dqB * c.pts[k].rB - dqA * c.pts[k].rA);
+    let sep = d.dot(n) + c.pts[k].baseSep;
+    if sep > 0. {
+      biasOf[k] = sep * invH;
+    } else if useBias {
+      biasOf[k] = (s.biasRate * (sep + slop).min(0.)).max(-maxPush);
+      scaleOf[k] = s.massScale;
+      softOf[k] = s.impulseScale;
+    }
+    k = k + 1usize;
+  }
   var sumN = 0.f;
   var pass = 0;
   while pass < 2 {
@@ -296,24 +314,10 @@ pub fn solveContact(w: &uni World, ci: usize, useBias: bool, reverse: bool, invH
     let kk = if reverse != (pass == 1) { c.count - 1usize - k } else { k };
     let rA = c.pts[kk].rA;
     let rB = c.pts[kk].rB;
-    // the separation now: its value when the manifold was made, moved by how
-    // far the two bodies have since gone apart at their anchors
-    let d = (dpB - dpA) + (dqB * rB - dqA * rA);
-    let sep = d.dot(n) + c.pts[kk].baseSep;
-    var bias = 0.f;
-    var massScale = 1.f;
-    var impulseScale = 0.f;
-    if sep > 0. {
-      bias = sep * invH;
-    } else if useBias {
-      bias = (s.biasRate * (sep + slop).min(0.)).max(-maxPush);
-      massScale = s.massScale;
-      impulseScale = s.impulseScale;
-    }
     let dv = vB + wB.cross(rB) - vA - wA.cross(rA);
     let vn = dv.dot(n);
     let old = c.pts[kk].nImp;
-    let raw = -c.pts[kk].nMass * massScale * (vn + bias) - impulseScale * old;
+    let raw = -c.pts[kk].nMass * scaleOf[kk] * (vn + biasOf[kk]) - softOf[kk] * old;
     let newImp = (old + raw).max(0.);
     let delta = newImp - old;
     c.pts[kk].nImp = newImp;

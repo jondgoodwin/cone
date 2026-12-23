@@ -1863,7 +1863,8 @@ def cnmalloc_lib(conec: Path) -> Path | None:
                     break
                 say("Building", f"cn.lib (cnmalloc) in {shown(folder)}")
                 out = folder / f"out-{os.getpid()}"
-                shell = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
+                shell = shutil.which("pwsh") or shutil.which("powershell") or os.path.join(
+                    os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
                 env = dict(os.environ)
                 env["CONEC"] = str(conec)
                 env["CONESTD"] = str(conestd_path(conec))

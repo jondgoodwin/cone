@@ -1196,6 +1196,107 @@ pub struct List[T] is trust Default, ShapeChanging, Sendable, Hash if T is Eq &&
     self.viewMut().sortByKey(key, region);
   }
 
+  /// Put its values in order by the unsigned integer key `key(x)` gives each, keeping the order of equal ones, in linear
+  /// time: the stable order of `sortByKey` with a key that is a `u64`, which a key made of several fields packs into
+  /// (a pair of `u32` as `(a << 32) | b`).
+  ///
+  /// It is a radix sort, least significant byte first, over a block of scratch as large as the list, and a second block
+  /// of 16 KB for the counts, both from the list's own region and given back before it returns. A byte of the key that
+  /// every value shares is not sorted on, so keys that fit 16 bits take two passes, not eight. `key` is asked once of
+  /// each value for the counts and once of each value in every pass, so it should be cheap, and it must give the same
+  /// answer each time it is asked of the same value. A short list (under 192 values) is left to `sortByKey`, which
+  /// compares and needs no scratch.
+  pub fn sortByIntKey[F: fn(x: &T) u64](self: &mut, key: &F) {
+    if used < 192usize {
+      self.viewMut().sortByKey(key, region);
+      return;
+    }
+    self.radixSort(key);
+    #if #debug {
+      var i = 1usize;
+      while i < used {
+        if key(trust (ptr + (i - 1usize)) as &T) > key(trust (ptr + i) as &T) {
+          panic("sortByIntKey: the key is not the same each time it is asked: the result is not in order by it");
+        }
+        i = i + 1usize;
+      }
+    }
+  }
+
+  // The radix sort of 'sortByIntKey' for a list of 'used' >= 2 values. One pass over the values counts, for each of the
+  // key's 8 bytes, how many values have each byte value (8 tables of 256, in one block); a byte one value holds in all
+  // is skipped; each remaining byte, least significant first, scatters the values by that byte from where they are to
+  // the other of two blocks (the list's and the scratch), by the table turned into the places the byte values start at.
+  // The values are moved, not copied. While 'key' runs, the blocks hold every value between them: the one being read
+  // from holds them all (the list for the first pass, the scratch for the next) and is what 'root' says, for a
+  // collector the key may run.
+  fn radixSort[F: fn(x: &T) u64](self: &mut, key: &F) trust {
+    let n = used;
+    let counts = blockNew[usize](region, 2048usize);
+    var z = 0usize;
+    while z < 2048usize { *(counts + z) = 0usize; z = z + 1usize; }
+    var i = 0usize;
+    while i < n {
+      let k = key((ptr + i) as &T);
+      var b = 0usize;
+      while b < 8usize {
+        let at = counts + (b * 256usize + usize.from((k >> u64.from(b * 8usize)) & 255u64));
+        *at = *at + 1usize;
+        b = b + 1usize;
+      }
+      i = i + 1usize;
+    }
+    // The bytes to sort on, as the places each byte value's values start at
+    let first = key(ptr as &T);
+    var active = 0u32;
+    var b = 0usize;
+    while b < 8usize {
+      let t = counts + b * 256usize;
+      if *(t + usize.from((first >> u64.from(b * 8usize)) & 255u64)) != n {
+        active = active | (1u32 << u32.from(b));
+        var sum = 0usize;
+        var v = 0usize;
+        while v < 256usize {
+          let c = *(t + v);
+          *(t + v) = sum;
+          sum = sum + c;
+          v = v + 1usize;
+        }
+      }
+      b = b + 1usize;
+    }
+    if active == 0u32 { blockFree(region, counts, 2048usize); return; }
+    let scratch = blockNew[T](region, n);
+    var root = RadixRoot[T](null, 0usize);
+    var from = ptr;
+    var to = scratch;
+    b = 0usize;
+    while b < 8usize {
+      if (active & (1u32 << u32.from(b))) != 0u32 {
+        let t = counts + b * 256usize;
+        let shift = u64.from(b * 8usize);
+        root.p = from;
+        root.n = n;
+        i = 0usize;
+        while i < n {
+          let at = t + usize.from((key((from + i) as &T) >> shift) & 255u64);
+          let place = *at;
+          *at = place + 1usize;
+          mem.moveRaw(to + place, from + i, 1usize);
+          i = i + 1usize;
+        }
+        let spare = from;
+        from = to;
+        to = spare;
+      }
+      b = b + 1usize;
+    }
+    root.n = 0usize;
+    if from != ptr { mem.moveRaw(ptr, from, n); }
+    blockFree(region, scratch, n);
+    blockFree(region, counts, 2048usize);
+  }
+
 
   // After a ranged drain: the n values that began at 'at' move down to follow the
   // values the list still holds, and it counts them again. (ListDrain's death calls it,
@@ -1622,6 +1723,18 @@ pub struct PriorityQueue[P, T] is Default, ShapeChanging, Sendable, CarriesRegio
   pub fn peek(self: &) Option[(&P, &T)] {
     if prios.used == 0usize { return None; }
     Some[(&P, &T)]((trust prios.ptr as &P, trust items.ptr as &T))
+  }
+}
+
+// What a radix sort reads its values from while its key runs, which no collector reaches by itself when it is the
+// scratch block (raw memory): a local of this type is a root, as a List is, and its 'gcTraceElements' walks the 'n'
+// values at 'p'. (A type with no traced T has no trace, so nothing is registered for it.)
+struct RadixRoot[T] is GcTraceElements {
+  p: *T;
+  n: usize;
+
+  fn gcTraceElements(self: &mut) ArrayMutItems[T] {
+    ArrayMutItems[T](trust mem.sliceFromPartsMut[T](p, n), 0usize)
   }
 }
 

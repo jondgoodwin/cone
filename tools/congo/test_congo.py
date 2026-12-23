@@ -7121,16 +7121,52 @@ class CnLibFreshness(unittest.TestCase):
 class TrustMap(unittest.TestCase):
     """tools/trustmap.py, over one package: it stands in for congo.compile_unit
     and reads the lines of 'conec --report-trust', and a change to either can
-    stop it counting without any other test noticing."""
+    stop it counting without any other test noticing. The package is the test's
+    own, trustprobe: a real package stops having sites as the trust sweep marks
+    them, and the test would go red with nothing broken."""
+
+    # One dereference of a raw pointer and one call of an unvouched extern, outside any trust
+    SOURCE = """mod trustprobe;
+
+extern fn @c abs(x: i32) i32;
+
+pub fn peek(p: *i32) i32 {
+  return *p;
+}
+
+pub fn magnitude(x: i32) i32 {
+  return abs(x);
+}
+"""
+    TEST = """mod probe;
+
+import trustprobe;
+
+extern fn @c abs(x: i32) i32;
+
+fn main() i32 {
+  var v: i32 = 3;
+  let p: *i32 = &v as *i32;
+  return *p - abs(-3);
+}
+"""
 
     def test_one_package_and_its_tests(self):
         sys.path.insert(0, str(HERE.parent))
         import trustmap
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "map"
+            pkgs = Path(tmp) / "pkgs" / "trustprobe"
+            (pkgs / "src").mkdir(parents=True)
+            (pkgs / "tests").mkdir()
+            (pkgs / "congo.toml").write_text('[package]\nname = "trustprobe"\nversion = "0.1.0"\noutput = "library"\n',
+                                             encoding="utf-8")
+            (pkgs / "src" / "trustprobe.cone").write_text(self.SOURCE, encoding="utf-8")
+            (pkgs / "tests" / "probe.cone").write_text(self.TEST, encoding="utf-8")
+            (pkgs / "tests" / "probe.out").write_text("", encoding="utf-8")
             run = subprocess.run(
                 [sys.executable, str(HERE.parent / "trustmap.py"), "--conec", str(congo.find_conec()),
-                 "--only", "thread", "--out", str(out)],
+                 "--packages-dir", str(pkgs.parent), "--only", "trustprobe", "--out", str(out)],
                 env=dict(os.environ, CONGO_HOME=str(Path(tmp) / "home")),
                 capture_output=True, text=True, encoding="utf-8", errors="replace")
             self.assertEqual(run.returncode, 0, run.stderr[-4000:] + run.stdout[-4000:])
@@ -7143,8 +7179,11 @@ class TrustMap(unittest.TestCase):
                               or trustmap.PTROPS.match(line)
                               or line.startswith("unreported-pointer-operations "))]
             self.assertEqual(unread[:5], [])
-            kinds = {line.split()[0] for line in (out / "sites.txt").read_text(encoding="utf-8").splitlines()}
-            self.assertLessEqual({"deref", "extern"}, kinds)
+            # Exactly the probe's own sites, in the package's source and in its test
+            sites = [line.split() for line in (out / "sites.txt").read_text(encoding="utf-8").splitlines()]
+            for where in ("src/trustprobe.cone", "tests/probe.cone"):
+                self.assertEqual(sorted({s[0] for s in sites if where in s[1]}), ["deref", "extern"], sites)
+            self.assertEqual({s[0] for s in sites}, {"deref", "extern"}, sites)
 
 
 class RunIsolation(unittest.TestCase):
