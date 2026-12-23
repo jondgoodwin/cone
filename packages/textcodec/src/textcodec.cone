@@ -307,25 +307,24 @@ fn decode16(b: &Array[u8], big: bool, replace: bool, out: &uni String) Result[vo
   let zero = Vector[u8, 16]() <- fill 0u8;
   // the bytes of a unit that carry its high half: odd lanes of little-endian units, even of big
   let hiLanes = if big { 0x5555u64 } else { 0xAAAAu64 };
-  let lo = if big { 1usize } else { 0usize };
   while i + 1usize < n {
     if j + blockMargin > blockSize { flush(out, w, j); j = 0usize; }
-    // eight units at a time while all are ASCII
+    // the ASCII units of the next eight, narrowed by one shuffle and one store (the 16-byte
+    // store writes eight junk bytes past the prefix, which the next write covers; the block
+    // margin holds them), then the first unit that is not ASCII goes on to the scalar path
     if i + 16usize <= n {
       let v = Vector[u8, 16].load(b, i);
-      if (v >= high).bits() == 0u64 && ((v != zero).bits() & hiLanes) == 0u64 {
-        w[j] = b[i + lo];
-        w[j + 1usize] = b[i + 2usize + lo];
-        w[j + 2usize] = b[i + 4usize + lo];
-        w[j + 3usize] = b[i + 6usize + lo];
-        w[j + 4usize] = b[i + 8usize + lo];
-        w[j + 5usize] = b[i + 10usize + lo];
-        w[j + 6usize] = b[i + 12usize + lo];
-        w[j + 7usize] = b[i + 14usize + lo];
+      let m = (v >= high).bits() | ((v != zero).bits() & hiLanes);
+      let nv = if big { v.(1, 3, 5, 7, 9, 11, 13, 15, 1, 3, 5, 7, 9, 11, 13, 15) } else { v.(0, 2, 4, 6, 8, 10, 12, 14, 0, 2, 4, 6, 8, 10, 12, 14) };
+      nv.store(w, j);
+      if m == 0u64 {
         i = i + 16usize;
         j = j + 8usize;
         continue;
       }
+      let k = usize.from(m.trailingZeros()) / 2usize;
+      i = i + 2usize * k;
+      j = j + k;
     }
     let u = unitAt(b, i, big);
     if u < 0xD800u32 || u > 0xDFFFu32 {
