@@ -3,8 +3,9 @@
 // 'buildLods' makes the coarser levels of a mesh. The method is the industry's
 // (Simplygon, Unreal's automatic LOD generation, Unity's LOD generator, Blender's
 // decimate): edge collapse by quadric error metrics (Garland and Heckbert, SIGGRAPH
-// 1997), here sculpt's 'decimateWith', run to an ERROR BUDGET rather than to a
-// triangle count, the budget set by how large the level will be seen.
+// 1997), here 'simplifyMesh' (simplify.cone: meshoptimizer's bulk collapses, no vertex
+// moves), run to an ERROR BUDGET rather than to a triangle count, the budget set by
+// how large the level will be seen.
 //
 // THE BUDGET. A level is used for projected sizes from its threshold up to the
 // threshold of the level before it (LodChain's meaning: 'minSizes'). Where it is
@@ -27,11 +28,11 @@
 //
 // WHAT IS PRESERVED
 // - Silhouettes. An open edge (the rim of a leaf card, a sheet's border) carries a
-//   penalty plane in the quadric (sculpt's DecimateSharpWeight), so the rim holds
+//   penalty plane in the quadric (BORDER_WEIGHT in simplify.cone), so the rim holds
 //   its line; a closed surface's silhouette is its surface, held within the budget.
-// - UV seams and hard edges. Uvs, normals and colours are CORNER channels of the
-//   half-edge mesh, so an edge where any of them differs across it is a seam and a
-//   collapse never smears across it (decimate.cone: "a seam stays a seam"). A
+// - UV seams and hard edges. A vertex whose uv, normal or colour differs between the
+//   triangles about one position is a seam vertex, and collapses only along its seam
+//   (simplify.cone: kinds), so a collapse never smears across it. A
 //   cube's hard edges are seams of the normal; a texture island's border is a seam
 //   of the uv. Where this stops a level saving anything (a house of boxes, every
 //   box edge a seam, a roof of separate tiles) the level is made again with the
@@ -46,13 +47,13 @@
 //   (not carried; render computes none).
 //
 // WELDING. A mesh holds a vertex once for each different (uv, normal) it needs, but
-// decimation needs the surface in one piece. 'toPoly' welds vertices at the same
-// position (bit for bit) into one vertex of a half-edge mesh, the differing uvs and
-// normals kept on the corners. A triangle that would make the half-edge mesh
-// non-manifold (an edge shared the same way by two triangles: double-sided cards,
-// three faces on an edge) keeps vertices of its own instead, so it is simplified
-// as a loose piece, never dropped. A triangle with a repeated vertex or no area is
-// dropped (it draws nothing), and counted in 'LodSet.degenerate'.
+// decimation needs the surface in one piece. 'simplifyMesh' welds vertices at the same
+// position (bit for bit), the differing uvs and normals kept as wedges of the one
+// vertex. Vertices where the surface is not a clean fan (an edge shared the same way
+// by two triangles: double-sided cards, three faces on an edge) are not moved, and
+// the triangles about them are kept. A triangle with a repeated vertex or no area is
+// dropped (it draws nothing), and counted in 'LodSet.degenerate'. The result goes
+// through 'toPoly' and 'fromPoly' once, which welds its corners and makes the crease normals.
 //
 // THINNING, for a part that is a scatter of small pieces (foliage, grass, rubble: set
 // 'thinPieces'). Edge collapse cannot simplify thousands of separate leaves; what
@@ -720,9 +721,34 @@ struct Decimation {
   error: f32;
 }
 
-fn decimateInput(input: &PolyIn, floorFaces: u32, budget: f32, creaseCos: f32) Decimation {
-  let d = sculpt.decimateWith(&input.poly, floorFaces, budget, sculpt.DecimateSymmetryNone, "");
-  Decimation(fromPoly(&d.mesh, input.hasUv, input.hasColor, input.hasSlots, input.hasNormals, creaseCos), d.error)
+// 'm' simplified (simplify.cone) to 'budget', then through the half-edge mesh and back (toPoly, fromPoly)
+// on the small result, which makes the crease normals and the welding of the corners as before
+fn decimateInput(m: &Mesh, withNormals: bool, floorFaces: u32, budget: f32, creaseCos: f32) Decimation {
+  let s = simplifyMesh(m, withNormals, floorFaces, budget);
+  let input = toPoly(&s.mesh, withNormals);
+  Decimation(fromPoly(&input.poly, input.hasUv, input.hasColor, input.hasSlots, input.hasNormals, creaseCos), s.error)
+}
+
+// The triangles of 'm' that have no area (two corners welded together, or a zero cross product)
+fn countDegenerate(m: &Mesh) u32 {
+  let welded = weldVertices(m);
+  let tris = m.indices.len() / 3usize;
+  var degenerate = 0u32;
+  var t = 0usize;
+  while t < tris {
+    let ia = usize.from(*m.indices[t * 3usize]);
+    let ib = usize.from(*m.indices[t * 3usize + 1usize]);
+    let ic = usize.from(*m.indices[t * 3usize + 2usize]);
+    let a = *welded.map[ia];
+    let b = *welded.map[ib];
+    let c = *welded.map[ic];
+    let pa = *m.positions[ia];
+    if a == b || b == c || a == c || (*m.positions[ib] - pa).cross(*m.positions[ic] - pa).lengthSquared() <= 0. {
+      degenerate = degenerate + 1u32;
+    }
+    t = t + 1usize;
+  }
+  degenerate
 }
 
 /// The levels of `source`. `objectRadius` is the radius of the whole object it is
@@ -745,8 +771,7 @@ pub fn buildLods(source: &Mesh, settings: &LodSettings, objectRadius: f32, partR
   var level0 = Mesh();
   level0.append(source);
   set.levels.push(LodLevel(level0, u32.from(source.triangleCount()), 0., 0., 0., 0., 0u32, false, 1.));
-  let input = toPoly(source, true);
-  set.degenerate = input.degenerate;
+  set.degenerate = countDegenerate(source);
 
   // Pieces, if this part is to be thinned: only when there are enough small ones to matter
   var pieces = Pieces(List[u32](), 0usize, List[Vec3](), List[f32]());
@@ -778,13 +803,12 @@ pub fn buildLods(source: &Mesh, settings: &LodSettings, objectRadius: f32, partR
       while i < k { keep = keep * settings.thinKeep; i = i + 1u32; }
       thinnedMesh = thinned(source, &pieces, smallRadius, keep);
     }
-    let levelInput = if doThin { toPoly(&thinnedMesh, true) } else { toPoly(source, true) };
-    var best = decimateInput(&levelInput, floorFaces, budget, creaseCos);
+    let levelSource = if doThin { &thinnedMesh } else { source };
+    var best = decimateInput(levelSource, true, floorFaces, budget, creaseCos);
     var recomputed = false;
     // Seams that stop it saving anything: again with the normals out of the seams, recomputed by crease angle
     if settings.recomputeNormals && f32.from(best.mesh.triangleCount()) > f32.from(lastTriangles) * settings.minShare {
-      let plain = if doThin { toPoly(&thinnedMesh, false) } else { toPoly(source, false) };
-      var second = decimateInput(&plain, floorFaces, budget, creaseCos);
+      var second = decimateInput(levelSource, false, floorFaces, budget, creaseCos);
       if second.mesh.triangleCount() < best.mesh.triangleCount() {
         best = second;
         recomputed = true;
