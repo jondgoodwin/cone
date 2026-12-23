@@ -1,11 +1,13 @@
 // Rays that make a slab test compute a NaN must still find the boxes they touch: a walk that keeps one box too many costs a
-// leaf test, one that drops a box loses a hit. Three cases:
+// leaf test, one that drops a box loses a hit. Four cases:
 //  1. rays parallel to an axis, with origins on integer grid planes, so they lie in box faces and in tree nodes' planes
 //     (boxes have integer corners); the tree's answer and the scan's equal what #2640's slab test (IEEE minimum and maximum) finds;
-//  2. a ray whose direction is infinite along x (its reciprocal is 0) against a box that is infinite along x: 0 times infinity
-//     is NaN in both slabs of that axis, and the box is touched;
+//  2. a ray whose direction is infinite along one axis against a box that is infinite along it: a reciprocal of 0 would make
+//     both slabs of that axis NaN (0 times infinity), and the box is touched;
 //  3. a ray infinite along one axis and moving along the next, against a box infinite one way only, the way the ray goes: the
-//     box is touched further along the next axis, and a NaN in one slab of the two must not cap the distance at 0.
+//     box is touched further along the next axis, and a NaN in one slab of the two must not cap the distance at 0;
+//  4. rays parallel to each axis at a flat mesh across that axis, through its grid points, which lie in the planes of its
+//     tree's nodes: each hits, at the distance to the plane (rays on the grid's two high edges are left out: see the PR).
 
 mod raynan;
 
@@ -133,6 +135,45 @@ fn halfCase(ax: usize, sgn: f32, inf: f32) Vec3 {
   Vec3(hitsTree, hitsScan, 0.)
 }
 
+// The point with a along axis ax, u along the next axis and w along the one after.
+fn onAxis(ax: usize, a: f32, u: f32, w: f32) Vec3 {
+  if ax == 0usize { Vec3(a, u, w) } else if ax == 1usize { Vec3(w, a, u) } else { Vec3(u, w, a) }
+}
+
+// A flat mesh of 8 by 8 squares across axis ax at 0, two triangles a square, so its tree's nodes meet at integer planes; a ray
+// along ax, toward sgn, from 5 away at each grid point below the two high edges. Returns how many hit at a distance of 5.
+fn meshCase(ax: usize, sgn: f32) f32 {
+  var verts = List[Vec3]();
+  var idx = List[u32]();
+  var j = 0u32;
+  while j < 9u32 {
+    var i = 0u32;
+    while i < 9u32 {
+      verts.push(onAxis(ax, 0., f32.from(i), f32.from(j)));
+      if i < 8u32 && j < 8u32 {
+        let v = j * 9u32 + i;
+        idx.push(v); idx.push(v + 1u32); idx.push(v + 10u32);
+        idx.push(v); idx.push(v + 10u32); idx.push(v + 9u32);
+      }
+      i = i + 1u32;
+    }
+    j = j + 1u32;
+  }
+  let mesh = Shape.single(meshPrim(verts, idx));
+  var hits = 0.f;
+  var w = 0u32;
+  while w < 8u32 {
+    var u = 0u32;
+    while u < 8u32 {
+      let h = rayCast(&mesh, Rigid.identity(), onAxis(ax, -5. * sgn, f32.from(u), f32.from(w)), onAxis(ax, sgn, 0., 0.), 100.);
+      if h.hit && (h.t - 5.).abs() < 0.0001 { hits = hits + 1.; }
+      u = u + 1u32;
+    }
+    w = w + 1u32;
+  }
+  hits
+}
+
 fn main() i32 {
   var r = Rng(11u32);
   var tree = SweepAndPrune();
@@ -176,7 +217,7 @@ fn main() i32 {
   expectFloat(f64.from(wrongScan), 0., 0., "axis-parallel rays in face and node planes: the scan finds every box touched");
   expectBool(found > 300., true, "the rays touch boxes");
 
-  // a NaN slab: a direction infinite along one axis (its reciprocal is 0) against a box infinite along that axis
+  // a direction infinite along one axis against a box infinite along that axis: no reciprocal is 0, so no slab is a NaN
   let zero = anchor.min.x - anchor.min.x;
   let inf = 1.f / zero;
   var ax = 0usize;
@@ -199,6 +240,12 @@ fn main() i32 {
       expectFloat(f64.from(res.y), 60., 0., "an infinite ray along a box infinite one way: the scan keeps it, 60 of 60");
       sgn = sgn + 1usize;
     }
+    ax = ax + 1usize;
+  }
+  ax = 0usize;
+  while ax < 3usize {
+    expectFloat(f64.from(meshCase(ax, 1.)), 64., 0., "axis-parallel rays in a mesh tree's node planes: all 64 hit, going up");
+    expectFloat(f64.from(meshCase(ax, -1.)), 64., 0., "axis-parallel rays in a mesh tree's node planes: all 64 hit, going down");
     ax = ax + 1usize;
   }
   done()
