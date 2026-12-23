@@ -42,9 +42,47 @@ pub fn solveLimb(root: Vec3, target: Vec3, l1: f32, l2: f32, pole: Vec3, minInte
   LimbSolution(root + u * a + p * h, root + u * d, (d0 - d).abs() < 0.0002)
 }
 
+// The turns a solve asks of the top bone and then of the middle one, each in model space; this and recomposeBelow are
+// bonepose/src/ik.cone's, which has them private
+struct LimbTurns {
+  top: Quat;
+  mid: Quat;
+}
+
+fn limbTurns(topRot: Quat, midLocal: Quat, restMid: Vec3, restEnd: Vec3, root: Vec3, mid: Vec3, end: Vec3) LimbTurns {
+  let top = Quat.fromVectors(topRot * restMid.normalize(), mid - root);
+  let midRot = top * topRot * midLocal;
+  LimbTurns(top, Quat.fromVectors(midRot * restEnd.normalize(), end - mid))
+}
+
+// Skeleton.recompose for the bones below `top` alone. Parents come before children, so one pass in index order finds
+// them: a bone is below when its parent is `top` or is below. A bit for each of the first 256 bones from `top` on
+// remembers which are; a parent further on is followed up its own parents to one the bits cover.
+fn recomposeBelow(skel: &Skeleton, pose: &Pose, models: &uni List[Transform3], top: usize) {
+  var bits: Array[u64, 4] = [1u64, 0u64, 0u64, 0u64];
+  var i = top + 1usize;
+  while i < skel.boneCount() {
+    var a = skel.parentOf(i);
+    while a >= i32.from(top + 256usize) { a = skel.parentOf(usize.from(a)); }
+    var under = false;
+    if a >= i32.from(top) {
+      let k = usize.from(a) - top;
+      under = (bits[k / 64usize] >> u64.from(k % 64usize)) & 1u64 == 1u64;
+    }
+    if under {
+      let off = i - top;
+      if off < 256usize { bits[off / 64usize] = bits[off / 64usize] | (1u64 << u64.from(off % 64usize)); }
+      let par = *models[usize.from(skel.parentOf(i))];
+      let lt = *pose.locals[i];
+      models.set(i, Transform3(par.transformPoint(lt.translation), par.rotation * lt.rotation, par.scale * lt.scale));
+    }
+    i = i + 1usize;
+  }
+}
+
 /// Turns a skeleton's limb so its third bone's origin reaches `target`, the middle joint bending towards `pole`.
 ///
-/// `top` is the first bone (thigh or upper arm); the limb is `top` and the two bones below it, each the first child of the one before. `target` and `pole` are in model space. `models` must be current for `top` and every bone before it, and is brought up to date from `top` on. Each bone turns by the smallest rotation from where it points now, so a twist already in the pose stays. `minInterior` and `maxInterior` are the middle joint's limits, as for [`solveLimb`], whose solution is returned.
+/// `top` is the first bone (thigh or upper arm); the limb is `top` and the two bones below it, each the first child of the one before. `target` and `pole` are in model space. `models` must be current for `top` and the bones above it; it is brought up to date for the bones below `top`, and no other bone's model is written. Each bone turns by the smallest rotation from where it points now, so a twist already in the pose stays. `minInterior` and `maxInterior` are the middle joint's limits, as for [`solveLimb`], whose solution is returned.
 pub fn aimLimbRange(skel: &Skeleton, pose: &uni Pose, models: &uni List[Transform3], top: usize, target: Vec3, pole: Vec3,
     minInterior: f32, maxInterior: f32) LimbSolution {
   let midBone = usize.from(skel.childOf(top));
@@ -54,17 +92,12 @@ pub fn aimLimbRange(skel: &Skeleton, pose: &uni Pose, models: &uni List[Transfor
   let root = (*models[top]).translation;
   let sol = solveLimb(root, target, restMid.length(), restEnd.length(), pole, minInterior, maxInterior);
   let topRot = (*models[top]).rotation;
-  let newTop = Quat.fromVectors(topRot * restMid.normalize(), sol.mid - root) * topRot;
+  let midLocal = (*pose.locals[midBone]).rotation;
+  let turns = limbTurns(topRot, midLocal, restMid, restEnd, root, sol.mid, sol.end);
+  let newTop = turns.top * topRot;
   skel.setModelRotation(pose, models, top, newTop);
   models.set(top, Transform3(root, newTop, Vec3(1., 1., 1.)));
-  // only the middle bone's model is needed to turn it; everything below is recomposed once, after
-  let topModel = *models[top];
-  let midLocal = *pose.locals[midBone];
-  models.set(midBone, Transform3(topModel.transformPoint(midLocal.translation), topModel.rotation * midLocal.rotation,
-    topModel.scale * midLocal.scale));
-  let midRot = (*models[midBone]).rotation;
-  let newMid = Quat.fromVectors(midRot * restEnd.normalize(), sol.end - sol.mid) * midRot;
-  skel.setModelRotation(pose, models, midBone, newMid);
-  skel.recompose(pose, models, midBone);
+  skel.setModelRotation(pose, models, midBone, turns.mid * (newTop * midLocal));
+  recomposeBelow(skel, pose, models, top);
   sol
 }
