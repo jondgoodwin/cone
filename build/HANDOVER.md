@@ -26,3 +26,12 @@ Worktree C:\src\cone-wt-5877, branch lane-5877-hpack-decodewith, based on origin
 ## Judgement calls so far
 - A literal's name taken from the table is copied into scratch before the table can change (a small copy, no allocation once warm).
 - `visit` is `&mut F`, not the brief's `&uni F` (the compiler refuses `&uni F` for views of self: Error 1168).
+
+## UPDATE after run4 (C:\src\zz-lane5877-tools\run4.log): `&mut F` ALSO FAILS
+Same Error 1168s with `visit: &mut F` (the log is from head a5ba2249d): http2:decodewith did not compile; sse tests did not get a verdict worth trusting from this note (read the rest of run4.log: "=== sse lineends", "=== sse pieces").
+Cause (mem-lifetimes.html line 620): a callable bound `F: fn(x: T) U` "may keep what it is handed", so while `visit` is used later in the loop, the views handed to it (scratch lists `name`/`value`, the table) stay borrowed, and the next iteration's `name.clear()`, `decodeString(&uni name)`, `table.addBytes`, `self.refuse` conflict. `removeIf[F: fn(x: &T) bool](pred: &F)` works only because `&F` cannot keep anything; a `&F` closure that changes its captured vars is refused (1397).
+Ideas for the successor, cheapest first (each compile costs a long queue, so probe several in one run; a probe file in packages/http2/examples or a scratch package is enough):
+ 1. `decodeWith[C, F: fn(ctx: &mut C, name: &Array[u8], value: &Array[u8], sensitive: bool)](self: &uni, block, ctx: &uni C, visit: &F)`: state travels in `ctx` (a lifetime-free type cannot keep a view), `&F` cannot keep anything. Check this passes 1168. The connection's ctx would be a struct {f: BlockFields; kind}; the test's ctx a struct holding the lists. This changes the signature design chat decided: say so in the PR (name unchanged).
+ 2. Try `[F + 'static]` or a written lifetime on F's parameters, if the manual's line 620-625 reading allows it.
+ 3. Make the views not borrow `self`: decode the literal's name/value into scratch lists that are local to the call (a `var name = List[u8]()` kept in a struct passed by value, or fields moved out with `<->` before the loop and back after), and for table views copy; this still fails if the F bound keeps views of local lists mutated per iteration, so it likely does not help.
+ If none works, `blocked` with the question for design chat: the decided `&uni F` form cannot be written.
