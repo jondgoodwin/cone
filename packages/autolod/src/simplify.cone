@@ -13,20 +13,26 @@
 //   more, a seam on a border, a pairing that is not clean). A manifold vertex may collapse onto any
 //   vertex, a border vertex only along a border edge, a seam vertex only along a seam (its wedge
 //   pair goes with it); COMPLEX and LOCKED vertices never move, so a cube's hard edges stay.
-// - Each welded vertex has a quadric: the area-weighted planes of its triangles, and, for border
-//   edges, a plane through the edge square to its triangle (weight 'BORDER_WEIGHT' x length), so a
-//   border holds its line. The error of collapsing a vertex onto another is its quadric at the
-//   other's position, divided by the weight: a mean squared distance, whose root is the
-//   distance the surface moves, in the mesh's units. No vertex ever moves to a new position.
+// - Each welded vertex has a quadric: the planes of its triangles, each weighted by the root of the
+//   triangle's area (as meshoptimizer does: the error then grows linearly with the distance, and a
+//   large flat area does not average a bump away), and, for border edges, a plane through the edge
+//   square to its triangle (weight 'BORDER_WEIGHT' x length, mixed with the triangle's own plane), so a
+//   border holds its line. A collapse adds the quadric of the vertex that goes to that of the one it
+//   joins. The error of collapsing a vertex onto another is its quadric at the other's position,
+//   divided by the weight: a mean squared distance, whose root is the distance the surface moves,
+//   in the mesh's units.
 // - A pass lists one collapse for each edge, with the cheaper direction and its error, sorts them
 //   by error (a radix sort on the float's bits), and takes them in that order. A vertex a collapse
 //   touches is locked for the rest of the pass, a collapse that would turn a triangle over is
-//   refused, and the pass ends at the number of triangles asked for or at the first collapse over
-//   the error budget, or when it has taken a third of the triangles ('PASS_DIV'): a pass that
-//   takes more cannot see the cheaper collapses its own collapses make (the quadrics grow), and
-//   the error at equal triangle counts is 2-4x worse (465 triangles of the bench heightfield: .319
-//   to .124, meshoptimizer .131). The triangles that collapsed are dropped from the index buffer and the next
-//   pass starts from what is left, until the target is met or nothing can collapse.
+//   refused, and the pass ends at the number of triangles asked for, or at the first collapse over
+//   the error budget, or at the first one dearer than 1.5 times the one that would be the last if
+//   each collapse took two triangles (meshoptimizer's rule): a pass that takes more cannot see the
+//   cheaper collapses its own collapses make (the quadrics grow). The triangles that collapsed are
+//   dropped from the index buffer and the next pass starts from what is left, until the target is
+//   met or nothing can collapse.
+// - Last, each manifold vertex that survives moves to the best point of its quadric
+//   (meshoptimizer's solvePositions), unless that is far from where it was, would turn a triangle
+//   over, or costs more error. Every other vertex keeps its source position, bit for bit.
 // Positions are scaled into the unit cube first, as meshoptimizer does, so the f32 quadrics keep
 // their digits; errors are scaled back at the end.
 
@@ -140,6 +146,67 @@ fn flipsAfter(a: &SimpAdj, pos: &List[Vec3], cr: &List[u32], v0: u32, v1: u32) b
     k = k + 1usize;
   }
   false
+}
+
+// A quadric's best point, and whether the solve was well conditioned (meshoptimizer's quadricSolve: LDL^T of the 3x3 form)
+struct Solved {
+  p: Vec3;
+  ok: bool;
+}
+
+fn quadricSolve(q: SimpQuadric) Solved {
+  let eps = 1e-6 * q.w;
+  let d0 = q.a00;
+  let l10 = q.a10 / d0;
+  let l20 = q.a20 / d0;
+  let d1 = q.a11 - q.a10 * l10;
+  let dl21 = q.a21 - q.a20 * l10;
+  let l21 = dl21 / d1;
+  let d2 = q.a22 - q.a20 * l20 - dl21 * l21;
+  // L y = -b, D z = y, L^T p = z
+  let y0 = 0. - q.b0;
+  let y1 = 0. - q.b1 - l10 * y0;
+  let y2 = 0. - q.b2 - l20 * y0 - l21 * y1;
+  let z0 = y0 / d0;
+  let z1 = y1 / d1;
+  let z2 = y2 / d2;
+  let pz = z2;
+  let py = z1 - l21 * pz;
+  let px = z0 - l10 * py - l20 * pz;
+  Solved(Vec3(px, py, pz), d0.abs() > eps && d1.abs() > eps && d2.abs() > eps)
+}
+
+// Whether moving v (at its position) to p would turn a triangle about it by more than about 75 degrees (meshoptimizer's
+// hasTriangleFlip: the plain test, over 90, lets a series of near-90 moves flip through)
+fn turnsOver(a: &SimpAdj, pos: &List[Vec3], v: usize, p: Vec3) bool {
+  let p0 = *pos[v];
+  var k = usize.from(*a.off[v]);
+  let end = usize.from(*a.off[v + 1usize]);
+  while k < end {
+    let px = *pos[usize.from(*a.nxt[k])];
+    let e = *pos[usize.from(*a.prv[k])] - px;
+    let n0 = e.cross(p0 - px);
+    let n1 = e.cross(p - px);
+    if n0.dot(n1) <= 0.25 * (n0.lengthSquared() * n1.lengthSquared()).sqrt() { return true; }
+    k = k + 1usize;
+  }
+  false
+}
+
+// The greatest distance from v to a vertex it shares a triangle with
+fn neighbourRadius(a: &SimpAdj, pos: &List[Vec3], v: usize) f32 {
+  let p0 = *pos[v];
+  var r = 0.f;
+  var k = usize.from(*a.off[v]);
+  let end = usize.from(*a.off[v + 1usize]);
+  while k < end {
+    let d1 = (*pos[usize.from(*a.nxt[k])] - p0).lengthSquared();
+    let d2 = (*pos[usize.from(*a.prv[k])] - p0).lengthSquared();
+    if d1 > r { r = d1; }
+    if d2 > r { r = d2; }
+    k = k + 1usize;
+  }
+  r.sqrt()
 }
 
 // Edge loops follow the vertices a pass collapsed
@@ -612,6 +679,34 @@ fn simplifyMesh(m: &Mesh, withNormals: bool, floorFaces: u32, budget: f32) Simpl
     }
   }
 
+  // The surviving manifold vertices go to the best point of their quadric, as meshoptimizer's solvePositions does,
+  // so the surface a level keeps is the one the errors measured, not the one the source's corners give
+  var moved = List[bool].withCapacity(nv);
+  var mv = 0usize;
+  while mv < nv {
+    moved.push(false);
+    mv = mv + 1usize;
+  }
+  buildAdjacency(&uni adj, &idx, nv);
+  var sv = 0usize;
+  while sv < nv {
+    if *kind[sv] == KIND_MANIFOLD && *remap[sv] == u32.from(sv) && *wedge[sv] == u32.from(sv) && *adj.off[sv + 1usize] > *adj.off[sv] {
+      let vp = *pos[sv];
+      let qv = *quad[sv];
+      // a point quadric at the vertex steadies the solve
+      let wq = qv.w * 1e-4;
+      let sq = quadricSum(qv, SimpQuadric(wq, wq, wq, 0., 0., 0., 0. - wq * vp.x, 0. - wq * vp.y, 0. - wq * vp.z, wq * vp.lengthSquared(), wq));
+      let sol = quadricSolve(sq);
+      let nr = neighbourRadius(&adj, &pos, sv);
+      if sol.ok && (sol.p - vp).lengthSquared() <= nr * nr && !turnsOver(&adj, &pos, sv, sol.p)
+        && quadricError(qv, sol.p) <= quadricError(qv, vp) * 1.5 + 1e-6 {
+        pos.set(sv, sol.p);
+        moved.set(sv, true);
+      }
+    }
+    sv = sv + 1usize;
+  }
+
   // The result: the vertices still used, the triangles in slot order
   var out = Mesh();
   var newId = List[u32].withCapacity(nv);
@@ -645,7 +740,7 @@ fn simplifyMesh(m: &Mesh, withNormals: bool, floorFaces: u32, budget: f32) Simpl
             nvx = u32.from(out.positions.len());
             newId.set(wv, nvx);
             let s = usize.from(*wsrc[wv]);
-            out.positions.push(*m.positions[s]);
+            out.positions.push(if *moved[wv] { *pos[wv] * scale + lo } else { *m.positions[s] });
             if hasN { out.normals.push(*src.normals[s]); }
             if hasUv { out.uvs.push(*m.uvs[s]); }
             if hasC { out.colors.push(*m.colors[s]); }
