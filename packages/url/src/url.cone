@@ -506,13 +506,23 @@ fn isScheme(s: &Array[u8]) bool {
 // A path, query or fragment's text, made tidy (see READING): its error, or
 // none
 fn tidy(s: &Array[u8], base: usize, out: &uni String) UrlError {
+  // Room made once, and a run of bytes that stay as they are moves in one block copy
+  // (a byte at a time grew the text again and again from nothing)
+  if s.len == 0usize {return UrlError.none();}
+  if out.len() == 0usize {*out = String.withCapacity(s.len + 8usize);}
   var i = 0usize;
+  var run = 0usize;
   while i < s.len {
     let c = s[i];
     if isControl(c) {return UrlError.make(base + i, "a URL holds a control character");}
-    if needsEncoding(c) {appendEncoded(out, c);} else {out.appendByte(c);}
+    if needsEncoding(c) {
+      out.appendBytes(&s[run ..< i]);
+      appendEncoded(out, c);
+      run = i + 1usize;
+    }
     i = i + 1usize;
   }
+  out.appendBytes(&s[run ..< s.len]);
   UrlError.none()
 }
 
@@ -528,6 +538,7 @@ fn parseInto(t: &Array[u8], u: &uni Url) UrlError {
     let s = &t[0usize ..< i];
     if !isScheme(s) {return UrlError.make(0usize, "a scheme is a letter, then letters, digits, '+', '-' and '.'");}
     var k = 0usize;
+    u.scheme = String.withCapacity(s.len);
     while k < s.len {
       u.scheme.appendByte(lower(s[k]));
       k = k + 1usize;
@@ -617,6 +628,7 @@ fn parseAuthority(a: &Array[u8], base: usize, u: &uni Url) UrlError {
   } else {
     while hostEnd < hp.len && hp[hostEnd] != ':' {hostEnd = hostEnd + 1usize;}
     let h = &hp[0usize ..< hostEnd];
+    u.host = String.withCapacity(h.len);
     k = 0usize;
     while k < h.len {
       let c = h[k];
@@ -791,14 +803,16 @@ fn dropLastSegment(s: &mut String) {
 // base's path merged with a relative path (RFC 3986, 5.2.3)
 fn merge(base: &Url, rel: &str) String {
   if base.hasAuthority && base.path.len() == 0usize {
-    var out = String.from("/");
+    var out = String.withCapacity(rel.len() + 1usize);
+    out.append("/");
     out.append(rel);
     return out;
   }
   let v = base.path.view();
   var k = v.len;
   while k > 0usize && v[k - 1usize] != '/' {k = k - 1usize;}
-  var out = String.from(&v[0usize ..< k]);
+  var out = String.withCapacity(k + rel.len());
+  out.appendBytes(&v[0usize ..< k]);
   out.append(rel);
   out
 }
