@@ -37,7 +37,6 @@ const KIND_COMPLEX = 3u32;
 const KIND_LOCKED = 4u32;
 
 const BORDER_WEIGHT = 10.f;
-const PASS_DIV = 3usize;
 
 // A quadric: the sum of w (n . p + d)^2 over planes, as the coefficients of a symmetric form
 struct SimpQuadric {
@@ -427,7 +426,8 @@ fn simplifyMesh(m: &Mesh, withNormals: bool, floorFaces: u32, budget: f32) Simpl
     let cp = (pb - pa).cross(pc - pa);
     let area2 = cp.length();
     let nrm = cp * (1. / area2);
-    let tq = quadricOfPlane(nrm, 0. - nrm.dot(pa), area2 * 0.5);
+    // weighted by the root of the area, as meshoptimizer does (the error then scales linearly, which keeps silhouettes)
+    let tq = quadricOfPlane(nrm, 0. - nrm.dot(pa), area2.sqrt());
     let ra = usize.from(*remap[usize.from(a)]);
     let rb = usize.from(*remap[usize.from(b)]);
     let rc = usize.from(*remap[usize.from(c)]);
@@ -450,7 +450,11 @@ fn simplifyMesh(m: &Mesh, withNormals: bool, floorFaces: u32, budget: f32) Simpl
           let sl = sq.length();
           if len > 0. && sl > 0. {
             sq = sq * (1. / sl);
-            let eq = quadricOfPlane(sq, 0. - sq.dot(p0), len * BORDER_WEIGHT);
+            var eq = quadricOfPlane(sq, 0. - sq.dot(p0), len * BORDER_WEIGHT);
+            // mixed with the triangle's own plane at the same weight, whose weight is left out of the divisor, so both directions are steady
+            var et = quadricOfPlane(nrm, 0. - nrm.dot(pa), area2.sqrt() * BORDER_WEIGHT);
+            et.w = 0.;
+            eq = quadricSum(eq, et);
             let ma = usize.from(*remap[usize.from(ea)]);
             let mb = usize.from(*remap[usize.from(eb)]);
             quad.set(ma, quadricSum(*quad[ma], eq));
@@ -524,9 +528,8 @@ fn simplifyMesh(m: &Mesh, withNormals: bool, floorFaces: u32, budget: f32) Simpl
     }
     if candErr.len() == 0usize { done = true; } else {
       orderByError(&candErr, &uni order, &uni tmp, &uni counts);
-      var goal = idx.len() / 3usize - target;
-      let passCap = idx.len() / 3usize / PASS_DIV + 1usize;
-      if goal > passCap { goal = passCap; }
+      let goal = idx.len() / 3usize - target;
+      var edgeGoal = goal / 2usize;           // most collapses remove two triangles
       var removed = 0usize;
       var collapses = 0usize;
       var k = 0usize;
@@ -537,7 +540,13 @@ fn simplifyMesh(m: &Mesh, withNormals: bool, floorFaces: u32, budget: f32) Simpl
         let a = *cand0[c];
         let b = *cand1[c];
         let err = *candErr[c];
+        // a pass keeps to the cheap collapses: not past 1.5 times the cost of the one that would be the last if every
+        // collapse took two triangles (many are refused: they share a vertex with one taken), unless it has
+        // taken less than a sixth of its goal (meshoptimizer's rule)
+        let errGoal = if edgeGoal < order.len() { 1.5 * *candErr[usize.from(*order[edgeGoal])] } else { 3.4028235e38f };
         if err > limit {
+          go = false;
+        } else if err > errGoal && err > maxErr && removed > goal / 6usize {
           go = false;
         } else if !*locked[usize.from(a)] && !*locked[usize.from(b)] {
           let isSeam = *kind[usize.from(a)] == KIND_SEAM;
@@ -550,7 +559,9 @@ fn simplifyMesh(m: &Mesh, withNormals: bool, floorFaces: u32, budget: f32) Simpl
             ok = sb != NoIndex && *remap[usize.from(sb)] == *remap[usize.from(b)] && !*locked[usize.from(sa)]
               && !*locked[usize.from(sb)] && sa != sb;
           }
-          if ok && !flipsAfter(&adj, &pos, &cr, a, b) && (!isSeam || !flipsAfter(&adj, &pos, &cr, sa, sb)) {
+          let flips = ok && (flipsAfter(&adj, &pos, &cr, a, b) || (isSeam && flipsAfter(&adj, &pos, &cr, sa, sb)));
+          if flips { edgeGoal = edgeGoal + 1usize; }
+          if ok && !flips {
             cr.set(usize.from(a), b);
             locked.set(usize.from(a), true);
             locked.set(usize.from(b), true);

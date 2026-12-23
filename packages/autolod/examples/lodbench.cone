@@ -8,6 +8,8 @@ import collections use *;
 import geomath use *;
 import mesh use { Mesh };
 import autolod use *;
+import fs;
+import path use Path;
 
 fn heightfield(g: i32) Mesh {
   var m = Mesh();
@@ -39,6 +41,65 @@ fn heightfield(g: i32) Mesh {
   m
 }
 
+// debug: the farthest original vertices from the level (all of them), with where they are
+fn worstVertices(a: &Mesh, b: &Mesh, label: i64) {
+  var top = 0.f;
+  var best = 0usize;
+  var n = 0usize;
+  var over = 0usize;
+  while n < a.positions.len() {
+    let p = *a.positions[n];
+    var d = 3.4028235e38f;
+    var t = 0usize;
+    while t < b.indices.len() / 3usize {
+      let q = closestOnTriangle(p, *b.positions[usize.from(*b.indices[t * 3usize])], *b.positions[usize.from(*b.indices[t * 3usize + 1usize])], *b.positions[usize.from(*b.indices[t * 3usize + 2usize])]);
+      let dd = p.distanceSquared(q);
+      if dd < d { d = dd; }
+      t = t + 1usize;
+    }
+    d = d.sqrt();
+    if d > 0.1 { over = over + 1usize; }
+    if d > top { top = d; best = n; }
+    n = n + 1usize;
+  }
+  let pp = *a.positions[best];
+  print <- "DBG ", label, " worst ", f64.from(top), " at vertex ", i64.from(best), " pos ", f64.from(pp.x), " ", f64.from(pp.y), " ", f64.from(pp.z), " over0.1 ", i64.from(over), "\n";
+}
+
+// meshoptimizer's output (the Rust harness writes the indices as decimal text) measured as the levels are
+fn meshoptMeasured(m: &Mesh, count: i64, file: &str) {
+  var name = String();
+  name.append(file);
+  var text = String();
+  match fs.readFile(&Path.fromString(name)) {
+    case var Ok(r) { text <-> r; }
+    case let Err(e) { print <- "no file\n"; return; }
+  }
+  var level = Mesh();
+  level.append(m);
+  level.indices.clear();
+  let bytes = text.viewMut();
+  var cur = 0u32;
+  var inNum = false;
+  var i = 0usize;
+  while i <= bytes.len() {
+    let b = if i < bytes.len() { bytes[i] } else { 32u8 };
+    if b >= 48u8 && b <= 57u8 {
+      cur = cur * 10u32 + u32.from(b - 48u8);
+      inNum = true;
+    } else {
+      if inNum { level.indices.push(cur); }
+      cur = 0u32;
+      inNum = false;
+    }
+    i = i + 1usize;
+  }
+  let toOriginal = meshDistance(&level, m, 600usize);
+  let fromOriginal = meshDistance(m, &level, 600usize);
+  print <- "OUT meshopt ", count, " triangles ", i64.from(level.indices.len() / 3usize), " measured ", f64.from(if toOriginal > fromOriginal { toOriginal } else { fromOriginal }), " toOriginal ", f64.from(toOriginal), " fromOriginal ", f64.from(fromOriginal), "\n";
+  worstVertices(m, &level, count);
+}
+
 fn main() i32 {
   let m = heightfield(129);
   var spent = 0i64;
@@ -54,6 +115,13 @@ fn main() i32 {
       var k = 0usize;
       while k < set.levels.len() { print <- " ", i64.from(set.levels[k].triangles); k = k + 1usize; }
       print <- "\n";
+      meshoptMeasured(&m, 802i64, "C:/src/zz-lodvm-5799/dump/meshopt-802.txt");
+      meshoptMeasured(&m, 465i64, "C:/src/zz-lodvm-5799/dump/meshopt-465.txt");
+      meshoptMeasured(&m, 305i64, "C:/src/zz-lodvm-5799/dump/meshopt-305.txt");
+      meshoptMeasured(&m, 290i64, "C:/src/zz-lodvm-5799/dump/meshopt-290.txt");
+      meshoptMeasured(&m, 2000i64, "C:/src/zz-lodvm-5799/dump/meshopt-2000.txt");
+      worstVertices(&m, &set.levels[1usize].mesh, 1);
+      worstVertices(&m, &set.levels[2usize].mesh, 2);
       var s2 = LodSettings();
       s2.levels = 3u32;
       s2.measure = true;
