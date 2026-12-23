@@ -171,25 +171,118 @@ let w1252: Array[u32, 32] = [
   0x02DCu32, 0x2122u32, 0x0161u32, 0x203Au32, 0x0153u32, 0x009Du32, 0x017Eu32, 0x0178u32
 ];
 
-fn appendCode(out: &uni String, x: u32) {
+// Windows-1252's chars in order of code point, each with its byte, for the encoder's search
+let w1252Cp: Array[u32, 32] = [
+  0x0081u32, 0x008Du32, 0x008Fu32, 0x0090u32, 0x009Du32, 0x0152u32, 0x0153u32, 0x0160u32,
+  0x0161u32, 0x0178u32, 0x017Du32, 0x017Eu32, 0x0192u32, 0x02C6u32, 0x02DCu32, 0x2013u32,
+  0x2014u32, 0x2018u32, 0x2019u32, 0x201Au32, 0x201Cu32, 0x201Du32, 0x201Eu32, 0x2020u32,
+  0x2021u32, 0x2022u32, 0x2026u32, 0x2030u32, 0x2039u32, 0x203Au32, 0x20ACu32, 0x2122u32
+];
+let w1252By: Array[u8, 32] = [
+  0x81u8, 0x8Du8, 0x8Fu8, 0x90u8, 0x9Du8, 0x8Cu8, 0x9Cu8, 0x8Au8,
+  0x9Au8, 0x9Fu8, 0x8Eu8, 0x9Eu8, 0x83u8, 0x88u8, 0x98u8, 0x96u8,
+  0x97u8, 0x91u8, 0x92u8, 0x82u8, 0x93u8, 0x94u8, 0x84u8, 0x86u8,
+  0x87u8, 0x95u8, 0x85u8, 0x89u8, 0x8Bu8, 0x9Bu8, 0x80u8, 0x99u8
+];
+
+// The decoders and encoders write into a working block of this many bytes (and a margin for
+// one more block of input), a byte at a time by index, and hand the block to the output when it
+// is nearly full; that costs one copy of each byte, in the cache, and no capacity check and
+// length update for every byte written.
+const blockSize = 4096usize;
+const blockMargin = 64usize;
+
+fn newBlock() List[u8] {
+  var b = List[u8].withCapacity(blockSize + blockMargin);
+  b.resize(blockSize + blockMargin);
+  b
+}
+
+fn flush(out: &uni String, w: &Array[u8], j: usize) {
+  out.appendBytes(w.slice(0usize, j));
+}
+
+fn flushList(out: &uni List[u8], w: &Array[u8], j: usize) {
+  out.appendSlice(w.slice(0usize, j));
+}
+
+// Write the char x as UTF-8 at w[j], and answer where the next byte goes
+fn putCode(w: &mut Array[u8], j: usize, x: u32) usize {
   if x < 0x80u32 {
-    out.appendByte(u8.from(x));
+    w[j] = u8.from(x);
+    return j + 1usize;
   }
-  else if x < 0x800u32 {
-    out.appendByte(0xC0u8 | u8.from(x >> 6u32));
-    out.appendByte(0x80u8 | u8.from(x & 0x3Fu32));
+  if x < 0x800u32 {
+    w[j] = 0xC0u8 | u8.from(x >> 6u32);
+    w[j + 1usize] = 0x80u8 | u8.from(x & 0x3Fu32);
+    return j + 2usize;
   }
-  else if x < 0x10000u32 {
-    out.appendByte(0xE0u8 | u8.from(x >> 12u32));
-    out.appendByte(0x80u8 | u8.from((x >> 6u32) & 0x3Fu32));
-    out.appendByte(0x80u8 | u8.from(x & 0x3Fu32));
+  if x < 0x10000u32 {
+    w[j] = 0xE0u8 | u8.from(x >> 12u32);
+    w[j + 1usize] = 0x80u8 | u8.from((x >> 6u32) & 0x3Fu32);
+    w[j + 2usize] = 0x80u8 | u8.from(x & 0x3Fu32);
+    return j + 3usize;
   }
-  else {
-    out.appendByte(0xF0u8 | u8.from(x >> 18u32));
-    out.appendByte(0x80u8 | u8.from((x >> 12u32) & 0x3Fu32));
-    out.appendByte(0x80u8 | u8.from((x >> 6u32) & 0x3Fu32));
-    out.appendByte(0x80u8 | u8.from(x & 0x3Fu32));
+  w[j] = 0xF0u8 | u8.from(x >> 18u32);
+  w[j + 1usize] = 0x80u8 | u8.from((x >> 12u32) & 0x3Fu32);
+  w[j + 2usize] = 0x80u8 | u8.from((x >> 6u32) & 0x3Fu32);
+  w[j + 3usize] = 0x80u8 | u8.from(x & 0x3Fu32);
+  j + 4usize
+}
+
+// The char at byte i of UTF-8 text, and the bytes it takes. A well-formed sequence is read here;
+// anything else is read as `chars()` reads it (U+FFFD, and the bytes that char takes).
+struct Scalar {
+  pub cp: u32;
+  pub len: usize;
+}
+
+fn scalarAt(b: &Array[u8], i: usize) Scalar {
+  let n = b.len;
+  let b0 = u32.from(b[i]);
+  if b0 >= 0xC2u32 && b0 <= 0xDFu32 && i + 1usize < n {
+    let b1 = u32.from(b[i + 1usize]);
+    if (b1 & 0xC0u32) == 0x80u32 { return Scalar(((b0 & 0x1Fu32) << 6u32) | (b1 & 0x3Fu32), 2usize); }
+  } else if b0 >= 0xE0u32 && b0 <= 0xEFu32 && i + 2usize < n {
+    let b1 = u32.from(b[i + 1usize]);
+    let b2 = u32.from(b[i + 2usize]);
+    if (b1 & 0xC0u32) == 0x80u32 && (b2 & 0xC0u32) == 0x80u32 {
+      let cp = ((b0 & 0x0Fu32) << 12u32) | ((b1 & 0x3Fu32) << 6u32) | (b2 & 0x3Fu32);
+      if cp >= 0x800u32 && (cp < 0xD800u32 || cp > 0xDFFFu32) { return Scalar(cp, 3usize); }
+    }
+  } else if b0 >= 0xF0u32 && b0 <= 0xF4u32 && i + 3usize < n {
+    let b1 = u32.from(b[i + 1usize]);
+    let b2 = u32.from(b[i + 2usize]);
+    let b3 = u32.from(b[i + 3usize]);
+    if (b1 & 0xC0u32) == 0x80u32 && (b2 & 0xC0u32) == 0x80u32 && (b3 & 0xC0u32) == 0x80u32 {
+      let cp = ((b0 & 0x07u32) << 18u32) | ((b1 & 0x3Fu32) << 12u32) | ((b2 & 0x3Fu32) << 6u32) | (b3 & 0x3Fu32);
+      if cp >= 0x10000u32 && cp <= 0x10FFFFu32 { return Scalar(cp, 4usize); }
+    }
   }
+  // not a well-formed sequence: what chars() makes of it
+  let rest = b.slice(i, n) as &str;
+  var cp = 0xFFFDu32;
+  var len = rest.len();
+  var k = 0usize;
+  each ci in rest.charIndices() {
+    if k == 0usize { cp = u32.from(ci.ch); } else { len = ci.offset; break; }
+    k = k + 1usize;
+  }
+  Scalar(cp, len)
+}
+
+// The Windows-1252 byte of the char x, or 0x100 if the encoding does not hold it
+fn byte1252(x: u32) u32 {
+  if x < 0x80u32 || (x >= 0xA0u32 && x <= 0xFFu32) { return x; }
+  var lo = 0usize;
+  var hi = 32usize;
+  while lo < hi {
+    let mid = (lo + hi) / 2usize;
+    let c = w1252Cp[mid];
+    if c == x { return u32.from(w1252By[mid]); }
+    if c < x { lo = mid + 1usize; } else { hi = mid; }
+  }
+  0x100u32
 }
 
 fn fault(kind: CodecErrorKind, position: usize) Result[void, CodecError] {
@@ -206,41 +299,68 @@ fn unitAt(b: &Array[u8], i: usize, big: bool) u32 {
 // fault (and says it), replacing puts U+FFFD and goes on
 fn decode16(b: &Array[u8], big: bool, replace: bool, out: &uni String) Result[void, CodecError] {
   let n = b.len;
+  var block = newBlock();
+  let w = block.viewMut();
+  var j = 0usize;
   var i = 0usize;
+  let high = Vector[u8, 16]() <- fill 0x80u8;
+  let zero = Vector[u8, 16]() <- fill 0u8;
+  // the bytes of a unit that carry its high half: odd lanes of little-endian units, even of big
+  let hiLanes = if big { 0x5555u64 } else { 0xAAAAu64 };
+  let lo = if big { 1usize } else { 0usize };
   while i + 1usize < n {
+    if j + blockMargin > blockSize { flush(out, w, j); j = 0usize; }
+    // eight units at a time while all are ASCII
+    if i + 16usize <= n {
+      let v = Vector[u8, 16].load(b, i);
+      if (v >= high).bits() == 0u64 && ((v != zero).bits() & hiLanes) == 0u64 {
+        w[j] = b[i + lo];
+        w[j + 1usize] = b[i + 2usize + lo];
+        w[j + 2usize] = b[i + 4usize + lo];
+        w[j + 3usize] = b[i + 6usize + lo];
+        w[j + 4usize] = b[i + 8usize + lo];
+        w[j + 5usize] = b[i + 10usize + lo];
+        w[j + 6usize] = b[i + 12usize + lo];
+        w[j + 7usize] = b[i + 14usize + lo];
+        i = i + 16usize;
+        j = j + 8usize;
+        continue;
+      }
+    }
     let u = unitAt(b, i, big);
     if u < 0xD800u32 || u > 0xDFFFu32 {
-      appendCode(out, u);
+      j = putCode(w, j, u);
       i = i + 2usize;
       continue;
     }
     if u >= 0xDC00u32 {
       if !replace { return fault(CodecErrorKind.LoneLowSurrogate, i); }
-      appendCode(out, 0xFFFDu32);
+      j = putCode(w, j, 0xFFFDu32);
       i = i + 2usize;
       continue;
     }
     if i + 3usize < n {
       let v = unitAt(b, i + 2usize, big);
       if v >= 0xDC00u32 && v <= 0xDFFFu32 {
-        appendCode(out, 0x10000u32 + ((u - 0xD800u32) << 10u32) + (v - 0xDC00u32));
+        j = putCode(w, j, 0x10000u32 + ((u - 0xD800u32) << 10u32) + (v - 0xDC00u32));
         i = i + 4usize;
         continue;
       }
     }
     if !replace { return fault(CodecErrorKind.LoneHighSurrogate, i); }
-    appendCode(out, 0xFFFDu32);
+    j = putCode(w, j, 0xFFFDu32);
     i = i + 2usize;
   }
   if i < n {
     if !replace { return fault(CodecErrorKind.OddLength, i); }
-    appendCode(out, 0xFFFDu32);
+    j = putCode(w, j, 0xFFFDu32);
   }
+  flush(out, w, j);
   Ok[void, CodecError](nil)
 }
 
 fn decode16Strict(b: &Array[u8], big: bool) Result[String, CodecError] {
-  var out = String.withCapacity(b.len);
+  var out = String.withCapacity(b.len + b.len / 2usize);
   match decode16(b, big, false, &uni out) {
     case let Err(e) { Err[String, CodecError](e) }
     case is Ok { Ok[String, CodecError](out) }
@@ -248,7 +368,7 @@ fn decode16Strict(b: &Array[u8], big: bool) Result[String, CodecError] {
 }
 
 fn decode16Replacing(b: &Array[u8], big: bool) String {
-  var out = String.withCapacity(b.len);
+  var out = String.withCapacity(b.len + b.len / 2usize);
   match decode16(b, big, true, &uni out) {
     case is Err { }
     case is Ok { }
@@ -293,12 +413,42 @@ pub fn decodeSniffed(b: &Array[u8]) Result[String, CodecError] {
 
 /// Decodes Latin-1 (ISO-8859-1) bytes to text: each byte is the code point of the same value.
 pub fn decodeLatin1(b: &Array[u8]) String {
+  decodeBytes(b, false)
+}
+
+// Latin-1 and Windows-1252 decode alike but for the 0x80 to 0x9F block: a run of ASCII sixteen
+// bytes at a time, the other bytes one at a time
+fn decodeBytes(b: &Array[u8], cp1252: bool) String {
   var out = String.withCapacity(b.len + b.len / 2usize);
+  var block = newBlock();
+  let w = block.viewMut();
+  let n = b.len;
+  let high = Vector[u8, 16]() <- fill 0x80u8;
+  var j = 0usize;
   var i = 0usize;
-  while i < b.len {
-    appendCode(&uni out, u32.from(b[i]));
+  while i < n {
+    if j + blockMargin > blockSize { flush(&uni out, w, j); j = 0usize; }
+    if i + 16usize <= n {
+      let v = Vector[u8, 16].load(b, i);
+      if (v >= high).bits() == 0u64 {
+        v.store(w, j);
+        i = i + 16usize;
+        j = j + 16usize;
+        continue;
+      }
+      let e = i + 16usize;
+      while i < e {
+        let x = u32.from(b[i]);
+        j = putCode(w, j, if cp1252 && x >= 0x80u32 && x < 0xA0u32 { w1252[usize.from(x - 0x80u32)] } else { x });
+        i = i + 1usize;
+      }
+      continue;
+    }
+    let x = u32.from(b[i]);
+    j = putCode(w, j, if cp1252 && x >= 0x80u32 && x < 0xA0u32 { w1252[usize.from(x - 0x80u32)] } else { x });
     i = i + 1usize;
   }
+  flush(&uni out, w, j);
   out
 }
 
@@ -306,35 +456,47 @@ pub fn decodeLatin1(b: &Array[u8]) String {
 ///
 /// The five bytes Microsoft leaves undefined decode to the C1 controls of the same value.
 pub fn decodeWindows1252(b: &Array[u8]) String {
-  var out = String.withCapacity(b.len + b.len / 2usize);
-  var i = 0usize;
-  while i < b.len {
-    let x = u32.from(b[i]);
-    appendCode(&uni out, if x >= 0x80u32 && x < 0xA0u32 { w1252[usize.from(x - 0x80u32)] } else { x });
-    i = i + 1usize;
-  }
-  out
+  decodeBytes(b, true)
 }
 
-fn put16(out: &uni List[u8], u: u32, big: bool) {
+// Write the UTF-16 unit u at w[j] and w[j + 1], in the byte order given
+fn put16(w: &mut Array[u8], j: usize, u: u32, big: bool) usize {
   let hi = u8.from((u >> 8u32) & 0xFFu32);
   let lo = u8.from(u & 0xFFu32);
-  if big { out.push(hi); out.push(lo); } else { out.push(lo); out.push(hi); }
+  if big { w[j] = hi; w[j + 1usize] = lo; } else { w[j] = lo; w[j + 1usize] = hi; }
+  j + 2usize
 }
 
 fn encode16(s: &str, big: bool, bom: bool) List[u8] {
-  var out = List[u8].withCapacity(s.len() * 2usize + 2usize);
-  if bom { put16(&uni out, 0xFEFFu32, big); }
-  each c in s.chars() {
-    let x = u32.from(c);
-    if x < 0x10000u32 {
-      put16(&uni out, x, big);
+  let b = s.bytes();
+  let n = b.len;
+  var out = List[u8].withCapacity(n * 2usize + 2usize);
+  var block = newBlock();
+  let w = block.viewMut();
+  var j = 0usize;
+  if bom { j = put16(w, j, 0xFEFFu32, big); }
+  var i = 0usize;
+  while i < n {
+    if j + blockMargin > blockSize { flushList(&uni out, w, j); j = 0usize; }
+    let x = b[i];
+    if x < 0x80u8 {
+      // an ASCII byte is a unit with a zero byte beside it
+      if big { w[j] = 0u8; w[j + 1usize] = x; } else { w[j] = x; w[j + 1usize] = 0u8; }
+      i = i + 1usize;
+      j = j + 2usize;
+      continue;
+    }
+    let sc = scalarAt(b, i);
+    i = i + sc.len;
+    if sc.cp < 0x10000u32 {
+      j = put16(w, j, sc.cp, big);
     } else {
-      let y = x - 0x10000u32;
-      put16(&uni out, 0xD800u32 + (y >> 10u32), big);
-      put16(&uni out, 0xDC00u32 + (y & 0x3FFu32), big);
+      let y = sc.cp - 0x10000u32;
+      j = put16(w, j, 0xD800u32 + (y >> 10u32), big);
+      j = put16(w, j, 0xDC00u32 + (y & 0x3FFu32), big);
     }
   }
+  flushList(&uni out, w, j);
   out
 }
 
@@ -346,35 +508,50 @@ pub fn encodeUtf16Be(s: &str, bom: bool) List[u8] { encode16(s, true, bom) }
 
 /// Encodes text as Latin-1 bytes; a char above U+00FF is refused, at its byte offset in `s`.
 pub fn encodeLatin1(s: &str) Result[List[u8], CodecError] {
-  var out = List[u8].withCapacity(s.len());
-  each ci in s.charIndices() {
-    let x = u32.from(ci.ch);
-    if x > 0xFFu32 { return Err[List[u8], CodecError](CodecError(CodecErrorKind.Unmappable, ci.offset)); }
-    out.push(u8.from(x));
+  encodeBytes(s, false)
+}
+
+// Latin-1 and Windows-1252 encode alike but for the chars above U+007F: a run of ASCII sixteen
+// bytes at a time, the other chars one at a time
+fn encodeBytes(s: &str, cp1252: bool) Result[List[u8], CodecError] {
+  let b = s.bytes();
+  let n = b.len;
+  var out = List[u8].withCapacity(n);
+  var block = newBlock();
+  let w = block.viewMut();
+  let high = Vector[u8, 16]() <- fill 0x80u8;
+  var j = 0usize;
+  var i = 0usize;
+  while i < n {
+    if j + blockMargin > blockSize { flushList(&uni out, w, j); j = 0usize; }
+    if i + 16usize <= n {
+      let v = Vector[u8, 16].load(b, i);
+      if (v >= high).bits() == 0u64 {
+        v.store(w, j);
+        i = i + 16usize;
+        j = j + 16usize;
+        continue;
+      }
+    }
+    let x = b[i];
+    if x < 0x80u8 {
+      w[j] = x;
+      i = i + 1usize;
+      j = j + 1usize;
+      continue;
+    }
+    let sc = scalarAt(b, i);
+    let code = if cp1252 { byte1252(sc.cp) } else { if sc.cp > 0xFFu32 { 0x100u32 } else { sc.cp } };
+    if code > 0xFFu32 { return Err[List[u8], CodecError](CodecError(CodecErrorKind.Unmappable, i)); }
+    w[j] = u8.from(code);
+    i = i + sc.len;
+    j = j + 1usize;
   }
+  flushList(&uni out, w, j);
   Ok[List[u8], CodecError](out)
 }
 
 /// Encodes text as Windows-1252 bytes; a char the encoding does not hold is refused, at its byte offset in `s`.
 pub fn encodeWindows1252(s: &str) Result[List[u8], CodecError] {
-  var out = List[u8].withCapacity(s.len());
-  each ci in s.charIndices() {
-    let x = u32.from(ci.ch);
-    if x < 0x80u32 || (x >= 0xA0u32 && x <= 0xFFu32) {
-      out.push(u8.from(x));
-      continue;
-    }
-    var found = false;
-    var k = 0usize;
-    while k < 32usize {
-      if w1252[k] == x {
-        out.push(u8.from(0x80u32 + u32.from(k)));
-        found = true;
-        break;
-      }
-      k = k + 1usize;
-    }
-    if !found { return Err[List[u8], CodecError](CodecError(CodecErrorKind.Unmappable, ci.offset)); }
-  }
-  Ok[List[u8], CodecError](out)
+  encodeBytes(s, true)
 }
