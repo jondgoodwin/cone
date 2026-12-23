@@ -3398,9 +3398,13 @@ so `reshapeCallBody` asks the unmarked read-only virtual reference (`rcRecvRO`) 
 whether it is the call's receiver (`h.wipe()`) or passed in (`poke(h)`): the trait is the
 container (`rcIsVirtualCont`), and the call, handed one, is `ReshapeUnseen`. A virtual call's
 receiver lent as its own owner's (a trait object holding a second `Rc` of the owner that replaces it,
-row 968) is asked by `flowGateLentAsk` and `pwShapeCall` (`reshapeAskVirtualRecv` = 1, row 1707 part B, on this branch
-only until its sites are converted): about 100 sites in httpconn, httpclient, actorhttp and archivestage
-hold a `Uni[Trait]` or `Uni[fn]` and call it through `&mut self` or `&self`; `build/refused-sites.md` lists them. Under `opaq`
+row 968) is asked by `flowGateLentAsk` and `pwShapeCall` (`reshapeAskVirtualRecv` = 1, row 1714): a site that holds a `Uni[Trait]` or `Uni[fn]` and calls it through
+`&mut self` or `&self` proves no single holder; it takes `&uni` from the owner down (httpconn, httpclient, actorhttp's
+adapters), the trait's own methods staying `&`. The `self` of an async generator's body (the frame, `pwIsAsyncFrameSelf`)
+is no shared path to its own locals: only the body reaches them, as under `opaq`; what a local holds through an `Rc[mut]`
+is shared where that is read (`concurrency_async_gen_drop_moved`). A closure BODY that calls a captured `Uni[fn]` is still
+refused: the closure's own environment is reached through a `&` or `&mut` whose owner the body cannot see (an open finding,
+row 1714; `trait_vref_owner_counted`, sqlite's `transactIn`). Under `opaq`
 or a lock nothing is followed, and a reference marked `+ ShapeKeeping` is not asked. Tests:
 `collection_flow_unseen_trait_object`, `collection_flow_unseen_other_type` (refused),
 `collection_flow_unseen_success` (kept; the forms that need a `+ ShapeKeeping` mark are written with it). Not closed here: the marker side (a function value, or a
