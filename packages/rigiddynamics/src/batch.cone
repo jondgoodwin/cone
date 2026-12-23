@@ -301,93 +301,128 @@ fn writeBack(w: &uni World, r: &uni Rows) {
 }
 
 // ---------------------------------------------------------------------------
-// Gathering from and scattering to the bodies
+// Gathering from and scattering to the bodies, through the body table
+
+alias IV4 = Vector[usize, 4];
+
+/// Reads column `col` of the table for the four rows `idx`.
+fn tcol(r: &uni Rows, idx: IV4, col: usize) V4 inline {
+  Vector[f32, 4].gather(r.bt.view(), idx + (IV4() <- fill (col * r.nb1)))
+}
+
+fn tput(r: &uni Rows, v: V4, idx: IV4, col: usize) inline {
+  v.scatter(r.bt.viewMut(), idx + (IV4() <- fill (col * r.nb1)));
+}
+
+fn tset(r: &uni Rows, col: usize, i: usize, x: f32) inline {
+  r.bt.set(col * r.nb1 + i, x);
+}
+
+/// Copies the bodies' velocities into the table.
+fn syncIn(w: &uni World, r: &uni Rows) {
+  let n = usize.from(w.bodies.bound());
+  var i = 0usize;
+  while i < n {
+    if w.bodies.isLive(u32.from(i)) {
+      let p = w.bodies.borrowAt(u32.from(i)).unwrap();
+      tset(r, TVel, i, p.linVel.x);
+      tset(r, TVel + 1usize, i, p.linVel.y);
+      tset(r, TVel + 2usize, i, p.linVel.z);
+      tset(r, TVel + 3usize, i, p.angVel.x);
+      tset(r, TVel + 4usize, i, p.angVel.y);
+      tset(r, TVel + 5usize, i, p.angVel.z);
+    }
+    i = i + 1usize;
+  }
+}
+
+/// Copies the table's velocities back to the dynamic bodies (the others are not changed by a solve).
+fn syncOut(w: &uni World, r: &uni Rows) {
+  let n = usize.from(w.bodies.bound());
+  var i = 0usize;
+  while i < n {
+    if w.bodies.isLive(u32.from(i)) {
+      let p = w.bodies.borrowMutAt(u32.from(i)).unwrap();
+      if p.motion == MotionDynamic {
+        p.linVel = Vec3(*r.bt[TVel * r.nb1 + i], *r.bt[(TVel + 1usize) * r.nb1 + i], *r.bt[(TVel + 2usize) * r.nb1 + i]);
+        p.angVel = Vec3(*r.bt[(TVel + 3usize) * r.nb1 + i], *r.bt[(TVel + 4usize) * r.nb1 + i], *r.bt[(TVel + 5usize) * r.nb1 + i]);
+      }
+    }
+    i = i + 1usize;
+  }
+}
 
 /// Reads the velocities of the eight bodies of batch `b`.
-fn gatherVel(w: &uni World, r: &uni Rows, b: usize) Vel {
-  var l = 0usize;
-  while l < 4usize {
-    var side = 0usize;
-    while side < 2usize {
-      let id = *r.ids[b * 8usize + side * 4usize + l];
-      let o = side * 24usize + l;
-      if id != NoBody {
-        let p = w.bodies.borrowAt(id).unwrap();
-        r.scr.set(o, p.linVel.x);
-        r.scr.set(o + 4usize, p.linVel.y);
-        r.scr.set(o + 8usize, p.linVel.z);
-        r.scr.set(o + 12usize, p.angVel.x);
-        r.scr.set(o + 16usize, p.angVel.y);
-        r.scr.set(o + 20usize, p.angVel.z);
-      } else {
-        var j = 0usize;
-        while j < 6usize { r.scr.set(o + j * 4usize, 0.); j = j + 1usize; }
-      }
-      side = side + 1usize;
-    }
-    l = l + 1usize;
-  }
-  let s = r.scr.view();
-  Vel(V3(ldv(s, 0usize), ldv(s, 4usize), ldv(s, 8usize)),
-    V3(ldv(s, 12usize), ldv(s, 16usize), ldv(s, 20usize)),
-    V3(ldv(s, 24usize), ldv(s, 28usize), ldv(s, 32usize)),
-    V3(ldv(s, 36usize), ldv(s, 40usize), ldv(s, 44usize)))
+fn gatherVel(r: &uni Rows, b: usize) Vel {
+  let ia = Vector[usize, 4].load(r.ids.view(), b * 8usize);
+  let ib = Vector[usize, 4].load(r.ids.view(), b * 8usize + 4usize);
+  Vel(V3(tcol(r, ia, TVel), tcol(r, ia, TVel + 1usize), tcol(r, ia, TVel + 2usize)),
+    V3(tcol(r, ia, TVel + 3usize), tcol(r, ia, TVel + 4usize), tcol(r, ia, TVel + 5usize)),
+    V3(tcol(r, ib, TVel), tcol(r, ib, TVel + 1usize), tcol(r, ib, TVel + 2usize)),
+    V3(tcol(r, ib, TVel + 3usize), tcol(r, ib, TVel + 4usize), tcol(r, ib, TVel + 5usize)))
 }
 
-/// Writes the velocities of batch `b` back to its bodies (a pad lane has none; a body in two lanes, a static one, is written its own value twice).
-fn scatterVel(w: &uni World, r: &uni Rows, b: usize, v: Vel) {
-  let s = r.scr.viewMut();
-  v.va.x.store(s, 0usize); v.va.y.store(s, 4usize); v.va.z.store(s, 8usize);
-  v.wa.x.store(s, 12usize); v.wa.y.store(s, 16usize); v.wa.z.store(s, 20usize);
-  v.vb.x.store(s, 24usize); v.vb.y.store(s, 28usize); v.vb.z.store(s, 32usize);
-  v.wb.x.store(s, 36usize); v.wb.y.store(s, 40usize); v.wb.z.store(s, 44usize);
-  var l = 0usize;
-  while l < 4usize {
-    var side = 0usize;
-    while side < 2usize {
-      let id = *r.ids[b * 8usize + side * 4usize + l];
-      let o = side * 24usize + l;
-      if id != NoBody {
-        let p = w.bodies.borrowMutAt(id).unwrap();
-        p.linVel = Vec3(*r.scr[o], *r.scr[o + 4usize], *r.scr[o + 8usize]);
-        p.angVel = Vec3(*r.scr[o + 12usize], *r.scr[o + 16usize], *r.scr[o + 20usize]);
-      }
-      side = side + 1usize;
-    }
-    l = l + 1usize;
-  }
+/// Writes the velocities of batch `b` to the table (a pad lane hits the padding row; a body in two lanes, a static one, is written its own value twice).
+fn scatterVel(r: &uni Rows, b: usize, v: Vel) {
+  let ia = Vector[usize, 4].load(r.ids.view(), b * 8usize);
+  let ib = Vector[usize, 4].load(r.ids.view(), b * 8usize + 4usize);
+  tput(r, v.va.x, ia, TVel); tput(r, v.va.y, ia, TVel + 1usize); tput(r, v.va.z, ia, TVel + 2usize);
+  tput(r, v.wa.x, ia, TVel + 3usize); tput(r, v.wa.y, ia, TVel + 4usize); tput(r, v.wa.z, ia, TVel + 5usize);
+  tput(r, v.vb.x, ib, TVel); tput(r, v.vb.y, ib, TVel + 1usize); tput(r, v.vb.z, ib, TVel + 2usize);
+  tput(r, v.wb.x, ib, TVel + 3usize); tput(r, v.wb.y, ib, TVel + 4usize); tput(r, v.wb.z, ib, TVel + 5usize);
 }
 
-/// Reads the inverse inertias, displacements and separations as the bodies are now, into the rows of every batch.
+/// Reads the inverse inertias, displacements and separations as the bodies are now, into the table and the rows of every batch.
 fn refreshRows(w: &uni World, r: &uni Rows) {
+  let n = usize.from(w.bodies.bound());
+  var i = 0usize;
+  while i < n {
+    if w.bodies.isLive(u32.from(i)) {
+      let p = w.bodies.borrowAt(u32.from(i)).unwrap();
+      let m = p.invInertia.m;
+      var j = 0usize;
+      while j < 9usize { tset(r, TInv + j, i, m[j]); j = j + 1usize; }
+      tset(r, TDp, i, p.dpos.x);
+      tset(r, TDp + 1usize, i, p.dpos.y);
+      tset(r, TDp + 2usize, i, p.dpos.z);
+      tset(r, TDq, i, p.dq.x);
+      tset(r, TDq + 1usize, i, p.dq.y);
+      tset(r, TDq + 2usize, i, p.dq.z);
+      tset(r, TDq + 3usize, i, p.dq.w);
+    }
+    i = i + 1usize;
+  }
   var b = 0usize;
   while b < r.n {
-    var l = 0usize;
-    while l < 4usize {
-      var side = 0usize;
-      while side < 2usize {
-        let id = *r.ids[b * 8usize + side * 4usize + l];
-        if id != NoBody {
-          let p = w.bodies.borrowAt(id).unwrap();
-          let si = if side == 0usize { SIa } else { SIb };
-          let sd = if side == 0usize { SDpA } else { SDpB };
-          let sq = if side == 0usize { SDqA } else { SDqB };
-          let m = p.invInertia.m;
-          var j = 0usize;
-          while j < 9usize { setLane(r, b, si + j, l, m[j]); j = j + 1usize; }
-          setLane3(r, b, sd, l, p.dpos);
-          setLane(r, b, sq, l, p.dq.x);
-          setLane(r, b, sq + 1usize, l, p.dq.y);
-          setLane(r, b, sq + 2usize, l, p.dq.z);
-          setLane(r, b, sq + 3usize, l, p.dq.w);
-        }
-        side = side + 1usize;
-      }
-      l = l + 1usize;
+    let ia = Vector[usize, 4].load(r.ids.view(), b * 8usize);
+    let ib = Vector[usize, 4].load(r.ids.view(), b * 8usize + 4usize);
+    var j = 0usize;
+    while j < 9usize {
+      let ga = tcol(r, ia, TInv + j);
+      let gb = tcol(r, ib, TInv + j);
+      put(ga, r.f.viewMut(), b, SIa + j);
+      put(gb, r.f.viewMut(), b, SIb + j);
+      j = j + 1usize;
+    }
+    j = 0usize;
+    while j < 3usize {
+      let ga = tcol(r, ia, TDp + j);
+      let gb = tcol(r, ib, TDp + j);
+      put(ga, r.f.viewMut(), b, SDpA + j);
+      put(gb, r.f.viewMut(), b, SDpB + j);
+      j = j + 1usize;
+    }
+    j = 0usize;
+    while j < 4usize {
+      let ga = tcol(r, ia, TDq + j);
+      let gb = tcol(r, ib, TDq + j);
+      put(ga, r.f.viewMut(), b, SDqA + j);
+      put(gb, r.f.viewMut(), b, SDqB + j);
+      j = j + 1usize;
     }
     // the separation of each point now
     let f = r.f.viewMut();
-    let n = slot3(f, b, SN);
+    let nn = slot3(f, b, SN);
     let dpA = slot3(f, b, SDpA);
     let dpB = slot3(f, b, SDpB);
     let ra = V3(slot(f, b, SDqA), slot(f, b, SDqA + 1usize), slot(f, b, SDqA + 2usize));
@@ -400,7 +435,7 @@ fn refreshRows(w: &uni World, r: &uni Rows) {
       let rA = slot3(f, b, p + PRa);
       let rB = slot3(f, b, p + PRb);
       let d = vAdd(vSub(dpB, dpA), vSub(rotV(rb.x, rb.y, rb.z, wb, rB), rotV(ra.x, ra.y, ra.z, wa, rA)));
-      let sep = vDot(d, n) + slot(f, b, p + PBaseSep);
+      let sep = vDot(d, nn) + slot(f, b, p + PBaseSep);
       put(sep, f, b, p + PSep);
       k = k + 1usize;
     }
@@ -570,12 +605,12 @@ fn solveBatch(f: &mut Array[f32], b: usize, cnt: usize, v: Vel, useBias: bool, r
 // The sweeps
 
 /// Warm starts every batch, in order.
-fn warmRows(w: &uni World, r: &uni Rows) {
+fn warmRows(r: &uni Rows) {
   var b = 0usize;
   while b < r.n {
-    let v = gatherVel(w, r, b);
+    let v = gatherVel(r, b);
     let nv = warmBatch(r.f.view(), b, usize.from(*r.cnt[b]), v);
-    scatterVel(w, r, b, nv);
+    scatterVel(r, b, nv);
     b = b + 1usize;
   }
 }
@@ -587,17 +622,14 @@ fn sweepRows(w: &uni World, r: &uni Rows, useBias: bool, rev: bool, invH: f32) {
   var a = 0usize;
   while a < r.n {
     let b = if rev { r.n - 1usize - a } else { a };
-    let v = gatherVel(w, r, b);
+    let v = gatherVel(r, b);
     let nv = solveBatch(r.f.viewMut(), b, usize.from(*r.cnt[b]), v, useBias, rev, invH, slop, maxPush);
-    scatterVel(w, r, b, nv);
+    scatterVel(r, b, nv);
     a = a + 1usize;
   }
 }
 
 /// Returns empty rows.
 fn makeRows() Rows {
-  var scr = List[f32]();
-  var i = 0usize;
-  while i < 48usize { scr.push(0.); i = i + 1usize; }
-  Rows(List[f32](), List[u32](), List[u32](), List[u32](), 0usize, scr)
+  Rows(List[f32](), List[usize](), List[u32](), List[u32](), 0usize, List[f32](), 0usize)
 }
