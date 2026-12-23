@@ -47,7 +47,7 @@ fn pngChannels(ct: u8) usize {
 }
 
 // The Paeth predictor (specification 9.4)
-fn paeth(a: i32, b: i32, c: i32) i32 {
+fn paeth(a: i32, b: i32, c: i32) i32 inline {
   let p = a + b - c;
   let pa = if p > a {p - a} else {a - p};
   let pb = if p > b {p - b} else {b - p};
@@ -66,6 +66,13 @@ fn unfilterRow(buf: &uni Array[u8], row: usize, len: usize, prev: usize, bpp: us
   let start = row + 1usize;
   let hasPrev = prev != noRow;
   if ft == 0u8 { return true; }
+  // The common rows (a previous row, a filter of 1 to 4) go to the loops below, which keep the pixel to the
+  // left in locals and read and write by pointer: one check here of what they touch, in place of one on every
+  // byte. The previous row lies below this one.
+  if ft <= 4u8 && start + len <= buf.len && (ft == 1u8 || (hasPrev && prev + len <= start)) {
+    unfilterFast(buf, ft, start, len, prev, bpp);
+    return true;
+  }
   if ft == 1u8 {
     // Sub: add the byte bpp to the left
     var i = bpp;
@@ -112,6 +119,189 @@ fn unfilterRow(buf: &uni Array[u8], row: usize, len: usize, prev: usize, bpp: us
 }
 
 const noRow = 0xFFFFFFFFFFFFFFFFusize;
+
+fn rd8(p: *u8, i: usize) u8 inline { trust mem.readRaw[u8](p + i) }
+fn wr8(p: *u8, i: usize, v: u8) inline { trust mem.writeRaw[u8](p + i, v); }
+
+// A 32-bit word at any byte address (see deflate's unaligned.cone); little-endian, so a pixel's bytes r, g, b, a
+// are the word's bytes 0 to 3
+fn rd32(p: *u8, i: usize) u32 inline {
+  var g = 0u32;
+  trust mem.moveRaw[u8]((&uni g) as *u8, p + i, 4usize);
+  g
+}
+
+fn wr32(p: *u8, i: usize, v: u32) inline {
+  var g = v;
+  trust mem.moveRaw[u8](p + i, (&uni g) as *u8, 4usize);
+}
+
+// 'unfilterRow' for a row of filter type 'ft' (1 to 4) whose bytes 'start' to start + len and (for 2 to 4) previous
+// row's 'prev' to prev + len the caller has checked lie inside 'buf', the previous row wholly below this one.
+// The rows of 3 and 4 bytes a pixel (RGB, RGBA at 8 bits) keep the left pixel in locals, so no byte waits for a
+// store to be read back; Up goes 16 bytes at a step; other widths go a byte at a time by pointer.
+fn unfilterFast(buf: &uni Array[u8], ft: u8, start: usize, len: usize, prev: usize, bpp: usize) {
+  let b = buf as *u8;
+  let p = b + start;
+  let q = if ft == 1u8 { p } else { b + prev };
+  var i = 0usize;
+  if ft == 2u8 {
+    let room = trust mem.sliceFromPartsMut[u8](b, start + len);
+    while i + 16usize <= len {
+      (Vector[u8, 16].load(room, start + i) + Vector[u8, 16].load(room, prev + i)).store(room, start + i);
+      i += 16usize;
+    }
+    while i < len { wr8(p, i, rd8(p, i) + rd8(q, i)); i += 1usize; }
+    return;
+  }
+  if ft == 1u8 {
+    if bpp == 3usize {
+      var a0 = 0u8;
+      var a1 = 0u8;
+      var a2 = 0u8;
+      while i + 3usize <= len {
+        a0 = a0 + rd8(p, i);
+        a1 = a1 + rd8(p, i + 1usize);
+        a2 = a2 + rd8(p, i + 2usize);
+        wr8(p, i, a0);
+        wr8(p, i + 1usize, a1);
+        wr8(p, i + 2usize, a2);
+        i += 3usize;
+      }
+    } else if bpp == 4usize {
+      var a0 = 0u8;
+      var a1 = 0u8;
+      var a2 = 0u8;
+      var a3 = 0u8;
+      while i + 4usize <= len {
+        a0 = a0 + rd8(p, i);
+        a1 = a1 + rd8(p, i + 1usize);
+        a2 = a2 + rd8(p, i + 2usize);
+        a3 = a3 + rd8(p, i + 3usize);
+        wr8(p, i, a0);
+        wr8(p, i + 1usize, a1);
+        wr8(p, i + 2usize, a2);
+        wr8(p, i + 3usize, a3);
+        i += 4usize;
+      }
+    }
+    while i < len {
+      wr8(p, i, rd8(p, i) + (if i >= bpp {rd8(p, i - bpp)} else {0u8}));
+      i += 1usize;
+    }
+    return;
+  }
+  if ft == 3u8 {
+    if bpp == 3usize {
+      var a0 = 0u32;
+      var a1 = 0u32;
+      var a2 = 0u32;
+      while i + 3usize <= len {
+        let x0 = rd8(p, i) + u8.from((a0 + u32.from(rd8(q, i))) >> 1u32);
+        let x1 = rd8(p, i + 1usize) + u8.from((a1 + u32.from(rd8(q, i + 1usize))) >> 1u32);
+        let x2 = rd8(p, i + 2usize) + u8.from((a2 + u32.from(rd8(q, i + 2usize))) >> 1u32);
+        wr8(p, i, x0);
+        wr8(p, i + 1usize, x1);
+        wr8(p, i + 2usize, x2);
+        a0 = u32.from(x0);
+        a1 = u32.from(x1);
+        a2 = u32.from(x2);
+        i += 3usize;
+      }
+    } else if bpp == 4usize {
+      var a0 = 0u32;
+      var a1 = 0u32;
+      var a2 = 0u32;
+      var a3 = 0u32;
+      while i + 4usize <= len {
+        let x0 = rd8(p, i) + u8.from((a0 + u32.from(rd8(q, i))) >> 1u32);
+        let x1 = rd8(p, i + 1usize) + u8.from((a1 + u32.from(rd8(q, i + 1usize))) >> 1u32);
+        let x2 = rd8(p, i + 2usize) + u8.from((a2 + u32.from(rd8(q, i + 2usize))) >> 1u32);
+        let x3 = rd8(p, i + 3usize) + u8.from((a3 + u32.from(rd8(q, i + 3usize))) >> 1u32);
+        wr8(p, i, x0);
+        wr8(p, i + 1usize, x1);
+        wr8(p, i + 2usize, x2);
+        wr8(p, i + 3usize, x3);
+        a0 = u32.from(x0);
+        a1 = u32.from(x1);
+        a2 = u32.from(x2);
+        a3 = u32.from(x3);
+        i += 4usize;
+      }
+    }
+    while i < len {
+      let left = if i >= bpp {u32.from(rd8(p, i - bpp))} else {0u32};
+      wr8(p, i, rd8(p, i) + u8.from((left + u32.from(rd8(q, i))) >> 1u32));
+      i += 1usize;
+    }
+    return;
+  }
+  // Paeth
+  if bpp == 3usize {
+    var a0 = 0i32;
+    var a1 = 0i32;
+    var a2 = 0i32;
+    var c0 = 0i32;
+    var c1 = 0i32;
+    var c2 = 0i32;
+    while i + 3usize <= len {
+      let u0 = i32.from(rd8(q, i));
+      let u1 = i32.from(rd8(q, i + 1usize));
+      let u2 = i32.from(rd8(q, i + 2usize));
+      let x0 = rd8(p, i) + u8.from(paeth(a0, u0, c0));
+      let x1 = rd8(p, i + 1usize) + u8.from(paeth(a1, u1, c1));
+      let x2 = rd8(p, i + 2usize) + u8.from(paeth(a2, u2, c2));
+      wr8(p, i, x0);
+      wr8(p, i + 1usize, x1);
+      wr8(p, i + 2usize, x2);
+      a0 = i32.from(x0);
+      a1 = i32.from(x1);
+      a2 = i32.from(x2);
+      c0 = u0;
+      c1 = u1;
+      c2 = u2;
+      i += 3usize;
+    }
+  } else if bpp == 4usize {
+    var a0 = 0i32;
+    var a1 = 0i32;
+    var a2 = 0i32;
+    var a3 = 0i32;
+    var c0 = 0i32;
+    var c1 = 0i32;
+    var c2 = 0i32;
+    var c3 = 0i32;
+    while i + 4usize <= len {
+      let u0 = i32.from(rd8(q, i));
+      let u1 = i32.from(rd8(q, i + 1usize));
+      let u2 = i32.from(rd8(q, i + 2usize));
+      let u3 = i32.from(rd8(q, i + 3usize));
+      let x0 = rd8(p, i) + u8.from(paeth(a0, u0, c0));
+      let x1 = rd8(p, i + 1usize) + u8.from(paeth(a1, u1, c1));
+      let x2 = rd8(p, i + 2usize) + u8.from(paeth(a2, u2, c2));
+      let x3 = rd8(p, i + 3usize) + u8.from(paeth(a3, u3, c3));
+      wr8(p, i, x0);
+      wr8(p, i + 1usize, x1);
+      wr8(p, i + 2usize, x2);
+      wr8(p, i + 3usize, x3);
+      a0 = i32.from(x0);
+      a1 = i32.from(x1);
+      a2 = i32.from(x2);
+      a3 = i32.from(x3);
+      c0 = u0;
+      c1 = u1;
+      c2 = u2;
+      c3 = u3;
+      i += 4usize;
+    }
+  }
+  while i < len {
+    let a = if i >= bpp {i32.from(rd8(p, i - bpp))} else {0i32};
+    let c = if i >= bpp {i32.from(rd8(q, i - bpp))} else {0i32};
+    wr8(p, i, rd8(p, i) + u8.from(paeth(a, i32.from(rd8(q, i)), c)));
+    i += 1usize;
+  }
+}
 
 // What the header and ancillary chunks say
 struct PngInfo {
@@ -349,6 +539,25 @@ fn convertRow8(buf: &Array[u8], src: usize, info: &PngInfo, n: usize, at: usize,
   let depth = usize.from(info.depth);
   var o = at;
   var x = 0usize;
+  // RGB without a colour key, and RGBA, a whole pixel a step by one 32-bit load and store (after one check of what
+  // the loops touch); RGB reads the next pixel's first byte too, so its last pixel is left to the loop below
+  if n > 0usize && (ct == PngRgba || (ct == PngRgb && !info.hasKey)) && at + (n - 1usize) * step + 4usize <= dst.len
+    && src + n * (if ct == PngRgba {4usize} else {3usize}) <= buf.len {
+    let sp = (buf as *u8) + src;
+    let dp = (dst as *u8) + at;
+    if ct == PngRgba {
+      while x < n {
+        wr32(dp, x * step, rd32(sp, x * 4usize));
+        x += 1usize;
+      }
+      return;
+    }
+    while x + 1usize < n {
+      wr32(dp, x * step, rd32(sp, x * 3usize) | 0xFF000000u32);
+      x += 1usize;
+    }
+    o = at + x * step;
+  }
   if ct == PngRgba {
     while x < n {
       let s = src + x * 4usize;
