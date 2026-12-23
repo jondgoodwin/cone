@@ -14,8 +14,8 @@
 //    by the law, and not where it does not, with the picture rising across the box's edge; a small box
 //    in the air in front of the wall dims the pixel looking through it by the law for its depth less its
 //    soft edges, and leaves the pixels around it as the wall is.
-// 4. Nine media are refused: 'addMedium' takes eight and refuses the ninth with a message; a list made
-//    with nine draws the first eight.
+// 4. Nine media are refused: 'addMedium' takes eight and refuses the ninth with a message, and the
+//    refused ninth leaves the picture as it was with eight.
 // 5. One medium, as before (no extra): the bytes a scene of blocks was drawn with before the media were
 //    added, measured on each GPU before the work began.
 // 6. No Vulkan call failed, and the validation layer said nothing.
@@ -255,11 +255,11 @@ fn main() i32 {
     var one = base(e1 + e2, albedo, 0.5, 400.);
     // the same as the top-level medium and a second, a height term with no fall-off
     var two = base(e1, albedo, 0.5, 400.);
-    two.fog.extra.push(FogMedium(heightDensity: e2, heightFalloff: 0., albedo: Color(albedo, albedo, albedo, 1.), anisotropy: 0.5));
+    two.fog.addMedium(FogMedium(heightDensity: e2, heightFalloff: 0., albedo: Color(albedo, albedo, albedo, 1.), anisotropy: 0.5));
     // the same as the top-level medium and two halves
     var three = base(e1, albedo, 0.5, 400.);
-    three.fog.extra.push(uniform(e2 * 0.5, albedo, 0.5));
-    three.fog.extra.push(uniform(e2 * 0.5, albedo, 0.5));
+    three.fog.addMedium(uniform(e2 * 0.5, albedo, 0.5));
+    three.fog.addMedium(uniform(e2 * 0.5, albedo, 0.5));
     // the first alone
     var alone = base(e1, albedo, 0.5, 400.);
     rig.fx.configure(&one);
@@ -301,7 +301,7 @@ fn main() i32 {
   let sunAhead = Light.directional(Vec3(0., 0., -1.), Color(5., 5., 5., 1.), Color(0., 0., 0., 1.));
   var gSum = base(0.004, 1., 0., 400.);
   var gTwo = base(0.002, 1., 0.8, 400.);
-  gTwo.fog.extra.push(uniform(0.002, 1., -0.8));
+  gTwo.fog.addMedium(uniform(0.002, 1., -0.8));
   var gForward = base(0.004, 1., 0.8, 400.);
   rig.fx.configure(&gSum);
   drawScene(&uni device, &uni rig, &camera, &sunAhead, &wall);
@@ -335,7 +335,7 @@ fn main() i32 {
   var k = 0usize;
   while k < 11usize { bareRow.push(px(p, columns[k], 270usize, 1usize)); k = k + 1usize; }
   var half = base(0., 0., 0.5, 100.);
-  half.fog.extra.push(FogMedium(density: density, albedo: Color(0., 0., 0., 1.),
+  half.fog.addMedium(FogMedium(density: density, albedo: Color(0., 0., 0., 1.),
     box: Some(FogBox(Vec3(eye.x - 1000., eye.y, eye.z - 30.), Vec3(1000., 1000., 100.)))));
   rig.fx.configure(&half);
   drawScene(&uni device, &uni rig, &camera, &ambientOnly, &wall60);
@@ -362,7 +362,7 @@ fn main() i32 {
 
   // 3b. A small box 20 m on a side, 30 m away on the camera's axis, in the air before the wall
   var air = base(0., 0., 0.5, 80.);
-  air.fog.extra.push(FogMedium(density: 0.05, albedo: Color(0., 0., 0., 1.),
+  air.fog.addMedium(FogMedium(density: 0.05, albedo: Color(0., 0., 0., 1.),
     box: Some(FogBox(Vec3(eye.x, eye.y, eye.z - 30.), Vec3(10., 10., 10.)))));
   rig.fx.configure(&air);
   drawScene(&uni device, &uni rig, &camera, &ambientOnly, &wall60);
@@ -388,12 +388,13 @@ fn main() i32 {
     i = i + 1u32;
   }
   expectUInt(u64.from(accepted), 8u64, "eight media are taken");
-  expectUInt(u64.from(nine.fog.extra.len()), 8u64, "and the ninth is refused: the list holds eight");
+  expectUInt(u64.from(nine.fog.extraCount), 8u64, "and the ninth is refused: the settings hold eight");
   var eight = base(0.01, 1., 0.5, 100.);
   i = 0u32;
-  while i < 8u32 { eight.fog.extra.push(uniform(0.001, 1., 0.5)); i = i + 1u32; }
+  while i < 8u32 { eight.fog.addMedium(uniform(0.001, 1., 0.5)); i = i + 1u32; }
   var nine2 = eight;
-  nine2.fog.extra.push(uniform(0.5, 1., 0.5));
+  let ninthTaken = nine2.fog.addMedium(uniform(0.5, 1., 0.5));
+  expect(!ninthTaken, "a ninth thick medium is refused");
   rig.fx.configure(&eight);
   drawScene(&uni device, &uni rig, &camera, &ambientOnly, &wall);
   let pictureEight = grab(p);
@@ -402,7 +403,7 @@ fn main() i32 {
   let pictureNine = grab(p);
   var overN = 0usize;
   let worstN = compare(&pictureEight, &pictureNine, &uni overN);
-  expect(worstN == 0u32, "a list of nine draws the first eight: the ninth does not dim the wall");
+  expect(worstN == 0u32, "after a refused ninth the wall is drawn as with eight: the ninth does not dim it");
 
   // ---- 5. One medium, as before ----
   let blocksEye = Vec3(300., 30., -400.);
