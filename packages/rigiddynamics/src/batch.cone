@@ -38,16 +38,18 @@ struct Vel {
 struct Rows {
   /// `Slots` vectors of four lanes for each batch.
   f: List[f32];
-  /// Eight body cells for each batch: the four A bodies, then the four B bodies; [`NoBody`] pads a short batch.
-  ids: List[u32];
+  /// Eight rows of the body table for each batch: the four A bodies, then the four B bodies; the table's last row pads a short batch.
+  ids: List[usize];
   /// Four cache indices for each batch; `NoBody` pads a short batch.
   cis: List[u32];
   /// The number of points of the contacts of each batch.
   cnt: List[u32];
   /// The number of batches.
   n: usize;
-  /// Scratch of twelve vectors, for gathering and scattering the bodies' velocities.
-  scr: List[f32];
+  /// The body table: `TabFields` columns of `nb1` numbers, a row for each body cell and one more, for padding. The batches gather from it and scatter to it, so a body is read from the world and written back once a sub-step.
+  bt: List[f32];
+  /// The rows of the body table.
+  nb1: usize;
 }
 
 // The slots of a batch's rows
@@ -91,6 +93,12 @@ const FFt = 10usize;
 const FR1 = 11usize;
 const FR2 = 12usize;
 const Slots = 109usize;
+// the columns of the body table
+const TVel = 0usize;       // linear x y z, angular x y z
+const TInv = 6usize;       // the nine of the inverse inertia
+const TDp = 15usize;       // dpos
+const TDq = 18usize;       // dq x y z w
+const TabFields = 22usize;
 
 fn splat(x: f32) V4 inline { V4() <- fill x }
 
@@ -194,11 +202,10 @@ fn buildRows(w: &uni World, r: &uni Rows, soft: Softness, softStatic: Softness) 
     ws = we;
   }
   // the rows
-  let total = r.n * Slots * 4usize;
-  var q = 0usize;
-  while q < total { r.f.push(0.); q = q + 1usize; }
-  var i = 0usize;
-  while i < r.n * 8usize { r.ids.push(NoBody); i = i + 1usize; }
+  r.f.resize(r.n * Slots * 4usize, 0.);
+  r.nb1 = usize.from(w.bodies.bound()) + 1usize;
+  r.ids.resize(r.n * 8usize, r.nb1 - 1usize);
+  r.bt.resize(r.nb1 * TabFields, 0.);
   var b = 0usize;
   while b < r.n {
     var l = 0usize;
@@ -224,8 +231,8 @@ fn setLane3(r: &uni Rows, b: usize, s: usize, l: usize, v: Vec3) inline {
 /// Writes the contact `ci` into lane `l` of batch `b`.
 fn fillLane(w: &uni World, r: &uni Rows, b: usize, l: usize, ci: usize, soft: Softness, softStatic: Softness) {
   let c = &w.cache[ci];
-  r.ids.set(b * 8usize + l, c.a);
-  r.ids.set(b * 8usize + 4usize + l, c.b);
+  r.ids.set(b * 8usize + l, usize.from(c.a));
+  r.ids.set(b * 8usize + 4usize + l, usize.from(c.b));
   let mA = w.bodies.borrowAt(c.a).unwrap().invMass;
   let mB = w.bodies.borrowAt(c.b).unwrap().invMass;
   let s = if mA == 0. || mB == 0. { softStatic } else { soft };

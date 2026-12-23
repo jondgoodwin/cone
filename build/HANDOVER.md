@@ -1,7 +1,17 @@
-# Lane 5761 handover (row 1691 part 1), head c860dc391 on lane5700-physics-perf, PR #2640
-Read C:\src\zz-lane-checkpoints\lane-5761.md (findings, design of the batched solver, next steps) first.
-Done: items 1-3 + warm start by reference (lane 5744), plus solveContact bias once per point (c860dc391, bit-exact, 21 tests pass: C:\src\zz-lane5709\ct7.log).
-Not done: batched SoA contact solver (src/batch.cone, design in the checkpoint; Cone has Vector[f32, 4] with load/store/select/min/max/sqrt, see compiler\c\doc\nodes\vector.md),
-narrow-phase bookkeeping, rays to 1.5x, timed VM run, PR table update.
-Key finding: pyramid narrow phase (2.0-2.4 s, collide ~5.5 ms/step of 8) is as big as the solver (2.6 s), so the solver alone cannot bring the pyramid to 2x of rapier; the policy (4 substeps x 3 sweeps) is another ~2.2x and is design chat's call.
-Phase timer: C:\src\zz-lane5709\job\phasebench.cone via phase.ps1 (copies it into examples\ - delete it from examples before committing).
+# Lane 5772 handover (row 1691 part 1), branch lane5700-physics-perf, PR #2640. Read C:\src\zz-lane-checkpoints\lane-5772.md too.
+## State
+- Commit 2f7e56382 (first of this lane): packages/rigiddynamics/src/batch.cone + hook in World.solve(): batched SoA solver, COMPILES, 21 rigiddynamics tests pass on the blessed outputs (bit-exact). NOT pushed.
+- Phase timing of it (phase.ps1 pyramid,heap, untimed, noisy): pyramid solve 3.7-4.0 s (was 2.6-2.8 scalar: SLOWER), heap solve 2.0-2.3 s (was 6.8-8 s: 3x faster). Pyramid: 4324 contacts, 17 colours, ~1100 batches; heap 2420 contacts, 12 colours.
+- Why pyramid is slower: per-lane body lookups: gatherVel/scatterVel/refreshRows each call w.bodies.borrowAt for 8 lanes per batch per sweep (~16 lookups + ~100 bounds-checked List.set/index per batch per sweep) plus buildRows pushes 436 floats per batch per step.
+## The commit after this one (WORK IN PROGRESS, does not build yet): a BODY TABLE
+Rows now has `ids: List[usize]` (8 table rows per batch, pad = last row nb1-1), `bt: List[f32]` (TabFields=22 columns x nb1 rows, column j of body i at j*nb1+i), `nb1`. buildRows is already changed (resize instead of push, ids as usize). STILL TO DO in batch.cone (the section "Gathering from and scattering to the bodies", gatherVel/scatterVel/refreshRows, and makeRows):
+1. makeRows(): `Rows(List[f32](), List[usize](), List[u32](), List[u32](), 0usize, List[f32](), 0usize)` (field order f, ids, cis, cnt, n, bt, nb1; check the struct).
+2. syncIn(w, r): for each live body i: bt[TVel+0..5][i] = linVel xyz, angVel xyz. syncOut(w, r): for each live body with isAwakeDynamic: linVel/angVel = table (skip static/kinematic: unchanged).
+3. gatherVel: idxA = Vector[usize,4].load(r.ids.view(), b*8), idxB at b*8+4; each of the 12 components = Vector[f32,4].gather(r.bt.view(), idx + col*nb1) (gather takes a Vector[usize,4] of indices). scatterVel: v.scatter(r.bt.viewMut(), idx + col*nb1) (pad lanes hit the last row; a static body in two lanes is written its own value twice).
+4. refreshRows: first loop over live bodies writing table columns TInv (9, from invInertia.m), TDp (dpos xyz), TDq (dq x,y,z,w); then per batch gather those into the rows slots SIa/SIb/SDpA/SDpB/SDqA/SDqB (9,9,3,3,4,4 gathers each side) and compute the per-point separations as now.
+5. world.cone solve(): batched = warm && activeJoints.len() == 0 && active.len() > 0 (the table holds velocities across sweeps, joints would need a sync each sweep). Call syncIn(self,&uni rows) after integrateVelocities and before warmRows; syncOut before integratePositions; refreshRows after integratePositions (already there; the initial refresh before the substep loop stays); syncOut again after the relax loop.
+6. Then: build, congo test rigiddynamics (21) + the 7 dependents (ct6.ps1: buoyancy clothrope effectsfx ragdollrig terraingen wheelvehicle xpbdsoftbody) must pass with blessed outputs unchanged; time with phase.ps1 pyramid,heap (it prints contacts/colors now); if pyramid solve is not under ~1.6 s, report it as the limit.
+## Other
+- The narrow phase (pyramid 2.4 s) and the 4 substeps x (2+2) policy (~2.2x) are the rest of the pyramid gap, so pyramid within 2x of rapier is not reachable by the solver alone: say so in the PR.
+- Not done: rays to 1.5x (wray 1.77, ray 1.67), the timed VM run (vm-job.sh in C:\src\zz-lane5709\job, bench-vm-run.ps1, quiet:false timed request), PR #2640 body update (C:\src\zz-lane5709\pr-body.md; gh pr edit 2640 --body-file), the language suite via the gate. phasebench.cone is copied into examples\ by phase.ps1: delete packages\rigiddynamics\examples\phasebench.cone before committing.
+- Tooling notes: python/sed write-mode in Bash is blocked by a hook: use the Edit tool. `V4.load` through an alias is refused (Error 1019): write Vector[f32, 4].load. A free fn with `inline` and a statement body needs a trailing `;`.
