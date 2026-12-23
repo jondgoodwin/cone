@@ -21,37 +21,88 @@ fn unzigzag(u: u64) i64 {
   h
 }
 
-// The bytes written so far
+// The bytes written so far: the list's length is the room, and 'at' is how much of it is written. A write makes room
+// once (one compare), then stores through a pointer into it, so no store reloads the list's block, length and capacity;
+// 'finish' cuts the list to 'at'. Each 'trust' store is in the room 'room' just made.
 struct ByteOut {
   b: List[u8];
+  at: usize;
 
-  fn byte(self: &uni, x: u8) { self.b.push(x); }
+  // Room for n more bytes: a block twice the size, or exactly big enough if that is more
+  fn grow(self: &uni, n: usize) {
+    var want = self.b.len() * 2usize;
+    if want < self.at + n { want = self.at + n; }
+    if want < 256usize { want = 256usize; }
+    self.b.resize(want);
+  }
+
+  fn room(self: &uni, n: usize) inline {
+    if n > self.b.len() - self.at { self.grow(n); }
+  }
+
+  // The bytes written, as a list
+  fn done(self: &uni) {
+    self.b.truncate(self.at);
+  }
+
+  fn byte(self: &uni, x: u8) {
+    self.room(1usize);
+    let p = self.b.viewUni() as *u8;
+    trust { *(p + self.at) = x; }
+    self.at = self.at + 1usize;
+  }
 
   fn varint(self: &uni, x: u64) {
+    self.room(10usize);
+    let p = (self.b.viewUni() as *u8) + self.at;
     var v = x;
+    var n = 0usize;
     while v >= 128u64 {
-      self.b.push(u8.from((v & 127u64) | 128u64));
+      trust { *(p + n) = u8.from((v & 127u64) | 128u64); }
       v = v >> 7u64;
+      n = n + 1usize;
     }
-    self.b.push(u8.from(v));
+    trust { *(p + n) = u8.from(v); }
+    self.at = self.at + n + 1usize;
   }
 
   fn le32(self: &uni, x: u32) {
-    self.b.push(u8.from(x & 255u32));
-    self.b.push(u8.from((x >> 8u32) & 255u32));
-    self.b.push(u8.from((x >> 16u32) & 255u32));
-    self.b.push(u8.from(x >> 24u32));
+    self.room(4usize);
+    let p = (self.b.viewUni() as *u8) + self.at;
+    trust {
+      *p = u8.from(x & 255u32);
+      *(p + 1usize) = u8.from((x >> 8u32) & 255u32);
+      *(p + 2usize) = u8.from((x >> 16u32) & 255u32);
+      *(p + 3usize) = u8.from(x >> 24u32);
+    }
+    self.at = self.at + 4usize;
   }
 
   fn le64(self: &uni, x: u64) {
-    self.le32(u32.from(x & 0xFFFFFFFFu64));
-    self.le32(u32.from(x >> 32u64));
+    self.room(8usize);
+    let p = (self.b.viewUni() as *u8) + self.at;
+    trust {
+      *p = u8.from(x & 255u64);
+      *(p + 1usize) = u8.from((x >> 8u64) & 255u64);
+      *(p + 2usize) = u8.from((x >> 16u64) & 255u64);
+      *(p + 3usize) = u8.from((x >> 24u64) & 255u64);
+      *(p + 4usize) = u8.from((x >> 32u64) & 255u64);
+      *(p + 5usize) = u8.from((x >> 40u64) & 255u64);
+      *(p + 6usize) = u8.from((x >> 48u64) & 255u64);
+      *(p + 7usize) = u8.from(x >> 56u64);
+    }
+    self.at = self.at + 8usize;
   }
 
   // A length, then the bytes
   fn sized(self: &uni, s: &Array[u8]) {
     self.varint(u64.from(s.len));
-    self.b.appendSlice(s);
+    let n = s.len;
+    if n == 0usize { return; }
+    self.room(n);
+    let at = self.at;
+    self.b.viewMut().sliceMut(at, at + n).copyFrom(s);
+    self.at = at + n;
   }
 }
 
