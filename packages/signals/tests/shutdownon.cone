@@ -2,7 +2,7 @@
 // program at once, and a program that is only waiting costs nothing. The child is this test's own executable, started
 // again with a scenario's name, since a second arrival ends the process it comes to.
 //
-// HOW THE SIGNAL IS SENT. On Linux a real one, 'kill' of the child's own process id, so it is delivered as one from
+// HOW THE SIGNAL IS SENT. On Linux and macOS a real one, 'kill' of the child's own process id, so it is delivered as one from
 // outside is. On Windows 'signals.raise', which for an Interrupt calls the registered console handler itself and for a
 // Terminate its work without the wait: GenerateConsoleCtrlEvent's Ctrl-C cannot be limited to a process group (it
 // reaches every process on the console, the test runner and the shell around it included), so no console event is
@@ -14,7 +14,7 @@
 //   forced pairs:      the actor goes on ticking (stuck); the first is heard ("asked" on stderr), the second ends the
 //                      process, by its own kind: int 130; term 143, on Windows 3221225786 (0xC000013A)
 //   unasked:           Terminate installed but not in the set: twice, a flag and no request; exit 0
-//   idle:              over 2 s, no thread more or less than the call left (Linux: the watcher, one more than before;
+//   idle:              over 2 s, no thread more or less than the call left (Linux, macOS: the watcher, one more than before;
 //                      Windows: none), the watcher woken not once, and under 200 ms of CPU
 
 mod shutdownon;
@@ -57,6 +57,19 @@ import signals use *;
     fn @c getpid() i32;
     fn @c kill(pid: i32, sig: i32) i32;
     fn @c clock() i64;
+  }
+}
+#if #os == .macos {
+  extern {
+    fn @c proc_pidinfo(pid: i32, flavor: i32, arg: u64, buf: *u8, size: i32) i32;
+    fn @c pthread_self() usize;
+  }
+
+  // The handles of the process's threads (PROC_PIDLISTTHREADS), each an address in the thread's own pthread_t, and
+  // how many
+  fn threadHandles(handles: &uni Array[u64, 256]) usize {
+    let bytes = proc_pidinfo(getpid(), 6i32, 0u64, handles as *u8, 2048i32);
+    if bytes < 0i32 {0usize} else {usize.from(bytes) / 8usize}
   }
 }
 
@@ -185,16 +198,19 @@ fn unasked() i32 {
 fn threadCount() u32 {
   var n = 0u32;
   #if #os == .windows {
-    let snap = CreateToolhelp32Snapshot(4u32, 0u32);    // TH32CS_SNAPTHREAD
-    let me = GetCurrentProcessId();
+    let snap = trust CreateToolhelp32Snapshot(4u32, 0u32);    // TH32CS_SNAPTHREAD
+    let me = trust GetCurrentProcessId();
     var e = ThreadEntry(28u32, 0u32, 0u32, 0u32, 0i32, 0i32, 0u32);
-    var more = Thread32First(snap, &uni e as *ThreadEntry) != 0i32;
+    var more = trust Thread32First(snap, &uni e as *ThreadEntry) != 0i32;
     while more {
       if e.owner == me {n = n + 1u32;}
       e.size = 28u32;
-      more = Thread32Next(snap, &uni e as *ThreadEntry) != 0i32;
+      more = trust Thread32Next(snap, &uni e as *ThreadEntry) != 0i32;
     }
-    CloseHandle(snap);
+    trust CloseHandle(snap);
+  } #elif #os == .macos {
+    var handles = Array[u64, 256]() <- fill 0u64;
+    n = u32.from(threadHandles(&uni handles));
   } #else {
     match fs.readDir(&Path.from("/proc/self/task")) {
       case let Ok(tasks) {n = u32.from(tasks.len());}
@@ -211,7 +227,7 @@ fn cpuMillis() i64 {
     var ended = 0u64;
     var kernel = 0u64;
     var user = 0u64;
-    GetProcessTimes(GetCurrentProcess(), &uni created as *u64, &uni ended as *u64,
+    trust GetProcessTimes(GetCurrentProcess(), &uni created as *u64, &uni ended as *u64,
         &uni kernel as *u64, &uni user as *u64);
     i64.from((kernel + user) / 10000u64)
   } #else {
@@ -220,10 +236,26 @@ fn cpuMillis() i64 {
 }
 
 // For each thread but this one, how often it has given up the CPU to wait, which a thread woken and put back to sleep
-// adds to. Linux only: on Windows no thread was added to ask about
+// adds to; macOS does not say, so there it is the CPU time the thread has used, in nanoseconds, which a wake adds to as
+// well. On Windows no thread was added to ask about
 fn otherWakes() String {
   var seen = String.from("");
-  #if #os != .windows {
+  #if #os == .macos {
+    let me = u64.from(pthread_self());
+    var handles = Array[u64, 256]() <- fill 0u64;
+    let n = threadHandles(&uni handles);
+    var i = 0usize;
+    while i < n {
+      if handles[i] < me || handles[i] >= me + 4096u64 {
+        // PROC_PIDTHREADINFO: a proc_threadinfo, whose first two words are the user and system time
+        var info = Array[u64, 14]() <- fill 0u64;
+        if proc_pidinfo(getpid(), 5i32, handles[i], &uni info as *u8, 112i32) == 112i32 {
+          seen <- handles[i], ": ", info[0usize] + info[1usize], "\n";
+        }
+      }
+      i = i + 1usize;
+    }
+  } #elif #os == .linux {
     match fs.readDir(&Path.from("/proc/self/task")) {
       case let Ok(tasks) {
         var i = 0usize;
@@ -252,7 +284,7 @@ fn otherWakes() String {
   seen
 }
 
-#if #os != .windows {
+#if #os == .linux {
   // The name of the main thread's folder: the process id
   fn mainTask() String {
     var s = String.from("");

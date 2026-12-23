@@ -7,7 +7,8 @@
  * pool's, one made by linked C code. The operating system calls a function
  * when a thread ends only through a slot of its own: a fiber-local slot with a
  * callback on Windows (FlsAlloc), a key with a destructor on Linux
- * (pthread_key_create). This file makes ONE such slot for the process, so the
+ * (pthread_key_create), a thread-local's destructor on macOS (_tlv_atexit).
+ * This file makes ONE such slot for the process, so the
  * subsystems share it rather than each taking one:
  *
  *   uint32_t cone_threadExitAdd(void (*fn)(void))
@@ -40,6 +41,16 @@
  * callbacks run may get a second call (Linux) or not (Windows): a subsystem
  * marks its thread finished in its own function, and a later use on that
  * thread goes to its shared stock, as the buffer pool does.
+ *
+ * macOS has pthread keys too, but frees a thread's thread-locals through a key
+ * of its own, made before ours: a destructor of ours finds every thread-local
+ * back at its first value (measured on macOS 27.2: 42 read as 0). What runs
+ * while they are still there is _tlv_atexit, which clang calls for a C++
+ * thread_local's destructor. It also runs on the thread that calls exit(),
+ * where Linux runs nothing: on the main thread, whose end is the process's,
+ * the callback calls nothing. Another thread that calls exit() gives back what
+ * it holds as if it had ended; the other threads are still running then, so
+ * a lock one of them holds is let go.
  *
  * What a registered function may do: it runs as the thread is being torn
  * down. It takes only its own locks, allocates nothing (an allocator's own
@@ -130,8 +141,46 @@ void cone_threadExitArm(uint32_t id) {
 #else
 #include <pthread.h>
 
-static pthread_key_t exitKey;
 static pthread_mutex_t addMutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void publishCount(uint32_t n) { __atomic_store_n(&exitCount, n, __ATOMIC_RELEASE); }
+static uint32_t loadCount(void) { return __atomic_load_n(&exitCount, __ATOMIC_ACQUIRE); }
+
+static void lockAdd(void) { pthread_mutex_lock(&addMutex); }
+static void unlockAdd(void) { pthread_mutex_unlock(&addMutex); }
+
+#ifdef __APPLE__
+
+// libSystem's: call fn(arg) when the calling thread ends, before its
+// thread-locals are freed. No SDK header declares it
+extern void _tlv_atexit(void (*fn)(void *), void *arg);
+
+static __thread uintptr_t armed = 0;        // the calling thread's armed functions, a bit each
+
+static void exitCallback(void *unused) {
+    (void)unused;
+    // Taken first, so that arming again from a callback registers a second call
+    uintptr_t mask = armed;
+    armed = 0;
+    if (!pthread_main_np())
+        runArmed(mask);
+}
+
+static int makeSlot(void) {
+    return 1;
+}
+
+void cone_threadExitArm(uint32_t id) {
+    if (id == 0 || id > maxExitFns)
+        return;
+    if (armed == 0)
+        _tlv_atexit(exitCallback, NULL);
+    armed |= (uintptr_t)1 << (id - 1);
+}
+
+#else
+
+static pthread_key_t exitKey;
 
 // glibc has set the key's value to null before it calls this
 static void exitCallback(void *value) {
@@ -142,12 +191,6 @@ static int makeSlot(void) {
     return pthread_key_create(&exitKey, exitCallback) == 0 ? 1 : -1;
 }
 
-static void publishCount(uint32_t n) { __atomic_store_n(&exitCount, n, __ATOMIC_RELEASE); }
-static uint32_t loadCount(void) { return __atomic_load_n(&exitCount, __ATOMIC_ACQUIRE); }
-
-static void lockAdd(void) { pthread_mutex_lock(&addMutex); }
-static void unlockAdd(void) { pthread_mutex_unlock(&addMutex); }
-
 void cone_threadExitArm(uint32_t id) {
     if (id == 0 || id > maxExitFns)
         return;
@@ -156,6 +199,7 @@ void cone_threadExitArm(uint32_t id) {
     if ((v & bit) == 0)
         pthread_setspecific(exitKey, (void *)(v | bit));
 }
+#endif
 #endif
 
 uint32_t cone_threadExitAdd(cone_ThreadExitFn fn) {

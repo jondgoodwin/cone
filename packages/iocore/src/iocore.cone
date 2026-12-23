@@ -5,8 +5,10 @@
 //! one place anything waits is `poll`, which waits in the kernel until an
 //! answer arrives, a timer is due, another thread wakes it, or the time it
 //! was given comes. On Windows the loop is an I/O completion port; on Linux
-//! it is epoll (windows.cone and linux.cone are everything beneath the
-//! interface; the interface and its answers are the same).
+//! it is epoll, and on macOS a kqueue (windows.cone, linux.cone and darwin.cone
+//! are everything beneath the interface; the interface and its answers are the
+//! same). What is said of Linux here holds on macOS too, but for the list at the
+//! end of this guide (ON MACOS).
 //!
 //! ```cone
 //! mod echo;
@@ -197,11 +199,12 @@
 //! system. Windows: raw is the process HANDLE (SYNCHRONIZE and
 //! PROCESS_QUERY_LIMITED_INFORMATION), and the loop OWNS it from the call,
 //! whatever the result; `close` closes it. Linux: raw is the process id, and the
-//! loop owns only the pidfd it opens for it (pidfd_open, Linux 5.3 and later);
+//! loop owns only the pidfd it opens for it (pidfd_open, Linux 5.3 and later; on
+//! macOS, a kqueue that watches the process);
 //! the pid stays the caller's. WaitChild(child) answers when the process has
 //! ended, with no thread waiting for it: Done(n), n the exit code, and on Linux,
 //! for a process a signal ended, n = 0 and `c.code` the signal's number (code is
-//! 0 in every other Done). The child is waited for once, on both systems: the
+//! 0 in every other Done). The child is waited for once, on every system: the
 //! WaitChild that answers Done is the only one that does, and a second on the
 //! same handle fails (Linux: ECHILD, the first reaped the child; Windows: the
 //! handle keeps a `waited` flag, and the failure is ERROR_WAIT_NO_CHILDREN, 128).
@@ -221,7 +224,7 @@
 //! only STATUS_SUCCESS means no completion will come; STATUS_CANCELLED is an idle packet, whose completion
 //! a worker already holds, and that completion answers the wait) and answers the wait Cancelled or TimedOut
 //! here, once. Linux: the pidfd is on the worker port's epoll, and the worker that takes the wake reaps
-//! the child (waitid). The first wait to ask answers Done and the later ones fail as above, on both systems.
+//! the child (waitid). The first wait to ask answers Done and the later ones fail as above, on every system.
 //!
 //! ## Pipes
 //!
@@ -853,12 +856,30 @@
 //! sendmsg for a gather,
 //! getaddrinfo and stat on the pool's threads, and a lane of the pool
 //! for ReadAt and WriteAt (pread and pwrite). All from Cone with no C between;
-//! the pool's threads and locks are the thread and sync packages'. Where the
-//! two differ in what a program can see: a Linux loop holds no operation's
+//! the pool's threads and locks are the thread and sync packages'. Where
+//! Windows and Linux differ in what a program can see: a Linux loop holds no operation's
 //! buffer in the kernel, so a deadline or a cancel of a socket operation is
 //! answered with the buffer even when the grace is zero (a Windows loop may
 //! answer TimedOut without it: the prompt TimedOut); and the socket calls take
 //! the same arguments and make the same answers.
+//!
+//! ON MACOS the loop is Linux's (linux.cone), with these done macOS's own way
+//! (darwin.cone):
+//!
+//! - One kqueue waits, wakes and keeps the time, where Linux has an epoll, an
+//!   eventfd and a timerfd.
+//! - A child is watched by a kqueue of its own (EVFILT_PROC), which the handle owns.
+//! - A batch receive makes a call for each datagram: there is no recvmmsg.
+//! - A UDP socket's send buffer is raised to 65,535 bytes, since macOS refuses a
+//!   datagram longer than the buffer and gives it 9,216.
+//! - The error numbers are macOS's: a refused connection is 61, a datagram too
+//!   long 40, and a getaddrinfo failure's EAI_ number is above 0, kept as its
+//!   negative (`ioerror.gaiNumber`).
+//! - `KeepAlive.userTimeout` goes to the system in whole seconds.
+//! - What is sent on loopback is delivered by a thread of the system's own, so it
+//!   may not be there yet when the send returns.
+//! - accept4, pipe2 and the variadic fcntl are not there to call from Cone:
+//!   conestd's `cone_socket`, `cone_accept` and `cone_fcntl` (C) do their work.
 
 mod iocore;
 
@@ -1012,8 +1033,8 @@ enum ErrorSource {
 /// Why something could not be done: its kind, the same on every system, and
 /// `code`, the system's own number for it, kept for diagnostics: Windows'
 /// error number on Windows (GetLastError's, Winsock's, or an NTSTATUS turned
-/// into one), the errno on Linux (a getaddrinfo failure is its EAI_ number,
-/// below 0, as a u32).
+/// into one), the errno on Linux and macOS (a getaddrinfo failure is its EAI_ number,
+/// below 0, as a u32; macOS's, above 0, is kept as its negative).
 ///
 /// `IoError(code)` is the system's error of that number,
 /// its kind read from the number when asked. A cancel's and a deadline's
@@ -1121,15 +1142,15 @@ pub fn answerError(kind: u32, status: u32, code: u32) IoError {
 
 
 // The system's own number for each failure iocore finds itself, on the
-// system the program runs on (Windows' error number; Linux's errno)
+// system the program runs on (Windows' error number; the errno elsewhere, whose numbers from 35 up differ)
 fn noSuchHandle() u32 {#if #os == .windows {errorInvalidHandle} #else {9u32}}          // EBADF
 fn noRoom() u32 {#if #os == .windows {errorInsufficientBuffer} #else {22u32}}          // EINVAL
 fn badParameter() u32 {#if #os == .windows {errorInvalidParameter} #else {22u32}}      // EINVAL
 fn queueFull() u32 {#if #os == .windows {errorBusy} #else {16u32}}                     // EBUSY
 fn noMemory() u32 {#if #os == .windows {errorNotEnoughMemory} #else {12u32}}           // ENOMEM
-fn recordsFull() u32 {#if #os == .windows {10055u32} #else {105u32}}                  // WSAENOBUFS, ENOBUFS
-fn abandoned() u32 {#if #os == .windows {errorOperationAborted} #else {125u32}}        // ECANCELED
-fn datagramCut() u32 {#if #os == .windows {errorMsgSize} #else {90u32}}                // EMSGSIZE
+fn recordsFull() u32 {#if #os == .windows {10055u32} #elif #os == .macos {55u32} #else {105u32}}   // WSAENOBUFS, ENOBUFS
+fn abandoned() u32 {#if #os == .windows {errorOperationAborted} #elif #os == .macos {89u32} #else {125u32}}   // ECANCELED
+fn datagramCut() u32 {#if #os == .windows {errorMsgSize} #elif #os == .macos {40u32} #else {90u32}}   // EMSGSIZE
 
 /// Two of those numbers, for a package that sets an answer's code itself (aio's records), so that it
 /// repeats neither: the code of an operation on a handle that names nothing, and of one that found no memory.
@@ -1159,19 +1180,31 @@ pub enum Access {
 // Addresses
 // ---------------------------------------------------------------------------
 
-// AF_INET6, the family of an IPv6 address: Windows' number is 23, Linux's 10
-// (AF_INET is 2 on both)
-fn afInet6Tag() u8 {#if #os == .windows {23u8} #else {10u8}}
+// AF_INET6, the family of an IPv6 address: Windows' number is 23, Linux's 10,
+// macOS's 30 (AF_INET is 2 on all)
+fn afInet6Tag() u8 {#if #os == .windows {23u8} #elif #os == .macos {30u8} #else {10u8}}
+
+// Where a sockaddr's family is: its first byte (a u16 below 256, little-endian),
+// but on macOS its second, after its length (sa_len)
+const famAt = #if #os == .macos {1usize} #else {0usize};
 
 /// An IPv4 or IPv6 address and a port, as the OS's sockaddr holds them.
 pub struct SocketAddr is Eq, Hash {
   raw: Array[u8, 28];
   size: i32;
 
+  // The address of a family with nothing else set: size bytes, which macOS's
+  // sockaddr says in itself too
+  fn blank(family: u8, size: i32) SocketAddr {
+    var s = SocketAddr(Array[u8, 28]() <- fill 0u8, size);
+    #if #os == .macos { s.raw[0usize] = u8.from(size); }
+    s.raw[famAt] = family;
+    s
+  }
+
   /// a.b.c.d:port.
   pub fn v4(a: u8, b: u8, c: u8, d: u8, port: u16) SocketAddr {
-    var s = SocketAddr(Array[u8, 28]() <- fill 0u8, 16i32);
-    s.raw[0usize] = 2u8;
+    var s = SocketAddr.blank(2u8, 16i32);
     s.setPort(port);
     s.raw[4usize] = a;
     s.raw[5usize] = b;
@@ -1186,8 +1219,7 @@ pub struct SocketAddr is Eq, Hash {
 
   /// [addr]:port, addr its 16 bytes.
   pub fn v6(addr: &Array[u8], port: u16) SocketAddr {
-    var s = SocketAddr(Array[u8, 28]() <- fill 0u8, 28i32);
-    s.raw[0usize] = afInet6Tag();
+    var s = SocketAddr.blank(afInet6Tag(), 28i32);
     s.setPort(port);
     var i = 0usize;
     while i < 16usize && i < addr.len {
@@ -1211,8 +1243,7 @@ pub struct SocketAddr is Eq, Hash {
 
   /// [::1]:port.
   pub fn v6Localhost(port: u16) SocketAddr {
-    var s = SocketAddr(Array[u8, 28]() <- fill 0u8, 28i32);
-    s.raw[0usize] = afInet6Tag();
+    var s = SocketAddr.blank(afInet6Tag(), 28i32);
     s.setPort(port);
     s.raw[23usize] = 1u8;
     s
@@ -1221,15 +1252,15 @@ pub struct SocketAddr is Eq, Hash {
   /// Port.
   pub fn port(self: &) u16 {(u16.from(raw[2usize]) << 8u16) | u16.from(raw[3usize])}
   /// Whether it is v6.
-  pub fn isV6(self: &) bool {raw[0usize] == afInet6Tag()}
+  pub fn isV6(self: &) bool {raw[famAt] == afInet6Tag()}
   /// Family.
-  pub fn family(self: &) u16 {u16.from(raw[0usize])}
+  pub fn family(self: &) u16 {u16.from(raw[famAt])}
 
   /// Whether this is a loopback address: any of IPv4's 127.0.0.0/8, or IPv6's
   /// ::1 (an IPv4-mapped IPv6 address is not recognized)
   pub fn isLoopback(self: &) bool {
     if !self.isV6() {
-      return raw[0usize] == 2u8 && raw[4usize] == 127u8;
+      return raw[famAt] == 2u8 && raw[4usize] == 127u8;
     }
     var i = 8usize;
     while i < 23usize {
@@ -1248,10 +1279,10 @@ pub struct SocketAddr is Eq, Hash {
   /// addresses have equal `text()`, except two IPv6 addresses that differ only
   /// in scope id, which `text()` does not show
   ///
-  /// The family is read from raw[0] only, here and in `hash`: right for Windows
-  /// and Linux. A BSD or macOS port, where sa_len comes first, must revisit it.
+  /// The family's one byte is compared, here and in `hash`; macOS's sa_len, beside
+  /// it, is the size and so is not.
   pub fn `==`(self: &, o: &SocketAddr) bool {
-    if raw[0usize] != o.raw[0usize] || raw[2usize] != o.raw[2usize] || raw[3usize] != o.raw[3usize] {return false;}
+    if raw[famAt] != o.raw[famAt] || raw[2usize] != o.raw[2usize] || raw[3usize] != o.raw[3usize] {return false;}
     if self.isV6() {
       var i = 8usize;
       while i < 28usize {
@@ -1260,7 +1291,7 @@ pub struct SocketAddr is Eq, Hash {
       }
       return true;
     }
-    if raw[0usize] == 2u8 {
+    if raw[famAt] == 2u8 {
       var i = 4usize;
       while i < 8usize {
         if raw[i] != o.raw[i] {return false;}
@@ -1272,7 +1303,7 @@ pub struct SocketAddr is Eq, Hash {
 
   /// Feeds the same fields `==` compares, never the raw bytes.
   pub fn hash(self: &, h: &uni Hasher) {
-    h.writeU8(raw[0usize]);
+    h.writeU8(raw[famAt]);
     h.writeU16(self.port());
     if self.isV6() {
       var i = 8usize;
@@ -1280,7 +1311,7 @@ pub struct SocketAddr is Eq, Hash {
         h.writeU8(raw[i]);
         i = i + 1usize;
       }
-    } else if raw[0usize] == 2u8 {
+    } else if raw[famAt] == 2u8 {
       var i = 4usize;
       while i < 8usize {
         h.writeU8(raw[i]);
@@ -1296,9 +1327,7 @@ pub struct SocketAddr is Eq, Hash {
 
   // The same family's every address, port 0: what a connecting socket binds to
   fn wildcard(self: &) SocketAddr {
-    var s = SocketAddr(Array[u8, 28]() <- fill 0u8, size);
-    s.raw[0usize] = raw[0usize];
-    s
+    SocketAddr.blank(raw[famAt], size)
   }
 
   /// As text: `127.0.0.1:8080`, `[2001:db8:0:0:0:0:0:1]:8080` (each group
@@ -1342,8 +1371,8 @@ pub struct SocketAddr is Eq, Hash {
 ///
 /// `userTimeout` is Linux's TCP_USER_TIMEOUT:
 /// the longest sent bytes may wait unacknowledged before the connection
-/// ends (Windows has no such option). Times go to the OS in whole seconds
-/// (at least one), userTimeout in milliseconds; 0 probes is keepalive off.
+/// ends (macOS: TCP_RXT_CONNDROPTIME; Windows has no such option). Times go to the OS in whole seconds
+/// (at least one), userTimeout in milliseconds (macOS: whole seconds too); 0 probes is keepalive off.
 pub struct KeepAlive {
   /// How long a connection is idle (nothing received) before the first probe goes.
   pub idle: Duration;
@@ -1351,8 +1380,8 @@ pub struct KeepAlive {
   pub interval: Duration;
   /// How many unanswered probes end the connection; 0 is keepalive off.
   pub probes: u32;
-  /// Linux's TCP_USER_TIMEOUT: the longest sent bytes may wait unacknowledged before the connection
-  /// ends. Windows has no such option.
+  /// Linux's TCP_USER_TIMEOUT, macOS's TCP_RXT_CONNDROPTIME: the longest sent bytes may wait unacknowledged
+  /// before the connection ends. Windows has no such option.
   pub userTimeout: Duration;
 
   /// No keepalive.
@@ -1664,7 +1693,8 @@ let dropWake: Atomic[u32];
 pub fn dbgDropNextWake() {dropWake.store(1u32);}
 
 struct Port is trust Sendable {
-  handle: usize;           // Windows: the completion port. Linux: the eventfd that wakes the loop
+  handle: usize;           // Windows: the completion port. Linux: the eventfd that wakes the loop. macOS: the loop's
+                           // kqueue, whose user event wakes it; it is the Port's to close (see 'final')
   closed: Atomic[bool];    // its loop has gone: nobody will take what is posted
   // Linux: the packets other threads have posted (the OS holds them on
   // Windows), under 'lock'; 'pending' says the eventfd has been written to
@@ -1792,8 +1822,7 @@ struct Port is trust Sendable {
         if pending.swap(1u32) == 0u32 {
           posts.addOrdered(1u64, MemOrder.Relaxed);
           if dropWake.swap(0u32) != 0u32 {return true;}    // the debug hook: the write is not made
-          var one = 1u64;
-          trust sysWrite(fdOf(handle), &mut one as *u8, 8usize);
+          lxRing(handle);
         }
         return true;
       }
@@ -1810,8 +1839,7 @@ struct Port is trust Sendable {
       // One write wakes the loop for all the packets queued before it takes them
       if pending.swap(1u32) == 0u32 {
         posts.addOrdered(1u64, MemOrder.Relaxed);
-        var one = 1u64;
-        trust sysWrite(fdOf(handle), &mut one as *u8, 8usize);
+        lxRing(handle);
       }
       true
     }
@@ -1840,8 +1868,7 @@ struct Port is trust Sendable {
       st.jobsTail = p;
       if pending.swap(1u32) == 0u32 {
         posts.addOrdered(1u64, MemOrder.Relaxed);
-        var one = 1u64;
-        trust sysWrite(fdOf(handle), &mut one as *u8, 8usize);
+        lxRing(handle);
       }
     }
     st.lock.unlock();
@@ -1928,7 +1955,7 @@ struct AsideHandles {
   timer: usize;
 }
 
-// A packet in the queue of a Linux Port
+// A packet in the queue of a Linux or macOS Port
 struct Packet {
   key: usize;
   ov: *u8;
