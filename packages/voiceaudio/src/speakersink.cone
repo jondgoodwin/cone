@@ -44,7 +44,7 @@ struct SpeakShared is Sendable {
   done: Atomic[u32];         // 1 once the stream has ended and everything has played
 }
 
-struct SpeakJob is Sendable {
+struct SpeakJob is trust Sendable {
   stream: *sdl.AudioStream;
   edge: ValueEdge[AudioBlock];
   stop: Arc[imm, Atomic[u32]];
@@ -54,7 +54,7 @@ struct SpeakJob is Sendable {
 }
 
 fn waitingSamples(stream: *sdl.AudioStream) usize {
-  let b = sdl.GetAudioStreamQueued(stream);
+  let b = trust sdl.GetAudioStreamQueued(stream);
   if b <= 0i32 { return 0usize; }
   usize.from(b) / 4usize
 }
@@ -99,7 +99,7 @@ fn feedLoop(job: SpeakJob) i32 {
             credited = true;
           } else if b.len > 0u32 {
             let n = usize.from(b.len);
-            sdl.PutAudioStreamData(stream, (&b.samples[0usize] as *u8), i32.from(n * 4usize));
+            trust sdl.PutAudioStreamData(stream, (&b.samples[0usize] as *u8), i32.from(n * 4usize));
             putSamples = putSamples + n;
             waiting = waiting + n;
             ends.push(putSamples);
@@ -112,7 +112,7 @@ fn feedLoop(job: SpeakJob) i32 {
             // a FLUSH POINT (len 0, lost 0; AudioBlock.flushPoint): the end of a sentence. SDL's converter holds a few
             // samples back until told, so tell it; the point counts as played when the blocks before it have. The
             // silence after it is a boundary, not an underrun
-            sdl.FlushAudioStream(stream);
+            trust sdl.FlushAudioStream(stream);
             ends.push(putSamples);
             boundary = true;
           }
@@ -133,7 +133,7 @@ fn feedLoop(job: SpeakJob) i32 {
     }
     // the end: everything taken, so flush the converter's tail, and done once it has all played
     if over {
-      if !flushed { sdl.FlushAudioStream(stream); flushed = true; }
+      if !flushed { trust sdl.FlushAudioStream(stream); flushed = true; }
       if waiting == 0usize && ends.len() == 0usize { shared.done.store(1u32); bell.ring(); }
     }
     thread.sleep(Duration.fromMillis(2));

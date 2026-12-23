@@ -320,13 +320,13 @@ fn localNamePosix() Result[String, ZoneError] {
   // /etc/localtime, when it is a link into zoneinfo/
   var link = Array[u8, 1024]() <- fill 0u8;
   let lp: *u8 = &[]link as *u8;
-  let n = readlink("/etc/localtime", lp, 1023usize);
+  let n = trust readlink("/etc/localtime", lp, 1023usize);
   if n <= 0i64 {
     return failure[String](ZoneErrorKind.NoLocalZone, "",
       "/etc/localtime is not a link into the zoneinfo folder, so it has no zone name");
   }
   var target = String();
-  target.appendBytes(mem.sliceFromParts(lp, usize.from(n)));
+  target.appendBytes(trust mem.sliceFromParts(lp, usize.from(n)));
   match afterZoneinfo(target.view()) {
     case let Some(name) { Ok[String, ZoneError](name) }
     case is None {
@@ -352,20 +352,20 @@ const keyNameUnit = 86usize;
 fn localNameWindows() Result[String, ZoneError] {
   var info = Array[u16, 216]() <- fill 0u16;
   let ip: *u16 = &[]info as *u16;
-  let r = GetDynamicTimeZoneInformation(ip);
+  let r = trust GetDynamicTimeZoneInformation(ip);
   if r == 0xFFFFFFFFu32 {
     return failure[String](ZoneErrorKind.Unreadable, "", "Windows would not say which time zone is set");
   }
   let key = ip + keyNameUnit;
-  let size = WideCharToMultiByte(65001u32, 0u32, key, -1i32, null, 0i32, null, null);
+  let size = trust WideCharToMultiByte(65001u32, 0u32, key, -1i32, null, 0i32, null, null);
   if size <= 1i32 {
     return failure[String](ZoneErrorKind.NoLocalZone, "", "Windows names no time zone");
   }
   let buf = libc.malloc(usize.from(size));
-  WideCharToMultiByte(65001u32, 0u32, key, -1i32, buf, size, null, null);
+  trust WideCharToMultiByte(65001u32, 0u32, key, -1i32, buf, size, null, null);
   var id = String();
-  id.appendBytes(mem.sliceFromParts(buf, usize.from(size) - 1usize));
-  libc.free(buf);
+  id.appendBytes(trust mem.sliceFromParts(buf, usize.from(size) - 1usize));
+  trust libc.free(buf);
   match windowsToIana(id.view()) {
     case let Some(n) { Ok[String, ZoneError](String.from(n)) }
     case is None {
