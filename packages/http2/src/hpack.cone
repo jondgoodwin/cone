@@ -360,6 +360,23 @@ let staticValues: Array[&str, 61] = [
   "", "gzip, deflate", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "",
   "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""];
 
+// A name index over the static table, by the name's nameHash and 127: the first entry (1-based) of a
+// bucket, then each entry's next in its bucket, in table order. Made from staticNames.
+let staticHeads: Array[u8, 128] = [
+  0u8, 0u8, 61u8, 36u8, 0u8, 0u8, 0u8, 0u8, 2u8, 0u8, 43u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+  0u8, 0u8, 0u8, 27u8, 0u8, 31u8, 17u8, 0u8, 0u8, 16u8, 0u8, 0u8, 21u8, 28u8, 0u8, 0u8,
+  0u8, 56u8, 0u8, 0u8, 0u8, 0u8, 46u8, 0u8, 0u8, 19u8, 0u8, 0u8, 0u8, 0u8, 4u8, 0u8,
+  0u8, 0u8, 22u8, 0u8, 52u8, 0u8, 0u8, 0u8, 55u8, 0u8, 0u8, 49u8, 0u8, 0u8, 23u8, 32u8,
+  34u8, 0u8, 0u8, 0u8, 0u8, 59u8, 0u8, 0u8, 0u8, 0u8, 30u8, 0u8, 57u8, 24u8, 0u8, 0u8,
+  0u8, 0u8, 50u8, 0u8, 0u8, 0u8, 47u8, 8u8, 35u8, 33u8, 0u8, 0u8, 25u8, 0u8, 1u8, 0u8,
+  0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 18u8, 0u8, 15u8, 45u8, 6u8, 44u8, 20u8, 0u8, 58u8, 38u8,
+  0u8, 0u8, 0u8, 0u8, 0u8, 37u8, 53u8, 41u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8];
+let staticNext: Array[u8, 61] = [
+  0u8, 3u8, 26u8, 5u8, 29u8, 7u8, 39u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 0u8, 0u8, 0u8,
+  0u8, 51u8, 40u8, 0u8, 0u8, 0u8, 42u8, 0u8, 0u8, 0u8, 60u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+  0u8, 0u8, 0u8, 0u8, 0u8, 48u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+  0u8, 54u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8];
+
 /// The static table's entry at index, 1 to 61: its name, and its value ("" for
 /// most)
 pub fn staticName(index: usize) &str {staticNames[index - 1usize]}
@@ -382,13 +399,14 @@ pub struct TableMatch {
 /// holding this name, else none.
 pub fn staticFind(name: &Array[u8], value: &Array[u8]) TableMatch {
   var named = 0usize;
-  var i = 0usize;
-  while i < staticTableLen {
+  var at = usize.from(staticHeads[usize.from(nameHash(name)) & 127usize]);
+  while at != 0usize {
+    let i = at - 1usize;
     if bytesEq(staticNames[i], name) {
-      if bytesEq(staticValues[i], value) {return TableMatch(i + 1usize, true);}
-      if named == 0usize {named = i + 1usize;}
+      if bytesEq(staticValues[i], value) {return TableMatch(at, true);}
+      if named == 0usize {named = at;}
     }
-    i = i + 1usize;
+    at = usize.from(staticNext[i]);
   }
   TableMatch(named, false)
 }
@@ -403,6 +421,19 @@ struct Entry {
   off: usize;
   nameLen: usize;
   valueLen: usize;
+  hash: u32;                // FNV-1a of the name; 0 and unused in a table with no index
+  prev: u64;                // the code of the next older entry in this entry's bucket (0 none)
+}
+
+// The hash of a name (FNV-1a), for a table's index
+fn nameHash(name: &Array[u8]) u32 {
+  var h = 2166136261u32;
+  var i = 0usize;
+  while i < name.len {
+    h = (h ^ u32.from(name[i])) * 16777619u32;
+    i = i + 1usize;
+  }
+  h
 }
 
 /// A dynamic table: entries newest first, the sum of their sizes never past
@@ -427,9 +458,27 @@ pub struct DynamicTable {
   wpos: usize;              // where the next entry's bytes go: just after the newest's
   used: usize;              // the sum of the entries' sizes (section 4.1)
   limit: usize;             // the maximum size
+  // The index, for the encoder's table (a decoder never searches by name): hash
+  // buckets of entries, newest first. Each entry has a code, the number of
+  // entries ever added when it was (1 for the first); the entry coded c sits at
+  // position seq - c (0 the newest), and is live while that is under entries.len().
+  // A bucket holds the code of its newest entry (0 none), an entry the code of
+  // the next older one in its bucket, so a walk from a bucket stops at the first
+  // dead code and eviction unlinks nothing.
+  indexed: bool;
+  heads: List[u64];         // the buckets: a power of two of them, once the ring has its room
+  mask: usize;              // heads.len() - 1
+  seq: u64;                 // entries ever added
 
   /// Makes a new DynamicTable.
-  pub fn make(maxSize: usize) DynamicTable {DynamicTable(Deque[Entry](), List[u8](), 0usize, 0usize, maxSize)}
+  pub fn make(maxSize: usize) DynamicTable {
+    DynamicTable(Deque[Entry](), List[u8](), 0usize, 0usize, maxSize, false, List[u64](), 0usize, 0u64)
+  }
+
+  // A DynamicTable that keeps a name index, for 'find' to use
+  fn makeIndexed(maxSize: usize) DynamicTable {
+    DynamicTable(Deque[Entry](), List[u8](), 0usize, 0usize, maxSize, true, List[u64](), 0usize, 0u64)
+  }
 
   /// Len.
   pub fn len(self: &) usize {entries.len()}
@@ -484,7 +533,16 @@ pub struct DynamicTable {
       ring[at + name.len + i] = value[i];
       i = i + 1usize;
     }
-    entries.pushFront(Entry(at, name.len, value.len));
+    var h = 0u32;
+    var prev = 0u64;
+    if indexed {
+      h = nameHash(name);
+      let b = usize.from(h) & mask;
+      prev = heads[b];
+      seq = seq + 1u64;
+      heads[b] = seq;
+    }
+    entries.pushFront(Entry(at, name.len, value.len, h, prev));
     wpos = at + n;
     used = used + size;
   }
@@ -511,6 +569,20 @@ pub struct DynamicTable {
     }
     ring <-> fresh;
     wpos = at;
+    if indexed {
+      var buckets = 16usize;
+      while buckets < room / 64usize {buckets = buckets * 2usize;}
+      heads.clear();
+      heads.resize(buckets, 0u64);
+      mask = buckets - 1usize;
+      var j = entries.len();
+      while j > 0usize {
+        j = j - 1usize;
+        let b = usize.from(entries[j].hash) & mask;
+        entries[j].prev = heads[b];
+        heads[b] = seq - u64.from(j);
+      }
+    }
     let want = limit / entryOverhead + 1usize;
     if want > entries.len() {entries.reserve(want - entries.len());}
   }
@@ -518,6 +590,7 @@ pub struct DynamicTable {
   /// The entry holding this name and value, else the newest holding this
   /// name, else none; the index counts from 1, the newest.
   pub fn find(self: &, name: &Array[u8], value: &Array[u8]) TableMatch {
+    if indexed {return self.findHashed(name, value);}
     var named = 0usize;
     var i = 0usize;
     while i < entries.len() {
@@ -527,6 +600,27 @@ pub struct DynamicTable {
         if named == 0usize {named = i + 1usize;}
       }
       i = i + 1usize;
+    }
+    TableMatch(named, false)
+  }
+
+  // 'find' by the index: the walk down the name's bucket meets the entries
+  // newest first, the live ones only
+  fn findHashed(self: &, name: &Array[u8], value: &Array[u8]) TableMatch {
+    if entries.len() == 0usize {return TableMatch.none();}
+    let h = nameHash(name);
+    var code = heads[usize.from(h) & mask];
+    var named = 0usize;
+    while code != 0u64 {
+      let at = seq - code;
+      if at >= u64.from(entries.len()) {break;}
+      let i = usize.from(at);
+      let e = &entries[i];
+      if e.hash == h && bytesEq(self.nameBytes(e), name) {
+        if bytesEq(self.valueBytes(e), value) {return TableMatch(i + 1usize, true);}
+        if named == 0usize {named = i + 1usize;}
+      }
+      code = e.prev;
     }
     TableMatch(named, false)
   }
@@ -557,7 +651,7 @@ pub struct HpackEncoder {
   /// Makes a new HpackEncoder.
   pub fn make(cfg: &HpackConfig) HpackEncoder {
     let t = if cfg.encoderTableSize < defaultHeaderTableSize {cfg.encoderTableSize} else {defaultHeaderTableSize};
-    HpackEncoder(table: DynamicTable.make(defaultHeaderTableSize), cap: cfg.encoderTableSize,
+    HpackEncoder(table: DynamicTable.makeIndexed(defaultHeaderTableSize), cap: cfg.encoderTableSize,
       huffman: cfg.huffman, target: t,
       lowest: if t != defaultHeaderTableSize {Some[usize](t)} else {None})
   }
