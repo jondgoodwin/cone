@@ -1,0 +1,238 @@
+// ======== The positional mode: no names, fields in the order the type declares them ========
+//
+// 'CompactSerializer' writes through core's Serializer and 'CompactDeserializer' reads through its Deserializer; the
+// encoding is in the README. A record is its fields one after another, so the reader needs the type's field count
+// (core's 'beginRecordOf') to know where it ends, and an option needs the marker byte 'some' writes.
+
+// ---------------------------------------------------------------------------
+// Writing
+// ---------------------------------------------------------------------------
+
+/// The writing side of the positional mode. Walk a value into it, then `finish` for the bytes.
+///
+/// It is core's `Serializer` over a byte buffer: `toCompact` makes one, so a program rarely does.
+pub struct CompactSerializer is Serializer {
+  out: ByteOut;
+
+  /// Makes a serializer with nothing written.
+  pub fn init(self: &new) {
+    *self = CompactSerializer(ByteOut(List[u8]()));
+  }
+
+  /// The bytes written. The serializer is given up.
+  pub fn finish(self) List[u8] {
+    var me = self;
+    let o = me.(out);
+    o.(b)
+  }
+
+  /// Writes a bool as one byte, 0 or 1.
+  pub fn boolean(self: &uni, b: bool) { self.out.byte(if b { 1u8 } else { 0u8 }); }
+  /// Writes a signed integer, zigzag then varint.
+  pub fn int(self: &uni, n: i64) { self.out.varint(zigzag(n)); }
+  /// Writes an unsigned integer as a varint.
+  pub fn uint(self: &uni, n: u64) { self.out.varint(n); }
+  /// Writes a float as its 8 bytes, little-endian.
+  pub fn float(self: &uni, x: f64) { self.out.le64(x.bits()); }
+  /// Writes a 32-bit float as its 4 bytes, little-endian, so an `f32` costs 4 bytes, not 8.
+  pub fn float32(self: &uni, x: f32) { self.out.le32(x.bits()); }
+  /// Writes text as its length (a varint), then its UTF-8 bytes.
+  pub fn text(self: &uni, s: &str) { self.out.sized(s.bytes()); }
+  /// Writes bytes as their length (a varint), then the bytes.
+  pub fn bytes(self: &uni, b: &Array[u8]) { self.out.sized(b); }
+  /// Writes an absent value as the byte 0.
+  pub fn none(self: &uni) { self.out.byte(0u8); }
+  /// Writes the byte 1 that comes before the value of a present option.
+  pub fn some(self: &uni) { self.out.byte(1u8); }
+  /// Writes a sequence's length (a varint); its elements follow.
+  pub fn beginSeq(self: &uni, len: usize) { self.out.varint(u64.from(len)); }
+  /// Ends the sequence; nothing is written.
+  pub fn endSeq(self: &uni) { }
+  /// Writes a map's length (a varint); its entries follow, each a key then a value.
+  pub fn beginMap(self: &uni, len: usize) { self.out.varint(u64.from(len)); }
+  /// Writes nothing; the key follows.
+  pub fn mapKey(self: &uni) { }
+  /// Writes nothing; the value follows.
+  pub fn mapValue(self: &uni) { }
+  /// Ends the map; nothing is written.
+  pub fn endMap(self: &uni) { }
+  /// Writes nothing: a record is its fields, and the reader knows how many from its type.
+  pub fn beginRecord(self: &uni, typeName: &str, len: usize) { }
+  /// Writes nothing: the position says which field it is.
+  pub fn field(self: &uni, name: &str, index: usize) { }
+  /// Ends the record; nothing is written.
+  pub fn endRecord(self: &uni) { }
+  /// Writes a variant that holds nothing as its index, a varint.
+  pub fn unitVariant(self: &uni, enumName: &str, index: u32, name: &str) { self.out.varint(u64.from(index)); }
+  /// Writes a variant's index, a varint; its value follows.
+  pub fn beginVariant(self: &uni, enumName: &str, index: u32, name: &str, len: usize) { self.out.varint(u64.from(index)); }
+  /// Ends the variant; nothing is written.
+  pub fn endVariant(self: &uni) { }
+}
+
+/// The positional bytes of a value of a type that is Serialize: a number, a bool, a String, a List, an Option, an enum
+/// or a struct that declares `is Serialize`.
+pub fn toCompact[T](v: &T) List[u8] where T is Serialize {
+  var s = CompactSerializer();
+  serializeValue[T](v, &uni s);
+  s.finish()
+}
+
+// ---------------------------------------------------------------------------
+// Reading
+// ---------------------------------------------------------------------------
+
+/// The reading side of the positional mode, over bytes it borrows. Take one from `compactDeserializer(bytes)`.
+///
+/// Every read checks the bytes that remain, and a failure is a `DataError` of kind Syntax whose `offset` is the byte where
+/// the cursor stood, or Type, Range or Unknown (see the README for each check).
+pub struct CompactDeserializer['a] is Deserializer {
+  c: ByteIn['a];
+
+  /// Where the cursor stands, in bytes from the start.
+  pub fn offset(self: &) usize { self.c.pos }
+
+  /// Reads a bool: the byte 0 or 1.
+  pub fn readBool(self: &uni) Result[bool, DataError] {
+    let at = self.c.pos;
+    let b = self.c.byte()?;
+    if b == 0u8 { return Ok[bool, DataError](false); }
+    if b == 1u8 { return Ok[bool, DataError](true); }
+    self.c.pos = at;
+    self.c.bad[bool]("a bool that is neither 0 nor 1")
+  }
+  /// Reads a signed integer: a zigzag varint.
+  pub fn readInt(self: &uni) Result[i64, DataError] { self.c.zigzag() }
+  /// Reads an unsigned integer: a varint.
+  pub fn readUInt(self: &uni) Result[u64, DataError] { self.c.varint() }
+  /// Reads a float: 8 bytes, little-endian.
+  pub fn readFloat(self: &uni) Result[f64, DataError] {
+    let u = self.c.le64()?;
+    Ok[f64, DataError](f64.fromBits(u))
+  }
+  /// Reads a 32-bit float: 4 bytes, little-endian.
+  pub fn readFloat32(self: &uni) Result[f32, DataError] {
+    let u = self.c.le32()?;
+    Ok[f32, DataError](f32.fromBits(u))
+  }
+  /// Reads text: a length, then that many bytes of UTF-8, written into `out`.
+  pub fn readTextInto(self: &uni, out: &uni TextOut) Result[void, DataError] {
+    let s = self.c.text()?;
+    out <- s;
+    Ok[void, DataError](nil)
+  }
+  /// Refused: a record in this mode has no names.
+  pub fn matchField(self: &uni, names: &<FieldNames) Result[usize, DataError] {
+    self.c.bad[usize]("this format has no field names")
+  }
+  /// Answers whether the next value is none: the byte 0, consumed; the byte 1 answers false and stays for `readSome`.
+  pub fn readNone(self: &uni) Result[bool, DataError] {
+    let b = self.c.peek()?;
+    if b == 0u8 {
+      self.c.pos = self.c.pos + 1usize;
+      return Ok[bool, DataError](true);
+    }
+    if b == 1u8 { return Ok[bool, DataError](false); }
+    self.c.bad[bool]("an option that is neither 0 nor 1")
+  }
+  /// Consumes the byte 1 `readNone` left.
+  pub fn readSome(self: &uni) Result[void, DataError] {
+    self.c.byte()?;
+    Ok[void, DataError](nil)
+  }
+  /// Reads a sequence's length, which may not be more than the bytes that remain.
+  pub fn beginSeq(self: &uni) Result[void, DataError] {
+    let n = self.c.count()?;
+    self.c.open(n)
+  }
+  /// Answers whether another element follows; false, closing the sequence, at its end.
+  pub fn nextElement(self: &uni) Result[bool, DataError] {
+    match self.c.nextMember() {
+      case is Some { Ok[bool, DataError](true) }
+      case is None { Ok[bool, DataError](false) }
+    }
+  }
+  /// Reads a map's length, which may not be more than the bytes that remain.
+  pub fn beginMap(self: &uni) Result[void, DataError] {
+    let n = self.c.count()?;
+    self.c.open(n)
+  }
+  /// Answers whether another entry follows; false, closing the map, at its end.
+  pub fn nextEntry(self: &uni) Result[bool, DataError] {
+    match self.c.nextMember() {
+      case is Some { Ok[bool, DataError](true) }
+      case is None { Ok[bool, DataError](false) }
+    }
+  }
+  /// Refused: a record is read with `beginRecordOf`, which has the field count.
+  pub fn beginRecord(self: &uni, typeName: &str) Result[void, DataError] {
+    self.c.bad[void]("this format needs the record's field count")
+  }
+  /// Opens a record of `count` fields: nothing is read.
+  pub fn beginRecordOf(self: &uni, typeName: &str, count: usize) Result[void, DataError] {
+    self.c.open(count)
+  }
+  /// Answers the position of the next field, or `End`, closing the record, after the last.
+  pub fn nextField(self: &uni) Result[FieldKey, DataError] {
+    match self.c.nextMember() {
+      case let Some(at) { Ok[FieldKey, DataError](FieldKey.Index(at)) }
+      case is None { Ok[FieldKey, DataError](FieldKey.End) }
+    }
+  }
+  /// Opens a variant: its index is read by `matchVariant`.
+  pub fn beginVariant(self: &uni) Result[FieldKey, DataError] {
+    self.c.enter()?;
+    Ok[FieldKey, DataError](FieldKey.Name)
+  }
+  /// Reads the variant's index, which must be one the enum has.
+  pub fn matchVariant(self: &uni, names: &<VariantNames) Result[usize, DataError] {
+    let at = self.c.pos;
+    let i = self.c.varint()?;
+    if i >= u64.from(names.count()) {
+      var e = DataError(DataErrorKind.Unknown, "unknown variant", names.enumName(), "", 0usize);
+      e.offset = at;
+      return Err[usize, DataError](e);
+    }
+    Ok[usize, DataError](usize.from(i))
+  }
+  /// Ends the variant; nothing is read.
+  pub fn endVariant(self: &uni) Result[void, DataError] {
+    self.c.leave();
+    Ok[void, DataError](nil)
+  }
+  /// Refused: with no names or kinds in the bytes, a value cannot be skipped.
+  pub fn skipValue(self: &uni) Result[void, DataError] {
+    self.c.bad[void]("this format cannot skip a value")
+  }
+
+  /// After the value: refuses any byte that follows.
+  pub fn finish(self: &) Result[void, DataError] { self.c.done() }
+}
+
+/// A deserializer over `bytes`, which it borrows: what `fromCompact` makes and walks.
+pub fn compactDeserializer(bytes: &'a Array[u8]) CompactDeserializer['a] {
+  CompactDeserializer(ByteIn(bytes, 0usize, List[usize](), 0usize))
+}
+
+/// A value of type T read from the positional bytes, built on the heap: `fromCompact[Person](bytes)`.
+///
+/// A failure is a DataError: Syntax for bytes that end early, a length longer than the bytes that remain, a varint that is
+/// not canonical, text that is not UTF-8, a bool or option byte that is not 0 or 1, or bytes after the value; Unknown for a
+/// variant index the enum does not have; Range for a number that does not fit the type. Its `offset` is the byte where it was found.
+pub fn fromCompact[T](bytes: &Array[u8]) Result[T, DataError] where T is Deserialize[T] {
+  fromCompactIn[T](bytes, heapRegion())
+}
+
+/// The same, built in `region` (a String's block).
+pub fn fromCompactIn[T](bytes: &Array[u8], region: *MemRegion) Result[T, DataError] where T is Deserialize[T] {
+  var d = compactDeserializer(bytes);
+  match deserializeValue[T](&uni d, region) {
+    case let Ok(v) {
+      match d.finish() {
+        case is Ok { Ok[T, DataError](v) }
+        case let Err(e) { Err[T, DataError](e) }
+      }
+    }
+    case let Err(e) { Err[T, DataError](e) }
+  }
+}

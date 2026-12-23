@@ -1,0 +1,134 @@
+// What a watcher costs while nothing changes (row 1529): the process's CPU time over 10 s of idleness, watching a tree of 10,000
+// files, for each backend; and the time of one full scan of that tree by the polling backend. Run it in release:
+//
+//   congo run --release packages/fswatch/examples/idlebench.cone
+//
+// It prints "scan (baseline): N us for 10100 entries" and "scan (poll): N us for 10100 entries", then for each backend
+// "idle native: N ms cpu in 10 s" with "wall ms: N" under it.
+
+mod idlebench;
+
+import stdio use *;
+import collections use *;
+import fs;
+import path use Path;
+import time use Duration, Instant;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import actors;
+import aio;
+import fswatch use *;
+
+extern {
+  fn @c(system) GetCurrentProcess() usize;
+  fn @c(system) GetProcessTimes(process: usize, creation: *u64, exit: *u64, kernel: *u64, user: *u64) i32;
+}
+
+struct PosixClock {
+  sec: i64;
+  nsec: i64;
+}
+extern fn @c clock_gettime(clock: i32, ts: *PosixClock) i32;
+
+// The process's CPU time (user and kernel, all threads), in nanoseconds
+fn cpuNanos() u64 {
+  #if #os == .windows {
+    var c = 0u64;
+    var e = 0u64;
+    var k = 0u64;
+    var u = 0u64;
+    GetProcessTimes(GetCurrentProcess(), &uni c as *u64, &uni e as *u64, &uni k as *u64, &uni u as *u64);
+    (k + u) * 100u64
+  } #else {
+    var ts = PosixClock(0i64, 0i64);
+    clock_gettime(2i32, &uni ts as *PosixClock);
+    u64.from(ts.sec) * 1000000000u64 + u64.from(ts.nsec)
+  }
+}
+
+fn line(label: &str, ms: u64, tail: &str) {
+  var s = String.from(label);
+  s.appendUInt(ms);
+  s.append(tail);
+  s.append("\n");
+  printStr(s.view());
+}
+
+// 100 folders of 100 files
+fn makeTree(root: &Path) {
+  var d = 0u32;
+  while d < 100u32 {
+    var dn = String.from("d");
+    dn.appendUInt(u64.from(d));
+    let dir = root.join(dn.view());
+    _ = fs.makeDir(&dir);
+    var f = 0u32;
+    while f < 100u32 {
+      var fnm = String.from("f");
+      fnm.appendUInt(u64.from(f));
+      _ = fs.writeFile(&dir.join(fnm.view()), "x");
+      f = f + 1u32;
+    }
+    d = d + 1u32;
+  }
+}
+
+actor Idler {
+  pub async fn run(self, root: Path, backend: WatchBackend, label: String, done: OneshotSender[u64]) {
+    var o = WatchOptions.defaults();
+    o.backend = backend;
+    o.recursive = true;
+    var l = List[Path]();
+    l.push(root.clone());
+    match await Watcher.over(&l, &o) {
+      case let Ok(w) {
+        let c0 = cpuNanos();
+        let t0 = Instant.now();
+        _ = await aio.sleep(Duration.fromSeconds(10i64));
+        let c1 = cpuNanos();
+        let wall = (Instant.now() - t0).nanos() / 1000000i64;
+        line(label.view(), (c1 - c0) / 1000000u64, " ms cpu in 10 s");
+        line("   wall ms: ", u64.from(wall), "");
+        w.close();
+      }
+      case is Err { printStr("cannot watch\n"); }
+    }
+    var d = done;
+    d.send(1u64);
+  }
+}
+
+fn main() i32 {
+  var root = Path.from("");
+  var temp: Option[fs.TempDir] = None;
+  match fs.tempDir() {
+    case var Ok(t) { root = t.path().clone(); temp = Some[fs.TempDir](t); }
+    case is Err { printStr("no temp folder\n"); return 1i32; }
+  }
+  makeTree(&root);
+  var o = WatchOptions.defaults();
+  o.recursive = true;
+  var l = List[Path]();
+  l.push(root.clone());
+  // One full scan: the baseline `over` takes, then the first `poll` (which scans at once)
+  let t0 = Instant.now();
+  match PollWatcher.over(&l, &o) {
+    case var Ok(pw) {
+      let t1 = Instant.now();
+      line("scan (baseline): ", u64.from((t1 - t0).nanos() / 1000i64), " us for 10100 entries");
+      _ = pw.poll(t1);
+      line("scan (poll):     ", u64.from((Instant.now() - t1).nanos() / 1000i64), " us for 10100 entries");
+    }
+    case is Err { printStr("cannot scan\n"); }
+  }
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  Idler().run(root.clone(), WatchBackend.Native, String.from("idle native: "), tx);
+  rx.recv();
+  var tx2: OneshotSender[u64];
+  var rx2: OneshotReceiver[u64];
+  tx2, rx2 = Oneshot[u64].make();
+  Idler().run(root.clone(), WatchBackend.Poll, String.from("idle poll (1 s): "), tx2);
+  rx2.recv();
+  0i32
+}

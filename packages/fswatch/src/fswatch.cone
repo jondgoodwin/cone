@@ -1,0 +1,312 @@
+//! Watching folders for changes: an actor waits for the next batch of changes, as it waits for any other I/O.
+//!
+//! `Watcher.over(paths, &opts)` starts watching and `await w.next()` gives the next batch of [`Change`] values
+//! (`Created`, `Modified`, `Removed`, `Renamed(from, to)` and `Rescanned(root)`). While it waits, no worker is held.
+//! A path is reported only after it has been quiet for `opts.debounce`, so a half-written file is not read, and
+//! several writes within that time are one `Modified`.
+//!
+//! Three backends report changes (`opts.backend`): `Native` uses the system's events (`ReadDirectoryChangesW` through
+//! aio's completion port on Windows, inotify through aio's epoll on Linux), so watching a large tree costs nothing
+//! between changes; `Poll` compares snapshots of the tree (size, modification time, kind) every `opts.interval`, for
+//! network drives and for systems with no native backend (macOS, for now); `Auto`, the default, is `Native` where there is
+//! one and `Poll` elsewhere. `PollWatcher` is the polling backend alone, with no actors: `poll(now)` takes the time as an
+//! argument, so a program without actors, or a test, drives it by hand.
+//!
+//! `only` (the include list; `include` is a keyword) and `exclude` are lists of name patterns, matched against each
+//! entry's own name (never its folder path, and there is no `**`) with `fs.matchName`: `*`, `?` and `[abc]`. A name that
+//! matches an `exclude` is not reported and, where the backend can tell, not descended into; with an `only` list, only
+//! names that match one are reported
+//! (a folder's own name too). Symlinks are not followed.
+//!
+//! ```cone
+//! import fswatch;
+//! import path use Path;
+//! import collections use List;
+//! import time;
+//!
+//! actor Reloader {
+//!   pub async fn run(self, file: Path) {
+//!     var opts = fswatch.WatchOptions.defaults();
+//!     opts.debounce = time.Duration.fromMillis(100i64);
+//!     var folders = List[Path]();
+//!     folders.push(file.parent());
+//!     match await fswatch.Watcher.over(&folders, &opts) {
+//!       case let Ok(w) {
+//!         while true {
+//!           match await w.next() {
+//!             case let Ok(batch) { /* reload when the batch names file */ }
+//!             case is Err { break; }
+//!           }
+//!         }
+//!       }
+//!       case is Err {}
+//!     }
+//!   }
+//! }
+//! ```
+//!
+//! A watch is of folders, not of one file: an editor that saves by writing a new file and renaming it over the old one
+//! is seen. `examples/reload.cone` is this made whole.
+//!
+//! ## What each backend reports
+//!
+//! - `Native` on Windows: a rename inside the watched tree is one `Renamed(from, to)`; a rename in from outside the tree is
+//!   a `Created`, out of it a `Removed`. A file saved by writing a new file and renaming it over the old one (an editor's
+//!   save) is one `Modified` of the file after the debounce. A folder's own "modified" events are not reported. When the
+//!   system's event buffer overflows, changes are lost: the watcher reports `Rescanned(root)`, which says "look again". It
+//!   holds no snapshot of the tree (that is why it costs nothing between changes), so it cannot say which paths changed.
+//!   When a watched root is removed, `Removed(root)` is reported, the watcher looks for the root again every 250 ms,
+//!   and when it is back reports `Rescanned(root)` and goes on. `opts.maxEntries` bounds the changes waiting out their debounce
+//!   (it has no table of entries to bound); past it the watcher fails with `TooManyEntries`. `skipped()` counts the folders below the root that
+//!   could not be listed when a recursive watch started (the tree is listed once for that, which is the only scan it makes);
+//!   the system gives no later word of one.
+//! - `Native` on Linux: the same, from inotify, with one watch per folder, and a folder that appears is watched and its
+//!   contents reported as `Created`. `opts.maxEntries` limits the folders watched (`WatchErrorKind.TooManyEntries`). A
+//!   folder that cannot be read (permission denied) is skipped, and counted by `skipped()`. When the kernel's queue
+//!   overflows (`IN_Q_OVERFLOW`) or the system's watch limit is reached (a new folder cannot be watched: it is skipped and counted, and `Rescanned(folder)` is reported), the watcher reports `Rescanned(root)` too. A watch limit reached while the watch is first set up is an error of kind `Io`.
+//! - `Poll`: no renames (a `Removed` and a `Created`), `skipped()` counts the folders it could not list (on Windows `fs.readDir` lists a folder the system refuses as empty, so none is counted there), and it does not
+//!   see a rewrite that keeps the size and the modification time (a whole second). A scan costs time in proportion to the tree
+//!   and is repeated every `opts.interval` (measured, `examples/idlebench.cone`, 10,100 entries: 31 ms a scan on Linux,
+//!   about 1.3 s on Windows, where `fs.lstat` is the cost; so a Windows tree that size keeps a polling watcher busy:
+//!   use `Native`, or a longer `interval`). It never reports `Rescanned`. A tree past `opts.maxEntries` is an error.
+//! - `Watcher.rescan()` asks for the same report as an overflow: `Rescanned` for each root.
+//!
+//! A `Watcher`'s reading ends when it is dropped or `close()` is called; a `next()` waiting then answers `Err` of kind
+//! `Closed`. A second `next()` while one waits answers the older one with an empty batch.
+
+mod fswatch;
+
+import libc;
+import fs;
+import path use Path;
+import collections use List, String, Dict;
+import time use Instant, Duration;
+import iocore use IoError, CancelGroup;
+import iobuf use IoBuf;
+import actors;
+import aio use IoLimits;
+
+/// Which backend reports the changes.
+pub enum WatchBackend {
+  /// The system's events where there are some (Windows, Linux), polling elsewhere.
+  Auto,
+  /// The system's events; an error where the system has no backend here.
+  Native,
+  /// Snapshots compared every `WatchOptions.interval`.
+  Poll;
+}
+
+/// What a watch is asked to do. Start from `WatchOptions.defaults()` and set the fields to change.
+pub struct WatchOptions {
+  /// Watch the folders below the given ones too (default false: only their own entries).
+  pub recursive: bool;
+  /// A path is reported once it has been quiet this long (default none: reported at once).
+  pub debounce: Duration;
+  /// Name patterns (`include` is a keyword, so `only`); when there are any, only names that match one are reported.
+  pub only: List[String];
+  /// Name patterns; a name that matches is neither reported nor descended into.
+  pub exclude: List[String];
+  /// The most entries a watch may hold (default 100,000); past it the watch fails with `TooManyEntries`.
+  pub maxEntries: usize;
+  /// The backend (default `Auto`).
+  pub backend: WatchBackend;
+  /// How often the polling backend scans (default one second).
+  pub interval: Duration;
+
+  /// The defaults: not recursive, no debounce, no filters, 100,000 entries, `Auto`, a scan every second.
+  pub fn defaults() WatchOptions {
+    WatchOptions(false, Duration.fromMillis(0i64), List[String](), List[String](), 100000usize, WatchBackend.Auto,
+      Duration.fromSeconds(1i64))
+  }
+}
+
+/// A change to report.
+pub enum Change {
+  /// A new file or folder.
+  Created(Path);
+  /// A file written to, or an entry that became another kind (a file replaced by a folder).
+  Modified(Path);
+  /// An entry that is gone.
+  Removed(Path);
+  /// An entry moved within the watched folders, where the system reports both names (not the polling backend).
+  struct Renamed {
+    pub from: Path;
+    pub to: Path;
+  }
+  /// The system lost changes (a full event queue, too many watches) or a watched root went away and came back: the
+  /// changes under this root are not all known, so look at the tree again.
+  Rescanned(Path);
+}
+
+/// Why a watch failed.
+pub enum WatchErrorKind {
+  /// More entries than `maxEntries`.
+  TooManyEntries,
+  /// A path to watch is not there.
+  NotFound,
+  /// The system refused something; `code` is its number.
+  Io,
+  /// A backend this system lacks (`Native` on macOS).
+  Unsupported,
+  /// The watcher was closed.
+  Closed;
+}
+
+/// A failed watch.
+pub struct WatchError is Error {
+  /// What failed.
+  pub kind: WatchErrorKind;
+  /// The path concerned, or empty.
+  pub path: Path;
+  /// The system's own number for `Io`, else 0.
+  pub code: i32;
+
+  fn dup(self: &) WatchError { WatchError(kind, path.clone(), code) }
+
+  /// One line for a person.
+  pub fn toText(self: &, out: &uni TextOut) {
+    match kind {
+      case TooManyEntries { out <- "too many entries to watch"; }
+      case NotFound { out <- "not found"; }
+      case Io { out <- "the system failed (", libc.strerror(code).view(), ")"; }
+      case Unsupported { out <- "no such backend on this system"; }
+      case Closed { out <- "the watcher is closed"; }
+    }
+    if !path.isEmpty() { out <- ": ", path.view(); }
+  }
+}
+
+fn failure(kind: WatchErrorKind, path: &Path, code: i32) WatchError {
+  WatchError(kind, path.clone(), code)
+}
+
+// ---- name filters
+
+// Whether name passes the options' filters (exclude wins; include only when there is one)
+fn nameAllowed(name: &str, opts: &WatchOptions) bool {
+  each x in &opts.exclude { if fs.matchName(x.view(), name) { return false; } }
+  if opts.only.len() == 0usize { return true; }
+  each x in &opts.only { if fs.matchName(x.view(), name) { return true; } }
+  false
+}
+
+// Whether any name below root along rel (a path under root, / or \ between names) is excluded; the last also by include
+fn pathAllowed(rel: &str, opts: &WatchOptions) bool {
+  var start = 0usize;
+  var i = 0usize;
+  let b: &Array[u8] = rel;
+  while i <= b.len {
+    if i == b.len || b[i] == '/' || b[i] == '\\' {
+      if i > start {
+        let seg = rel.slice(start, i);
+        each x in &opts.exclude { if fs.matchName(x.view(), seg) { return false; } }
+        if i == b.len && opts.only.len() > 0usize && !nameAllowed(seg, opts) { return false; }
+      }
+      start = i + 1usize;
+    }
+    i = i + 1usize;
+  }
+  true
+}
+
+fn copyOptions(o: &WatchOptions) WatchOptions {
+  var inc = List[String]();
+  each x in &o.only { inc.push(String.from(x.view())); }
+  var exc = List[String]();
+  each x in &o.exclude { exc.push(String.from(x.view())); }
+  WatchOptions(o.recursive, o.debounce, inc, exc, o.maxEntries, o.backend, o.interval)
+}
+
+// ---- the pending changes: what has been seen and is not yet quiet long enough
+
+const kCreated = 1u8;
+const kModified = 2u8;
+const kRemoved = 3u8;
+const kRenamed = 4u8;
+const kRescanned = 5u8;
+
+struct Pend {
+  kind: u8;
+  from: String;     // for a rename, the old path
+  last: Instant;    // when it last changed
+}
+
+// What the changes seen so far come to, by path, coalesced: created then modified is created; created then removed
+// is nothing; removed then created is modified; modified then removed is removed; a file created and moved in the
+// same debounce window (an editor's write-then-rename save) is a modification of its new name.
+struct Pending {
+  items: Dict[String, Pend];
+
+  fn make() Pending { Pending(Dict[String, Pend]()) }
+
+  fn add(self: &mut, kind: u8, path: &str, now: Instant) {
+    var k = kind;
+    match items.remove(path) {
+      case let Some(old) {
+        if kind == kModified && old.kind == kCreated { k = kCreated; }
+        else if kind == kRemoved && old.kind == kCreated { return; }
+        else if kind == kCreated && old.kind == kRemoved { k = kModified; }
+        else if kind == kRemoved && old.kind == kModified { k = kRemoved; }
+        else if kind == kModified && old.kind == kRenamed { k = kRenamed; }
+        else if kind == kRemoved && old.kind == kRenamed { k = kRemoved; }
+        if k == kRenamed && old.kind == kRenamed {
+          items.insert(String.from(path), Pend(kRenamed, String.from(old.from.view()), now));
+          return;
+        }
+      }
+      case is None {}
+    }
+    items.insert(String.from(path), Pend(k, String.from(""), now));
+  }
+
+  fn addRename(self: &mut, from: &str, to: &str, now: Instant) {
+    var kind = kRenamed;
+    match items.remove(from) {
+      case let Some(old) {
+        if old.kind == kCreated { kind = kModified; }      // made and moved at once: a save
+        else if old.kind == kRenamed { items.insert(String.from(to), Pend(kRenamed, String.from(old.from.view()), now)); return; }
+      }
+      case is None {}
+    }
+    var keep = String.from("");
+    if kind == kRenamed { keep = String.from(from); }
+    items.remove(to);
+    items.insert(String.from(to), Pend(kind, keep, now));
+  }
+
+  // The earliest time any entry is quiet for debounce, if there are entries
+  fn nextDue(self: &, debounce: Duration) Option[Instant] {
+    var best: Option[Instant] = None;
+    each e in self.items.entries() {
+      let t = e.value.last + debounce;
+      match best {
+        case let Some(b) { if t < b { best = Some[Instant](t); } }
+        case is None { best = Some[Instant](t); }
+      }
+    }
+    best
+  }
+
+  // Entries quiet for debounce at now, removed from the pending and in path order
+  fn due(self: &mut, now: Instant, debounce: Duration) List[Change] {
+    var keys = List[String]();
+    each e in self.items.entries() {
+      if now - e.value.last >= debounce { keys.push(String.from(e.key.view())); }
+    }
+    keys.sort();
+    var out = List[Change]();
+    each k in &keys {
+      match items.remove(k.view()) {
+        case let Some(p) {
+          if p.kind == kCreated { out.push(Change.Created(Path.from(k.view()))); }
+          else if p.kind == kModified { out.push(Change.Modified(Path.from(k.view()))); }
+          else if p.kind == kRemoved { out.push(Change.Removed(Path.from(k.view()))); }
+          else if p.kind == kRenamed { out.push(Change.Renamed(Path.from(p.from.view()), Path.from(k.view()))); }
+          else { out.push(Change.Rescanned(Path.from(k.view()))); }
+        }
+        case is None {}
+      }
+    }
+    out
+  }
+}
