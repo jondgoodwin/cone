@@ -66,6 +66,30 @@ struct TreeNode {
   count: u32;
 }
 
+// A body as a leaf of the tree holds it, in the order of the order list: its box, layer and id side by side, so a query reads
+// one cache line, not the id and then the proxy.
+struct LeafEntry {
+  lo: Vec3;
+  hi: Vec3;
+  layer: u32;
+  id: u32;
+}
+
+// Sorts a query's ids ascending: an insertion sort for the few a ray finds, the library sort for a long list.
+fn sortIds(out: &uni List[u32]) {
+  let n = out.len();
+  if n > 24usize { out.sortBy(&byId); return; }
+  var a = 1usize;
+  while a < n {
+    var b = a;
+    while b > 0usize && *out[b - 1usize] > *out[b] {
+      out.swap(b - 1usize, b);
+      b = b - 1usize;
+    }
+    a = a + 1usize;
+  }
+}
+
 struct TreeJob {
   lo: usize;
   hi: usize;
@@ -110,6 +134,7 @@ pub struct SweepAndPrune is Default, BroadPhase {
   // The tree over the live boxes, built when queries are many (see TreeAfter); dirty says it no longer matches the boxes.
   nodes: List[TreeNode];
   order: List[u32];
+  leafs: List[LeafEntry];
   stack: List[u32];
   dirty: bool;
   idle: usize;
@@ -275,6 +300,15 @@ pub struct SweepAndPrune is Default, BroadPhase {
         jobs.push(TreeJob(job.lo, split, i32.from(me), false, job.depth + 1u32));
       }
     }
+    leafs.clear();
+    leafs.reserve(order.len());
+    var q = 0usize;
+    while q < order.len() {
+      let id = *order[q];
+      let p = proxies[usize.from(id)];
+      leafs.push(LeafEntry(p.box.min, p.box.max, p.layer, id));
+      q = q + 1usize;
+    }
   }
 
   /// Replaces `out` with the ids, ascending, of the bodies whose boxes overlap box and whose layer meets mask.
@@ -297,14 +331,15 @@ pub struct SweepAndPrune is Default, BroadPhase {
             var k = usize.from(nd.first);
             let end = k + usize.from(nd.count);
             while k < end {
-              let id = *order[k];
-              if (proxies[usize.from(id)].layer & mask) != 0u32 && proxies[usize.from(id)].box.overlaps(box) { out.push(id); }
+              let e = leafs[k];
+              if (e.layer & mask) != 0u32 && e.lo.x <= box.max.x && box.min.x <= e.hi.x && e.lo.y <= box.max.y && box.min.y <= e.hi.y
+                  && e.lo.z <= box.max.z && box.min.z <= e.hi.z { out.push(e.id); }
               k = k + 1usize;
             }
           }
         }
       }
-      if out.len() > 1usize { out.sortBy(&byId); }
+      sortIds(out);
       return;
     }
     var i = 0usize;
@@ -337,15 +372,14 @@ pub struct SweepAndPrune is Default, BroadPhase {
             var k = usize.from(nd.first);
             let end = k + usize.from(nd.count);
             while k < end {
-              let id = *order[k];
-              let p = proxies[usize.from(id)];
-              if (p.layer & mask) != 0u32 && rayBoxEnter(origin, inv, p.box.min, p.box.max, maxT) < bigNumber { out.push(id); }
+              let e = leafs[k];
+              if (e.layer & mask) != 0u32 && rayBoxHit(origin, inv, e.lo, e.hi, maxT) { out.push(e.id); }
               k = k + 1usize;
             }
           }
         }
       }
-      if out.len() > 1usize { out.sortBy(&byId); }
+      sortIds(out);
       return;
     }
     var i = 0usize;
