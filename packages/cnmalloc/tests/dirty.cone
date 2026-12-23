@@ -15,25 +15,25 @@ alias HeapFn = &fn @c () usize;
 alias DesignFn = &fn @c () i32;
 
 fn globalHeap() usize {
-  if libc.getenv("CNTEST_GLOBAL") as usize == 0usize { return 0usize; }
+  if trust libc.getenv("CNTEST_GLOBAL") as usize == 0usize { return 0usize; }
   let hf = cnmalloc.cnm_hostSym("cnmalloc_heap");
   let df = cnmalloc.cnm_hostSym("cnmalloc_design");
   if hf == 0usize || df == 0usize { return 0usize; }
-  if (df as *u8 as DesignFn)() != 2i32 { return 0usize; }
-  (hf as *u8 as HeapFn)()
+  if (trust df as *u8 as DesignFn)() != 2i32 { return 0usize; }
+  (trust hf as *u8 as HeapFn)()
 }
 
 fn at(p: *u8, i: usize) *u8 { ((p as usize) + i) as *u8 }
 
 fn fill(p: *u8, n: usize, v: u8) {
   var i = 0usize;
-  while i < n { *at(p, i) = v; i = i + 1usize; }
+  while i < n { trust *at(p, i) = v; i = i + 1usize; }
 }
 
-fn get(a: *usize, i: usize) usize { *(((a as usize) + i * 8usize) as *usize) }
-fn set(a: *usize, i: usize, v: usize) { *(((a as usize) + i * 8usize) as *usize) = v; }
+fn get(a: *usize, i: usize) usize trust { *(((a as usize) + i * 8usize) as *usize) }
+fn set(a: *usize, i: usize, v: usize) { trust *(((a as usize) + i * 8usize) as *usize) = v; }
 
-fn zeroCount(p: *u8, n: usize) usize {
+fn zeroCount(p: *u8, n: usize) usize trust {
   var bad = 0usize;
   var i = 0usize;
   while i < n { if *at(p, i) != 0u8 { bad = bad + 1usize; } i = i + 1usize; }
@@ -43,17 +43,17 @@ fn zeroCount(p: *u8, n: usize) usize {
 // size 1000 -> the 1024-byte class: 64 cells a page; size 2000 -> the 2048 class: 32 cells a page
 fn run(mode: usize, label: &Array[u8]) {
   let g = globalHeap();
-  let h = if g != 0usize { g } else { cnmalloc.cnm_make(1073741824usize, mode, 1000u64, 67108864usize) };
+  let h = if g != 0usize { g } else { trust cnmalloc.cnm_make(1073741824usize, mode, 1000u64, 67108864usize) };
   let cells = libc.calloc(128usize, 8usize) as *usize;
   var i = 0usize;
   while i < 128usize {
-    let p = cnmalloc.cnm_malloc(h, 1000usize);
+    let p = trust cnmalloc.cnm_malloc(h, 1000usize);
     fill(p, 1000usize, 0xEEu8);
     set(cells, i, p as usize);
     i = i + 1usize;
   }
   i = 0usize;
-  while i < 128usize { cnmalloc.cnm_free(h, get(cells, i) as *u8); i = i + 1usize; }
+  while i < 128usize { trust cnmalloc.cnm_free(h, get(cells, i) as *u8); i = i + 1usize; }
   // which pages were they? the two pages' base addresses
   let pageA = get(cells, 0usize) & ~65535usize;
   let pageB = get(cells, 127usize) & ~65535usize;
@@ -62,7 +62,7 @@ fn run(mode: usize, label: &Array[u8]) {
   var reused = 0usize;
   i = 0usize;
   while i < 64usize {
-    let z = cnmalloc.cnm_calloc(h, 1usize, 2000usize);
+    let z = trust cnmalloc.cnm_calloc(h, 1usize, 2000usize);
     let page = (z as usize) & ~65535usize;
     if page == pageA || page == pageB { reused = reused + 1usize; }
     bad = bad + zeroCount(z, 2000usize);
@@ -71,7 +71,7 @@ fn run(mode: usize, label: &Array[u8]) {
   }
   expectUInt(u64.from(bad), 0, label);
   expect(reused > 0usize || g != 0usize, "the retired page was reused by the other class");
-  if g == 0usize { cnmalloc.cnm_destroy(h); }
+  if g == 0usize { trust cnmalloc.cnm_destroy(h); }
 }
 
 fn main() i32 {
