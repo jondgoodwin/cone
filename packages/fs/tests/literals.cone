@@ -20,6 +20,7 @@ mod literals;
 import testing use *;
 import collections use *;
 import libc;
+import posix;
 import path use Path;
 import fs;
 
@@ -28,7 +29,17 @@ fn makeRoot(name: &str) Path trust {
   #if #os == .windows { variable = "TEMP"; }
   let temp = libc.getenv(variable);
   require(#if #os == .windows { temp != null } #else { true }, "TEMP is set");
-  let tempPath = if temp != null {Path.from(cstr.fromPtr(temp).view())} else {Path.from("/tmp")};
+  var tempPath = if temp != null {Path.from(cstr.fromPtr(temp).view())} else {Path.from("/tmp")};
+  // macOS keeps temporary folders under /var and /tmp, which are links into /private, and names the
+  // current folder by where the link leads
+  #if #os == .macos {
+    var text = String.from(tempPath.view());
+    let real = posix.realpath(text.cstr(), null);
+    if real != null {
+      tempPath = Path.from(cstr.fromPtr(real).view());
+      libc.free(real);
+    }
+  }
   var root = Path.from("");
   match fs.absolute(&tempPath) {
     case let Ok(t) { root = t.join(name); }

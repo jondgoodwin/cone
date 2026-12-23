@@ -42,6 +42,16 @@ struct Ev {
   hi: u32;
 }
 
+// macOS's struct kevent
+struct Kev {
+  pub ident: usize;
+  pub filter: i16;
+  pub flags: u16;
+  pub fflags: u32;
+  pub data: i64;
+  pub udata: usize;
+}
+
 extern {
   fn @c(system) CreateProcessW(app: *u16, cmd: *u16, pa: *u8, ta: *u8, inherit: i32, flags: u32,
       env: *u8, cwd: *u16, si: *u8, pi: *u8) i32;
@@ -50,16 +60,20 @@ extern {
   fn @c(system) GetQueuedCompletionStatus(port: usize, bytes: *u32, key: *usize, ov: *usize, ms: u32) i32;
   fn @c(system) CloseHandle(h: usize) i32;
   fn @c epoll_create1(flags: i32) i32;
+  fn @c kqueue() i32;
+  fn @c kevent(kq: i32, changes: *Kev, nchanges: i32, events: *Kev, nevents: i32, limit: *i64) i32;
   fn @c epoll_wait(epfd: i32, events: *Ev, max: i32, timeout: i32) i32;
   fn @c close(fd: i32) i32;
   fn @c("posix_spawn") lxSpawn(pid: *i32, path: *u8, fa: *u8, attr: *u8, argv: *usize, envp: *usize) i32;
   fn @c("kill") lxKill(pid: i32, sig: i32) i32;
 }
 
-// The test's port: Linux's epoll instance, Windows' completion port
+// The test's port: Linux's epoll instance, macOS's kqueue, Windows' completion port
 fn openPort() usize {
   #if #os == .windows {
     CreateIoCompletionPort(0xFFFFFFFFFFFFFFFFusize, 0usize, 0usize, 1u32)
+  } #elif #os == .macos {
+    usize.from(kqueue())
   } #else {
     usize.from(epoll_create1(0i32))
   }
@@ -83,6 +97,12 @@ fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool {
     GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
     if ovp == 0usize {return false;}
     sh.udpCompleted(ovp as *OpCore, bytes, out);
+    true
+  } #elif #os == .macos {
+    var ev = Kev(0usize, 0i16, 0u16, 0u32, 0i64, 0usize);
+    var limit: Array[i64, 2] = [i64.from(ms / 1000u32), i64.from(ms % 1000u32) * 1000000i64];
+    if kevent(i32.from(port), null, 0i32, &mut ev as *Kev, 1i32, &mut limit as *i64) < 1i32 {return false;}
+    sh.udpReady(u32.from(ev.udata & 0xFFFFFFFFusize), u32.from(ev.udata >> 32usize), eventBits(&mut ev as usize), out);
     true
   } #else {
     var ev = Ev(0u32, 0u32, 0u32);
