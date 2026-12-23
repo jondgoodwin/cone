@@ -1218,12 +1218,22 @@ pub struct World {
       }
     }
     let warm = settings.warmStart;
+    // With no contact on a joint and warm starting on, the contacts are solved four at a time (batch.cone)
+    let batched = warm && activeJoints.len() == 0usize && active.len() > 0usize;
+    var rows = makeRows();
+    if batched {
+      buildRows(self, &uni rows, soft, softStatic);
+      refreshRows(self, &uni rows);
+    }
     var s = 0;
     while s < substeps {
       self.integrateVelocities(h);
       a = 0usize;
       while a < activeJoints.len() { let ci = usize.from(*activeJoints[a]); warmStartJoint(self, ci); a = a + 1usize; }
-      if warm {
+      if batched {
+        syncIn(self, &uni rows);
+        warmRows(&uni rows);
+      } else if warm {
         a = 0usize;
         while a < active.len() { let ci = usize.from(*active[a]); warmStartContact(self, ci); a = a + 1usize; }
       } else {
@@ -1232,18 +1242,20 @@ pub struct World {
       }
       let odd = (s % 2) == 1;
       self.sweepJoints(true, invH, h, jsoft);
-      self.sweepActive(true, odd, invH, soft, softStatic);
+      if batched { sweepRows(self, &uni rows, true, odd, invH); } else { self.sweepActive(true, odd, invH, soft, softStatic); }
       var rep = 1;
       while rep < sweeps {
         self.sweepJoints(true, invH, h, jsoft);
         self.sweepContacts(&artic, true, odd != ((rep % 2) == 1), invH, soft, softStatic);
         rep = rep + 1;
       }
+      if batched { syncOut(self, &uni rows); }
       self.integratePositions(h);
+      if batched { refreshRows(self, &uni rows); }
       var r = 0;
       while r < settings.relaxIterations {
         self.sweepJoints(false, invH, h, jsoft);
-        self.sweepActive(false, !odd, invH, soft, softStatic);
+        if batched { sweepRows(self, &uni rows, false, !odd, invH); } else { self.sweepActive(false, !odd, invH, soft, softStatic); }
         r = r + 1;
       }
       rep = 1;
@@ -1252,10 +1264,12 @@ pub struct World {
         self.sweepContacts(&artic, false, odd == ((rep % 2) == 1), invH, soft, softStatic);
         rep = rep + 1;
       }
+      if batched && settings.relaxIterations > 0 { syncOut(self, &uni rows); }
       substepSeconds = h;
       self.breakJoints(h);
       s = s + 1;
     }
+    if batched { writeBack(self, &uni rows); }
     a = 0usize;
     while a < active.len() { let ci = usize.from(*active[a]); let thr = settings.restitutionThreshold; applyRestitution(self, ci, thr); a = a + 1usize; }
   }

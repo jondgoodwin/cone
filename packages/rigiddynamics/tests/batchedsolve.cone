@@ -1,0 +1,75 @@
+// The contacts are solved four at a time over rows in structure-of-arrays form
+// (batch.cone) when warm starting is on and no joint is active; otherwise one at a
+// time (the scalar sweep in world.cone). The two are meant to give the same answer
+// to the last bit, so a pile of boxes and spheres is run both ways and every body
+// is compared.
+//
+// The scalar run is made by adding one point joint between two bodies far above the
+// pile: an active joint turns the batched path off for the whole world, and the
+// joint's bodies touch nothing in the pile, so the pile cannot tell the difference
+// except through the solver that handles it. Those two bodies are created after the
+// pile, so the pile's ids are the same in both worlds.
+
+mod batchedsolve;
+
+import testing use *;
+import collections use List;
+import geomath use *;
+import rigidcollide use *;
+import rigiddynamics use *;
+
+// Runs the pile for `steps` steps; `scalar` adds the far joint. Returns each pile body's position.
+fn run(scalar: bool, steps: i32, out: &uni List[Vec3]) {
+  var w = World.make();
+  w.settings.sleepEnabled = false;
+  let floorS = w.addShape(Shape.single(Prim.box(Vec3(20., 1., 20.))));
+  let boxS = w.addShape(Shape.single(Prim.box(Vec3(0.5, 0.5, 0.5))));
+  let ballS = w.addShape(Shape.single(Prim.sphere(0.4)));
+  w.createBody(BodyDef.staticAt(floorS, Vec3(0., -1., 0.)));
+  var ids = List[BodyId]();
+  var k = 0;
+  while k < 6 {
+    ids.push(w.createBody(BodyDef.dynamicAt(boxS, Vec3(0.1 * f32.from(k % 2), 0.5 + 1.02 * f32.from(k), 0.))));
+    k = k + 1;
+  }
+  k = 0;
+  while k < 6 {
+    ids.push(w.createBody(BodyDef.dynamicAt(ballS, Vec3(3. + 0.3 * f32.from(k % 3), 0.4 + 0.9 * f32.from(k), 0.2 * f32.from(k)))));
+    k = k + 1;
+  }
+  k = 0;
+  while k < 4 {
+    ids.push(w.createBody(BodyDef.dynamicAt(boxS, Vec3(-3. + 0.7 * f32.from(k), 0.5 + 0.2 * f32.from(k), 1. - 0.1 * f32.from(k)))));
+    k = k + 1;
+  }
+  if scalar {
+    let a = w.createBody(BodyDef.dynamicAt(ballS, Vec3(0., 50., 10.)));
+    let b = w.createBody(BodyDef.dynamicAt(ballS, Vec3(1., 50., 10.)));
+    w.addPointJoint(a, b, Vec3(0.5, 50., 10.));
+  }
+  var i = 0;
+  while i < steps { w.step(1. / 60.); i = i + 1; }
+  k = 0;
+  while k < 16 { out.push(w.positionOf(ids[usize.from(k)])); k = k + 1; }
+}
+
+fn main() i32 {
+  var batched = List[Vec3]();
+  var scalar = List[Vec3]();
+  run(false, 300, &uni batched);
+  run(true, 300, &uni scalar);
+  expectInt(i64.from(batched.len()), 16, "the batched run has all 16 bodies");
+  var same = 0;
+  var k = 0usize;
+  while k < batched.len() {
+    let p = batched[k];
+    let q = scalar[k];
+    if p.x == q.x && p.y == q.y && p.z == q.z { same = same + 1; }
+    k = k + 1usize;
+  }
+  expectInt(i64.from(same), 16, "every body ends where the scalar solver puts it, to the last bit");
+  // The pile is not trivially at rest: the first box stands and the spheres have come down
+  expectBool(batched[0usize].y > 0.4 && batched[0usize].y < 0.6, true, "the bottom box rests on the floor");
+  expectBool(batched[6usize].y < 1., true, "a sphere has fallen to the floor");
+  done()
+}
