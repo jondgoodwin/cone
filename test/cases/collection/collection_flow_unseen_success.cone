@@ -1,0 +1,75 @@
+// What a call the checker cannot see into still allows (row 1707, beside collection_flow_unseen_trait_object
+// and collection_flow_unseen_virtual_receiver, which refuse). A view live across a call of a trait object is
+// refused only where it is into something a shared owner reaches. These stay accepted: a call the checker
+// can see, whose body changes nothing shared; a view into a list held through a plain local, with no shared
+// owner on the way, across a trait object's method; a view into a second list across a trait object's method
+// that replaces the first; and a method called on the view itself ('Error.report' calls 'cause.toText').
+
+mod collection_flow_unseen_success;
+
+import collections use *;
+import stdio use *;
+
+fn mkL() List[u8] { var l = List[u8](); l.push(65u8); l.push(66u8); l }
+
+struct H { pub rc: Rc[mut, List[u8]]; }
+trait Kick { pub fn kick(self: &); }
+struct Wiper is Kick {
+  pub rc: Rc[mut, List[u8]];
+  pub fn kick(self: &) { let wx = self.rc; var sw = mkL(); *wx <-> sw; }
+}
+struct Holder { pub k: Uni[Kick]; }
+
+// a call whose body is visible and changes nothing shared
+fn touch(n: i64) i64 { n + 1 }
+fn seenCall(h: &H) {
+  let v = (*h.rc).view();
+  printInt(touch(1));
+  printInt(i64.from(v[0usize]));
+  printStr("\n");
+}
+
+// a view into a plain local list, across a trait object's method that replaces another list
+fn localView() {
+  let w = Holder(Uni[Wiper](Wiper(Rc[mut, List[u8]](mkL()))));
+  let local = mkL();
+  let v = local.view();
+  w.k.kick();
+  printInt(i64.from(v[1usize]));
+  printStr("\n");
+}
+
+// a view into a list a caller lends read-only, across the same method
+fn otherList(other: &List[u8]) {
+  let w = Holder(Uni[Wiper](Wiper(Rc[mut, List[u8]](mkL()))));
+  let v = other.view();
+  w.k.kick();
+  printInt(i64.from(v[0usize]));
+  printStr("\n");
+}
+
+// a method called on the view itself, a trait's, that holds the way back to nothing
+trait Show { pub fn show(self: &) i64; pub fn next(self: &) Option[&<Show]; }
+struct Leaf is Show {
+  pub n: i64;
+  pub fn show(self: &) i64 { n }
+  pub fn next(self: &) Option[&<Show] { None }
+}
+fn onView(s: &<Show) {
+  match s.next() {
+    case let Some(c) { printInt(c.show()); }
+    case is None { printStr("none"); }
+  }
+  printStr("\n");
+}
+
+fn main() {
+  let o = Rc[mut, List[u8]](mkL());
+  let h = H(o);
+  seenCall(&h);
+  localView();
+  let mine = mkL();
+  otherList(&mine);
+  let leaf = Leaf(7);
+  onView(&leaf);
+}
