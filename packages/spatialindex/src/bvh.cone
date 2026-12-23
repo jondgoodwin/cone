@@ -35,12 +35,15 @@ pub struct Bvh[T: Copy] {
   // valid while 'wideOk'; any other change to the tree drops it (see widetree.cone)
   wide: WideTree;
   wideOk: bool;
+  // 'wide' was made from the tree's present shape: only boxes changed since
+  // (insert, remove and move clear it; setBox and moveRefit do not)
+  wideShape: bool;
 
   /// An empty tree whose leaf boxes are fat by `margin` on every side
   /// (0 makes them exact).
   pub fn create(margin: f32) Bvh[T] {
     Bvh[T](Items[T].create(), BvhTree.create(), margin, PairBook.create(),
-      List[u32](), List[Pair[T]](), WideTree.create(), false)
+      List[u32](), List[Pair[T]](), WideTree.create(), false, false)
   }
 
   /// How many items are in the tree.
@@ -78,6 +81,7 @@ pub struct Bvh[T: Copy] {
   /// Puts an item in and gives the [`Proxy`] that names it.
   pub fn insert(self: &uni, box: Aabb3, handle: T) Proxy {
     wideOk = false;
+    wideShape = false;
     let p = items.add(box, handle);
     let leaf = tree.newLeaf(p.slot, box.expand(margin));
     (trust *items.cell(usize.from(p.slot))).x = leaf;
@@ -90,6 +94,7 @@ pub struct Bvh[T: Copy] {
   pub fn remove(self: &uni, p: Proxy) bool {
     if !items.alive(p) {return false;}
     wideOk = false;
+    wideShape = false;
     let si = usize.from(p.slot);
     let leaf = (trust *items.cell(si)).x;
     tree.removeLeaf(leaf);
@@ -144,6 +149,7 @@ pub struct Bvh[T: Copy] {
         if d.y > 0. {nb.max.y + d.y} else {nb.max.y},
         if d.z > 0. {nb.max.z + d.z} else {nb.max.z}));
     wideOk = false;
+    wideShape = false;
     tree.removeLeaf(leaf);
     tree.nodes[usize.from(leaf)].box = nb;
     tree.insertLeaf(leaf);
@@ -183,13 +189,19 @@ pub struct Bvh[T: Copy] {
   /// Recomputes every internal box from the leaves (after `setBox`).
   pub fn refit(self: &uni) {
     tree.refitAll();
-    makeWide();
+    if wideShape {
+      // the shape is the one the wide copy was made from: copy the boxes again
+      wide.refit(&tree);
+      wideOk = 3i32 * wide.depth + 4i32 <= 192i32;
+    }
+    else {makeWide();}
   }
 
   // Copies the binary tree into 'wide'. The four-wide walks need a stack of about
   // three entries a level; a tree too deep for it keeps the binary walk.
   fn makeWide(self: &uni) {
     wide.collapse(&tree);
+    wideShape = true;
     wideOk = 3i32 * wide.depth + 4i32 <= 192i32;
   }
 
