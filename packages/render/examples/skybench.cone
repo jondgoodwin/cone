@@ -18,6 +18,9 @@
 // 1200, 1530, 1710, 1752, 1834; the island's day 288 puts the sun at 36, 18, 2, -5 and
 // -12 degrees, which it prints), and PREFIX-hill-<hhmm>-plain.bmp and -aerial.bmp (for
 // 1200 and 1530): a ground and a far hill with and without the aerial perspective.
+// PREFIX-sky-el60, -el10, -el0, -elm4 and -elm10 (-preetham.bmp, -atmosphere.bmp) are the
+// brief's elevations, 60, 10, 0, -4 and -10 degrees, on midsummer day 172 (the island's
+// day never lifts the sun past 36 degrees).
 //
 // GPU_POWER_PREFERENCE=low-power runs it on the integrated GPU where there are two.
 
@@ -162,6 +165,20 @@ fn shoot(b: &uni Bench, t: &Target, which: u32, name: &String) {
 
 fn lum(c: Vec3) f32 { 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z }
 
+// The hour after noon at which the sun stands 'elRad' above the horizon (the sun falls from noon to midnight)
+fn hourForElevation(cfg: &DayConfig, elRad: f32) f32 {
+  var lo = 12.0f;
+  var hi = 24.0f;
+  var i = 0u32;
+  while i < 40u32 {
+    let mid = (lo + hi) * 0.5;
+    let sky = DaySky.at(cfg, mid);
+    if sky.sunElevation > elRad { lo = mid; } else { hi = mid; }
+    i = i + 1u32;
+  }
+  (lo + hi) * 0.5
+}
+
 fn main(argc: i32, argv: **u8) i32 {
   var prefix = String();
   var a = 1;
@@ -270,11 +287,16 @@ fn main(argc: i32, argv: **u8) i32 {
   if prefix.len() > 0usize {
     var pic = makeTarget(&uni b, SHOT_W, SHOT_H);
     let hours = [12.0f, 15.5, 17.175, 17.875, 18.575];
-    let labels = ["-sky-1200", "-sky-1530", "-sky-1710", "-sky-1752", "-sky-1834"];
+    let labels = ["-sky-1200", "-sky-1530", "-sky-1710", "-sky-1752", "-sky-1834", "-sky-el60", "-sky-el10", "-sky-el0", "-sky-elm4", "-sky-elm10"];
+    let elevations = [60.0f, 10., 0., -4., -10.];
     let hillLabels = ["-hill-1200", "-hill-1530"];
+    // The brief's elevations cannot be reached on the island's day (the sun peaks at 36 degrees): the second five
+    // are on midsummer day 172 at the same latitude and air, found by bisection on the hour
+    let cfg2 = DayConfig(45. * (pi / 180.), 172., 2.5, 0.85, 0.25);
     var h = 0usize;
-    while h < 5usize {
-      let sky = DaySky.at(&cfg, hours[h]);
+    while h < 10usize {
+      var sky = DaySky.at(&cfg, hours[if h < 5usize { h } else { 0usize }]);
+      if h >= 5usize { sky = DaySky.at(&cfg2, hourForElevation(&cfg2, radians(elevations[h - 5usize]))); }
       var encoder = b.device.createCommandEncoder();
       b.tables.setView(&uni b.device, &uni encoder, sky.sunDir, 1.7);
       b.device.queue.submit(encoder.finish());
