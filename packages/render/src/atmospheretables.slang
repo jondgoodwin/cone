@@ -88,7 +88,8 @@ void multiScatterMain(uint3 id : SV_DispatchThreadID, uint3 tid : SV_GroupThread
         float r = length(P);
         float sc = dot(P / r, sunDir);
         float3 tSun = transmittanceLookup(atmosphere, transmittanceTable, linearClamp, r, sc);
-        L += throughput * tSun * (sunVisible(atmosphere, r, sc) * saturate(sc) / ATM_PI) * atmosphere.ground.rgb;
+        // The light the ground reflects in is scattered on by the isotropic phase, as the air's is
+        L += throughput * tSun * (sunVisible(atmosphere, r, sc) * saturate(sc) / ATM_PI) * atmosphere.ground.rgb * uniformPhase;
     }
     sharedMulti[tid.z] = f;
     sharedLight[tid.z] = L;
