@@ -44,12 +44,12 @@ fn work(i: u64) u64 {
 // The array the loops fill, a raw pointer a scheduled loop's closure moves to
 // the workers: Sendable on trust, the loop's owner keeping the array alive
 // until it has finished
-struct Out is Sendable {
+struct Out is trust Sendable {
   pub p: *u64;
 }
 
 // The items from 'base' on, which an inner loop fills
-fn bodyCell(out: *u64, base: usize, lo: usize, hi: usize) {
+fn bodyCell(out: *u64, base: usize, lo: usize, hi: usize) trust {
   var i = base + lo;
   while i < base + hi {
     *(out + i) = mix(u64.from(i), work(u64.from(i)));
@@ -58,7 +58,7 @@ fn bodyCell(out: *u64, base: usize, lo: usize, hi: usize) {
 }
 
 // nest 1: this body calls parallelRange over its items too
-fn bodyFill(out: *u64, nest: u64, lo: usize, hi: usize) {
+fn bodyFill(out: *u64, nest: u64, lo: usize, hi: usize) trust {
   if nest == 1u64 {
     // an inner loop over this piece's items, in a loop of its own
     actors.parallelRange(0usize, hi - lo, 4usize, fn(a: usize, b: usize) [out, lo] { bodyCell(out, lo, a, b); });
@@ -71,7 +71,7 @@ fn bodyFill(out: *u64, nest: u64, lo: usize, hi: usize) {
   }
 }
 
-fn correct(out: *u64, n: usize) bool {
+fn correct(out: *u64, n: usize) bool trust {
   var i = 0usize;
   while i < n {
     if *(out + i) != mix(u64.from(i), work(u64.from(i))) {
@@ -83,7 +83,7 @@ fn correct(out: *u64, n: usize) bool {
 }
 
 // One blocking loop, checked
-fn oneLoop(iter: u64, id: u64) {
+fn oneLoop(iter: u64, id: u64) trust {
   let n = usize.from(1u64 + (iter * 37u64 + id * 101u64) % 3000u64);
   let grain = usize.from(1u64 + iter % 40u64);
   let out = libc.calloc(n, 8usize) as *u64;
@@ -104,11 +104,11 @@ struct Waiting {
 }
 
 // The Waiting a scheduled loop's onDone is handed
-struct WaitingRef is Sendable {
+struct WaitingRef is trust Sendable {
   pub p: *Waiting;
 }
 
-fn waitingDone(w: *Waiting) {
+fn waitingDone(w: *Waiting) trust {
   if !correct((*w).out, (*w).n) {
     counts.failures.add(1u64);
   }
@@ -116,7 +116,7 @@ fn waitingDone(w: *Waiting) {
   (*w).flag.store(1u64);
 }
 
-fn oneScheduled(iter: u64, id: u64) {
+fn oneScheduled(iter: u64, id: u64) trust {
   let n = usize.from(1u64 + (iter * 53u64 + id * 17u64) % 2000u64);
   let out = libc.calloc(n, 8usize) as *u64;
   var w = Waiting(Atomic[u64].of(0u64), out, n);
