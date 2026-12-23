@@ -119,6 +119,8 @@ struct ByteIn['a] {
   frames: List[usize];   // the room for each open record, sequence or map: its count, then how many have been given
   top: usize;            // how much of 'frames' is open
   depth: usize;
+  cn: usize;             // the innermost open one's count, and how many it has given: kept here, not in 'frames', so each
+  ca: usize;             // member asks only these two words; 'frames' holds the ones that open around it
 
   fn left(self: &) usize { self.data.len - self.pos }
 
@@ -259,9 +261,11 @@ struct ByteIn['a] {
     self.enter()?;
     let t = self.top;
     if t + 2usize > self.frames.len() { self.growFrames(); }
-    self.frames[t] = n;
-    self.frames[t + 1usize] = 0usize;
+    self.frames[t] = self.cn;
+    self.frames[t + 1usize] = self.ca;
     self.top = t + 2usize;
+    self.cn = n;
+    self.ca = 0usize;
     Ok[void, DataError](nil)
   }
 
@@ -273,17 +277,18 @@ struct ByteIn['a] {
 
   // The position of the next member of the innermost open one, or None at its end (closing it)
   fn nextMember(self: &uni) Option[usize] {
+    let at = self.ca;
+    if at < self.cn {
+      self.ca = at + 1usize;
+      return Some[usize](at);
+    }
     let k = self.top;
     if k < 2usize { return None; }
-    let n = *self.frames[k - 2usize];
-    let at = *self.frames[k - 1usize];
-    if at >= n {
-      self.top = k - 2usize;
-      self.leave();
-      return None;
-    }
-    self.frames[k - 1usize] = at + 1usize;
-    Some[usize](at)
+    self.cn = *self.frames[k - 2usize];
+    self.ca = *self.frames[k - 1usize];
+    self.top = k - 2usize;
+    self.leave();
+    None
   }
 
   // After the value: nothing may follow
