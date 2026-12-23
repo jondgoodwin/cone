@@ -97,7 +97,7 @@
 //!   e.encode(fields, out)  e.startBlock(out)  e.field(name, value, sensitive, out)
 //!   e.setPeerTableSize(n)  e.dynamicTable()
 //! HpackDecoder.make(cfg)                                      (THE DECODER)
-//!   d.decode(block, out)  d.settingSent()  d.settingAcknowledged()  d.dynamicTable()
+//!   d.decode(block, out)  d.decodeWith(block, ctx, &visit)  d.settingSent()  d.settingAcknowledged()  d.dynamicTable()
 //! HpackError: e.kind  e.detail  e.isConnectionError()  String() <- e  (HPACK ERRORS)
 //! HpackErrorKind: Malformed TooLarge Abandoned
 //! DynamicTable.make(maxSize)                                  (TABLES)
@@ -181,7 +181,14 @@
 //!
 //! `decode` takes a whole header block (the HTTP/2 layer joins
 //! a HEADERS frame's fragment to its CONTINUATIONs first, bounding their
-//! total) and appends its fields to a list. Its table starts at 4096 bytes,
+//! total) and appends its fields to a list. `decodeWith` is the same decoding
+//! with a visitor in place of the list: it is given a context you lend and each
+//! field's name and value as views (into the block, the table or the decoder's
+//! scratch, valid for that call only), so no String is made for a field; what it
+//! builds goes into the context, since the compiler lets a callable that is given
+//! views keep them unless it is shared and changes nothing it captures. On an error
+//! the caller drops what the visitor saw, which may be a prefix of the block.
+//! Its table starts at 4096 bytes,
 //! as the peer's encoder assumes until it reads our SETTINGS. The driver
 //! tells it two things about our SETTINGS_HEADER_TABLE_SIZE, which is
 //! `headerTableSize`: `settingSent` when it goes out (the peer may raise its
