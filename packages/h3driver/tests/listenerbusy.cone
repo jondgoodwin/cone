@@ -297,7 +297,7 @@ fn bindPeer(r: &uni Rig, at: SocketAddr, bound: &uni SocketAddr) Handle {
 // 'count' clients' first datagrams, from at most 500 sockets (Linux gives a process 1024 descriptors) that read
 // nothing, 16 at a time, the server turned until it has taken each batch. Answers the most connections the
 // server held after any batch
-fn flood(r: &uni Rig, con: &Uni[H3Connector], count: u32) usize {
+fn flood(r: &uni Rig, con: &imm Uni[H3Connector], count: u32) usize {
   let to = SocketAddr.localhost(r.port);
   var sockets = count;
   if sockets > 500u32 {sockets = 500u32;}
@@ -368,7 +368,7 @@ fn flood(r: &uni Rig, con: &Uni[H3Connector], count: u32) usize {
 }
 
 // Both listeners flooded, then a real client on each
-fn bothFlooded(r: &uni Rig, con: &Uni[H3Connector]) {
+fn bothFlooded(r: &uni Rig, con: &imm Uni[H3Connector]) {
   let l = match r.server.listen(&uni r.lp,SocketAddr.localhost(0u16), serverCtx(10000i64), 10u64) {
     case let Ok(id) {id}
     case let Err(f) {panic("the server could not listen again")}
@@ -403,7 +403,7 @@ fn bothFlooded(r: &uni Rig, con: &Uni[H3Connector]) {
 }
 
 // A flood of 'count', then a real client
-fn flooded(r: &uni Rig, con: &Uni[H3Connector], count: u32) {
+fn flooded(r: &uni Rig, con: &imm Uni[H3Connector], count: u32) {
   let half = u64.from(r.half);
   let most = flood(r, con, count);
   expectUInt(u64.from(most), half,"2: forged connections never hold more than half the places");
@@ -428,7 +428,7 @@ fn flooded(r: &uni Rig, con: &Uni[H3Connector], count: u32) {
 
 // Its second Initial (with the token) is sent first from another address when 'replay' says so, then, waitMs
 // later, from its own
-fn answerRetry(r: &uni Rig, con: &Uni[H3Connector], replay: bool, waitMs: i64) {
+fn answerRetry(r: &uni Rig, con: &imm Uni[H3Connector], replay: bool, waitMs: i64) {
   let to = SocketAddr.localhost(r.port);
   var bound = SocketAddr.localhost(0u16);
   let sock = bindPeer(r, SocketAddr.localhost(0u16), &uni bound);
@@ -485,18 +485,18 @@ fn main() i32 {
   // forged Initials are let in until they hold half, and not one fewer
   {
     var r = makeRig(100u32, 4000i64);
-    flooded(&uni r, &con, 150u32);
+    flooded(&uni r, &imm con, 150u32);
     waitLive(&uni r, 0usize, 8000i64);
     expectUInt(u64.from(r.server.live()), 0u64, "2: the flood's connections end at the handshake deadline");
     let before = r.server.stats().retriesSent;
-    let most = flood(&uni r, &con, 60u32);
+    let most = flood(&uni r, &imm con, 60u32);
     expectUInt(u64.from(r.server.live()), 50u64, "2: the handshaking count came back to 0");
     expectUInt(r.server.stats().retriesSent - before, 10u64, "2: and the rest of these were sent a Retry");
     finishRig(&uni r);
   }
   {
     var r = makeRig(100u32, 10000i64);
-    flooded(&uni r, &con, 2000u32);
+    flooded(&uni r, &imm con, 2000u32);
     finishRig(&uni r);
   }
 
@@ -519,13 +519,13 @@ fn main() i32 {
     expect(r.cls[m].closed && !r.cls[m].connected, "3: a client that refuses the certificate fails");
     waitLive(&uni r, 3usize, 8000i64);
     expectUInt(u64.from(r.server.live()), 3u64, "3: and its connection is gone from the server");
-    let most = flood(&uni r, &con, 20u32);
+    let most = flood(&uni r, &imm con, 20u32);
     expectUInt(u64.from(r.server.live()), 8u64, "3: the three open and the failed one hold no handshaking place");
     expectUInt(r.server.stats().retriesSent, 15u64, "3: five forged were let in");
     closeAll(&uni r);
     waitLive(&uni r, 0usize, 8000i64);
     expectUInt(u64.from(r.server.live()), 0u64, "3: everything ends");
-    let again = flood(&uni r, &con, 20u32);
+    let again = flood(&uni r, &imm con, 20u32);
     expectUInt(u64.from(r.server.live()), 5u64, "3: and the count is 0 after normal connections close");
     finishRig(&uni r);
   }
@@ -533,8 +533,8 @@ fn main() i32 {
   // 4. Tokens. (3 places: busy with one handshaking, which one forged Initial is)
   {
     var r = makeRig(3u32, 20000i64);
-    let most = flood(&uni r, &con, 1u32);
-    answerRetry(&uni r, &con, true, 0i64);
+    let most = flood(&uni r, &imm con, 1u32);
+    answerRetry(&uni r, &imm con, true, 0i64);
     let s = r.server.stats();
     expectUInt(s.retriesSent, 1u64, "4: one Retry");
     expectUInt(s.tokensRefused, 1u64, "4: the token replayed from another address is refused");
@@ -544,8 +544,8 @@ fn main() i32 {
   }
   {
     var r = makeRig(3u32, 20000i64);
-    let most = flood(&uni r, &con, 1u32);
-    answerRetry(&uni r, &con, false, 5300i64);
+    let most = flood(&uni r, &imm con, 1u32);
+    answerRetry(&uni r, &imm con, false, 5300i64);
     let s = r.server.stats();
     expectUInt(s.tokensRefused, 1u64, "4: a token older than 5 s is refused");
     expectUInt(s.tokensAccepted, 0u64, "4: and is not accepted");
@@ -556,7 +556,7 @@ fn main() i32 {
   // 5. Our own client through a Retry
   {
     var r = makeRig(3u32, 20000i64);
-    let most = flood(&uni r, &con, 1u32);
+    let most = flood(&uni r, &imm con, 1u32);
     let n = dial(&uni r);
     waitAnswer(&uni r, n, 8000i64);
     expect(r.cls[n].connected, "5: our client connects through a Retry");
@@ -571,7 +571,7 @@ fn main() i32 {
   // 6. Two listeners
   {
     var r = makeRig(100u32, 10000i64);
-    bothFlooded(&uni r, &con);
+    bothFlooded(&uni r, &imm con);
     finishRig(&uni r);
   }
 
