@@ -1,0 +1,67 @@
+// Row 1668 (lane 5607): textcodec against encoding_rs. codecbench <op> <dir>   ops: dec16 dec1252 enc16 enc1252
+mod codecbench;
+
+import stdio use *;
+import collections use List, String;
+import time use Instant;
+import fs use readFile;
+import path use Path;
+import env;
+import textcodec;
+
+const minNs = 400000000u64;
+
+fn fnv(t: &Array[u8]) u64 {
+  var h = 0xcbf29ce484222325u64;
+  var i = 0usize;
+  while i < t.len {
+    h = (h ^ u64.from(t[i])) * 0x100000001b3u64;
+    i = i + 1usize;
+  }
+  h
+}
+
+fn load(dir: &str, name: &str) String {
+  var p = String.from(dir);
+  p.append("/");
+  p.append(name);
+  match readFile(&Path.from(p.view())) {
+    case let Ok(t) { return t; }
+    case let Err(e) { printStr("WRONG: cannot read\n"); return String(); }
+  }
+}
+
+fn main() i32 {
+  let a = env.args();
+  if a.len() < 3usize { printStr("usage: codecbench op dir\n"); return 2i32; }
+  let op = a[1usize].view();
+  let dir = a[2usize].view();
+  var file = "mis.txt";
+  if op == "dec16" { file = "mis.u16le"; }
+  if op == "dec1252" { file = "mis.cp1252"; }
+  let text = load(dir, file);
+  let v = text.view() as &Array[u8];
+  let sv = text.view();
+  let t0 = Instant.now();
+  var passes = 0u64;
+  var el = 0u64;
+  var outS = String();
+  var outL = List[u8]();
+  while el < minNs {
+    if op == "dec16" { outS = textcodec.decodeUtf16LeReplacing(v); }
+    else if op == "dec1252" { outS = textcodec.decodeWindows1252(v); }
+    else if op == "enc16" { outL = textcodec.encodeUtf16Le(sv, false); }
+    else {
+      match textcodec.encodeWindows1252(sv) {
+        case let Ok(l) { outL = l; }
+        case let Err(e) { printStr("WRONG: encode refused\n"); return 1i32; }
+      }
+    }
+    passes = passes + 1u64;
+    el = u64.from((Instant.now() - t0).nanos());
+  }
+  if op == "dec16" || op == "dec1252" { printStr("OUT len "); printUInt(u64.from(outS.len())); printStr(" fnv "); printUInt(fnv(outS.view() as &Array[u8])); printStr("\n"); }
+  else { printStr("OUT len "); printUInt(u64.from(outL.len())); printStr(" fnv "); printUInt(fnv(outL.view())); printStr("\n"); }
+  printUInt(el / passes); printStr("\n");
+  0i32
+}

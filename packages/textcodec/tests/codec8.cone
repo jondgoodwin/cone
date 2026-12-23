@@ -134,5 +134,28 @@ fn main() i32 {
   expectInt(refusal(encodeWindows1252("é\U0001F600")), 1002i64, "Windows-1252 refuses an emoji after e-acute (2 bytes)");
   expectInt(refusal(encodeWindows1252("\u0081\u008D\u008F\u0090\u009D")), 0i64, "Windows-1252 holds the five C1 controls");
   expectInt(refusal(encodeWindows1252("Ā")), 1000i64, "Windows-1252 refuses U+0100");
+  expectInt(refusal(encodeWindows1252("―")), 1000i64, "Windows-1252 refuses U+2015, between its dash and its quote");
+  expectInt(refusal(encodeWindows1252("‒")), 1000i64, "Windows-1252 refuses U+2012, below its dash");
+  expectInt(refusal(encodeWindows1252("※")), 1000i64, "Windows-1252 refuses U+203B, above its angle quote");
+
+  // a char that is not ASCII at each place in a run of ASCII (the encoders copy sixteen bytes
+  // at a time and take the first such char alone): the bytes are the run with one byte changed
+  var p = 0usize;
+  var placedOk = 0u64;
+  while p < 40usize {
+    var want = List[u8].withCapacity(40usize);
+    var t = String();
+    var q = 0usize;
+    while q < 40usize {
+      if q == p { t.appendBytes("“"); want.push(0x93u8); } else { t.appendByte(u8.from(0x61u32 + u32.from(q % 7usize))); want.push(u8.from(0x61u32 + u32.from(q % 7usize))); }
+      q = q + 1usize;
+    }
+    match encodeWindows1252(t.view()) {
+      case let Ok(got) { if got.view() == want.view() { placedOk = placedOk + 1u64; } }
+      case is Err { }
+    }
+    p = p + 1usize;
+  }
+  expectUInt(placedOk, 40u64, "a quote at each of 40 places in a run is one byte 93 there, the rest unchanged");
   done()
 }
