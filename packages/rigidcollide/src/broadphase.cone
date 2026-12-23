@@ -55,8 +55,6 @@ fn byKey(a: &SortKey, b: &SortKey) i32 {
   if a.key < b.key { -1i32 } else if a.key > b.key { 1i32 } else if a.id < b.id { -1i32 } else if a.id > b.id { 1i32 } else { 0i32 }
 }
 
-fn byId(a: &u32, b: &u32) i32 { if *a < *b { -1i32 } else if *a > *b { 1i32 } else { 0i32 } }
-
 // A node of the tree the queries use: a leaf (count > 0) holds 'count' ids from 'first' on in the order list; an inner node
 // (count == 0) has its left child next to it and its right child at 'first'.
 struct TreeNode {
@@ -78,7 +76,7 @@ struct LeafEntry {
 // Sorts a query's ids ascending: an insertion sort for the few a ray finds, the library sort for a long list.
 fn sortIds(out: &uni List[u32]) {
   let n = out.len();
-  if n > 24usize { out.sortBy(&byId); return; }
+  if n > 24usize { out.sortByIntKey(fn(x: &u32) u64 { u64.from(*x) }); return; }
   var a = 1usize;
   while a < n {
     var b = a;
@@ -98,12 +96,8 @@ struct TreeJob {
   depth: u32;
 }
 
-// Whether the ray from o, whose reciprocal direction is inv, crosses the box lo..hi within maxT (the slab test of rayBoxEnter).
-// A ray with a finite direction never computes a NaN here: a component of 1e-20 or less is read as 1e-20, so its reciprocal is
-// finite, and a ray lying in a face plane gets 0. A NaN (0 times infinity) needs an infinite direction and a box infinite along the
-// same axis. `maxf` and `minf` return their second argument when the first is a NaN, and a NaN second argument gives a NaN that the
-// next call (or the last one: the 0 and maxT) replaces; so the bounds are chained in the order below, with 0 and maxT last, and a
-// box infinite both ways along that axis is kept (tests/raynan). Moving 0 or maxT to the front of the chain lets a NaN decide.
+// Whether the ray from o, whose reciprocal direction is inv (from `rayRecip`, so no slab is a NaN), crosses the box lo..hi
+// within maxT (the slab test of rayBoxEnter).
 fn rayBoxHit(o: Vec3, inv: Vec3, lo: Vec3, hi: Vec3, maxT: f32) bool inline {
   let x1 = (lo.x - o.x) * inv.x;
   let x2 = (hi.x - o.x) * inv.x;
@@ -357,8 +351,7 @@ pub struct SweepAndPrune is Default, BroadPhase {
   /// Replaces `out` with the ids, ascending, of the bodies whose layer meets mask and whose boxes the ray crosses within maxT.
   pub fn queryRay(self: &uni, origin: Vec3, dir: Vec3, maxT: f32, mask: u32, out: &uni List[u32]) {
     out.clear();
-    let inv = Vec3(if dir.x.abs() > 1.0e-20 { 1. / dir.x } else { 1.0e20 }, if dir.y.abs() > 1.0e-20 { 1. / dir.y } else { 1.0e20 },
-                       if dir.z.abs() > 1.0e-20 { 1. / dir.z } else { 1.0e20 });
+    let inv = Vec3(rayRecip(dir.x), rayRecip(dir.y), rayRecip(dir.z));
     if treeReady() {
       if nodes.len() == 0usize { return; }
       // the build caps the tree at MaxTreeDepth deep, so this stack of 64 always holds

@@ -79,10 +79,20 @@ pub fn mat3Scale(a: Mat3, s: f32) Mat3 {
 }
 
 // The smaller and the larger of two numbers as one compare and select. `f32.min` and `f32.max` follow IEEE minimum and maximum
-// (a NaN and the sign of zero are kept), which the compiler writes as about ten instructions each; the hot loops of the broad
-// phase, the ray casts and the solver have no NaN to keep.
+// (a NaN and the sign of zero are kept), which the compiler writes as about ten instructions each; the ray casts' slab tests,
+// which meet no NaN (see `rayRecip`), and the mesh build have none to keep.
 fn minf(a: f32, b: f32) f32 inline { if a < b { a } else { b } }
 fn maxf(a: f32, b: f32) f32 inline { if a > b { a } else { b } }
+
+// The reciprocal of one component of a ray's direction, for a slab test. A component of 1e-20 or less is read as 1e-20, and an
+// infinite one gives 1e-20 with its sign, not 0. So the reciprocal is finite and never 0, and a slab of a ray with a finite
+// origin is never a NaN (0 times infinity), whatever the box: no box the ray touches is dropped by one (tests/raynan).
+fn rayRecip(d: f32) f32 inline {
+  if d.abs() > 1.0e-20 {
+    let r = 1. / d;
+    if r != 0. { r } else if d > 0. { 1.0e-20 } else { -1.0e-20 }
+  } else { 1.0e20 }
+}
 
 // A box grown to hold another box or a point, with `minf` and `maxf` in place of `Vec3.min` and `Vec3.max` (which keep a NaN, at six IEEE minimums or maximums a box).
 fn boxUnion(a: Aabb3, o: Aabb3) Aabb3 inline {

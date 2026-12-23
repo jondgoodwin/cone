@@ -1,9 +1,11 @@
 // Rays that make a slab test compute a NaN must still find the boxes they touch: a walk that keeps one box too many costs a
-// leaf test, one that drops a box loses a hit. Two cases:
+// leaf test, one that drops a box loses a hit. Three cases:
 //  1. rays parallel to an axis, with origins on integer grid planes, so they lie in box faces and in tree nodes' planes
 //     (boxes have integer corners); the tree's answer and the scan's equal what #2640's slab test (IEEE minimum and maximum) finds;
 //  2. a ray whose direction is infinite along x (its reciprocal is 0) against a box that is infinite along x: 0 times infinity
-//     is NaN in both slabs of that axis, and the box is touched.
+//     is NaN in both slabs of that axis, and the box is touched;
+//  3. a ray infinite along one axis and moving along the next, against a box infinite one way only, the way the ray goes: the
+//     box is touched further along the next axis, and a NaN in one slab of the two must not cap the distance at 0.
 
 mod raynan;
 
@@ -90,6 +92,47 @@ fn infCase(ax: usize, dirAlong: f32, inf: f32) Vec3 {
   Vec3(hitsTree, hitsScan, 0.)
 }
 
+// 60 bodies, the one numbered 7 infinite one way along axis ax (toward sgn, and to 5 past 0 the other way) and 0..1 on the
+// other axes; 60 rays, each infinite toward sgn along ax and going 1 along the next axis from -10, so it reaches the box's 0..1
+// there at a distance of 10. Returns how many times the tree, and how many times the scan, answered with body 7.
+fn halfCase(ax: usize, sgn: f32, inf: f32) Vec3 {
+  var tree = SweepAndPrune();
+  var scan = SweepAndPrune();
+  var j = 0u32;
+  while j < 60u32 {
+    let lo = if sgn < 0. { -inf } else { -5. };
+    let hi = if sgn < 0. { 5. } else { inf };
+    let b = if j == 7u32 { Aabb3(along(ax, lo, 0.), along(ax, hi, 1.)) }
+            else { Aabb3(along(ax, f32.from(j) * 3., 0.), along(ax, f32.from(j) * 3. + 1., 1.)) };
+    tree.add(j, b, 1u32, 1u32, false);
+    scan.add(j, b, 1u32, 1u32, false);
+    j = j + 1u32;
+  }
+  let next = (ax + 1usize) % 3usize;
+  let o = Vec3(if ax == 0usize { 0. } else if next == 0usize { -10. } else { 0.5 },
+                   if ax == 1usize { 0. } else if next == 1usize { -10. } else { 0.5 },
+                   if ax == 2usize { 0. } else if next == 2usize { -10. } else { 0.5 });
+  let d = Vec3(if ax == 0usize { sgn * inf } else if next == 0usize { 1. } else { 0. },
+                   if ax == 1usize { sgn * inf } else if next == 1usize { 1. } else { 0. },
+                   if ax == 2usize { sgn * inf } else if next == 2usize { 1. } else { 0. });
+  var ia = List[u32]();
+  var ib = List[u32]();
+  var hitsTree = 0.f;
+  var hitsScan = 0.f;
+  var n = 0usize;
+  while n < 60usize {
+    scan.update(0u32, Aabb3(Vec3(0., 0., 0.), Vec3(1., 1., 1.)));
+    tree.queryRay(o, d, 1000., 1u32, &uni ia);
+    scan.queryRay(o, d, 1000., 1u32, &uni ib);
+    var t = 0usize;
+    while t < ia.len() { if *ia[t] == 7u32 { hitsTree = hitsTree + 1.; } t = t + 1usize; }
+    t = 0usize;
+    while t < ib.len() { if *ib[t] == 7u32 { hitsScan = hitsScan + 1.; } t = t + 1usize; }
+    n = n + 1usize;
+  }
+  Vec3(hitsTree, hitsScan, 0.)
+}
+
 fn main() i32 {
   var r = Rng(11u32);
   var tree = SweepAndPrune();
@@ -143,6 +186,17 @@ fn main() i32 {
       let res = infCase(ax, if sgn == 0usize { inf } else { -inf }, inf);
       expectFloat(f64.from(res.x), 60., 0., "an infinite ray along an infinite box: the tree keeps it, 60 of 60");
       expectFloat(f64.from(res.y), 60., 0., "an infinite ray along an infinite box: the scan keeps it, 60 of 60");
+      sgn = sgn + 1usize;
+    }
+    ax = ax + 1usize;
+  }
+  ax = 0usize;
+  while ax < 3usize {
+    var sgn = 0usize;
+    while sgn < 2usize {
+      let res = halfCase(ax, if sgn == 0usize { 1. } else { -1. }, inf);
+      expectFloat(f64.from(res.x), 60., 0., "an infinite ray along a box infinite one way: the tree keeps it, 60 of 60");
+      expectFloat(f64.from(res.y), 60., 0., "an infinite ray along a box infinite one way: the scan keeps it, 60 of 60");
       sgn = sgn + 1usize;
     }
     ax = ax + 1usize;
