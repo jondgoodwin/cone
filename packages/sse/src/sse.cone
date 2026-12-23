@@ -324,31 +324,52 @@ pub struct Reader {
 
   /// Take the next bytes of the stream; the events they complete are appended to out.
   pub fn feed(self: &uni, bytes: &Array[u8], out: &uni List[Event]) {
+    // Line by line, not byte by byte: the bytes up to the next line ending are one run, held against the
+    // bound once, and a line that arrives whole in this piece is read where it lies, never copied
     var i = 0usize;
     while i < bytes.len {
       if over {return;}
-      let c = bytes[i];
-      i = i + 1usize;
       if afterCr {
         afterCr = false;
-        if c == lf {continue;}
+        if bytes[i] == lf {
+          i = i + 1usize;
+          continue;
+        }
       }
-      if c == cr || c == lf {
-        afterCr = c == cr;
-        self.endLine(out);
+      var j = i;
+      while j < bytes.len && bytes[j] != cr && bytes[j] != lf {j = j + 1usize;}
+      let run = &bytes[i ..< j];
+      // Room for the run: what the bound leaves beside the line held and the data gathered. The byte that
+      // passes the bound is held, then the Reader takes no more (pending is the bound and one).
+      let room = limit - (line.len() + dataBuf.len());
+      if run.len > room {
+        line.appendBytes(&run[0usize ..< room + 1usize]);
+        over = true;
+        return;
+      }
+      if j == bytes.len {
+        line.appendBytes(run);
+        return;
+      }
+      afterCr = bytes[j] == cr;
+      i = j + 1usize;
+      if line.len() == 0usize {
+        self.endLine(run, out);
       } else {
-        line.appendByte(c);
-        if line.len() + dataBuf.len() > limit {over = true;}
+        // The line began in an earlier piece: it is moved out so that the fields can be changed while it is
+        // read, and moved back empty, with its room kept
+        var cur = String();
+        cur <-> line;
+        cur.appendBytes(run);
+        self.endLine(cur.view() as &Array[u8], out);
+        cur.clear();
+        line <-> cur;
       }
     }
   }
 
   // A line is whole
-  fn endLine(self: &uni, out: &uni List[Event]) {
-    // The line is moved out so that the fields can be changed while it is read
-    var cur = String();
-    cur <-> line;
-    let raw = cur.view() as &Array[u8];
+  fn endLine(self: &uni, raw: &Array[u8], out: &uni List[Event]) {
     var text = raw;
     if first {
       first = false;
