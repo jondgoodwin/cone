@@ -829,10 +829,7 @@ pub struct Shared is Move, Sendable {
     #if #os == .windows {issueNot} #else {
     let r = trust p as &mut OpCore;
     let fd = trust fdOf((*e).raw);
-    var s = trust sysAccept4(fd, null, null, nonBlock | epollCloexec);
-    while s < 0i32 && (lastErrno() == eintr || lastErrno() == econnaborted) {
-      s = trust sysAccept4(fd, null, null, nonBlock | epollCloexec);
-    }
+    let s = acceptOne(fd);
     if s < 0i32 {
       let err = lastErrno();
       if err == eagain {return issueNot;}
@@ -2614,21 +2611,11 @@ fn lxIssue(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
   // a try after a partial send, or the edge's retry (TCP ON THE WORKER PORT). The first try starts at 0
   let resumed = r.state == stFlight;
   if r.kind == diag.kindWaitChild {
-    // CHILDREN ON THE WORKER PORT: the pidfd is readable when the process has ended, and waitid reaps it
-    // and says how (the Loop's lxTry: siginfo_t's si_code at 8, si_pid at 16, si_status at 24; si_pid
-    // stays 0 when nothing has ended yet)
-    var si = Array[i32, 32]() <- fill 0i32;
-    var rc = trust sysWaitid(pPidfd, u32.from(fd), &mut si as *u8, wExited | wNoHang);
-    while rc < 0i32 && lastErrno() == eintr {rc = trust sysWaitid(pPidfd, u32.from(fd), &mut si as *u8, wExited | wNoHang);}
-    if rc < 0i32 {
-      stampIssued(p, now);
-      return answeredHere(p, diag.outcomeFailed, 0usize, u32.from(lastErrno()));
-    }
-    if si[4] == 0i32 {return issueNot;}
+    // CHILDREN ON THE WORKER PORT: waited for as the Loop's lxTry does
+    let how, n, code = reapChild(raw);
+    if how == reapNot {return issueNot;}
     stampIssued(p, now);
-    if si[2] == cldExited {return answeredHere(p, diag.outcomeDone, usize.from(si[6]), 0u32);}
-    // Killed by a signal (dumped or not): no exit code, the signal in 'code'
-    return answeredHere(p, diag.outcomeDone, 0usize, u32.from(si[6]));
+    return answeredHere(p, if how == reapDone {diag.outcomeDone} else {diag.outcomeFailed}, n, code);
   }
   if r.kind == diag.kindRecvReady {
     // Data to read, or the end of the stream, without taking either
@@ -2691,16 +2678,9 @@ fn lxIssue(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
     return answeredHere(p, diag.outcomeDone, len, 0u32);
   }
   if r.kind == diag.kindRecvFrom {
-    // One datagram. MSG_TRUNC makes the answer its whole length, so a cut one
-    // is told from one that fitted exactly
+    // One datagram
     let room = r.bufRoom();
-    let from = r.sockAddr();
-    trust (*from).size = 28i32;
-    var n = trust sysRecvfrom(fd, r.bufBase() + r.bufLen(), room, msgTrunc, from as *u8, &mut (*from).size as *u32);
-    while n < 0i64 && lastErrno() == eintr {
-      trust (*from).size = 28i32;
-      n = trust sysRecvfrom(fd, r.bufBase() + r.bufLen(), room, msgTrunc, from as *u8, &mut (*from).size as *u32);
-    }
+    let n = recvDatagram(fd, r.bufBase() + r.bufLen(), room, r.sockAddr());
     if n < 0i64 && lastErrno() == eagain {return issueNot;}
     stampIssued(p, now);
     if n < 0i64 {return answeredHere(p, diag.outcomeFailed, 0usize, u32.from(lastErrno()));}
@@ -2744,8 +2724,7 @@ fn lxIssue(p: *OpCore, raw: usize, now: Instant, worker: bool) u32 {
     var failedg = 0i32;
     while sentg < glen && failedg == 0i32 {
       let cnt = r.gatherSpans(sentg, &mut spans as *Span, gatherBatch);
-      var msg = MsgHdrLx(null, 0u32, 0u32, &mut spans as *Span, cnt, null, 0usize, 0i32, 0i32);
-      let n = trust sysSendmsg(fd, &mut msg as *MsgHdrLx, msgNoSignal);
+      let n = sendSpans(fd, &mut spans as *Span, cnt);
       if n >= 0i64 {
         sentg = sentg + usize.from(n);
       } else {
