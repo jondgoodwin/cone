@@ -1,0 +1,132 @@
+// Reading an event stream in pieces (row 1694): where the pieces end changes
+// nothing. A stream with a byte order mark, comments, CR, LF and CRLF endings,
+// named and unnamed events, ids, retries and lines of every length is read
+// split at every point, and in every piece size to 9, and gives the events it
+// gives whole. And the bound, exactly: what a Reader holds (pending) and
+// whether it overflowed, for a line past the bound, in one piece and in
+// several, with and without data gathered.
+
+mod pieces;
+
+import testing use *;
+import collections use List, String;
+import sse use Event, Reader;
+
+fn describe(events: &List[Event]) String {
+  var out = String();
+  var i = 0usize;
+  while i < events.len() {
+    out.append(events[i].name.view());
+    out.append("|");
+    var k = 0usize;
+    let d = events[i].data.view() as &Array[u8];
+    while k < d.len {
+      if d[k] == '\n' {out.appendByte('/');} else {out.appendByte(d[k]);}
+      k = k + 1usize;
+    }
+    out.append("|");
+    out.append(events[i].id.view());
+    out.append("|");
+    out.appendInt(events[i].retry);
+    out.append(";");
+    i = i + 1usize;
+  }
+  out
+}
+
+fn stream() String {
+  var s = String();
+  s.appendByte(0xEFu8);
+  s.appendByte(0xBBu8);
+  s.appendByte(0xBFu8);
+  s.append("event: one\r\ndata: alpha\r\ndata: beta\r\n\r\n");
+  s.append(": a comment\r\rdata: gamma\rid: 7\r\r");
+  s.append("retry: 250\nevent: two\ndata: a longer line of data, long enough to cross several pieces of every size\n\n");
+  s.append("data\n\ndata:\n\ndata:x\n\nfoo: bar\nid: 8\ndata: end\r\n\r\ndata: cut");
+  s
+}
+
+fn pieces(text: &Array[u8], size: usize) String {
+  var r = Reader.make();
+  var events = List[Event]();
+  var pos = 0usize;
+  while pos < text.len {
+    var end = pos + size;
+    if end > text.len {end = text.len;}
+    r.feed(&text[pos ..< end], &uni events);
+    pos = end;
+  }
+  describe(&events)
+}
+
+fn twoPieces(text: &Array[u8], at: usize) String {
+  var r = Reader.make();
+  var events = List[Event]();
+  r.feed(&text[0usize ..< at], &uni events);
+  r.feed(&text[at ..< text.len], &uni events);
+  describe(&events)
+}
+
+fn sameText(a: &Array[u8], b: &Array[u8]) bool {
+  if a.len != b.len {return false;}
+  var i = 0usize;
+  while i < a.len {
+    if a[i] != b[i] {return false;}
+    i = i + 1usize;
+  }
+  true
+}
+
+fn main() i32 {
+  let s = stream();
+  let text = s.view() as &Array[u8];
+  let want = "one|alpha/beta||-1;|gamma|7|-1;two|a longer line of data, long enough to cross several pieces of every size|7|250;||7|-1;||7|-1;|x|7|-1;|end|8|-1;";
+  expectStr(pieces(text, 1000000usize).view(), want, "whole");
+  var size = 1usize;
+  var bad = 0u64;
+  while size <= 9usize {
+    if !sameText(pieces(text, size).view(), want) {bad = bad + 1u64;}
+    size = size + 1usize;
+  }
+  expectUInt(bad, 0u64, "every piece size from 1 to 9 gives the events of the whole");
+  var at = 0usize;
+  var badAt = 0u64;
+  while at <= text.len {
+    if !sameText(twoPieces(text, at).view(), want) {badAt = badAt + 1u64;}
+    at = at + 1usize;
+  }
+  expectUInt(badAt, 0u64, "a split at every point gives the events of the whole");
+
+  // The bound: a line of exactly the limit is read, one byte more overflows, with that byte held
+  var a = Reader.withLimit(10usize);
+  var ea = List[Event]();
+  a.feed("data: 1234\n\n", &uni ea);
+  expectUInt(u64.from(ea.len()), 1u64, "a line of exactly the limit is read");
+  expect(!a.overflowed(), "...and does not overflow");
+  var b = Reader.withLimit(10usize);
+  var eb = List[Event]();
+  b.feed("data: 12345\n\ndata: 1234\n\n", &uni eb);
+  expect(b.overflowed(), "a line one byte over the limit overflows");
+  expectUInt(u64.from(b.pending()), 11u64, "...holding the limit and one byte");
+  expectUInt(u64.from(eb.len()), 0u64, "...and gives nothing more");
+  b.feed("more\n\n", &uni eb);
+  expectUInt(u64.from(b.pending()), 11u64, "...and takes nothing more");
+
+  // The same in several pieces, with 3 bytes of data gathered first: room 13 for the line
+  var c = Reader.withLimit(16usize);
+  var ec = List[Event]();
+  c.feed("data: ab\n", &uni ec);
+  expectUInt(u64.from(c.pending()), 3u64, "data gathered: its 2 bytes and the line feed");
+  c.feed("data: 12", &uni ec);
+  c.feed("34567", &uni ec);
+  expect(!c.overflowed(), "a line of 13 beside 3 gathered: exactly the limit");
+  expectUInt(u64.from(c.pending()), 16u64, "...16 held");
+  c.feed("8", &uni ec);
+  expect(c.overflowed(), "one more byte is past the limit");
+  expectUInt(u64.from(c.pending()), 17u64, "...holding the limit and one byte");
+  c.feed("9999\n\n", &uni ec);
+  expectUInt(u64.from(c.pending()), 17u64, "...and nothing more");
+  expectUInt(u64.from(ec.len()), 0u64, "...and no event");
+
+  done()
+}
