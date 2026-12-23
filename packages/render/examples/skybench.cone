@@ -1,0 +1,310 @@
+// skybench: the island's Preetham sky (analyticdaylight) against render's atmosphere
+// (atmosphere.cone, Hillaire 2020), timed on the GPU and drawn. No window. Each sky is
+// one compute pass that writes a tone-mapped 8-bit storage image (skybench.slang), at
+// 1920 x 1080 and at 1440 x 1600 (one eye of a headset), with timestamps, many frames
+// over, the median reported. The atmosphere's tables are timed apart: the
+// transmittance and multiple-scattering tables are built once per change of the air's
+// constants ('setAir'), the sky-view and aerial-perspective tables once per change of
+// the sun or the viewer's height ('setView').
+//
+//   congo run packages/render/examples/skybench.cone
+//   congo run packages/render/examples/skybench.cone -- --shot C:/src/sky-shots/shot
+//
+// It prints the numbers and the step-0 verdict (stop if the atmosphere's whole cost is
+// over 3 times Preetham's, or over 1 ms at 1440 x 1600; the whole cost is the sky pass
+// and the sky-view and aerial tables rebuilt EVERY frame, the worst case of a moving sun).
+// '--shot PREFIX' also writes 1280 x 720 pictures: PREFIX-sky-<elevation>-preetham.bmp and
+// -atmosphere.bmp for the sun at 60, 10, 0, -4 and -10 degrees (the island's hours 12.0,
+// 15.5, 17.175, 17.875 and 18.575), and PREFIX-hill-<elevation>-plain.bmp and -aerial.bmp:
+// a ground and a far hill with and without the aerial perspective.
+//
+// GPU_POWER_PREFERENCE=low-power runs it on the integrated GPU where there are two.
+
+mod skybenchdemo;
+
+import stdio use *;
+import libc;
+import geomath use *;
+import collections use *;
+import mesh use Mesh;
+import gpu use *;
+import render use *;
+import analyticdaylight use *;
+import path as filepath;
+
+const FRAMES = 200u32;
+const SHOT_W = 1280u32;
+const SHOT_H = 720u32;
+
+fn cstrEquals(a: *u8, b: &str) bool {
+  var i = 0usize;
+  while i < b.len() {
+    if trust *(a + i) != b[i] { return false; }
+    i = i + 1usize;
+  }
+  trust *(a + i) == 0u8
+}
+
+// Everything a pass needs besides the size
+struct Bench {
+  device: Device;
+  tables: AtmosphereTables;
+  air: Atmosphere;
+  layout: BindGroupLayout;
+  preethamPipeline: ComputePipeline;
+  atmospherePipeline: ComputePipeline;
+  scenePipeline: ComputePipeline;
+  benchParams: Buffer;
+  queries: QuerySet;
+  resolved: Buffer;
+  readback: Buffer;
+}
+
+// A size's image and the bind group that writes it
+struct Target {
+  width: u32;
+  height: u32;
+  image: Texture;
+  view: TextureView;
+  group: BindGroup;
+  shot: Buffer;
+}
+
+fn makeTarget(b: &uni Bench, width: u32, height: u32) Target {
+  let desc = TextureDescriptor(width, height, TEXTURE_FORMAT_RGBA8_UNORM, TEXTURE_USAGE_STORAGE_BINDING | TEXTURE_USAGE_COPY_SRC);
+  var image = b.device.createTexture(&desc);
+  let view = image.createView();
+  let entries = [BindGroupEntry.buffer(0u32, &b.tables.params), BindGroupEntry.texture(1u32, &b.tables.transmittanceTableView),
+    BindGroupEntry.texture(2u32, &b.tables.skyViewTableView), BindGroupEntry.texture(3u32, &b.tables.aerialTableView),
+    BindGroupEntry.buffer(4u32, &b.benchParams), BindGroupEntry.sampler(5u32, &b.tables.sampler), BindGroupEntry.texture(8u32, &view)];
+  var group = b.device.createBindGroup(&b.layout, &entries);
+  var shot = b.device.createBuffer(u64.from(width) * u64.from(height) * 4u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
+  Target(width, height, image, view, group, shot)
+}
+
+// Write the pass's parameters: the island's sky at the hour (for Preetham), the camera and the exposure
+fn setBench(b: &uni Bench, t: &Target, sky: &DaySky, exposure: f32, pitch: f32, aerial: bool, hillMeters: f32, yaw: f32) {
+  var list = List[f32]();
+  sky.pack(&uni list);
+  list.push(f32.from(t.width)); list.push(f32.from(t.height)); list.push(tan(radians(35.))); list.push(exposure);
+  list.push(pitch); list.push(if aerial { 1. } else { 0. }); list.push(hillMeters); list.push(yaw);
+  b.device.queue.writeBuffer(&b.benchParams, 0u64, &list[0usize] as *u8, 160u64);
+}
+
+// Record the pass 'which' (0 Preetham, 1 atmosphere, 2 the hill scene)
+fn recordPass(b: &uni Bench, encoder: &uni CommandEncoder, t: &Target, which: u32) {
+  var pass = encoder.beginComputePass();
+  if which == 0u32 { pass.setPipeline(&b.preethamPipeline); }
+  else if which == 1u32 { pass.setPipeline(&b.atmospherePipeline); }
+  else { pass.setPipeline(&b.scenePipeline); }
+  pass.setBindGroup(0u32, &t.group);
+  pass.dispatchWorkgroups((t.width + 7u32) / 8u32, (t.height + 7u32) / 8u32, 1u32);
+  pass.end();
+}
+
+// The GPU's time between the two timestamps of the last submit, ms
+fn lastMs(b: &uni Bench) f64 {
+  let ticks = b.readback.mappedRange() as *u64;
+  f64.from(trust *(ticks + 1usize) - trust *ticks) * f64.from(b.device.timestampPeriod) * 1.0e-6
+}
+
+// What to time: 0 Preetham, 1 atmosphere sky pass, 2 setAir, 3 setView, 4 the atmosphere's sky pass and setView together
+fn timeOne(b: &uni Bench, t: &Target, sky: &DaySky, what: u32, frames: u32) f64 {
+  setBench(b, t, sky, 0.0001, 0.4, false, 8000., 0.);
+  var times = List[f64]();
+  var f = 0u32;
+  while f < frames {
+    var encoder = b.device.createCommandEncoder();
+    encoder.writeTimestamp(&b.queries, 0u32);
+    if what == 0u32 { recordPass(b, &uni encoder, t, 0u32); }
+    else if what == 1u32 { recordPass(b, &uni encoder, t, 1u32); }
+    else if what == 2u32 { b.tables.setAir(&uni b.device, &uni encoder, &b.air); }
+    else if what == 3u32 { b.tables.setView(&uni b.device, &uni encoder, sky.sunDir, 1.7); }
+    else {
+      // The sun moved: both view tables again, then the sky pass
+      b.tables.setView(&uni b.device, &uni encoder, Vec3(sky.sunDir.x, sky.sunDir.y, sky.sunDir.z), 1.7);
+      recordPass(b, &uni encoder, t, 1u32);
+    }
+    encoder.writeTimestamp(&b.queries, 1u32);
+    encoder.resolveQuerySet(&b.queries, 0u32, 2u32, &b.resolved, 0u64);
+    encoder.copyBufferToBuffer(&b.resolved, 0u64, &b.readback, 0u64, 16u64);
+    b.device.queue.submit(encoder.finish());
+    b.device.endFrame();
+    b.device.waitIdle();
+    if f >= 12u32 { times.push(lastMs(b)); }
+    f = f + 1u32;
+  }
+  times.sort();
+  *times[times.len() / 2usize]
+}
+
+fn named(prefix: &String, middle: &str, suffix: &str) String {
+  var name = prefix.clone();
+  name <- middle;
+  name <- suffix;
+  name
+}
+
+// Draw the pass 'which' once at the size of 't' and write it as the picture 'name'
+fn shoot(b: &uni Bench, t: &Target, which: u32, name: &String) {
+  var encoder = b.device.createCommandEncoder();
+  recordPass(b, &uni encoder, t, which);
+  encoder.copyTextureToBuffer(&t.image, &t.shot);
+  b.device.queue.submit(encoder.finish());
+  b.device.endFrame();
+  b.device.waitIdle();
+  let image = Image.fromTexels(t.shot.mappedBytes(), i32.from(t.width), i32.from(t.height), false);
+  let written = image.save(&filepath.Path.from(name.view()));
+  print <- "Picture: "; printStr(name.view());
+  if written { print <- "\n"; } else { print <- " could NOT be written\n"; }
+}
+
+fn lum(c: Vec3) f32 { 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z }
+
+fn main(argc: i32, argv: **u8) i32 {
+  var prefix = String();
+  var a = 1;
+  while a < argc {
+    let arg = trust *(argv + usize.from(a));
+    if cstrEquals(arg, "--shot") && a + 1 < argc {
+      let s = trust *(argv + usize.from(a + 1));
+      var i = 0usize;
+      while trust *(s + i) != 0u8 {
+        prefix.appendByte(trust *(s + i));
+        i = i + 1usize;
+      }
+      a = a + 1;
+    } else {
+      print <- "Unknown argument; use --shot PREFIX\n";
+      return 2;
+    }
+    a = a + 1;
+  }
+  var instance = Instance.create("render skybench");
+  var none = Surface.none();
+  var preference = POWER_PREFERENCE_HIGH_PERFORMANCE;
+  let env = trust libc.getenv("GPU_POWER_PREFERENCE");
+  if (env as usize) != 0usize {
+    if trust libc.strcmp(cstr.fromPtr(env), "low-power") == 0i32 { preference = POWER_PREFERENCE_LOW_POWER; }
+  }
+  var adapter = instance.requestAdapter(&none, preference);
+  if !adapter.isValid() {
+    print <- "No GPU\n";
+    return 1i32;
+  }
+  print <- "Adapter: "; printStr(adapter.name.view()); print <- "\n";
+  print <- "Validation layer: "; print <- u64.from(if instance.validation { 1u32 } else { 0u32 }); print <- "\n";
+  var device = adapter.requestDevice();
+  var tables = AtmosphereTables.create(&uni device);
+  var shader = device.createShaderModule(&SKYBENCH_SPIRV);
+  let cs = SHADER_STAGE_COMPUTE;
+  let entries = [BindGroupLayoutEntry(binding: 0u32, visibility: cs),
+    BindGroupLayoutEntry(binding: 1u32, visibility: cs, kind: BINDING_KIND_TEXTURE),
+    BindGroupLayoutEntry(binding: 2u32, visibility: cs, kind: BINDING_KIND_TEXTURE),
+    BindGroupLayoutEntry(binding: 3u32, visibility: cs, kind: BINDING_KIND_TEXTURE, viewDimension: TEXTURE_VIEW_DIMENSION_3D),
+    BindGroupLayoutEntry(binding: 4u32, visibility: cs),
+    BindGroupLayoutEntry(binding: 5u32, visibility: cs, kind: BINDING_KIND_SAMPLER),
+    BindGroupLayoutEntry(binding: 8u32, visibility: cs, kind: BINDING_KIND_STORAGE_TEXTURE, format: TEXTURE_FORMAT_RGBA8_UNORM)];
+  var layout = device.createBindGroupLayout(&entries);
+  let layouts = [&layout];
+  var pipelineLayout = device.createPipelineLayout(&layouts, 0u32);
+  let d0 = ComputePipelineDescriptor(layout: &pipelineLayout, module: &shader, entryPoint: "preethamMain");
+  let d1 = ComputePipelineDescriptor(layout: &pipelineLayout, module: &shader, entryPoint: "atmosphereMain");
+  let d2 = ComputePipelineDescriptor(layout: &pipelineLayout, module: &shader, entryPoint: "sceneMain");
+  var p0 = device.createComputePipeline(&d0);
+  var p1 = device.createComputePipeline(&d1);
+  var p2 = device.createComputePipeline(&d2);
+  var benchParams = device.createBuffer(160u64, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST);
+  var queries = device.createQuerySet(QUERY_TYPE_TIMESTAMP, 2u32);
+  var resolved = device.createBuffer(256u64, BUFFER_USAGE_QUERY_RESOLVE | BUFFER_USAGE_COPY_SRC);
+  var readback = device.createBuffer(16u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
+  if !tables.isValid() || !p0.isValid() || !p1.isValid() || !p2.isValid() || !queries.isValid() {
+    print <- "The tables, the passes or the timestamps could not be made\n";
+    return 1i32;
+  }
+  var b = Bench(device, tables, Atmosphere(), layout, p0, p1, p2, benchParams, queries, resolved, readback);
+  let cfg = DayConfig.standard();
+  let noon = DaySky.at(&cfg, 12.);
+
+  // The tables once, for a first look
+  {
+    var encoder = b.device.createCommandEncoder();
+    b.tables.setAir(&uni b.device, &uni encoder, &b.air);
+    b.tables.setView(&uni b.device, &uni encoder, noon.sunDir, 1.7);
+    b.device.queue.submit(encoder.finish());
+    b.device.endFrame();
+    b.device.waitIdle();
+  }
+
+  var hd = makeTarget(&uni b, 1920u32, 1080u32);
+  var eye = makeTarget(&uni b, 1440u32, 1600u32);
+  // The clocks rise as the GPU works: a warm-up first
+  let warm = timeOne(&uni b, &hd, &noon, 0u32, 100u32);
+  var ok = true;
+  var sizeIndex = 0u32;
+  while sizeIndex < 2u32 {
+    let t = if sizeIndex == 0u32 { &hd } else { &eye };
+    print <- "\n"; print <- t.width; print <- " x "; print <- t.height; print <- ":\n";
+    let preetham = timeOne(&uni b, t, &noon, 0u32, FRAMES);
+    let sky = timeOne(&uni b, t, &noon, 1u32, FRAMES);
+    let air = timeOne(&uni b, t, &noon, 2u32, FRAMES);
+    let view = timeOne(&uni b, t, &noon, 3u32, FRAMES);
+    let whole = timeOne(&uni b, t, &noon, 4u32, FRAMES);
+    print <- "  Preetham sky pass:                          "; print <- preetham; print <- " ms\n";
+    print <- "  atmosphere sky pass (sky-view lookup):      "; print <- sky; print <- " ms\n";
+    print <- "  table build, transmittance + multiple scattering (per change of the air): "; print <- air; print <- " ms\n";
+    print <- "  table build, sky-view + aerial (per change of sun or height):            "; print <- view; print <- " ms\n";
+    print <- "  atmosphere, sky pass + sky-view and aerial rebuilt every frame (whole):    "; print <- whole; print <- " ms\n";
+    print <- "  ratio whole / Preetham: "; print <- whole / preetham; print <- "\n";
+    if whole > 3.0 * preetham { ok = false; print <- "  OVER 3x Preetham\n"; }
+    if sizeIndex == 1u32 && whole > 1.0 { ok = false; print <- "  OVER 1 ms at 1440 x 1600\n"; }
+    sizeIndex = sizeIndex + 1u32;
+  }
+  print <- "\nStep-0 verdict: "; print <- if ok { "go (within 3x Preetham and 1 ms at 1440 x 1600)" } else { "STOP" }; print <- "\n";
+
+  if prefix.len() > 0usize {
+    var pic = makeTarget(&uni b, SHOT_W, SHOT_H);
+    let hours = [12.0f, 15.5, 17.175, 17.875, 18.575];
+    let labels = ["-sky-60", "-sky-10", "-sky-0", "-sky-m4", "-sky-m10"];
+    let hillLabels = ["-hill-60", "-hill-10"];
+    var h = 0usize;
+    while h < 5usize {
+      let sky = DaySky.at(&cfg, hours[h]);
+      var encoder = b.device.createCommandEncoder();
+      b.tables.setView(&uni b.device, &uni encoder, sky.sunDir, 1.7);
+      b.device.queue.submit(encoder.finish());
+      b.device.endFrame();
+      b.device.waitIdle();
+      let yaw = libc.atan2f(sky.sunDir.x, sky.sunDir.z);
+      let elDeg = sky.sunElevation * (180. / pi);
+      var pitchDeg = elDeg * 0.8 + 10.;
+      if pitchDeg > 40. { pitchDeg = 40.; }
+      if pitchDeg < 10. { pitchDeg = 10.; }
+      // One exposure for both skies: Preetham's sky 30 degrees above the horizon towards the sun's bearing
+      let hl = libc.sqrtf(sky.sunDir.x * sky.sunDir.x + sky.sunDir.z * sky.sunDir.z);
+      let probe = Vec3(sky.sunDir.x / hl * 0.866, 0.5, sky.sunDir.z / hl * 0.866);
+      let reference = lum(sky.radiance(probe));
+      let exposure = 0.3 / (if reference > 0.02 { reference } else { 0.02 });
+      setBench(&uni b, &pic, &sky, exposure, radians(pitchDeg), false, 8000., yaw);
+      print <- "sun "; print <- elDeg; print <- " deg: exposure "; print <- exposure;
+      print <- ", Preetham zenith "; print <- lum(sky.radiance(Vec3(0., 1., 0.)));
+      print <- " nits\n";
+      shoot(&uni b, &pic, 0u32, &named(&prefix, labels[h], "-preetham.bmp"));
+      shoot(&uni b, &pic, 1u32, &named(&prefix, labels[h], "-atmosphere.bmp"));
+      if h < 2usize {
+        // A ground and a far hill, seen from the side of the sun, without and with the aerial perspective
+        setBench(&uni b, &pic, &sky, exposure, radians(4.), false, 9000., yaw + 1.5708);
+        shoot(&uni b, &pic, 2u32, &named(&prefix, hillLabels[h], "-plain.bmp"));
+        setBench(&uni b, &pic, &sky, exposure, radians(4.), true, 9000., yaw + 1.5708);
+        shoot(&uni b, &pic, 2u32, &named(&prefix, hillLabels[h], "-aerial.bmp"));
+      }
+      h = h + 1usize;
+    }
+  }
+  print <- "Vulkan failures: "; print <- u64.from(failures());
+  print <- "; validation messages: "; print <- u64.from(validationMessages()); print <- "\n";
+  0i32
+}
+
+// spirv-begin skybench.spv SKYBENCH_SPIRV
+// spirv-end
