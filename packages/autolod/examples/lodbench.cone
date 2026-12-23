@@ -1,0 +1,71 @@
+// Times buildLods on a 129 x 129 heightfield (32768 triangles), three levels, as the package sweep
+// (row 1672) does, and prints "OUT levels ..." then the nanoseconds a pass takes. usage: lodbench [rounds]
+mod lodbench;
+
+import stdio use *;
+import time use Instant;
+import collections use *;
+import geomath use *;
+import mesh use { Mesh };
+import autolod use *;
+
+fn heightfield(g: i32) Mesh {
+  var m = Mesh();
+  var j = 0;
+  while j < g {
+    var i = 0;
+    while i < g {
+      let x = f32.from(i) * 0.1;
+      let z = f32.from(j) * 0.1;
+      m.positions.push(Vec3(x, 0.4 * sin(x * 1.7) * cos(z * 1.3) + 0.1 * sin((x + z) * 4.1), z));
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+  j = 0;
+  while j + 1 < g {
+    var i = 0;
+    while i + 1 < g {
+      let a = u32.from(j * g + i);
+      let b = u32.from((j + 1) * g + i);
+      let c = u32.from(j * g + i + 1);
+      let d = u32.from((j + 1) * g + i + 1);
+      m.indices.push(a); m.indices.push(b); m.indices.push(c);
+      m.indices.push(c); m.indices.push(b); m.indices.push(d);
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+  m
+}
+
+fn main() i32 {
+  let m = heightfield(129);
+  var spent = 0i64;
+  var passes = 0i64;
+  while spent < 350000000i64 {
+    var s = LodSettings();
+    s.levels = 3u32;
+    let t0 = Instant.now();
+    let set = buildLods(&m, &s, 0., 0., false);
+    spent = spent + t0.elapsed().nanos();
+    if passes == 0i64 {
+      print <- "OUT levels";
+      var k = 0usize;
+      while k < set.levels.len() { print <- " ", i64.from(set.levels[k].triangles); k = k + 1usize; }
+      print <- "\n";
+      var s2 = LodSettings();
+      s2.levels = 3u32;
+      s2.measure = true;
+      let set2 = buildLods(&m, &s2, 0., 0., false);
+      k = 1usize;
+      while k < set2.levels.len() {
+        print <- "OUT level ", i64.from(k), " budget ", f64.from(set2.levels[k].budget), " error ", f64.from(set2.levels[k].error), " measured ", f64.from(set2.levels[k].measured), "\n";
+        k = k + 1usize;
+      }
+    }
+    passes += 1i64;
+  }
+  printInt(spent / passes); print <- "\n";
+  0i32
+}
