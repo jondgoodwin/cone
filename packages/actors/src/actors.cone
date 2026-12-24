@@ -1093,17 +1093,45 @@
 // just under the cost). It is the intended trade, the same bound as case 3, and the lone searcher
 // burns about one core while only such work is queued. Fitted on `many` (one driver, 100 hot cells)
 // and checked on skew, fan-in, burst, parbench and pingpong; not on many producers with long
-// queues. On one core (16 workers time-sliced) the watcher costs 3 to 6% in every row with steals (`many` with no work: +5.7%, 0.56 against 0.53 s, 21 rounds).
-// A pipeline of one-actor queues with short turns (chain: 8 stages, 1,000,000 messages) loses what
-// master got from stealing it on the 16-core VM: the rate says a queue of one is not worth a steal
-// (about 15 actors at 0.7 us is 10 us, against the 24 us a steal costs), so after the first split the
-// 72 stage actors stay on two workers (8 cores 0.45 s against 0.27 s, 4 cores 0.45 against 0.38, 21
-// rounds; 16 cores 0.44 against 0.83 in an earlier run, at a tenth of the CPU). Two ways to win it back were tried and failed: a
-// queue not empty for the window is worth one actor whatever its rate (chain 0.49 to 0.50 s, and `many`
-// with no work 1.4 to 2.3 s at 16 cores), and a cost of 6 or 12 us (no better); a woken actor does
-// stay on the worker it last ran on, so that is not the cause. On Windows (24 threads) chain at 4 and
-// 8 workers is the same for master and head (same run, 9 rounds: 0.574 and 0.554 s for master, 0.543 and
-// 0.527 s for head, head/master 0.95, at 1.2 s of CPU against 8.7).
+// queues. On one core (16 workers time-sliced) the watcher and the controller cost nothing that shows
+// (`many` with no work: 0.50 s against master's 0.51, 21 rounds, 16-core VM). On Windows (24-processor
+// laptop, against master 184ebaa09) no row is more than 5% slower in wall time: chain at 4 and 8 workers
+// is 20% and 34% faster, `many` and skew at 8 and 16 within -7% to +4% (skew at 16 by 21 rounds). Chain at
+// 16 workers is 5% faster there but costs 6.8 s of CPU against 1.1 s, which the VM does not show (below, the epoch).
+//
+// THE STEAL RULE'S CHECK ON ITSELF (row 1646, steerTick). The rate rule loses on a pipeline of short
+// turns (chain: 8 stages, 64 messages in flight, 1,000,000 messages; 72 stage actors): a queue is a
+// few actors, the rate says a steal does not pay (about 15 actors at 0.7 us is 10 us, against the 24 us
+// a steal costs), so after the first split the stages stay on two workers (8 cores 0.45 s against 0.27 s
+// before the rule, 4 cores 0.46 against 0.38, 21 rounds; steals 750 against 500,000, parks 450 against
+// 8,000). A woken actor does stay on the worker it last ran on, so that is not the cause. And no signal
+// of a queue was found that tells chain from `many`: a queue not empty for the whole window is worth one
+// actor (chain 0.49 to 0.50 s, `many` with no work 1.4 to 2.3 s at 16 cores), a cost of 6 or 12 us (no
+// better), and the share of a queue's turns that start with a long queue, a stream (`many` with no
+// work 1.2 to 1.6 s at 8 cores: its 100 hot cells are streams too). What does tell them apart is the
+// program's own throughput. So the workers that look for work cut the run into epochs
+// of steerEpochMicros and count the messages handled (the stats slots): an epoch with the rule, an
+// epoch with every queue open to thieves (steerOn 1: ageOk says yes to every non-empty queue, as
+// before the rule), and an epoch with the rule again; the open setting is kept for steerHoldEpochs
+// epochs if its rate is above the mean of the two rule epochs by steerGainPercent (and it handled
+// steerMinMessages), else the rule keeps the program for steerBack epochs (steerHoldMin, doubling
+// at each loss up to steerHoldEpochs) before the next probe, so that a program the rule suits (`many`)
+// pays one open epoch in 16 to 128. An epoch that ran past 4 epochs (nobody looked: the program was idle
+// or busy) says nothing and the rule starts again. All of it is atomics, written by the worker that
+// wins the epoch's compare; the owner's push and turn cost nothing.
+// What it does to THE SEARCH INVARIANT: steerOn only adds yes to ageOk (every non-empty queue is taken, as
+// before the rule), so no case above gets a no where it had a yes. Measured on the 16-core VM at the epoch of
+// 0.5 ms (7 rounds, 21 on the rows marked *; medians; master / this): chain 4 cores 0.42 / 0.38*, 8 cores
+// 0.42 / 0.26*, 16 cores 0.44 / 0.45* on 0.88 / 0.96 s of CPU (at the epoch of 1 ms it was 0.49 s on 2.85 s);
+// `many` with no work 1 core 0.51 / 0.50*, 4 and 8 cores 0.42 and 0.41 / 0.42 and 0.42, 16 cores 0.42 / 0.44*
+// (+4.8%); `many` with 1 us of work 1.22, 0.20 and 0.62 / 1.20, 0.20 and 0.64 at 1, 8 and 16 cores; skew
+// 16 cores 0.41 / 0.41; fan-in and `many` with 10 and 100 us within 5% of master at 7
+// rounds (the slowest +4.8%, fan-in at 8 cores, one tick of the 0.01 s clock); burst at 16 cores handles 8051
+// messages by its own timer against master's 9309 (-13.5%, 21 rounds; the head before the sweep 8078; before
+// the rule 7637 on an earlier run), the same 10 ms of wall. With the controller off (the mutant, 21 rounds)
+// chain takes 0.43 / 0.42 / 0.44 s at 4, 8 and 16 cores, master's time. The test
+// `steerchain` runs a pipeline across about a hundred epochs and checks that every message passes every
+// stage in order.
 //
 // The constants of the spin, the cap, the inject look and duty 3 are settings
 // (Options: spinMicros, spinCap, injectEvery, wakeOnPush, monitorMicros), so that a benchmark
@@ -5514,6 +5542,26 @@ const stealCostNanos = 24000u64;
 // watch each queue afresh never gets that many chances (without it `many` with 1 us work at 8 cores 0.68 s
 // against 0.20 s). 100, 200 and 400 us were all close
 const stealOpenMicros = 200u64;
+// THE STEAL RULE's check on itself (steerTick): the length of an epoch in microseconds, how many epochs a verdict
+// holds before the other setting is tried again, the fewest messages an epoch must handle for its rate to count,
+// and how much faster (percent) the program must run with every queue open for the rule to be set aside.
+// What set them (row 1646, 16-core VM, 7 rounds, medians): chain runs 1.6 times as fast with every queue
+// open (0.27 against 0.45 s), so 15% is far from it and above the epoch-to-epoch noise, and `many` never
+// reached it. A sweep of the epoch (0.5, 1, 2 ms) against the gain (10, 15, 25%): chain at 4 and 8 cores was
+// 0.35 to 0.40 and 0.25 to 0.26 s with every pair (master 0.43 and 0.42 s); `many` with no work at 1 and 16
+// cores and burst did not tell them apart. They differ at 16 cores: 0.5 ms with any gain 0.44 to 0.45 s on
+// 0.95 s of CPU (master 0.44 s on 0.88 s), 1 ms 0.49 s on 2.85 s, 2 ms 0.54 s on 4.7 s. On that VM, at 0.5 ms
+// an epoch of chain with 16 workers probably handles fewer than steerMinMessages (not counted), so the open
+// setting is not kept there and the rule stays as it was on master. Not so on the Windows laptop: chain at 16
+// workers takes 6.8 s of CPU there against master's 1.1 (wall 0.54 against 0.57 s, 7 rounds), probably with the
+// queues kept open (not counted). 15% gave chain at 4 cores 0.37 s, between 10% (0.38) and 25% (0.40). A
+// verdict of 128 epochs is about 64 ms. The Windows clock is QPC, so an epoch is
+// clockFrequency * steerEpochMicros / 10^6 ticks there too
+const steerEpochMicros = 500u64;
+const steerHoldEpochs = 128u32;
+const steerHoldMin = 16u32;
+const steerMinMessages = 2000u64;
+const steerGainPercent = 15u64;
 
 // THE STEAL RULE. Whether v's queue, seen holding hd..t at the clock's `now`, is worth a thief's trouble.
 // A thief's first sight of a queue only starts a watch (obsHead, obsAt: thieves write them, the owner never
@@ -5523,11 +5571,16 @@ const stealOpenMicros = 200u64;
 // - otherwise take it when what the thief would take (half the queue, k) at the owner's mean turn (dt, the
 //   time since the watch began, over the heads that moved) is worth more than a steal costs: k * dt >
 //   stealCostNanos * heads moved;
-// - a queue so judged by the rate stays open for stealOpenMicros whether or not a watch runs (obsOk, written by thieves).
+// - a queue so judged by the rate stays open for stealOpenMicros whether or not a watch runs (obsOk, written by thieves);
+// - every non-empty queue, before any of that is read, while steerOn is 1 (the controller below found that the program
+//   runs faster with every queue open: a pipeline of short turns).
 // Only reads and thieves' own fields: no cost to the owner. A queue is refused only while its head moves
 // fast enough that the owner finishes the thief's share first, or for the bound after the watch began while it stands still
 fn ageOk(v: *Worker, hd: u64, t: u64, now: u64, bound: u64) bool {
   let sc = trust (*v).sched;
+  if steerOn.loadOrdered(MemOrder.Relaxed) != 0u32 {
+    return true;
+  }
   let ok = trust (*v).obsOk.loadOrdered(MemOrder.Relaxed);
   if ok != 0u64 && now >= ok && now - ok < trust (*sc).okTicks {
     return true;
@@ -5876,6 +5929,103 @@ fn stealActor(w: *Worker) *Header {
 // end every worker. For a test's last step before its end
 let seemWork: Atomic[u32];
 
+// THE STEAL RULE's check on itself. The workers that look for work (spin) cut the run into epochs of
+// steerEpochMicros and count the messages handled in each. One epoch runs with the rule (steerOn 0), the
+// next with every queue open to thieves, as before the rule (1); the setting that handled more messages
+// holds for steerHoldEpochs, then the two are tried again. The rule loses only where stealing pays and the
+// rate cannot see it (a pipeline of short turns, chain); a program the rule suits (many) runs at the rule's
+// rate for all but one epoch in steerHoldEpochs + 2
+let steerOn: Atomic[u32];       // 1: ageOk says yes to every queue
+let steerAt: Atomic[u64];       // the clock when the epoch ends
+let steerLast: Atomic[u64];     // the clock when it began
+let steerMsgs: Atomic[u64];     // the messages handled by then, all workers
+let steerRate: Atomic[u64];     // messages per million ticks in the epoch run with the rule
+// steerPhase also takes 3 (after 1, before 2): the epoch with the rule again, where the verdict is taken
+let steerPhase: Atomic[u32];    // 0: the epoch with the rule runs, 1: the epoch with every queue open, 2: a verdict holds
+let steerHold: Atomic[u32];     // epochs left of the verdict
+let steerOpenRate: Atomic[u64]; // messages per million ticks in the epoch run with every queue open
+let steerOpenMsgs: Atomic[u64]; // the messages it handled
+let steerBack: Atomic[u32];     // epochs the rule holds after the next probe it wins
+
+// The messages handled so far, all workers (the stats slots, Relaxed)
+fn sumMessages() u64 trust {
+  let n = statWorkers.load();
+  let slots = statSlots.load();
+  var m = 0u64;
+  var i = 0u32;
+  while i < n {
+    let slot = (slots + usize.from(i) * mem.sizeof[StatSlot]()) as *StatSlot;
+    m = m + (*slot).messages.loadOrdered(MemOrder.Relaxed);
+    i = i + 1u32;
+  }
+  m
+}
+
+// Called by a worker that looks for work, with the clock. At the end of an epoch one of them (the compare)
+// reads the messages handled and moves the setting on: after the epoch with the rule, open every queue; after
+// that one, keep what was faster; after steerHoldEpochs, back to the rule. An epoch that ran longer than 4
+// (nobody looked: the program was busy or idle) says nothing and starts again with the rule
+fn steerTick(now: u64) {
+  let at = steerAt.loadOrdered(MemOrder.Relaxed);
+  if now < at {
+    return;
+  }
+  let epoch = clockFrequency() * steerEpochMicros / 1000000u64;
+  var seen = 0u64;
+  var won = false;
+  seen, won = steerAt.compareSwapOrdered(at, now + epoch, MemOrder.AcqRel, MemOrder.Relaxed);
+  if !won {
+    return;
+  }
+  let msgs = sumMessages();
+  let dm = msgs - steerMsgs.loadOrdered(MemOrder.Relaxed);
+  let dt = now - steerLast.loadOrdered(MemOrder.Relaxed);
+  steerMsgs.storeOrdered(msgs, MemOrder.Relaxed);
+  steerLast.storeOrdered(now, MemOrder.Relaxed);
+  let phase = steerPhase.loadOrdered(MemOrder.Relaxed);
+  if dt == 0u64 || dt > 4u64 * epoch {
+    steerOn.storeOrdered(0u32, MemOrder.Relaxed);
+    steerPhase.storeOrdered(0u32, MemOrder.Relaxed);
+    steerBack.storeOrdered(steerHoldMin, MemOrder.Relaxed);
+    return;
+  }
+  let rate = dm * 1000000u64 / dt;
+  if phase == 0u32 {
+    steerRate.storeOrdered(rate, MemOrder.Relaxed);
+    steerOn.storeOrdered(1u32, MemOrder.Relaxed);
+    steerPhase.storeOrdered(1u32, MemOrder.Relaxed);
+  } else if phase == 1u32 {
+    steerOpenRate.storeOrdered(rate, MemOrder.Relaxed);
+    steerOpenMsgs.storeOrdered(dm, MemOrder.Relaxed);
+    steerOn.storeOrdered(0u32, MemOrder.Relaxed);
+    steerPhase.storeOrdered(3u32, MemOrder.Relaxed);
+  } else if phase == 3u32 {
+    // The epoch with every queue open, against the mean of the two with the rule around it: a program still
+    // starting runs faster in each epoch than the one before, which is no gain of the open queues
+    let base = (steerRate.loadOrdered(MemOrder.Relaxed) + rate) / 2u64;
+    var left = steerBack.loadOrdered(MemOrder.Relaxed);
+    if steerOpenMsgs.loadOrdered(MemOrder.Relaxed) >= steerMinMessages
+        && steerOpenRate.loadOrdered(MemOrder.Relaxed) * 100u64 > base * (100u64 + steerGainPercent) {
+      steerOn.storeOrdered(1u32, MemOrder.Relaxed);
+      left = steerHoldEpochs;
+      steerBack.storeOrdered(steerHoldMin, MemOrder.Relaxed);
+    } else {
+      // The rule keeps the program for longer each time it holds, so that a program it suits pays
+      // for few probes
+      steerBack.storeOrdered(if left * 2u32 > steerHoldEpochs {steerHoldEpochs} else {left * 2u32}, MemOrder.Relaxed);
+    }
+    steerHold.storeOrdered(left, MemOrder.Relaxed);
+    steerPhase.storeOrdered(2u32, MemOrder.Relaxed);
+  } else {
+    let left = steerHold.loadOrdered(MemOrder.Relaxed) - 1u32;
+    steerHold.storeOrdered(left, MemOrder.Relaxed);
+    if left == 0u32 {
+      steerOn.storeOrdered(0u32, MemOrder.Relaxed);
+      steerPhase.storeOrdered(0u32, MemOrder.Relaxed);
+    }
+  }
+}
+
 /// A test hook: makes the workers act as though work remained, so that none stops; for a test's last step before its end.
 pub fn seemWorkForever() {
   seemWork.store(1u32);
@@ -5988,6 +6138,7 @@ fn spin(w: *Worker) bool trust {
     looks = looks + 1u32;
     if (looks & 7u32) == 0u32 {
       now = clockTicks();
+      steerTick(now);
     }
     let st = workState(w, now);
     if st == 1u32 {
@@ -6015,6 +6166,7 @@ fn spin(w: *Worker) bool trust {
         c = clockTicks();
       }
       now = c;
+      steerTick(now);
     } else if now - start >= (*s).spinTicks {
       break;
     }
@@ -7021,6 +7173,16 @@ fn @initpure init() {
   monitorTickNow = Atomic[u32].of(0u32);
   statSlots = Atomic[usize].of(0usize);
   statWorkers = Atomic[u32].of(0u32);
+  steerOn = Atomic[u32].of(0u32);
+  steerAt = Atomic[u64].of(0u64);
+  steerLast = Atomic[u64].of(0u64);
+  steerMsgs = Atomic[u64].of(0u64);
+  steerRate = Atomic[u64].of(0u64);
+  steerPhase = Atomic[u32].of(0u32);
+  steerHold = Atomic[u32].of(0u32);
+  steerOpenRate = Atomic[u64].of(0u64);
+  steerOpenMsgs = Atomic[u64].of(0u64);
+  steerBack = Atomic[u32].of(0u32);
   taskStealsTotal = Atomic[u64].of(0u64);
   traceMask = Atomic[u32].of(0u32);
   traceSink = Atomic[usize].of(0usize);
@@ -7166,6 +7328,12 @@ fn startWorkers() trust {
   (*s).ageTicks = clockFrequency() * stealWatchMicros / 1000000u64;
   (*s).costTicks = clockFrequency() * stealCostNanos / 1000000000u64;
   (*s).okTicks = clockFrequency() * stealOpenMicros / 1000000u64;
+  steerOn.store(0u32);
+  steerPhase.store(0u32);
+  steerBack.store(steerHoldMin);
+  steerMsgs.store(0u64);
+  steerLast.store(clockTicks());
+  steerAt.store(clockTicks() + clockFrequency() * steerEpochMicros / 1000000u64);
   let chosenIE = chosenInjectEvery.load();
   (*s).injectEvery = if chosenIE == 0u32 {defaultInjectEvery} else {chosenIE};
   (*s).wakeOnPush = chosenWakeOnPush.load();
