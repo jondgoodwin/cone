@@ -110,12 +110,13 @@ pub struct ServerConn is Move, ServerProto {
   /// How many wire bytes `wireIn` takes now: 0 while reading is paused (the
   /// output is over the write watermark, and resumes below half of it), while the
   /// protocol has no credit, and once the socket's end has come.
-  pub fn readRoom(self: &) usize {
+  pub fn readRoom(self: &uni) usize {
     if paused || eofSeen || self.pClosed() {return 0usize;}
     let credit = self.pCredit();
-    match &layer {
-      case let &Some(l) {
-        if credit < self.feedNeed() {return 0usize;}
+    let need = self.feedNeed();
+    match &uni layer {
+      case let &uni Some(l) {
+        if credit < need {return 0usize;}
         l.wireRoom()
       }
       else {credit}
@@ -181,8 +182,8 @@ pub struct ServerConn is Move, ServerProto {
     }
     var ended = false;
     var failed = false;
-    match &layer {
-      case let &Some(l) {
+    match &uni layer {
+      case let &uni Some(l) {
         ended = l.peerEnded();
         failed = l.failed();
       }
@@ -195,10 +196,10 @@ pub struct ServerConn is Move, ServerProto {
     if failed {self.layerFailed();}
   }
 
-  fn feedNeed(self: &) usize {
+  fn feedNeed(self: &uni) usize {
     var gives = false;
-    match &layer {
-      case let &Some(l) {gives = l.givesRecords();}
+    match &uni layer {
+      case let &uni Some(l) {gives = l.givesRecords();}
       else {}
     }
     let rs = self.recvSize();
@@ -213,8 +214,8 @@ pub struct ServerConn is Move, ServerProto {
     var text = String();
     var code = 0u32;
     var overloaded = false;
-    match &layer {
-      case let &Some(l) {
+    match &uni layer {
+      case let &uni Some(l) {
         text = l.failureText();
         code = l.failureCode();
         overloaded = l.overloaded();
@@ -233,8 +234,8 @@ pub struct ServerConn is Move, ServerProto {
     if decided || !self.layerOpen() {return;}
     decided = true;
     var p = String();
-    match &layer {
-      case let &Some(l) {p = l.alpn();}
+    match &uni layer {
+      case let &uni Some(l) {p = l.alpn();}
       else {}
     }
     var h2 = p.view() == "h2";
@@ -259,9 +260,9 @@ pub struct ServerConn is Move, ServerProto {
     }
   }
 
-  fn layerOpen(self: &) bool {
-    match &layer {
-      case let &Some(l) {l.isOpen()}
+  fn layerOpen(self: &uni) bool {
+    match &uni layer {
+      case let &uni Some(l) {l.isOpen()}
       else {true}
     }
   }
@@ -540,7 +541,7 @@ pub struct ServerConn is Move, ServerProto {
   }
 
   /// How many more bytes sendData takes before it refuses.
-  pub fn writeRoom(self: &, stream: u32) usize {
+  pub fn writeRoom(self: &uni, stream: u32) usize {
     if isH2 {
       if self.overBudget(page) {return 0usize;}
       match &h2 {
@@ -553,7 +554,7 @@ pub struct ServerConn is Move, ServerProto {
 
   /// How many body bytes the peer's flow control takes now on an HTTP/2 stream (http2's sendCredit), 0 also while
   /// the connection holds cfg.h2SendBudget; HTTP/1.1 has no windows, so no bound.
-  pub fn sendCredit(self: &, stream: u32) usize {
+  pub fn sendCredit(self: &uni, stream: u32) usize {
     if isH2 {
       if self.overBudget(page) {return 0usize;}
       match &h2 {
@@ -566,11 +567,11 @@ pub struct ServerConn is Move, ServerProto {
 
   /// The pool's bytes an HTTP/2 connection's response bytes hold on their way out: the streams' queues (by block
   /// capacity), and the frames on their way to the socket, a head's block counted for every second buffer.
-  pub fn heldToSend(self: &) usize {
+  pub fn heldToSend(self: &uni) usize {
     // by block capacity (a TLS record's 64 KiB wire block counts whole, not by its bytes)
     var n = wire.capacity() + tx.capacity() + inflightCapacity;
-    match &layer {
-      case let &Some(l) {n = n + l.pending();}
+    match &uni layer {
+      case let &uni Some(l) {n = n + l.pending();}
       else {}
     }
     match &h2 {
@@ -583,12 +584,13 @@ pub struct ServerConn is Move, ServerProto {
   // The share cannot take a piece of n bytes more now (HTTP/2; a connection holding nothing always can: its floor)
   // (design chat, 11 Dec: the free first buffer is per connection. A connection holding nothing is given one buffer past the
   // cap so that it can always progress; its other streams wait for the share like any holder)
-  fn overBudget(self: &, n: usize) bool {isH2 && !share.canRaise(n) && self.heldToSend() > 0usize}
+  fn overBudget(self: &uni, n: usize) bool {isH2 && !share.canRaise(n) && self.heldToSend() > 0usize}
 
   /// Wait for the server-wide send share to take n more bytes: `wake` is called once when it can. True if it can now.
   pub fn waitShare(self: &uni, n: usize, host: u64, token: u64) bool {
     if !isH2 {return true;}
-    self.share.setLevel(self.heldToSend());
+    let held = self.heldToSend();
+    self.share.setLevel(held);
     self.share.waitFor(n, host, token)
   }
 
@@ -596,7 +598,7 @@ pub struct ServerConn is Move, ServerProto {
   pub fn shareBound(self: &) bool {isH2}
 
   /// Whether the share would take n more bytes now.
-  pub fn canRaise(self: &, n: usize) bool {!self.overBudget(n)}
+  pub fn canRaise(self: &uni, n: usize) bool {!self.overBudget(n)}
 
   /// The send side moved: the socket took bytes.
   pub fn sendProgress(self: &uni, now: Instant) {self.share.progress(now);}
@@ -744,8 +746,8 @@ pub struct ServerConn is Move, ServerProto {
   fn takeLayerFailure(self: &uni) {
     var failed = false;
     var refused = false;
-    match &layer {
-      case let &Some(l) {
+    match &uni layer {
+      case let &uni Some(l) {
         failed = l.failed();
         refused = l.overloaded();
       }
@@ -831,11 +833,11 @@ pub struct ServerConn is Move, ServerProto {
 
   /// Bytes waiting to go to the socket: in the protocol, the layer, the wire
   /// Chain and written but not confirmed.
-  pub fn queued(self: &) usize {
+  pub fn queued(self: &uni) usize {
     var q = wire.len() + tx.len() + inflight;
     if !isH2 {q = q + core.queued();}
-    match &layer {
-      case let &Some(l) {q = q + l.pending();}
+    match &uni layer {
+      case let &uni Some(l) {q = q + l.pending();}
       else {}
     }
     q
@@ -846,7 +848,7 @@ pub struct ServerConn is Move, ServerProto {
   fn updatePause(self: &uni) {
     let wm = if isH2 {cfg.h2.writeWatermark} else {cfg.protocol.writeWatermark};
     let q = self.queued();
-    if isH2 {share.setLevel(self.heldToSend());}
+    if isH2 {let held = self.heldToSend(); share.setLevel(held);}
     if !paused && q >= wm {paused = true;}
     else if paused && q < wm / 2usize {paused = false;}
   }
@@ -856,7 +858,7 @@ pub struct ServerConn is Move, ServerProto {
   // ---------------------------------------------------------------------------
 
   /// The one Instant to wake at and call handleTimeout, or None.
-  pub fn pollTimeout(self: &) Option[Instant] {
+  pub fn pollTimeout(self: &uni) Option[Instant] {
     var best: Option[Instant] = None;
     if isH2 {
       match &h2 {
@@ -943,8 +945,8 @@ pub struct ServerConn is Move, ServerProto {
     self.fill(now);
     if wire.len() > 0usize || inflight > 0usize {return false;}
     var pending = 0usize;
-    match &layer {
-      case let &Some(l) {pending = l.pending();}
+    match &uni layer {
+      case let &uni Some(l) {pending = l.pending();}
       else {}
     }
     if pending > 0usize {return false;}
@@ -968,9 +970,9 @@ pub struct ServerConn is Move, ServerProto {
 
   /// The layer's work for the blocking pool (a TLS session's certificate check
   /// by the OS), as the Layer says it: whether there is some, the work, its answer.
-  pub fn wantsCall(self: &) bool {
-    match &layer {
-      case let &Some(l) {l.wantsCall()}
+  pub fn wantsCall(self: &uni) bool {
+    match &uni layer {
+      case let &uni Some(l) {l.wantsCall()}
       else {false}
     }
   }

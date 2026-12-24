@@ -52,8 +52,10 @@
 //! (ignored unless all digits); any other field is ignored; and an empty line
 //! dispatches the event gathered, unless no `data` line was seen (the block's
 //! event type is then forgotten, and `id` and `retry` have still taken effect).
+//! An `id` becomes `lastId()` at that empty line, not before, and stands for the
+//! later blocks that have none; `retry` takes effect at its own line.
 //! A stream that ends in the middle of an event discards it, as the standard
-//! says: the Reader has nothing to do at the end. Bytes are kept as they
+//! says, its `id` with it: the Reader has nothing to do at the end. Bytes are kept as they
 //! arrived: nothing checks they are UTF-8 (the standard decodes with
 //! replacement characters; here the program that wants text decides).
 //!
@@ -294,6 +296,8 @@ pub struct Reader {
   dataBuf: String;        // the block's data lines, each followed by an LF
   dataSet: bool;          // a data line was seen in the block
   seenId: String;         // the stream's last event id
+  nextId: String;         // the block's id, which becomes seenId at the empty line
+  idSet: bool;            // an id line was seen in the block
   blockRetry: i64;        // the block's retry, or -1
   reconnect: i64;         // the stream's reconnection time, or -1
   afterCr: bool;          // the last byte was a CR: an LF now is the same line ending
@@ -306,7 +310,7 @@ pub struct Reader {
 
   /// A Reader holding at most limit bytes of line and gathered data.
   pub fn withLimit(limit: usize) Reader {
-    Reader(String(), String(), String(), false, String(), -1i64, -1i64, false, true,
+    Reader(String(), String(), String(), false, String(), String(), false, -1i64, -1i64, false, true,
       limit, false)
   }
 
@@ -409,8 +413,9 @@ pub struct Reader {
         k = k + 1usize;
       }
       if !nul {
-        seenId.clear();
-        seenId.appendBytes(value);
+        nextId.clear();
+        nextId.appendBytes(value);
+        idSet = true;
       }
     } else if same(name, "retry") {
       if value.len > 0usize && value.len <= 15usize {
@@ -430,11 +435,17 @@ pub struct Reader {
     }
   }
 
-  // An empty line: the block's event, if it had data. The event's strings are made at their own size and the
-  // Reader's buffers keep their room, so the next block's lines are gathered without growing them again
-  // (row 1694, part 4b: moving the buffers out made every event regrow its data buffer by realloc, and the
-  // profile put malloc, realloc and free at about 35% of the reader).
+  // An empty line: the block's id takes effect, then its event goes out, if it had data. The event's
+  // strings are made at their own size and the Reader's buffers keep their room, so the next block's lines
+  // are gathered without growing them again (row 1694, part 4b: moving the buffers out made every event
+  // regrow its data buffer by realloc, and the profile put malloc, realloc and free at about 35% of the
+  // reader).
   fn dispatch(self: &uni, out: &uni List[Event]) {
+    if idSet {
+      seenId.clear();
+      seenId.appendBytes(nextId.view() as &Array[u8]);
+      idSet = false;
+    }
     if dataSet {
       let dv = dataBuf.view() as &Array[u8];
       var d = String.withCapacity(dv.len - 1usize);

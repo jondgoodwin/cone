@@ -1,0 +1,31 @@
+// A frame local of an async generator is one holder, so awaiting its 'Uni[..]' receiver is accepted
+// ('local'); a receiver reached through an 'Rc[mut]' the frame holds is shared, and awaiting it is
+// refused ('viaRc'): the call could replace the generator that owns it.
+
+mod concurrency_async_frame_rc;
+
+import stdio use *;
+import actors;
+
+alias Piece = Result[u64, u64];
+alias PieceGen = Uni[actors.AsyncTwoWayGenerator[Piece, Option[u64]] + Sendable];
+
+struct Holder { pub gen: PieceGen; }
+
+async fn local(var input: PieceGen) yields u64 {
+  let step = await input.next(None[u64]);
+  match step {
+    case is Some { yield 1u64; }
+    case is None { return; }
+  }
+}
+
+async fn viaRc(h: Rc[mut, Holder]) yields u64 {
+  let step = await h.gen.next(None[u64]);   //~ ErrorShapeReshape
+  match step {
+    case is Some { yield 1u64; }
+    case is None { return; }
+  }
+}
+
+fn main() {}

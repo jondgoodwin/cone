@@ -431,7 +431,7 @@ pub actor ClientActor is ConnOwner {
   // Every command the core gives, carried out, until it gives none
   fn pump(self) {
     while true {
-      match core.next(&facts) {
+      match core.next(&uni facts) {
         case let Some(c) {self.run(c);}
         else {break;}
       }
@@ -522,7 +522,7 @@ pub actor ClientActor is ConnOwner {
     e.timedOut = timedOut;
     e.fetch = id;
     e.now = Instant.now();
-    core.on(&e, &facts);
+    core.on(&e, &uni facts);
     self.pump();
   }
 
@@ -603,7 +603,7 @@ pub actor ClientActor is ConnOwner {
     e.fetch = id;
     e.pc = pc;
     e.gen = gen;
-    core.on(&e, &facts);
+    core.on(&e, &uni facts);
   }
 
   // The core's final answer for a fetch: its reply answered
@@ -756,7 +756,7 @@ pub actor ClientActor is ConnOwner {
     var e = httpclient.PoolEvent.make(httpclient.PoolEventKind.Cancel);
     e.fetch = id;
     e.now = Instant.now();
-    core.on(&e, &facts);
+    core.on(&e, &uni facts);
     self.pump();
   }
 
@@ -780,7 +780,7 @@ pub actor ClientActor is ConnOwner {
         e.fetch = id;
         e.timedOut = true;
         e.now = now;
-        core.on(&e, &facts);
+        core.on(&e, &uni facts);
       }
       self.pump();
     }
@@ -1084,7 +1084,7 @@ pub actor ClientActor is ConnOwner {
     var e = httpclient.PoolEvent.make(httpclient.PoolEventKind.Connected);
     e.pc = pc;
     e.now = Instant.now();
-    core.on(&e, &facts);
+    core.on(&e, &uni facts);
     self.pump();
   }
 
@@ -1136,7 +1136,7 @@ pub actor ClientActor is ConnOwner {
       done.pc = pc;
       done.gen = gen;
       done.now = now;
-      core.on(&done, &facts);
+      core.on(&done, &uni facts);
     } else if kind == 0u32 {
       var rr = resp;
       rr.url = core.urlOf(id);
@@ -1157,13 +1157,13 @@ pub actor ClientActor is ConnOwner {
         case let Some(r) {r.resp = rr;}
         else {}
       }
-      core.on(&head, &facts);
+      core.on(&head, &uni facts);
       var done = httpclient.PoolEvent.make(httpclient.PoolEventKind.Done);
       done.fetch = id;
       done.pc = pc;
       done.gen = gen;
       done.now = now;
-      core.on(&done, &facts);
+      core.on(&done, &uni facts);
     } else if kind == 1u32 {
       var fe = httpclient.PoolEvent.make(httpclient.PoolEventKind.Failed);
       fe.fetch = id;
@@ -1171,7 +1171,7 @@ pub actor ClientActor is ConnOwner {
       fe.gen = gen;
       fe.now = now;
       fe.failure = failure;
-      core.on(&fe, &facts);
+      core.on(&fe, &uni facts);
     } else {
       match fetches.getUni(&key) {
         case let Some(r) {r.tooBig = true;}
@@ -1180,7 +1180,7 @@ pub actor ClientActor is ConnOwner {
       var cx = httpclient.PoolEvent.make(httpclient.PoolEventKind.Cancel);
       cx.fetch = id;
       cx.now = now;
-      core.on(&cx, &facts);
+      core.on(&cx, &uni facts);
     }
     self.pump();
   }
@@ -1201,7 +1201,7 @@ pub actor ClientActor is ConnOwner {
     e.failure = failure;
     e.tls = tlsFailed;
     e.now = Instant.now();
-    core.on(&e, &facts);
+    core.on(&e, &uni facts);
     self.pump();
   }
 
@@ -1238,7 +1238,7 @@ pub actor ClientActor is ConnOwner {
       var e = httpclient.PoolEvent.make(httpclient.PoolEventKind.Cancel);
       e.fetch = ids[i];
       e.now = Instant.now();
-      core.on(&e, &facts);
+      core.on(&e, &uni facts);
       i = i + 1usize;
     }
     self.pump();
@@ -2019,12 +2019,12 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // The requests it takes now: the protocol's room, less what waits in pends
-  fn free(self: &, cc: &C) usize {
+  fn free(self: &, cc: &uni C) usize {
     let r = cc.room();
     if r > pends.len() {r - pends.len()} else {0usize}
   }
 
-  fn takesNow(self: &, cc: &C) bool {
+  fn takesNow(self: &, cc: &uni C) bool {
     if ended || protoClosed || closing || goAway || shutting || aborted {return false;}
     match cc.failureOf() {
       case let &Some(x) {false}
@@ -2033,7 +2033,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // The client is told the connection is up, and then each change in what it takes
-  fn report(self: &uni, cc: &C) {
+  fn report(self: &uni, cc: &uni C) {
     if ended || protoClosed {return;}
     if !up {
       if !cc.isOpen() {return;}
@@ -2246,7 +2246,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
     }
   }
 
-  fn onReset(self: &uni, cc: &C, stream: u32, error: HttpError) {
+  fn onReset(self: &uni, cc: &uni C, stream: u32, error: HttpError) {
     match exch.remove(&stream) {
       case var Some(x) {
         // a body being walked waits for the client's 'failBody'; one nobody has is let go
@@ -2265,7 +2265,7 @@ struct ClientExchanges[C: httpconn.ClientProto] is Move {
   }
 
   // The client is told an exchange ended, with what the connection takes now
-  fn tellExchange(self: &uni, cc: &C, fetch: httpclient.FetchId, kind: u32, resp: httpclient.Response, fl: httpclient.Failure) {
+  fn tellExchange(self: &uni, cc: &uni C, fetch: httpclient.FetchId, kind: u32, resp: httpclient.Response, fl: httpclient.Failure) {
     lastFree = self.free(cc);
     lastTakes = self.takesNow(cc);
     client.exchangeEnded(pc, gen, fetch, kind, resp, fl, lastFree, lastTakes, recv);
@@ -2689,7 +2689,7 @@ pub actor ClientConnActor is BodyHolder {
       calling = true;
       selfactor.runCall();
     }
-    ex.report(&cc);
+    ex.report(&uni cc);
     self.kick(now);
     self.startWalks();
   }
@@ -2716,7 +2716,7 @@ pub actor ClientConnActor is BodyHolder {
       if n == 0usize && !layerLost(cc.failureOf()) {
         // 'fill' can itself end the protocol (as ConnActor's kick says): what it says is read now
         ex.step(&uni cc, now);
-        ex.report(&cc);
+        ex.report(&uni cc);
         isDone = cc.done(now);
         n = cc.fill(now);
       }

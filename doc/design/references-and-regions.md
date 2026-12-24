@@ -561,8 +561,11 @@ represented; this section is what they must add up to.
   or one owner). A read-only `&<Trait`, the receiver or
   one passed in beside such a view, is asked as a writable one, since the method may hold
   a second `Rc` of the owner and store over it. A trait object that is the
-  receiver lent as its own owner's, and holds the way back to it (row 968), is not yet
-  asked. A view that comes out of a call through a trait object has no known container,
+  receiver lent as its own owner's, and holds the way back to it (row 968), is asked as
+  a lent owner it may replace: code that calls a `Uni[Trait]` or `Uni[fn]` it holds
+  proves the one holder from the owner down, by `&uni` on each method that reaches it. The
+  `self` of an async generator's body is no shared path to its own locals (only the body
+  reaches the frame). A view that comes out of a call through a trait object has no known container,
   and is refused across a later call made through a reference to the same trait
   (a call made on the view itself, as `Error.report` makes on each cause, is not
   asked). Under `opaq` or a lock nothing is followed, as before. A call the checker
