@@ -1,0 +1,144 @@
+// sqlite: a cancel of a call that is already running stops its query.
+//
+// 1. A query counting to a number it will not reach for some seconds, in a cancel group that is cancelled 200 ms after the work
+//    began: the call answers an Interrupted error well before 2 s, and the same database answers the next query.
+// 2. The same inside a transaction that has inserted a row: the call answers Interrupted, and the row is rolled back.
+// 3. A cancel after the call answered does nothing: the database answers the next query.
+// 4. A group cancelled before the call is made answers Interrupted and the work never runs.
+//
+// The long query is bounded (a count to 60 million, some seconds of work) so that a build that does not interrupt it still ends:
+// its answer then comes late, and the check on the time fails.
+
+mod cancelrun;
+
+import testing use *;
+import collections use *;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import actors;
+import time use Duration, Instant;
+import aio use IoLimits;
+import iocore use CancelGroup;
+import sqlite use *;
+
+let started: Atomic[u64];
+let ranAtAll: Atomic[u64];
+
+fn @initpure init() {
+  started = Atomic[u64].of(0u64);
+  ranAtAll = Atomic[u64].of(0u64);
+}
+
+fn slow(c: &Conn) Result[i64, SqliteError] {
+  started.store(1u64);
+  let rows = c.query("with recursive c(x) as (select 1 union all select x + 1 from c where x < 60000000) select count(*) from c", &Values())?;
+  Ok[i64, SqliteError](rows[0][0].asInt())
+}
+
+actor Canceller {
+  // Cancels the group 200 ms after the call's work began
+  pub async fn cancelSoon(self, g: CancelGroup) {
+    var waited = 0u32;
+    while started.load() == 0u64 && waited < 1000u32 {
+      let z = await aio.sleep(Duration.fromMillis(5i64));
+      waited = waited + 1u32;
+    }
+    let z2 = await aio.sleep(Duration.fromMillis(200i64));
+    g.cancel();
+  }
+}
+
+actor Suite {
+  pub async fn run(self, done: OneshotSender[u64]) {
+    var db = match await Database.openMemory() {
+      case let Ok(d) { d }
+      case let Err(e) { expect(false, "openMemory"); var dn = done; dn.send(0u64); return; }
+    };
+    let made = await db.execute("create table t (n integer)", Values());
+    expect(made is Ok, "create table");
+
+    // 1. a cancel stops a running query
+    {
+      started.store(0u64);
+      let g = CancelGroup.make();
+      let k = Canceller();
+      k.cancelSoon(g);
+      let t0 = Instant.now();
+      let r1 = await db.callIn[i64](Work[i64](fn(c: &Conn) Result[i64, SqliteError] { slow(c) }), IoLimits.within(g));
+      let took = Instant.now() - t0;
+      match r1 {
+        case let Ok(n) { expect(false, "a cancelled query should not finish"); }
+        case let Err(e) { expect(e.kind() == SqliteErrorKind.Interrupted, "a cancel of a running call answers an Interrupted error"); }
+      }
+      expect(took < Duration.fromMillis(2000i64), "the call answered soon after the cancel, not when the query ended");
+      match await db.query("select 41 + 1", Values()) {
+        case let Ok(rows) { expectInt(rows[0][0].asInt(), 42i64, "the database answers after a cancelled query"); }
+        case let Err(e) { expect(false, "the database answers after a cancelled query"); }
+      }
+    }
+
+    // 2. a cancel in a transaction rolls it back
+    {
+      started.store(0u64);
+      let g = CancelGroup.make();
+      let k = Canceller();
+      k.cancelSoon(g);
+      let r2 = await db.transactIn[i64](Work[i64](fn(c: &Conn) Result[i64, SqliteError] {
+        c.execute("insert into t values (1)", &Values())?;
+        slow(c)
+      }), IoLimits.within(g));
+      match r2 {
+        case let Ok(n) { expect(false, "a cancelled transaction should not commit"); }
+        case let Err(e) { expect(e.kind() == SqliteErrorKind.Interrupted, "a cancelled transaction answers Interrupted"); }
+      }
+      match await db.query("select count(*) from t", Values()) {
+        case let Ok(rows) { expectInt(rows[0][0].asInt(), 0i64, "the cancelled transaction was rolled back"); }
+        case let Err(e) { expect(false, "count after the cancelled transaction"); }
+      }
+    }
+
+    // 3. a cancel after the call answered does nothing
+    {
+      let g = CancelGroup.make();
+      let r3 = await db.callIn[i64](Work[i64](fn(c: &Conn) Result[i64, SqliteError] { Ok[i64, SqliteError](5i64) }), IoLimits.within(g));
+      expect(r3 is Ok, "a quick call in a group answers Ok");
+      g.cancel();
+      match await db.query("select 41 + 1", Values()) {
+        case let Ok(rows) { expectInt(rows[0][0].asInt(), 42i64, "a cancel after the answer leaves the database alone"); }
+        case let Err(e) { expect(false, "the database answers after a late cancel"); }
+      }
+    }
+
+    // 4. a group cancelled before the call: the work never runs
+    {
+      let g = CancelGroup.make();
+      g.cancel();
+      let r4 = await db.callIn[i64](Work[i64](fn(c: &Conn) Result[i64, SqliteError] { ranAtAll.store(1u64); Ok[i64, SqliteError](1i64) }), IoLimits.within(g));
+      match r4 {
+        case let Ok(n) { expect(false, "a call in a cancelled group should not answer Ok"); }
+        case let Err(e) { expect(e.kind() == SqliteErrorKind.Interrupted, "a call in a cancelled group answers Interrupted"); }
+      }
+      expectUInt(ranAtAll.load(), 0u64, "its work never ran");
+    }
+
+    let c = await db.close();
+    var dn = done;
+    dn.send(1u64);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  {
+    let s = Suite();
+    s.run(tx);
+  }
+  match rx.recv() {
+    case let Some(v) { expectUInt(v, 1u64, "the suite ran to its end"); }
+    case is None[u64] { expect(false, "the suite said it was done"); }
+  }
+  finalAll();
+  done()
+}
