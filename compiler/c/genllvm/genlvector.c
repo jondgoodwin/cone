@@ -393,8 +393,8 @@ LLVMValueRef genlVectorIntrinsic(GenState *gen, INode *site, int16_t kind, LLVMV
 // One lane type's value as another, over whole vectors: widened, narrowed,
 // or converted as a scalar's 'from' converts. A float into an integer
 // saturates (a value below the integer's range gives its minimum, above it
-// its maximum, NaN gives 0), never poison [Jon 28 Oct 2026], LLVM's
-// fptosi.sat and fptoui.sat; a number into bool asks whether it is not zero.
+// its maximum, NaN gives 0), never poison [Jon 28 Oct 2026], by
+// genlFloatToInt; a number into bool asks whether it is not zero.
 static LLVMValueRef genlVectorLanes(GenState *gen, LLVMValueRef val, INode *fromlane, INode *tolane, LLVMTypeRef totype) {
     LLVMBuilderRef bld = gen->builder;
     LLVMTypeRef fromtype = LLVMTypeOf(val);
