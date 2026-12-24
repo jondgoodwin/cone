@@ -2248,17 +2248,29 @@ LLVMValueRef genlFnCall(GenState *gen, FnCallNode *fncall) {
 
 // A float converted to an integer type saturates (Bug 43): a value too large
 // gives the type's top, one too small its bottom (0 for an unsigned type), a
-// NaN 0, so no value is poison. val may be a scalar or a vector. On a CPU that
-// is LLVM's fptosi.sat / fptoui.sat. A Vulkan shader cannot have those (they
-// lower to SPIR-V's SaturatedConversion, an OpenCL Kernel capability), so a GPU
-// gets the same answers from compares and selects around a plain conversion
-// that sees only in-range values. The compares are against the float value of
-// each bound, never a clamp to it (i32's top is not an f32). The bounds are
-// powers of two, so exact in any float wide enough to hold them; one it cannot
-// (f16 against 2^16) becomes infinity, and the value is never past it.
+// NaN 0, so no value is poison. val may be a scalar or a vector. That is LLVM's
+// fptosi.sat / fptoui.sat, except where it cannot be had or costs more than
+// compares and selects around a plain conversion that sees only in-range
+// values, which give the same answers:
+//  - a Vulkan shader cannot have it (it lowers to SPIR-V's
+//    SaturatedConversion, an OpenCL Kernel capability);
+//  - x86's back end splits it over a vector into one scalar convert a lane,
+//    where the plain conversion into lanes of 32 bits or fewer is packed. Into
+//    64-bit lanes SSE has no packed convert, and wasm's and AArch64's converts
+//    saturate by themselves, so those keep the intrinsic, as a scalar does.
+// The compares are against the float value of each bound, never a clamp to it
+// (i32's top is not an f32). The bounds are powers of two, so exact in any
+// float wide enough to hold them; one it cannot (f16 against 2^16) becomes
+// infinity, and the value is never past it.
 LLVMValueRef genlFloatToInt(GenState *gen, LLVMValueRef val, LLVMTypeRef to, int issigned) {
     LLVMTypeRef valtype = LLVMTypeOf(val);
-    if (!gen->opt->gpu) {
+    int isvec = LLVMGetTypeKind(valtype) == LLVMVectorTypeKind;
+    const char *triple = gen->opt->triple;
+    int selects = gen->opt->gpu
+        || (isvec && LLVMGetIntTypeWidth(LLVMGetElementType(to)) <= 32
+            && (strncmp(triple, "x86_64", 6) == 0 || strncmp(triple, "i386", 4) == 0
+                || strncmp(triple, "i686", 4) == 0 || strncmp(triple, "amd64", 5) == 0));
+    if (!selects) {
         char *name = issigned ? "llvm.fptosi.sat" : "llvm.fptoui.sat";
         LLVMTypeRef types[2] = {to, valtype};
         unsigned id = LLVMLookupIntrinsicID(name, strlen(name));
@@ -2266,7 +2278,6 @@ LLVMValueRef genlFloatToInt(GenState *gen, LLVMValueRef val, LLVMTypeRef to, int
         return LLVMBuildCall2(gen->builder, LLVMIntrinsicGetType(gen->context, id, types, 2), fn, &val, 1, "");
     }
     LLVMBuilderRef bld = gen->builder;
-    int isvec = LLVMGetTypeKind(valtype) == LLVMVectorTypeKind;
     unsigned lanes = isvec ? LLVMGetVectorSize(valtype) : 0;
     LLVMTypeRef ftype = isvec ? LLVMGetElementType(valtype) : valtype;
     LLVMTypeRef itype = isvec ? LLVMGetElementType(to) : to;

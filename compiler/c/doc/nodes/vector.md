@@ -161,8 +161,14 @@ argument is an LLVM vector to `genlVectorIntrinsic` (genlvector.c). What differs
   `fmaximum`, a NaN lane giving a NaN;
 - a type literal converts: an array to a vector and back by a store and a load of the vector's slot
   (a mask, whose lanes are one bit in a vector and a byte in an array, lane by lane), a vector to a
-  vector lane by lane (`fptosi.sat` and `fptoui.sat` for a float into an integer), a mask's
+  vector lane by lane (a float into an integer saturates, `genlFloatToInt`), a mask's
   select (`LLVMBuildSelect`), and a number put in every lane (insert and shuffle).
+- a float into an integer is `llvm.fptosi.sat`/`fptoui.sat`, except over a vector on x86 into
+  lanes of 32 bits or fewer. There LLVM's back end would split the intrinsic into one scalar
+  convert a lane, so the same answers come from compares and selects around a plain conversion that
+  sees 0.0 in every lane out of range, which is packed (`cvttps2dq` or `cvttpd2dq`). 64-bit integer
+  lanes keep the intrinsic: SSE has no packed convert into them. So do a scalar, and wasm and
+  AArch64, whose own converts saturate. A GPU always takes the compares.
 - an index is the lane's address in the vector's memory (`genlVectorLane`, bounds checked against
   the count with `genlBoundsCheck`), so `v[i] = x` stores a scalar. The optimizer turns that into
   an insert where the vector lives in a register.
@@ -199,10 +205,6 @@ argument is an LLVM vector to `genlVectorIntrinsic` (genlvector.c). What differs
   a template's would share its mask and methods.
 - **A vector refused has `mask == NULL`.** Code that goes on from a refused type (the contents
   lowering does) must test it, or it reports the same lane type again for every lane.
-- **The scalar's edge cases are not all built for the scalar yet.** A vector panics on a zero
-  divisor and a minimum divided by -1, and saturates a float converted to an integer, as ruled
-  on 28 October; the scalar number types still divide and convert by LLVM's rules. Until they are
-  built, `x / y` and `Vector.from` disagree where the lanes' edge cases arise.
 - **A vector argument of an `@c` function is passed as LLVM passes it,** not through the struct
   plan of "C-named functions and the C ABI" (generation.md): LLVM's x86 back end gives it C's
   convention for `__m128`, which `vector_c_abi` checks against the platform's C compiler.
