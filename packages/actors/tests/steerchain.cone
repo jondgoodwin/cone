@@ -1,0 +1,99 @@
+// THE STEAL RULE's check on itself (steerTick, the header): a pipeline of eight stages with 64 messages in
+// flight and short turns, the shape in which the rate rule alone loses to stealing everything. Run for
+// about a hundred epochs of the controller, so that it flips between the rule and every queue open several
+// times. Every message must pass every stage once, in order, whatever the setting: the sum each stage
+// folds into the message is checked at the end, and the count of turns.
+
+mod steerchain;
+
+import testing use *;
+import actors;
+
+const workers = 4u32;
+const stages = 8u64;
+const flight = 64u64;
+const total = 150000u64;
+
+let turns: Atomic[u64];
+let replies: Atomic[u64];
+let sumAll: Atomic[u64];
+
+fn @initpure init() {
+  turns = Atomic[u64].of(0u64);
+  replies = Atomic[u64].of(0u64);
+  sumAll = Atomic[u64].of(0u64);
+}
+
+actor Stage {
+  i: u64;
+  next: Option[Stage];
+  fn init(self: &new, i: u64) {*self = Self(i: i, next: None[Stage]);}
+  pub async fn link(self, nx: Stage) {next = Some[Stage](nx);}
+  pub async fn pass(self, j: u64, v: u64, cl: Client) {
+    turns.add(1u64);
+    let w = (v ^ (i + 1u64)) * 0x100000001B3u64;
+    match next {
+      case let Some(nx) {nx.pass(j, w, cl);}
+      case is None[Stage] {cl.reply(j, w);}
+    }
+  }
+}
+
+actor Client {
+  head: Stage;
+  fn init(self: &new, head: Stage) {*self = Self(head: head);}
+  pub async fn begin(self) {
+    var j = 0u64;
+    while j < flight {
+      head.pass(j, j * 0x9E3779B97F4A7C15u64, selfactor);
+      j = j + 1u64;
+    }
+  }
+  pub async fn reply(self, j: u64, v: u64) {
+    sumAll.add(v);
+    replies.add(1u64);
+    if j + flight < total {
+      let k = j + flight;
+      head.pass(k, k * 0x9E3779B97F4A7C15u64, selfactor);
+    }
+  }
+}
+
+// What message j comes out as after the eight stages
+fn expected(j: u64) u64 {
+  var v = j * 0x9E3779B97F4A7C15u64;
+  var s = 0u64;
+  while s < stages {
+    v = (v ^ (s + 1u64)) * 0x100000001B3u64;
+    s = s + 1u64;
+  }
+  v
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: workers));
+  let last = Stage(stages - 1u64);
+  var cur = last;
+  var s = stages - 1u64;
+  while s > 0u64 {
+    s = s - 1u64;
+    let st = Stage(s);
+    st.link(cur);
+    cur = st;
+  }
+  let c = Client(cur);
+  c.begin();
+  actors.waitUntilIdle();
+  var want = 0u64;
+  var j = 0u64;
+  while j < total {
+    want = want + expected(j);
+    j = j + 1u64;
+  }
+  expectUInt(replies.load(), total, "every message came back");
+  expectUInt(turns.load(), total * stages, "every message passed every stage once");
+  expectUInt(sumAll.load(), want, "every message was folded by the stages in order");
+  finalAll();
+  done()
+}
