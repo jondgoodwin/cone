@@ -77,3 +77,29 @@ pub fn mat3Scale(a: Mat3, s: f32) Mat3 {
             a.m[3usize] * s, a.m[4usize] * s, a.m[5usize] * s,
             a.m[6usize] * s, a.m[7usize] * s, a.m[8usize] * s])
 }
+
+// The smaller and the larger of two numbers as one compare and select. `f32.min` and `f32.max` follow IEEE minimum and maximum
+// (a NaN and the sign of zero are kept), which the compiler writes as about ten instructions each; the ray casts' slab tests,
+// which meet no NaN (see `rayRecip`), and the mesh build have none to keep.
+fn minf(a: f32, b: f32) f32 inline { if a < b { a } else { b } }
+fn maxf(a: f32, b: f32) f32 inline { if a > b { a } else { b } }
+
+// The reciprocal of one component of a ray's direction, for a slab test. A component of 1e-20 or less is read as 1e-20. The
+// reciprocal is then moved 1e-30 away from 0, which changes nothing for a component under 1e22 and gives an infinite one 1e-30
+// with its sign, not 0. So it is finite and never 0, and a slab of a ray with a finite origin is never a NaN (0 times
+// infinity), whatever the box: no box the ray touches is dropped by one (tests/raynan). It is an add, not a test for a
+// reciprocal of 0: with that test here the compiler wrote queryRay's slab test as unpredictable branches, 15% slower a ray.
+fn rayRecip(d: f32) f32 inline {
+  let r = if d.abs() > 1.0e-20 { 1. / d } else { 1.0e20 };
+  r + (if d > 0. { 1.0e-30 } else { -1.0e-30 })
+}
+
+// A box grown to hold another box or a point, with `minf` and `maxf` in place of `Vec3.min` and `Vec3.max` (which keep a NaN, at six IEEE minimums or maximums a box).
+fn boxUnion(a: Aabb3, o: Aabb3) Aabb3 inline {
+  Aabb3(Vec3(minf(a.min.x, o.min.x), minf(a.min.y, o.min.y), minf(a.min.z, o.min.z)),
+    Vec3(maxf(a.max.x, o.max.x), maxf(a.max.y, o.max.y), maxf(a.max.z, o.max.z)))
+}
+fn boxEnclose(a: Aabb3, p: Vec3) Aabb3 inline {
+  Aabb3(Vec3(minf(a.min.x, p.x), minf(a.min.y, p.y), minf(a.min.z, p.z)),
+    Vec3(maxf(a.max.x, p.x), maxf(a.max.y, p.y), maxf(a.max.z, p.z)))
+}
