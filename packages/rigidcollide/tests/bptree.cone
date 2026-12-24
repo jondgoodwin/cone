@@ -104,5 +104,37 @@ fn main() i32 {
     q = q + 1usize;
   }
   expectInt(i64.from(out.len()), 1, "one body");
+  // 100 boxes centred at 1, 1/2, 1/4, ... on a line: a split at the middle of the extent peels off one box each time,
+  // so the tree reaches the build's depth cap (without it, 90 deep), and a ray's stack of 64 must still hold
+  var deep = SweepAndPrune();
+  var deepScan = SweepAndPrune();
+  var anchor = Aabb3();
+  var gi = 0u32;
+  var gx = 1.f;
+  while gi < 100u32 {
+    let b = Aabb3.fromCenter(Vec3(gx, 0., 0.), Vec3(0.0005, 0.0005, 0.0005));
+    if gi == 0u32 { anchor = b; }
+    deep.add(gi, b, 1u32, 1u32, false);
+    deepScan.add(gi, b, 1u32, 1u32, false);
+    gx = gx * 0.5f;
+    gi = gi + 1u32;
+  }
+  var found = 0.f;
+  var wrong = 0.f;
+  var ia = List[u32]();
+  var ib = List[u32]();
+  q = 0usize;
+  while q < 300usize {
+    deepScan.update(0u32, anchor);
+    let o = Vec3(rand(&uni r, -2., 2.),rand(&uni r, -0.0004, 0.0004), rand(&uni r, -0.0004, 0.0004));
+    let d = Vec3(if q % 2usize == 0usize { 1. } else { -1. }, rand(&uni r, -0.0000001, 0.0000001), rand(&uni r, -0.0000001, 0.0000001));
+    deep.queryRay(o, d, 1300., 1u32, &uni ia);
+    deepScan.queryRay(o, d, 1300., 1u32, &uni ib);
+    if !sameIds(&ia, &ib) { wrong = wrong + 1.; }
+    if ia.len() > 0usize { found = found + 1.; }
+    q = q + 1usize;
+  }
+  expectFloat(f64.from(wrong), 0., 0., "100 boxes halving along a line: tree answers equal the scan's");
+  expectBool(found > 100., true, "the rays along the line find boxes");
   done()
 }
