@@ -248,6 +248,11 @@ enum NodeTags {
 // the loan walk is told where (flowpath.c, pwNarrowName)
 #define FlagNarrowAssigned 0x1000   // Assign: the name stored is narrowed to the variant
 
+// A parameter of a callable bound written as a bare type parameter, 'fn(x: T) U':
+// what an instance puts there holds real lifetimes, which a written '&P' does not
+// (lifeBoundsRelate). 0x4000 is free on a variable.
+#define FlagBoundTypeParm 0x4000    // VarDcl: a callable bound's parameter, 'x: T'
+
 // A macro's value parameter written 'a: lazy T': its argument is substituted
 // whole wherever the parameter appears, rather than evaluated once
 #define FlagLazy      0x0001        // GenVarDcl: a macro parameter marked 'lazy'

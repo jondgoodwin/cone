@@ -1530,7 +1530,7 @@ the unnamed lifetime, which is a name like any other there (Rust's implied
 bounds; `lifeSigCheck`, `lifeImplied`), or a type parameter's lifetime bound
 says it: `T + 'a` is the pair `'+T >= 'a`, `'+T` the one name every borrow of
 `T`'s argument takes in the instance (`lifeRenamed`; ir/types/lifetime.h,
-"Lifetime bounds"). Every type parameter of a function or struct takes such a
+"Lifetime bounds"). Every type parameter of a function, struct or enum takes such a
 name, `'+T`, whether or not it is bounded, so what a `T` holds is of a lifetime
 of its own that the signature orders: `viaLocal[T](dst: &mut &R, x: T)` storing
 `x` is refused in its body (write `T + 'a`). A trait bound ties the parameter to
@@ -1540,7 +1540,17 @@ meets the bound lends by its own reference to its result (`lifeInstanceLend`:
 a list's cursor does not, a lending one does), so chains over lending cursors
 give items borrowing the chain and chains over ordinary cursors do not. A
 parameter bounded by a function signature, or a closure argument, stays erased:
-the captures take the name of the reference that reaches them. A struct that
+the captures take the name of the reference that reaches them. What a callable
+bound's result holds (`U` in `F: fn(x: T) U`) is asked of the argument's own
+signature, once per instance (`lifeLendWhere`): `'+T >= '+U` where it lets that
+input flow to its result (`pick`'s does, a function returning a global does not),
+and `unnamed >= '+U` where its `()` lends by its `self` or what `self` holds. A
+signature that cannot be read is taken to do both. So a type worked out from a
+callable's result (`Option.map`, `andThen`, `List`'s cursor, a free generic)
+carries what that result borrows. The bound's own signature carries `'+T >= '+U`
+only so that a function meeting it may hand back what an input lends; a function
+given by name is borrowed, `&pick`, before it is bound (`genericBorrowFnName`).
+A struct that
 writes a reference with no name in a field (`v: &T`, or `info: Info` where `Info`
 does) holds the signature's unnamed lifetime beside `'+T` wherever its use stands
 in a signature (`lifeGatherUse`, `lifeStructWritesUnnamed`): asked of the struct

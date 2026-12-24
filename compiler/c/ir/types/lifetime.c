@@ -1694,6 +1694,25 @@ static void lifeBoundHeldOf(GenericInfo *info, INode *type, LifeBoundHeld *held)
     }
 }
 
+// The named lifetimes a callable bound's parameter or result holds, added to
+// 'held->names': its type parameters' names, and those an instance has already
+// written where its generic type's own stood ('T' of 'Option[T]' in the bound
+// of 'map')
+static void lifeBoundTieNames(GenericInfo *info, INode *type, LifeBoundHeld *held) {
+    LifeBoundHeld found;
+    memset(&found, 0, sizeof(found));
+    lifeBoundHeldOf(info, type, &found);
+    for (uint32_t i = 0; i < found.nnames; ++i) {
+        if (found.names[i])
+            lifeBoundHeldAdd(held->names, &held->nnames, found.names[i]);
+    }
+    LifeSet set;
+    lifeSetInit(&set);
+    lifeGather(type, 0, &set);
+    for (uint32_t i = 0; i < set.cnt; ++i)
+        lifeBoundHeldAdd(held->names, &held->nnames, set.names[i]);
+}
+
 static void lifeBoundPairAdd(LifeOrder **order, Name *longer, Name *shorter, INode *at) {
     if (longer == shorter)
         return;
@@ -1748,19 +1767,32 @@ static void lifeBoundsRelate(GenericInfo *info, Nodes *where, LifeOrder **order)
         }
         else if (is->typ->tag == FnSigTag) {
             FnSigNode *bound = (FnSigNode *)is->typ;
-            LifeBoundHeld in, out;
+            LifeBoundHeld in, out, ties;
             memset(&in, 0, sizeof(in));
             memset(&out, 0, sizeof(out));
+            memset(&ties, 0, sizeof(ties));
             INode **parmp;
             uint32_t pcnt;
-            for (nodesFor(bound->parms, pcnt, parmp))
+            for (nodesFor(bound->parms, pcnt, parmp)) {
                 lifeBoundHeldOf(info, ((IExpNode *)*parmp)->vtype, &in);
-            lifeBoundHeldOf(info, bound->rettype, &out);
-            for (uint32_t i = 0; i < in.nparms; ++i) {
-                for (uint32_t j = 0; j < out.nparms; ++j)
-                    lifeBoundPairAdd(&bound->lifeorder, lifeBoundName(in.parms[i]), lifeBoundName(out.parms[j]), is->exp);
-                lifeBoundPairAdd(order, lifeBoundName(in.parms[i]), NULL, is->exp);
+                lifeBoundTieNames(info, ((IExpNode *)*parmp)->vtype, &ties);
+                // 'x: T' made a borrow with no name, as a trait's own parameter is
+                // ('Iterator''s item '&P'): the unnamed lifetime is a real one
+                if (((*parmp)->flags & FlagBoundTypeParm)) {
+                    LifeSet set;
+                    lifeSetInit(&set);
+                    lifeGather(((IExpNode *)*parmp)->vtype, 0, &set);
+                    if (set.unnamed)
+                        lifeBoundHeldAdd(ties.names, &ties.nnames, NULL);
+                }
             }
+            lifeBoundTieNames(info, bound->rettype, &out);
+            for (uint32_t i = 0; i < ties.nnames; ++i) {
+                for (uint32_t j = 0; j < out.nnames; ++j)
+                    lifeBoundPairAdd(&bound->lifeorder, ties.names[i], out.names[j], is->exp);
+            }
+            for (uint32_t i = 0; i < in.nparms; ++i)
+                lifeBoundPairAdd(order, lifeBoundName(in.parms[i]), NULL, is->exp);
         }
     }
 }
@@ -1933,22 +1965,24 @@ static void lifeLendWhere(GenericInfo *info, Nodes *where, Nodes *args, LifeOrde
                 ++fidx;
             }
             FnSigNode *bound = (FnSigNode *)is->typ;
-            LifeBoundHeld out;
+            LifeBoundHeld out, outnames;
             memset(&out, 0, sizeof(out));
+            memset(&outnames, 0, sizeof(outnames));
             lifeBoundHeldOf(info, bound->rettype, &out);
-            if (fidx >= info->parms->used || fidx >= args->used || out.nnames == 0)
+            lifeBoundTieNames(info, bound->rettype, &outnames);
+            if (fidx >= info->parms->used || fidx >= args->used)
                 continue;
             INode *callable = nodesGet(args, fidx);
             uint32_t nparms = bound->parms->used;
             for (uint32_t p = 0; p < nparms; ++p) {
                 LifeBoundHeld in;
                 memset(&in, 0, sizeof(in));
-                lifeBoundHeldOf(info, ((IExpNode *)nodesGet(bound->parms, p))->vtype, &in);
-                if (in.nparms == 0 || !lifeCallableTies(callable, nparms, p))
+                lifeBoundTieNames(info, ((IExpNode *)nodesGet(bound->parms, p))->vtype, &in);
+                if (in.nnames == 0 || !lifeCallableTies(callable, nparms, p))
                     continue;
-                for (uint32_t i = 0; i < in.nparms; ++i) {
-                    for (uint32_t j = 0; j < out.nparms; ++j)
-                        lifeBoundPairAdd(order, lifeBoundName(in.parms[i]), lifeBoundName(out.parms[j]), is->exp);
+                for (uint32_t i = 0; i < in.nnames; ++i) {
+                    for (uint32_t j = 0; j < outnames.nnames; ++j)
+                        lifeBoundPairAdd(order, in.names[i], outnames.names[j], is->exp);
                 }
             }
             if (lifeCallableLends(callable, nparms)) {

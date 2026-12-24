@@ -4,14 +4,21 @@
 
 mod lifetime_callable_result_refused;
 
+import collections use List;
+
 struct P { pub n: i64; pub m: i64; }
 
 fn pick(x: &P) &i64 { &x.n }
 fn optPick(x: &P) Option[&i64] { Some[&i64](&x.n) }
+fn resPick(x: &P) Result[&i64, i32] { Ok[&i64, i32](&x.m) }
 
 struct Named {
   pub z: i64;
   pub fn `()`(self: &, x: &'a P) &'a i64 { &x.n }
+}
+struct NamedOpt {
+  pub z: i64;
+  pub fn `()`(self: &, x: &'a P) Option[&'a i64] { Some[&i64](&x.m) }
 }
 
 fn optClosureChanged() i64 {
@@ -55,6 +62,59 @@ fn thenFnChanged() i64 {
   let r = Some[&P](&a).andThen(optPick);
   a = P(3i64, 4i64);                                    //~ ErrorFrozen
   *r.unwrap()
+}
+
+fn optArrowChanged(p0: i64) i64 {
+  var a = P(p0, 2i64);
+  let p = Some[&P](&a);
+  let r = p.map(x => &x.m);
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn thenStructChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Some[&P](&a).andThen(NamedOpt(1i64));
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn resClosureChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Ok[&P, i32](&a).map(fn(x: &P) &i64 { &x.m });
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  let z = 0i64;
+  *(r || &z)
+}
+
+fn resThenClosureChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Ok[&P, i32](&a).andThen(fn(x: &P) Result[&i64, i32] { Ok[&i64, i32](&x.n) });
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  let z = 0i64;
+  *(r || &z)
+}
+
+fn resThenFnChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Ok[&P, i32](&a).andThen(resPick);
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  let z = 0i64;
+  *(r || &z)
+}
+
+fn listFnChanged() i64 {
+  var l = List[P]();
+  l.push(P(5i64, 6i64));
+  let v = List.from(l.iter().map(pick));
+  l.push(P(7i64, 8i64));                                //~ ErrorFrozen
+  **v[0usize]
+}
+
+fn listFnGone() List[&i64] {
+  var l = List[P]();
+  l.push(P(5i64, 6i64));
+  List.from(l.iter().map(pick))                         //~ ErrorEscape
 }
 
 // The result would outlive the local it borrows from

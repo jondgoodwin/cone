@@ -732,6 +732,31 @@ static int genericInferReceiver(FnCallNode *inferredgencall, Nodes *genparms, IN
     return genericInferType(inferredgencall, genparms, parmtype, recvtype);
 }
 
+// A function is not a value, so its name given where a type parameter bounded by
+// a signature is inferred, 'p.map(pick)', is the reference to it: '&pick'
+static void genericBorrowFnName(TypeCheckState *pstate, Nodes *where, INode *parmtype, INode **argp) {
+    if (where == NULL || !nameUseNames(parmtype, GenVarDclTag) || !nameUseNames(*argp, FnDclTag)
+        || itypeGetTypeDcl(((IExpNode *)*argp)->vtype)->tag != FnSigTag)
+        return;
+    INode **condp;
+    uint32_t cnt;
+    for (nodesFor(where, cnt, condp)) {
+        if ((*condp)->tag != IsTag)
+            continue;
+        CastNode *clause = (CastNode *)*condp;
+        if (clause->typ->tag == FnSigTag && isNameUseNode(clause->exp)
+            && ((NameUseNode *)clause->exp)->dclnode == nameUseGetDcl((NameUseNode *)parmtype)) {
+            RefNode *borrow = newRefNode(BorrowTag);
+            inodeLexCopy((INode *)borrow, *argp);
+            borrow->perm = unknownType;
+            borrow->vtexp = *argp;
+            *argp = (INode *)borrow;
+            inodeTypeCheckAny(pstate, argp);
+            return;
+        }
+    }
+}
+
 // 'what' names what is inferred, for the message where two arguments disagree
 // on a type parameter: "generic function", or a macro's type parameters.
 static int genericInferFnParms(TypeCheckState *pstate, Nodes *genparms, FnSigNode *genfnsig,
@@ -765,6 +790,7 @@ static int genericInferFnParms(TypeCheckState *pstate, Nodes *genparms, FnSigNod
     INode **parmp = &nodesGet(genfnsig->parms, firstparm);
     for (cnt = args ? args->used : 0, argsp = args ? &nodesGet(args, 0) : NULL; cnt; cnt--, argsp++) {
         INode *parmtype = ((VarDclNode *)(*parmp))->vtype;
+        genericBorrowFnName(pstate, where, parmtype, argsp);
         INode *argtype = ((IExpNode *)*argsp)->vtype;
         // Capture the type of each generic variable the parameter's type names.
         // A 'null' is whichever pointer type is wanted, so says nothing of
@@ -1922,6 +1948,19 @@ void genericConstraintsNameRes(NameResState *pstate, Nodes *parms, Nodes **where
     if (clauses) {
         for (nodesFor(clauses, cnt, nodesp))
             genericAssocBoundNote(*nodesp);
+        // Noted before any instance substitutes what the parameter is, where a
+        // written '&P' and a 'T' made '&P' can no longer be told apart
+        for (nodesFor(clauses, cnt, nodesp)) {
+            if ((*nodesp)->tag != IsTag || ((CastNode*)*nodesp)->typ->tag != FnSigTag)
+                continue;
+            INode **parmp;
+            uint32_t parmcnt;
+            for (nodesFor(((FnSigNode*)((CastNode*)*nodesp)->typ)->parms, parmcnt, parmp)) {
+                INode *ptype = ((VarDclNode*)*parmp)->vtype;
+                if (ptype && nameUseNames(ptype, GenVarDclTag))
+                    (*parmp)->flags |= FlagBoundTypeParm;
+            }
+        }
     }
 }
 
