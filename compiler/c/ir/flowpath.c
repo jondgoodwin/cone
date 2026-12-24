@@ -2805,8 +2805,10 @@ static int pwHoldsClosure(INode *type, int depth) {
 // what the slots whose lifetimes flow there hold, and what has no tag.
 static PathSet *pwArgCarries(FnSigNode *sig, uint32_t i, INode *wanted, PathSet *carried) {
     // A blind loan (LoanBlind) is given out only by calling its closure, which
-    // says it lends nothing of it: a value holding none cannot have it
-    if (carried && wanted && !pwHoldsClosure(wanted, 0))
+    // says it lends nothing of it: a value holding none cannot have it. Where
+    // none is carried the type is not asked about, which walks its fields
+    if (carried && wanted && pathSetRemake(carried, RemakeSighted, 0, 0) != carried
+            && !pwHoldsClosure(wanted, 0))
         carried = pathSetRemake(carried, RemakeSighted, 0, 0);
     if (carried == NULL || sig == NULL || i >= sig->parms->used)
         return carried;
