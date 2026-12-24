@@ -468,13 +468,12 @@ int closureGpuVirtRefused(INode *from, INode *totypedcl) {
     return 1;
 }
 
-// The name of the field holding what 'name' names. A generator's struct declares
-// Iterator, whose defaults ('map', 'count', ...) a capture of that name would
-// collide with, as 'next' and 'final' would: its fields are named apart, by a
-// Name no source spells that reads as the author's
-// A field is the compiler's: no source can name it, so what a closure holds is
-// read only through its '()', whose signature says what comes out of it
-static Name *closureFieldName(ClosureNode *clo, StructNode *st, Name *name) {
+// The name of the field holding what 'name' names: one no source spells, that
+// reads as the author's. A field is the compiler's, so what a closure holds is
+// read only through its '()', whose signature says what comes out of it (and no
+// capture collides with a member, as a generator's 'next' and the Iterator
+// defaults it has would)
+static Name *closureFieldName(Name *name) {
     return nametblPrivate(&name->namestr, name->namesz);
 }
 
@@ -659,7 +658,7 @@ static StructNode *closureBuild(TypeCheckState *pstate, ClosureNode *clo, Closur
     uint32_t cnt;
     for (nodesFor(clo->state, cnt, nodesp)) {
         VarDclNode *ent = (VarDclNode*)*nodesp;
-        FieldDclNode *fld = newFieldDclNode(closureFieldName(clo, st, ent->namesym), ent->perm);
+        FieldDclNode *fld = newFieldDclNode(closureFieldName(ent->namesym), ent->perm);
         inodeLexCopy((INode*)fld, (INode*)ent);
         fld->vtype = statetypes[k];
         fld->flags |= FlagMethFld;
@@ -673,7 +672,7 @@ static StructNode *closureBuild(TypeCheckState *pstate, ClosureNode *clo, Closur
     uint32_t ci = 0;
     for (nodesFor(clo->captures, cnt, nodesp)) {
         VarDclNode *var = (VarDclNode*)*nodesp;
-        Name *fname = closureFieldName(clo, st, var->namesym);
+        Name *fname = closureFieldName(var->namesym);
         FieldDclNode *fld = newFieldDclNode(fname, (INode*)newPermUseNode(immPerm));
         inodeLexCopy((INode*)fld, (INode*)clo);
         fld->vtype = (INode*)newRefNodeFull(RefTag, (INode*)clo, borrowRef,
@@ -883,12 +882,11 @@ static void closureCapsBlind(StructNode *st, ClosurePlan *plan) {
     }
 }
 
-// Does the closure, under this guess, check? Tried on a copy of the literal,
-// its diagnostics unprinted and uncounted.
 static int closureTrialMentions(INode *type, int depth);
 
-// 'rettype', where given, is set to the result type the trial's body gave, if it
-// is one that outlives the trial
+// Does the closure, under this guess, check? Tried on a copy of the literal,
+// its diagnostics unprinted and uncounted. 'rettype', where given, is set to the
+// result type the trial's body gave, if it is one that outlives the trial
 static int closureTry(TypeCheckState *pstate, ClosureNode *tmpl, ClosurePlan *plan, INode **statetypes,
         FnSigNode *exsig, INode **rettype) {
     ErrorTrial trial;

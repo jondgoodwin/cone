@@ -1838,10 +1838,19 @@ void loanApart(INode *node, uint32_t loan, VarDclNode *through, int how) {
         return;
     switch (how) {
     case LoanEscapeReturn:
+    {
+        // A closure's 'self' has a lifetime no source can write, so what the
+        // closure keeps can only be lent by the hand-written form
+        VarDclNode *parm = loanParm(loan);
+        int kept = loans[loan].part == LifePartOwn
+            && closureOfStruct(itypeGetDerefTypeDcl(parm->vtype)) != NULL;
         errorMsgNode(node, ErrorEscape,
-            "Returned value carries the borrow the caller lent through %s, whose lifetime the result's type does not name, nor one ordered shorter by its 'where' clause or by what its types imply. Lifetimes named apart are unrelated: only a borrow of a lifetime the result names, or a global one, may be returned.",
-            lent);
+            "Returned value carries the borrow the caller lent through %s, whose lifetime the result's type does not name, nor one ordered shorter by its 'where' clause or by what its types imply. Lifetimes named apart are unrelated: only a borrow of a lifetime the result names, or a global one, may be returned.%s",
+            lent, kept
+                ? " 'self' is the closure itself, so this borrows what the closure keeps: write the closure as a struct whose '()' method names the lifetime the result borrows from it."
+                : "");
         break;
+    }
     case LoanEscapeStore:
         errorMsgNode(node, ErrorEscape,
             "Stored where '%s' points, the value carries the borrow the caller lent through %s, whose lifetime is not one held there, nor ordered longer than one by a 'where' clause or by what the signature's types imply. Lifetimes named apart are unrelated.",
