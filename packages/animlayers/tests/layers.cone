@@ -280,7 +280,60 @@ fn testComposeMatchesChain() {
   near(unit, 0., 0.00001, "compose: every rotation has length 1");
 }
 
+// The blend goes four bones at a time with the last few one at a time: an override layer on bones whose two rotations are near,
+// far and opposite (the other hemisphere), with scales and moves, and a mask with zeros, equals poseik's blendMasked bone by bone
+fn testBlendLanes() {
+  let s = humanoid(1.75);
+  let n = s.boneCount();
+  var base = s.restPose();
+  var layer = s.restPose();
+  var mk = BoneMask.all(n, 1.);
+  var i = 0usize;
+  while i < n {
+    let ax = Vec3(0.3 + 0.1 * f32.from(i), 0.8, 0.5 - 0.05 * f32.from(i)).normalize();
+    let bt = *base.locals[i];
+    base.locals.set(i, Transform3(bt.translation + Vec3(0.01 * f32.from(i), 0., 0.), Quat.angleAxis(0.5 + 0.1 * f32.from(i), ax), Vec3(1., 1.1, 0.9)));
+    // bone i%4: 0 near (a degree off), 1 far (2 radians), 2 opposite hemisphere (the same turn negated), 3 half a turn
+    let near4 = i % 4usize;
+    var turn = 0.5 + 0.1 * f32.from(i);
+    if near4 == 0usize { turn = turn + 0.02; } else if near4 == 1usize { turn = turn + 2.; } else if near4 == 3usize { turn = turn + 3.; }
+    var q = Quat.angleAxis(turn, ax);
+    if near4 == 2usize { q = Quat(-q.x, -q.y, -q.z, -q.w); }
+    layer.locals.set(i, Transform3(bt.translation + Vec3(0., 0.02, 0.), q, Vec3(0.8, 1., 1.2)));
+    if i % 5usize == 3usize { mk.w.set(i, 0.); } else { mk.w.set(i, 0.25 + 0.15 * f32.from(i % 4usize)); }
+    i = i + 1usize;
+  }
+  var stack = LayerStack.make(&s);
+  let li = stack.addOverride("lanes", mk.clone(), &layer);
+  stack.setWeight(li, 0.37);
+  let out = stack.compose(&base);
+  let want = blendMasked(&base, &layer, 0.37, &mk.w);
+  var worst: f32 = 0.;
+  i = 0usize;
+  while i < n {
+    let g = *out.locals[i];
+    let e = *want.locals[i];
+    // a rotation and its negation are one turn: compare component by component after turning `e` to g's side
+    let sg: f32 = if g.rotation.dot(e.rotation) < 0. { -1. } else { 1. };
+    var d = (g.rotation.x - sg * e.rotation.x).abs();
+    var dq = (g.rotation.y - sg * e.rotation.y).abs();
+    if dq > d { d = dq; }
+    dq = (g.rotation.z - sg * e.rotation.z).abs();
+    if dq > d { d = dq; }
+    dq = (g.rotation.w - sg * e.rotation.w).abs();
+    if dq > d { d = dq; }
+    let dt = g.translation.distance(e.translation);
+    if dt > d { d = dt; }
+    let ds = g.scale.distance(e.scale);
+    if ds > d { d = ds; }
+    if d > worst { worst = d; }
+    i = i + 1usize;
+  }
+  near(worst, 0., 0.00001, "the four-at-a-time blend equals blendMasked bone by bone, near, far and opposite rotations, masked bones included");
+}
+
 fn main() i32 {
+  testBlendLanes();
   testComposeMatchesChain();
   testMask();
   testAdditive();

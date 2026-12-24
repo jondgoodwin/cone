@@ -273,7 +273,86 @@ fn testMarkers() {
   near((*oc[1usize]).arg, 2.5, 0.00001, "the argument is carried");
 }
 
+// The four-at-a-time sampling (quaternion and vector tracks on linear segments) equals evalLinear track by track, for counts that are not a multiple of four, near and far and opposite-hemisphere keys, an overshooting ease, and times before, between, on and after the keys.
+fn lanesClip(nq: usize, nv: usize) Clip {
+  var c = Clip.make("lanes", LOOP_ONCE);
+  var j = 0usize;
+  while j < nq {
+    let ax = Vec3(0.3 + 0.1 * f32.from(j), 0.8, 0.5 - 0.05 * f32.from(j)).normalize();
+    var turn: f32 = 0.4;
+    if j % 4usize == 1usize { turn = 2.5; }
+    var q1 = Quat.angleAxis(0.3 + 0.2 * f32.from(j), ax);
+    var q2 = Quat.angleAxis(0.3 + 0.2 * f32.from(j) + turn, ax);
+    if j % 4usize == 2usize { q2 = Quat(-q2.x, -q2.y, -q2.z, -q2.w); }
+    var t = Track.make(TK_QUAT);
+    t.addQuat(0., q1, INTERP_LINEAR);
+    let k1 = t.addQuat(1., q2, INTERP_LINEAR);
+    t.addQuat(2., q1, INTERP_LINEAR);
+    if j % 4usize == 3usize { t.setEase(k1, EASE_OUT_BACK, 0., 0.); }
+    c.addTrack(u32.from(j + 1usize), 1u32, t);
+    j = j + 1usize;
+  }
+  j = 0usize;
+  while j < nv {
+    var t = Track.make(TK_VEC3);
+    t.addVec3(0., Vec3(f32.from(j), 1., 2.), INTERP_LINEAR);
+    let k1 = t.addVec3(1., Vec3(3., f32.from(j) * 0.5, -1.), INTERP_LINEAR);
+    t.addVec3(2.5, Vec3(0., 0., f32.from(j)), INTERP_LINEAR);
+    if j % 3usize == 2usize { t.setEase(k1, EASE_SMOOTHSTEP, 0., 0.); }
+    if j % 5usize == 4usize { t.setInterp(k1, INTERP_STEP); }
+    c.addTrack(u32.from(j + 100usize), 0u32, t);
+    j = j + 1usize;
+  }
+  var b = Track.make(TK_BOOL);
+  b.addBool(0., false);
+  b.addBool(1.2, true);
+  c.addTrack(500u32, 2u32, b);
+  c
+}
+
+fn lanesCheck(nq: usize, nv: usize) {
+  let c = lanesClip(nq, nv);
+  var worst: f32 = 0.;
+  var times = List[f32]();
+  times.push(-1.); times.push(0.); times.push(0.3); times.push(0.77); times.push(1.); times.push(1.5); times.push(2.2); times.push(2.5); times.push(99.);
+  var s = Sample();
+  var ti = 0usize;
+  while ti < times.len() {
+    let t = *times[ti];
+    // twice: the first call puts the properties in, the second takes the indexed (four-wide) way
+    c.sampleLocal(t, &uni s);
+    c.sampleLocal(t, &uni s);
+    var raw = List[f32]();
+    var got = List[f32]();
+    var i = 0usize;
+    while i < c.bindings.len() {
+      c.bindings[i].track.evalLinear(t, &uni raw);
+      s.raw((*c.bindings[i]).target, (*c.bindings[i]).prop, &uni got);
+      // a rotation and its negation are one turn: turn the wanted one to the side of the answer
+      var sg: f32 = 1.;
+      if c.bindings[i].track.kind == TK_QUAT && (*got[0usize]) * (*raw[0usize]) + (*got[1usize]) * (*raw[1usize]) + (*got[2usize]) * (*raw[2usize]) + (*got[3usize]) * (*raw[3usize]) < 0. { sg = -1.; }
+      var k = 0usize;
+      while k < raw.len() {
+        let d = ((*got[k]) - sg * (*raw[k])).abs();
+        if d > worst { worst = d; }
+        k = k + 1usize;
+      }
+      i = i + 1usize;
+    }
+    ti = ti + 1usize;
+  }
+  near(worst, 0., 0.00001, "four-at-a-time sampling equals evalLinear track by track");
+}
+
+fn testLanes() {
+  lanesCheck(5usize, 7usize);
+  lanesCheck(4usize, 4usize);
+  lanesCheck(3usize, 2usize);
+  lanesCheck(9usize, 1usize);
+}
+
 fn main() i32 {
+  testLanes();
   testModes();
   purity(LOOP_ONCE, "once: playing to a time is the clip at that time (exact for binary steps)");
   purity(LOOP_LOOP, "loop: playing to a time is the clip at that time (exact for binary steps)");

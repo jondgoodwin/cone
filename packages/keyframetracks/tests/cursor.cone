@@ -10,6 +10,8 @@
 //     other bindings, and into one whose bindings are in another order (the search path): each equals a fresh sample
 //   - slerp between two nearby rotations (dot 0.9 up to 1) with t from 0 to 1 is within 2e-6 of sin/acos's exact form,
 //     and has length 1; outside 0..1 it is still the exact form
+//   - two rotations with a dot of 0.9995 or more are blended straight (a + (b - a) t, normalised), not by slerp,
+//     by slerpQuat and by a clip sampled four tracks at a time (at t 0.211 the two differ by about 5e-7)
 mod cursor;
 
 import libc;
@@ -217,6 +219,55 @@ fn testSlerp() {
   expectFloat(f64.from(got.y), f64.from(want.y), 0.000001, "t of 3 extrapolates along the great circle");
 }
 
+// the normalised straight blend of a and b (the shorter way round)
+fn straight(a: Quat, b: Quat, t: f32) Quat {
+  var w2 = t;
+  if a.dot(b) < 0. { w2 = -t; }
+  let w1 = 1. - t;
+  Quat(a.x * w1 + b.x * w2, a.y * w1 + b.y * w2, a.z * w1 + b.z * w2, a.w * w1 + b.w * w2).normalize()
+}
+
+fn apart(a: Quat, b: Quat) f32 {
+  fmaxf(fmaxf(fabsf(a.x - b.x), fabsf(a.y - b.y)), fmaxf(fabsf(a.z - b.z), fabsf(a.w - b.w)))
+}
+
+// pairs with a dot of about 0.99955 (the quaternions 0.03 radians apart), at t 0.211, where the straight blend and
+// slerp are furthest apart
+fn testStraight() {
+  var worst: f32 = 0.;
+  var c = Clip.make("s", LOOP_ONCE);
+  var keys = List[Quat]();
+  var i = 0usize;
+  while i < 200usize {
+    let a = Quat(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5, rnd() - 0.5).normalize();
+    let ax = Vec3(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5).normalize();
+    let s = sin(0.03);
+    var b = (Quat(ax.x * s, ax.y * s, ax.z * s, cos(0.03)) * a).normalize();
+    if i % 2usize == 1usize { b = Quat(-b.x, -b.y, -b.z, -b.w); }
+    let e = apart(slerpQuat(a, b, 0.211), straight(a, b, 0.211));
+    if e > worst { worst = e; }
+    if i < 4usize {
+      var q = Track.make(TK_QUAT);
+      q.addQuat(0., a, INTERP_LINEAR);
+      q.addQuat(1., b, INTERP_LINEAR);
+      c.addTrack(u32.from(i), PR, q);
+      keys.push(a);
+      keys.push(b);
+    }
+    i = i + 1usize;
+  }
+  expectBool(worst < 0.00000025, true, "a dot of 0.9995 or more: slerpQuat is the normalised straight blend");
+  let got = c.sample(0.211);
+  worst = 0.;
+  i = 0usize;
+  while i < 4usize {
+    let e = apart(got.getQuat(u32.from(i), PR, Quat.identity()), straight(*keys[i * 2usize], *keys[i * 2usize + 1usize], 0.211));
+    if e > worst { worst = e; }
+    i = i + 1usize;
+  }
+  expectBool(worst < 0.00000025, true, "and so is a clip's sample of four such tracks");
+}
+
 fn fabsf(x: f32) f32 { if x < 0. { return -x; } x }
 fn fmaxf(a: f32, b: f32) f32 { if a > b { return a; } b }
 
@@ -225,5 +276,6 @@ fn main() i32 {
   testShort();
   testSamples();
   testSlerp();
+  testStraight();
   done()
 }
