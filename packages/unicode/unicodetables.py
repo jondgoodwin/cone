@@ -77,8 +77,12 @@ that is not above the code point.
                              from https://www.unicode.org/Public/UCD/latest/ucd/ on 14 Nov 2026).
                              GraphemeBreakTest.txt (ucd/auxiliary/) is what tests/data/graphemebreak.txt
                              is cut from (tests/data/cut_graphemebreak.py), and is version-checked too.
+  graphemePage               a u16 for each 256-code-point page (and one past the last): the index of the
+                             graphemeStarts run that holds the page's first code point, so a lookup
+                             searches only the runs from its page's entry to the next page's.
 """
 
+import bisect
 import os
 import re
 import sys
@@ -381,6 +385,10 @@ def main():
     gs, gv = runs(read_grapheme(d, version))
     out += emit("graphemeStarts", "u32", gs, "u32", 8, True)
     out += emit("graphemeVals", "u8", gv, "u8", 16, False)
+    # graphemePage[p]: the index of the run holding the first code point of the 256-code-point page p
+    # (one entry past the last page), so a lookup searches only the runs of its page
+    gpage = [bisect.bisect_right(gs, p << 8) - 1 for p in range(0x110000 >> 8)] + [len(gs) - 1]
+    out += emit("graphemePage", "u16", gpage, "u16", 16, False)
     cls_all = read_classes(os.path.join(d, "UnicodeData.txt"), dp["Alphabetic"], pl)
     cls_s, cls_v = runs(cls_all)
     out += emit("classStarts", "u32", cls_s, "u32", 8, True)

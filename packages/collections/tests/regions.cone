@@ -20,7 +20,7 @@
 //   for 7/8 of the buckets (112 * 24 = 2688), 3336 in all, the dense one resized
 //   at each growth and the index allocated;
 // - a String is a List[u8] and its NUL: 'String(100, r)' allocates 101,
-//   a 101st byte doubles it to 202;
+//   a 101st byte doubles it to 202; a first 'append' of n bytes allocates n + 1;
 // - a block the region cannot hand to a Uni, because the owner frees it with the
 //   C library, is moved to one of the heap's and the region's given back.
 // The sizes of the collections end it: each grew by the word that holds its region.
@@ -38,23 +38,24 @@ struct Counting {
   resizes: usize;
   releases: usize;
   live: isize;
+  sizes: usize;
 }
 
-fn countAlloc(r: *MemRegion, bytes: usize, align: usize) *u8 {
+fn countAlloc(r: *MemRegion, bytes: usize, align: usize) *u8 trust {
   let c = r as *Counting;
   (*c).allocs = (*c).allocs + 1usize;
   (*c).live = (*c).live + isize.from(bytes);
   libc.malloc(bytes)
 }
 
-fn countResize(r: *MemRegion, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 {
+fn countResize(r: *MemRegion, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 trust {
   let c = r as *Counting;
   (*c).resizes = (*c).resizes + 1usize;
   (*c).live = (*c).live + isize.from(newBytes) - isize.from(oldBytes);
   libc.realloc(block, newBytes)
 }
 
-fn countRelease(r: *MemRegion, block: *u8, bytes: usize) {
+fn countRelease(r: *MemRegion, block: *u8, bytes: usize) trust {
   if block as usize == 0usize { return; }
   let c = r as *Counting;
   (*c).releases = (*c).releases + 1usize;
@@ -62,10 +63,14 @@ fn countRelease(r: *MemRegion, block: *u8, bytes: usize) {
   libc.free(block);
 }
 
-fn countSize(r: *MemRegion, bytes: usize, align: usize) usize { bytes }
+fn countSize(r: *MemRegion, bytes: usize, align: usize) usize trust {
+  let c = r as *Counting;
+  (*c).sizes = (*c).sizes + 1usize;
+  bytes
+}
 
 fn newCounting() Counting {
-  Counting(MemRegion(&countAlloc, &countResize, &countRelease, &countSize), 0usize, 0usize, 0usize, 0isize)
+  Counting(MemRegion(&countAlloc, &countResize, &countRelease, &countSize), 0usize, 0usize, 0usize, 0isize, 0usize)
 }
 
 fn regionOf(c: &uni Counting) *MemRegion { (c as *Counting) as *MemRegion }
@@ -219,6 +224,35 @@ fn stringGrows() {
   tally(&c, 1, 1, 1, 0, "its death gave the block back");
 }
 
+// The first bytes of a string whose length is known make one block of exactly that
+// length and its NUL, with one call to the region: an allocation, with no question of
+// how much room the region gives (its size function) and no growth rule. A string that
+// has a block grows by the rule, the growth asking the region for room as a list's does.
+fn stringFirstAppend() trust {
+  var c = newCounting();
+  {
+    var s = String(regionOf(&uni c));
+    s.append("hello");
+    tally(&c, 1, 0, 0, 6, "five bytes make one block of six, allocated");
+    expectUInt(u64.from(c.sizes), 0, "the region was not asked how much room it gives");
+    expect(s.view() == "hello", "the text is there");
+    s.append("");
+    tally(&c, 1, 0, 0, 6, "an empty text changes nothing");
+    s.append("!");
+    tally(&c, 1, 1, 0, 12, "a byte more than the block holds: the block doubles");
+    expect(s.view() == "hello!", "and the text is whole");
+    expectUInt(u64.from(s.cstr().len), 6, "its NUL is after it");
+  }
+  tally(&c, 1, 1, 1, 0, "its death gave the block back");
+  {
+    var t = String(regionOf(&uni c));
+    t.append("abc");
+    t.append("defghijklmnop");
+    expect(t.view() == "abcdefghijklmnop", "a second append grows and copies once");
+  }
+  tally(&c, 2, 2, 2, 0, "all given back");
+}
+
 // 'padStart' builds the longer text in the string's own region, and the old
 // block goes back to it
 fn stringPads() {
@@ -226,12 +260,12 @@ fn stringPads() {
   {
     var s = String(regionOf(&uni c));
     s.append("7");
-    tally(&c, 0, 1, 0, 8, "a first byte makes a block of eight");
+    tally(&c, 1, 0, 0, 2, "a first byte makes a block of two, allocated");
     s.padStart(10usize, '0');
-    tally(&c, 1, 1, 1, 11, "padding allocates eleven in the region and gives the four back");
+    tally(&c, 2, 0, 1, 11, "padding allocates eleven in the region and gives the two back");
     expect(s.view() == "0000000007", "the text is padded");
   }
-  tally(&c, 1, 1, 2, 0, "its death gave the block back");
+  tally(&c, 2, 0, 2, 0, "its death gave the block back");
 }
 
 // A Uni frees its block with the C library, so freezing a list that lives in a
@@ -253,7 +287,7 @@ fn freezes() {
     var s = String(regionOf(&uni c));
     s.append("abc");
     let owner = s.freeze();
-    tally(&c, 0, 2, 2, 0, "a frozen string gave its block back too");
+    tally(&c, 1, 1, 2, 0, "a frozen string gave its block back too");
     expectUInt(u64.from(owner.len), 3, "three bytes");
     expect(owner.startsWith("abc"), "the text is abc");
   }
@@ -278,6 +312,7 @@ fn main() i32 {
   orderedCapacity();
   setGrows();
   stringGrows();
+  stringFirstAppend();
   stringPads();
   freezes();
   sizes();

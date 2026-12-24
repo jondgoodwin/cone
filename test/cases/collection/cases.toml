@@ -614,7 +614,7 @@ tags = ["flow", "genllvm", "runtime"]
 category = "reject"
 description = "Row 1096: a value whose methods, 'final', or what they call, write through a virtual reference it holds that is not marked '+ ShapeKeeping', or let such an owning reference die, the value's own death included, is refused the marker (1500)"
 tags = ["flow", "typecheck"]
-diagnostics = 7
+diagnostics = 10
 
 [scenario.collection_shapekeeping_held_success]
 category = "run"
@@ -701,7 +701,7 @@ tags = ["flow", "genllvm", "runtime"]
 category = "reject"
 description = "A view returned by a method called through '&<Firster', by a closure behind '&<fn', by a trait object an 'Rc' owns, or one made of a held '&uni', then stored over, grown, handed to a call through the other holder, or passed on to another call"
 tags = ["flow"]
-diagnostics = 8
+diagnostics = 9
 
 [scenario.collection_reshape_virtual_result_success]
 category = "run"
@@ -715,7 +715,7 @@ tags = ["flow", "genllvm", "runtime"]
 category = "reject"
 description = "A view returned by a function handed a '&<Firster', a struct, 'Option' or list holding one, a closure, an owned or nested trait object, a trait whose method returns or writes the view or whose field holds the list, or a plain reference to an open trait, then the list stored over"
 tags = ["flow"]
-diagnostics = 16
+diagnostics = 17
 
 [scenario.collection_reshape_handed_trait_success]
 category = "run"
@@ -769,7 +769,7 @@ tags = ["flow", "genllvm", "runtime"]
 category = "reject"
 description = "A view of a voice's list live across a call that runs an erased closure holding the voice's 'Rc[mut]' (the closure replaces the list): refused at the call, with the voice lent by a parameter and with the view taken in 'main' from a local 'Rc'; and the call of 'speak' that lends the voice's borrow beside the engine holding the closure (row 1207)"
 tags = ["flow"]
-diagnostics = 3
+diagnostics = 4
 
 [scenario.collection_closure_holds_owner_success]
 category = "run"
@@ -943,7 +943,7 @@ tags = ["flow", "genllvm", "runtime"]
 category = "reject"
 description = "A view of a String, or of an element of a List, held in a 'var' global across a call that may reshape it: handed to a function that writes the global by its name, held in a name across such a call, a closure in an 'imm' owner, a '&<fn', and a view passed on by a helper that calls a closure"
 tags = ["flow"]
-diagnostics = 7
+diagnostics = 8
 
 # A function handed a reference cannot tell it is a 'var' global, so where one reaches the type
 # the view reached through the reference is asked of the same calls
@@ -951,7 +951,7 @@ diagnostics = 7
 category = "reject"
 description = "A view of a String, or of an element of a List, reached through a '&mut' parameter, held across a call that may reshape it in a program with a 'var' global that reaches the type: handed on beside a closure in an 'imm' owner, beside a '&<fn', through a '&<fn' whose body is not visible, and held in a name across such a call"
 tags = ["flow"]
-diagnostics = 6
+diagnostics = 7
 
 # A call through a function value, or an extern handed anything that reaches something callable, runs
 # code the compiler cannot follow: refused whether or not the code writes the global (a quiet callback,
@@ -987,15 +987,15 @@ diagnostics = 1
 # Behind a virtual reference, a 'var' global is a holder only if its type could hold what is borrowed.
 [scenario.collection_reshape_global_behind_held_success]
 category = "reject"
-description = "A borrow lent by a method behind a virtual reference, held across a virtual call, beside a 'var' global whose 'Rc' holds a type that has what the trait asks for, is not refused by the flow check (row 1100; pinned refused by row 1050). Only the global's own refusal (row 970); no flow error"
+description = "A borrow lent by a method behind a virtual reference, held across a virtual call, beside a 'var' global whose 'Rc' holds a type that has what the trait asks for, is not refused by the flow check when the reference is marked '+ ShapeKeeping' (row 1100; pinned refused by row 1050; unmarked, row 1707 refuses it: collection_flow_reshape_global_behind). Only the global's own refusal (row 970); no flow error"
 tags = ["flow"]
 diagnostics = 1
 
 [scenario.collection_flow_reshape_global_behind]
 category = "reject"
-description = "A borrow lent by a method behind a virtual reference, held across a virtual call, while a 'var' global holds an owner of a type that has what the trait asks for. Only the global's own refusal (row 970): row 1100 no longer counts a global that reaches the trait through an 'Rc'"
+description = "A borrow lent by a method behind a virtual reference, held across a virtual call, while a 'var' global holds an owner of a type that has what the trait asks for. The global's own refusal (row 970) and, row 1707, the call: a call through a virtual reference not marked '+ ShapeKeeping' is taken to reshape what the view reaches (row 1100 had accepted it)"
 tags = ["flow"]
-diagnostics = 1
+diagnostics = 2
 
 [scenario.collection_reshape_global_behind_success]
 category = "reject"
@@ -1858,7 +1858,7 @@ tags = ["flow", "genllvm", "runtime"]
 category = "reject"
 description = "A view returned or stored by a call handed a reference through a shared path ('&' or '&mut' parameter, 'self', two '&mut' parameters, a borrow of a field, a reference read from a field, element, tuple field or dereference, a function value, a method's other argument), then stored over or pushed to; or held across a call that changes a list of its type while handed what holds an unmarked owned closure"
 tags = ["flow"]
-diagnostics = 18
+diagnostics = 19
 
 # The same where a second name reaches the owner of what a '&mut' lent it owns
 [scenario.collection_flow_view_owner_alias]
@@ -2487,3 +2487,36 @@ excludes = ["icmp eq ptr", "icmp ne ptr"]
 category = "run"
 description = "Row 1532: 'next' of a List's iter in a loop over an empty list, one element, three, a list of Strings, and asked again past the end"
 tags = ["genllvm", "collections", "runtime"]
+
+# Rows 914, 968 (folded into row 1707): a call the checker cannot see into is taken to reshape what shared
+# owners reach. Each probe was a heap-use-after-free under ASan on master before
+[scenario.collection_flow_unseen_trait_object]
+category = "reject"
+description = "Row 914: a view into a list held behind an 'Rc[mut]' live across a method of a trait object (held 'Uni', or a '&<Trait' receiver whose other method reshapes, called direct or one function down) that holds a second 'Rc' of the list: refused at the call; a result written through a '&mut' argument stays refused at the store"
+tags = ["flow"]
+diagnostics = 4
+
+# Row 1707: what a call the checker cannot see into still allows: a view across a call it can see changing nothing
+# shared, a view into a plain local list or another list across a trait object's method, a method called on the view
+[scenario.collection_flow_unseen_success]
+category = "run"
+description = "Row 1707 sound neighbours: a view across a visible call that changes nothing shared, a view into a local list or a second list across a trait object's method that replaces the first, a trait method called on the view itself"
+tags = ["flow", "genllvm", "runtime"]
+
+[scenario.collection_flow_unseen_other_type]
+category = "reject"
+description = "Row 1707 (the old form of collection_reshape_virtual_result_success 'otherType'): a view into a list behind an 'Rc[mut]' kept across a trait object's 'count' that is not marked '+ ShapeKeeping': refused at the call, as the checker cannot see that 'count' only reads"
+tags = ["flow"]
+diagnostics = 1
+
+[scenario.collection_flow_unseen_lock_success]
+category = "run"
+description = "Row 1707 sound neighbour: a view through a lock's guard kept across a trait object's method: accepted, nothing is followed through a lock"
+tags = ["flow", "genllvm", "runtime"]
+
+# Row 1707 part B (row 968): the receiver of a virtual call is asked as a lent owner
+[scenario.collection_flow_unseen_virtual_receiver]
+category = "reject"
+description = "Row 968: a trait object ('self: &mut' or read-only 'self: &' holding an 'Rc[mut]') or an owned closure, called through the block that owns it, that replaces its own owner: refused at the call, receiver alone or beside another view"
+tags = ["flow"]
+diagnostics = 5

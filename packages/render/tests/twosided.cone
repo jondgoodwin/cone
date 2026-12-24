@@ -1,0 +1,421 @@
+// The render package's two-sided physically based material on a real GPU with
+// no window: a square (one metre, facing +z, uvs running with x and y) drawn
+// into a Post's half-float frame (64 x 64), tone-mapped into an rgba8unorm
+// texture, read back and checked. Only a failure prints.
+//
+// The camera sees the square's back, from behind and off to one side
+// (2, 0, -2), so that the silhouette turn the shader gives a normal facing
+// away (which would face a straight-on back side to the eye whatever the
+// flip) leaves the flipped and the unflipped normal told apart.
+//
+// 1. Single-sided, the back is culled: nothing is drawn (as it always was).
+// 2. `twoSided`, the back is drawn with its normal flipped: lit by a sun on
+//    the camera's side, dark under one on the far side. With a flat normal
+//    map the same picture as without (the flip comes before the map's frame).
+// 3. With a cut-out texture the back still cuts out (seen from straight
+//    behind: the half of the texture that has no alpha is not drawn).
+// 4. With `transmission` the back is lit by a sun on its far side, in the
+//    material's own colour; with the sun on the near side it adds little.
+// 5. Seen from the front a two-sided material draws what the single-sided one
+//    does, byte for byte.
+// 6. `setPbrMaterial` changing `twoSided` switches the pipeline: not drawn,
+//    drawn, not drawn.
+// 7. Every pipeline that draws a PbrMaterial has its no-cull twin: the
+//    see-through, the swaying (flutter), the skinned and skinned see-through
+//    ones, and the extended (sheen) opaque, see-through, skinned, skinned
+//    see-through and tangent ones: each draws a back it culls single-sided.
+// 8. A two-sided material casts its shadow from both faces: a square
+//    between the sun and a ground shades it whichever way it faces.
+//
+// It needs a GPU driver with Vulkan 1.3 and SDL3.dll; with the Vulkan SDK,
+// validation and synchronization validation are on, and must say nothing.
+
+mod twosided;
+
+import testing use *;
+import geomath use *;
+import collections use *;
+import mesh use Mesh;
+import gpu use *;
+import render use *;
+import renderdata use Image;
+
+fn px(p: *u8, x: usize, y: usize, c: usize) i64 { i64.from(*(p + (y * 64usize + x) * 4usize + c)) }
+
+// The sum of the three channels of pixel (x, y)
+fn lumaAt(p: *u8, x: usize, y: usize) i64 {
+  px(p, x, y, 0usize) + px(p, x, y, 1usize) + px(p, x, y, 2usize)
+}
+
+fn luma(p: *u8) i64 { lumaAt(p, 32usize, 32usize) }
+
+// A copy of the 64 x 64 rgba8 image at 'p'
+fn snapshot(p: *u8) List[u8] {
+  var out = List[u8].withCapacity(16384usize);
+  var i = 0usize;
+  while i < 16384usize {
+    out.push(*(p + i));
+    i = i + 1usize;
+  }
+  out
+}
+
+// How many bytes differ between the image at 'p' and 'before'
+fn differing(p: *u8, before: &List[u8]) usize {
+  var n = 0usize;
+  var i = 0usize;
+  while i < 16384usize {
+    if *(p + i) != *before[i] { n = n + 1usize; }
+    i = i + 1usize;
+  }
+  n
+}
+
+fn drawFrame(renderer: &uni Renderer, post: &uni Post, device: &uni Device, color: &Texture, depth: &Texture,
+    readback: &Buffer, camera: &Camera, light: &Light, list: &DrawList) {
+  var encoder = device.createCommandEncoder();
+  renderer.render(device, &uni encoder, &post.hdr, depth, camera, light, list);
+  post.apply(&uni encoder, color);
+  encoder.copyTextureToBuffer(color, readback);
+  device.queue.submit(encoder.finish());
+  device.endFrame();
+  device.waitIdle();
+}
+
+// A square one metre across facing +z, its uvs (x + 0.5, y + 0.5); with
+// 'sway', its colors hold each vertex's offset from its pivot and a phase;
+// with 'tangents', a tangent along +x; with 'skin', every vertex on bone 0.
+fn square(sway: bool, tangents: bool, skin: &uni Skin, skinned: bool) Mesh {
+  var m = Mesh();
+  let corners = [Vec3(-0.5, -0.5, 0.), Vec3(0.5, -0.5, 0.), Vec3(0.5, 0.5, 0.), Vec3(-0.5, 0.5, 0.)];
+  var i = 0usize;
+  while i < 4usize {
+    let c = corners[i];
+    m.positions.push(c);
+    m.normals.push(Vec3(0., 0., 1.));
+    m.uvs.push(Vec2(c.x + 0.5, 0.5 - c.y));
+    if sway { m.colors.push(Color(c.x, c.y + 0.5, 0., 0.3)); }
+    if tangents { m.tangents.push(Vec4(1., 0., 0., 1.)); }
+    if skinned { skin.push(0u32, 0u32, 0u32, 0u32, 1., 0., 0., 0.); }
+    i = i + 1usize;
+  }
+  m.indices.push(0u32); m.indices.push(1u32); m.indices.push(2u32);
+  m.indices.push(0u32); m.indices.push(2u32); m.indices.push(3u32);
+  m
+}
+
+// The pixel at the middle of the screen is drawn: not the black background
+fn drawn(p: *u8) bool { luma(p) > 30i64 }
+
+fn main() i32 {
+  var instance = Instance.create("twosided");
+  require(instance.isValid(), "a Vulkan 1.3 instance");
+  var none = Surface.none();
+  var adapter = instance.requestAdapter(&none, POWER_PREFERENCE_HIGH_PERFORMANCE);
+  require(adapter.isValid(), "an adapter");
+  var device = adapter.requestDevice();
+  require(device.isValid(), "a device");
+
+  let target = TextureDescriptor(64u32, 64u32, TEXTURE_FORMAT_RGBA8_UNORM,
+    TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_COPY_SRC);
+  var color = device.createTexture(&target);
+  let depthDesc = TextureDescriptor(64u32, 64u32, TEXTURE_FORMAT_DEPTH32_FLOAT, TEXTURE_USAGE_RENDER_ATTACHMENT);
+  var depth = device.createTexture(&depthDesc);
+  var readback = device.createBuffer(16384u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
+  let p = readback.mappedRange();
+  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var post = Post.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM, 64u32, 64u32);
+  require(renderer.isValid() && post.isValid(), "a renderer and its post-processing");
+  post.bloom = 0.;
+  post.toneMapper = TONE_MAP_NONE;
+  renderer.environmentStrength = 0.;          // the sun lights alone
+
+  // The camera behind and to the side of the square, and straight behind it
+  var camera = Camera.make();
+  camera.fov = radians(40.);
+  camera.lookAt(Vec3(2., 0., -2.), Vec3(0., 0., 0.), Vec3(0., 1., 0.));
+  camera.background = Color(0., 0., 0., 1.);
+  var straight = Camera.make();
+  straight.fov = radians(40.);
+  straight.lookAt(Vec3(0., 0., -3.), Vec3(0., 0., 0.), Vec3(0., 1., 0.));
+  straight.background = Color(0., 0., 0., 1.);
+  var front = Camera.make();
+  front.fov = radians(40.);
+  front.lookAt(Vec3(0., 0., 3.), Vec3(0., 0., 0.), Vec3(0., 1., 0.));
+  front.background = Color(0., 0., 0., 1.);
+  // The light's direction is the way it travels: towards +z, the sun on the
+  // camera's side of the square (it lights the back); and away, on the far side
+  let near = Light.directional(Vec3(0., -0.2, 0.9797959), Color.gray(1.), Color.gray(0.));
+  let far = Light.directional(Vec3(0., -0.2, -0.9797959), Color.gray(1.), Color.gray(0.));
+  var list = DrawList();
+  var noSkin = Skin();
+  let flatSquare = square(false, false, &uni noSkin, false);
+  let flat = renderer.addMesh(&uni device, &flatSquare);
+
+  let white = Color(0.8, 0.8, 0.8, 1.);
+  let single = PbrMaterial.standard(white, 0., 0.7);
+  var two = single;
+  two.twoSided = true;
+  let singleM = renderer.addPbrMaterial(&uni device, &single);
+  let twoM = renderer.addPbrMaterial(&uni device, &two);
+
+  // ---- 1. Single-sided: the back is culled ----
+  list.add(flat, singleM, Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), false, "single-sided: the back is not drawn");
+
+  // ---- 2. Two-sided: the back is drawn, its normal flipped ----
+  list.clear();
+  list.add(flat, twoM, Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  let nearLit = luma(p);
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &far, &list);
+  let farLit = luma(p);
+  expectBool(nearLit > 100i64, true, "two-sided: the back is drawn, lit by the sun on its side");
+  expectBool(nearLit > farLit + 100i64, true, "and dark under the sun on its far side: its normal is flipped");
+
+  // A flat normal map (128, 128, 255) changes nothing: the flip is before the map's frame
+  var flatMap = Image(1, 1, 3, List[u8]());
+  flatMap.pixels.push(128u8);
+  flatMap.pixels.push(128u8);
+  flatMap.pixels.push(255u8);
+  let flatNormal = renderer.addNormalTexture(&uni device, &flatMap);
+  var mapped = two;
+  mapped.normalTexture = flatNormal;
+  mapped.normalScale = 1.;
+  let mappedM = renderer.addPbrMaterial(&uni device, &mapped);
+  list.clear();
+  list.add(flat, mappedM, Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  let mappedNear = luma(p);
+  expectBool(mappedNear > nearLit - 12i64 && mappedNear < nearLit + 12i64, true,
+    "a flat normal map: lit as without one");
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &far, &list);
+  expectBool(luma(p) < nearLit - 100i64, true, "and dark under the far sun, as without one");
+
+  // ---- 3. A cut-out texture still cuts out ----
+  // Four texels across: alpha 0 on the left two, opaque on the right two; seen
+  // from behind, the screen's right is world -x, where u is below a half
+  var cut = Image(4, 1, 4, List[u8]());
+  var t = 0;
+  while t < 4 {
+    cut.pixels.push(255u8); cut.pixels.push(255u8); cut.pixels.push(255u8);
+    cut.pixels.push(if t < 2 { 0u8 } else { 255u8 });
+    t = t + 1;
+  }
+  let cutTexture = renderer.addCutoutTexture(&uni device, &cut, 0.5);
+  var cutMaterial = two.cutOut(0.5);
+  cutMaterial.texture = cutTexture;
+  let cutM = renderer.addPbrMaterial(&uni device, &cutMaterial);
+  list.clear();
+  list.add(flat, cutM, Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &straight, &near, &list);
+  expectBool(lumaAt(p, 24usize, 32usize) > 100i64, true, "cut-out two-sided: the opaque half is drawn");
+  expectBool(lumaAt(p, 40usize, 32usize) < 10i64, true, "and the half with no alpha is cut out");
+
+  // ---- 4. Backlit: transmission lights the back from its far side ----
+  let red = Color(0.8, 0.1, 0.05, 1.);
+  var plainLeaf = PbrMaterial.standard(red, 0., 0.7);
+  plainLeaf.twoSided = true;
+  var glowLeaf = plainLeaf;
+  glowLeaf.transmission = 1.5;
+  let plainLeafM = renderer.addPbrMaterial(&uni device, &plainLeaf);
+  let glowLeafM = renderer.addPbrMaterial(&uni device, &glowLeaf);
+  list.clear();
+  list.add(flat, plainLeafM, Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &far, &list);
+  let farPlain = luma(p);
+  list.clear();
+  list.add(flat, glowLeafM, Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &far, &list);
+  let farGlow = luma(p);
+  expectBool(farGlow > farPlain + 40i64, true, "the sun behind the two-sided leaf: transmission lights its back");
+  expectBool(px(p, 32usize, 32usize, 0usize) > 2i64 * px(p, 32usize, 32usize, 1usize), true, "in the leaf's own colour, red");
+  list.clear();
+  list.add(flat, plainLeafM, Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  let nearPlain = luma(p);
+  list.clear();
+  list.add(flat, glowLeafM, Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(luma(p) - nearPlain < (farGlow - farPlain) / 3i64, true, "the sun on its near side: transmission adds little");
+
+  // ---- 5. From the front: byte for byte what the single-sided one draws ----
+  list.clear();
+  list.add(flat, singleM, Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &front, &far, &list);
+  let frontSingle = snapshot(p);
+  expectBool(luma(p) > 100i64, true, "the front is drawn");
+  list.clear();
+  list.add(flat, twoM, Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &front, &far, &list);
+  expectUInt(u64.from(differing(p, &frontSingle)), 0u64, "two-sided, seen from the front: the single-sided picture");
+
+  // ---- 6. A live material that changes its twoSided switches pipelines ----
+  list.clear();
+  let liveM = renderer.addPbrMaterial(&uni device, &single);
+  list.add(flat, liveM, Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), false, "a live material, single-sided: not drawn");
+  expectBool(renderer.setPbrMaterial(&uni device, liveM, &two), true, "set it two-sided");
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), true, "now drawn");
+  expectBool(renderer.setPbrMaterial(&uni device, liveM, &single), true, "set it single-sided again");
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), false, "not drawn again");
+
+  // ---- 7. Each pipeline's twin ----
+  // see-through (the back's alpha 0.9 over the black)
+  let blendSingle = single.translucent(0.9);
+  var blendTwo = blendSingle;
+  blendTwo.twoSided = true;
+  list.clear();
+  list.add(flat, renderer.addPbrMaterial(&uni device, &blendSingle), Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), false, "see-through, single-sided: not drawn");
+  list.clear();
+  list.add(flat, renderer.addPbrMaterial(&uni device, &blendTwo), Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), true, "see-through, two-sided: drawn");
+
+  // swaying (flutter), on a mesh that has the leaves' data
+  let swaySquare = square(true, false, &uni noSkin, false);
+  let swayMesh = renderer.addMesh(&uni device, &swaySquare);
+  var flutterSingle = single;
+  flutterSingle.flutter = 0.1;
+  var flutterTwo = flutterSingle;
+  flutterTwo.twoSided = true;
+  list.clear();
+  list.add(swayMesh, renderer.addPbrMaterial(&uni device, &flutterSingle), Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), false, "flutter, single-sided: not drawn");
+  list.clear();
+  list.add(swayMesh, renderer.addPbrMaterial(&uni device, &flutterTwo), Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), true, "flutter, two-sided: drawn");
+
+  // skinned, opaque and see-through
+  var skin = Skin();
+  let skinSquare = square(false, false, &uni skin, true);
+  let skinMesh = renderer.addSkinnedMesh(&uni device, &skinSquare, &skin);
+  let pose = [Mat4.identity(), Mat4.identity()];
+  list.clear();
+  list.addSkinned(skinMesh, singleM, Mat4.identity(), &pose);
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), false, "skinned, single-sided: not drawn");
+  list.clear();
+  list.addSkinned(skinMesh, twoM, Mat4.identity(), &pose);
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), true, "skinned, two-sided: drawn");
+  list.clear();
+  list.addSkinned(skinMesh, renderer.addPbrMaterial(&uni device, &blendSingle), Mat4.identity(), &pose);
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), false, "skinned see-through, single-sided: not drawn");
+  list.clear();
+  list.addSkinned(skinMesh, renderer.addPbrMaterial(&uni device, &blendTwo), Mat4.identity(), &pose);
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), true, "skinned see-through, two-sided: drawn");
+
+  // extended (a sheen): opaque, see-through, skinned, skinned see-through, tangent
+  var sheenSingle = single;
+  sheenSingle.sheenColor = Color(0.3, 0.3, 0.3, 1.);
+  var sheenTwo = sheenSingle;
+  sheenTwo.twoSided = true;
+  var sheenBlendSingle = sheenSingle.translucent(0.9);
+  var sheenBlendTwo = sheenBlendSingle;
+  sheenBlendTwo.twoSided = true;
+  let sheenSingleM = renderer.addPbrMaterial(&uni device, &sheenSingle);
+  let sheenTwoM = renderer.addPbrMaterial(&uni device, &sheenTwo);
+  let sheenBlendSingleM = renderer.addPbrMaterial(&uni device, &sheenBlendSingle);
+  let sheenBlendTwoM = renderer.addPbrMaterial(&uni device, &sheenBlendTwo);
+  list.clear();
+  list.add(flat, sheenSingleM, Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), false, "extended, single-sided: not drawn");
+  list.clear();
+  list.add(flat, sheenTwoM, Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), true, "extended, two-sided: drawn");
+  let extNear = luma(p);
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &far, &list);
+  expectBool(extNear > luma(p) + 100i64, true, "extended, two-sided: its normal is flipped");
+  list.clear();
+  list.add(flat, sheenBlendSingleM, Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), false, "extended see-through, single-sided: not drawn");
+  list.clear();
+  list.add(flat, sheenBlendTwoM, Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), true, "extended see-through, two-sided: drawn");
+  list.clear();
+  list.addSkinned(skinMesh, sheenSingleM, Mat4.identity(), &pose);
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), false, "extended skinned, single-sided: not drawn");
+  list.clear();
+  list.addSkinned(skinMesh, sheenTwoM, Mat4.identity(), &pose);
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), true, "extended skinned, two-sided: drawn");
+  list.clear();
+  list.addSkinned(skinMesh, sheenBlendSingleM, Mat4.identity(), &pose);
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), false, "extended skinned see-through, single-sided: not drawn");
+  list.clear();
+  list.addSkinned(skinMesh, sheenBlendTwoM, Mat4.identity(), &pose);
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), true, "extended skinned see-through, two-sided: drawn");
+  let tangentSquare = square(false, true, &uni noSkin, false);
+  let tangentMesh = renderer.addMesh(&uni device, &tangentSquare);
+  list.clear();
+  list.add(tangentMesh, sheenSingleM, Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), false, "extended with tangents, single-sided: not drawn");
+  list.clear();
+  list.add(tangentMesh, sheenTwoM, Mat4.identity());
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &near, &list);
+  expectBool(drawn(p), true, "extended with tangents, two-sided: drawn");
+
+  // ---- 8. Shadows: a two-sided square casts from either face ----
+  // A big ground facing up at y = -1 and the square between it and the sun
+  // (overhead, travelling down), the camera over the ground looking at the
+  // square's shadow; the square faces +z, edge-on to nothing, so tip it flat
+  // facing up or down by its model matrix and see the same shadow
+  let shadowSettings = ShadowSettings.medium();
+  renderer.setShadows(&uni device, &shadowSettings);
+  var ground = Mesh();
+  ground.positions.push(Vec3(-4., 0., -4.)); ground.positions.push(Vec3(-4., 0., 4.));
+  ground.positions.push(Vec3(4., 0., 4.)); ground.positions.push(Vec3(4., 0., -4.));
+  var g = 0usize;
+  while g < 4usize { ground.normals.push(Vec3(0., 1., 0.)); ground.uvs.push(Vec2(0., 0.)); g = g + 1usize; }
+  ground.indices.push(0u32); ground.indices.push(1u32); ground.indices.push(2u32);
+  ground.indices.push(0u32); ground.indices.push(2u32); ground.indices.push(3u32);
+  let groundMesh = renderer.addMesh(&uni device, &ground);
+  let groundM = renderer.addPbrMaterial(&uni device, &single);
+  var top = Camera.make();
+  top.fov = radians(40.);
+  top.lookAt(Vec3(0., 0.6, 3.2), Vec3(0., -0.9, 0.), Vec3(0., 1., 0.));
+  top.background = Color(0., 0., 0., 1.);
+  let overhead = Light.directional(Vec3(0., -1., 0.), Color.gray(1.), Color.gray(0.));
+  let ceiling = Mat4.fromTrs(Vec3(0., 0.5, 0.), Quat.angleAxis(radians(-90.), Vec3(1., 0., 0.)), Vec3(2., 2., 2.));
+  let underside = Mat4.fromTrs(Vec3(0., 0.5, 0.), Quat.angleAxis(radians(90.), Vec3(1., 0., 0.)), Vec3(2., 2., 2.));
+  list.clear();
+  list.add(groundMesh, groundM, Mat4.fromTranslation(Vec3(0., -1., 0.)));
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &top, &overhead, &list);
+  let unshaded = luma(p);
+  expectBool(unshaded > 100i64, true, "the ground, lit by the sun overhead");
+  list.add(flat, twoM, ceiling);
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &top, &overhead, &list);
+  let shadedByTop = lumaAt(p, 32usize, 40usize);
+  list.clear();
+  list.add(groundMesh, groundM, Mat4.fromTranslation(Vec3(0., -1., 0.)));
+  list.add(flat, twoM, underside);
+  drawFrame(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &top, &overhead, &list);
+  let shadedByBottom = lumaAt(p, 32usize, 40usize);
+  expectBool(shadedByTop < unshaded / 2i64 || shadedByBottom < unshaded / 2i64, true,
+    "a two-sided square casts a shadow");
+  expectBool(shadedByTop < shadedByBottom + 20i64 && shadedByBottom < shadedByTop + 20i64, true,
+    "from either face: the same shadow");
+
+  expectUInt(u64.from(failures()), 0u64, "no Vulkan call failed");
+  expectUInt(u64.from(validationMessages()), 0u64, "no validation message");
+  done()
+}

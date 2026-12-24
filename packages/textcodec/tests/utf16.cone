@@ -161,5 +161,36 @@ fn main() i32 {
   }
   expect(decodeUtf16LeReplacing(le.view()).view() == all.view(), "replacing agrees on good input, little");
   expect(decodeUtf16BeReplacing(be.view()).view() == all.view(), "replacing agrees on good input, big");
+
+  // one char that is not ASCII at each place in a run of ASCII, two of them in a row at the
+  // same places (the decoder narrows the ASCII units of an eight-unit group at once and takes
+  // the first other unit alone): the text comes back, from either byte order
+  let odd3 = ["é", "€", "\U0001F600", "Ā"];
+  var okRuns = 0u64;
+  var runs = 0u64;
+  var w = 0usize;
+  while w < 4usize {
+    var p = 0usize;
+    while p < 30usize {
+      var t = String();
+      var q = 0usize;
+      while q < 30usize {
+        if q == p || q == p + 1usize { t.appendBytes(odd3[w]); } else { t.appendByte(u8.from(0x61u32 + u32.from(q % 9usize))); }
+        q = q + 1usize;
+      }
+      runs = runs + 2u64;
+      match decodeUtf16Le(encodeUtf16Le(t.view(), false).view()) {
+        case let Ok(back) { if back.view() == t.view() { okRuns = okRuns + 1u64; } }
+        case is Err { }
+      }
+      match decodeUtf16Be(encodeUtf16Be(t.view(), false).view()) {
+        case let Ok(back) { if back.view() == t.view() { okRuns = okRuns + 1u64; } }
+        case is Err { }
+      }
+      p = p + 1usize;
+    }
+    w = w + 1usize;
+  }
+  expectUInt(okRuns, runs, "a non-ASCII char at each place in a run of ASCII round-trips, both byte orders");
   done()
 }

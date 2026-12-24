@@ -1,0 +1,237 @@
+// Row 1674 harness: rigidcollide / rigiddynamics against rapier3d / parry3d.
+// phybench <pyramid|heap|ray|rayb|rayc|rayd|narrow> [kind]; >= 0.3 s of timed work per measurement.
+//   pyramid: 385 boxes (10 levels), 120 steps of 1/60 s, sleeping off          -> ns per pass (120 steps)
+//   heap:    1000 mixed bodies in a pit, 180 steps, sleeping off               -> ns per pass (180 steps)
+//   ray:     20000 rays at the 1000-body scene (not stepped)                   -> ns per pass
+//   rayb:    the same rays at the broad phase's queryRay alone                 -> ns per pass
+//   rayc:    rayb, with one list of ids kept from ray to ray                   -> ns per pass
+//   rayd:    the rays' random numbers alone, to take off the others            -> ns per pass
+//   narrow <boxbox|hull|capsule|boxsphere>: 20000 pair placements             -> ns per pass
+// Prints "OUT <check numbers>" for the first pass, then ns_per_pass.
+mod phybench;
+
+import collections use *;
+import time use *;
+import process;
+import stdio use *;
+import geomath use *;
+import rigidcollide use *;
+import rigiddynamics use *;
+
+struct Rng { x: u64; }
+fn rnd(r: &uni Rng) f32 {
+  r.x = (r.x * 1664525u64 + 1013904223u64) & 0xFFFFFFFFu64;
+  f32.from(i64.from(r.x >> 8u64)) / 16777216.0
+}
+fn rr(r: &uni Rng, lo: f32, hi: f32) f32 { lo + (hi - lo) * rnd(r) }
+
+fn noSleep(w: &uni World) { w.settings.sleepEnabled = false; }
+
+fn dyn(w: &uni World, shape: u32, pos: Vec3, rot: Quat) {
+  var bd = BodyDef.dynamicAt(shape, pos);
+  bd.rot = rot; bd.linearDamping = 0.; bd.angularDamping = 0.;
+  w.createBody(bd);
+}
+fn stat(w: &uni World, shape: u32, pos: Vec3) {
+  var bd = BodyDef.staticAt(shape, pos);
+  w.createBody(bd);
+}
+
+fn buildPyramid() World {
+  var w = World.make();
+  noSleep(&uni w);
+  let ground = w.addShape(Shape.single(Prim.box(Vec3(30., 0.5, 30.))));
+  let cube = w.addShape(Shape.single(Prim.box(Vec3(0.5, 0.5, 0.5))));
+  stat(&uni w, ground, Vec3(0., -0.5, 0.));
+  var l = 0;
+  while l < 10 {
+    let side = 10 - l;
+    var i = 0;
+    while i < side {
+      var j = 0;
+      while j < side {
+        let x = (f32.from(i) - f32.from(side - 1) * 0.5) * 1.0;
+        let z = (f32.from(j) - f32.from(side - 1) * 0.5) * 1.0;
+        dyn(&uni w, cube, Vec3(x, 0.5 + f32.from(l) * 1.0, z), Quat.identity());
+        j = j + 1;
+      }
+      i = i + 1;
+    }
+    l = l + 1;
+  }
+  w
+}
+
+fn buildHeap() World {
+  var rng = Rng(12345u64);
+  var w = World.make();
+  noSleep(&uni w);
+  let floor = w.addShape(Shape.single(Prim.box(Vec3(8., 0.5, 8.))));
+  let wallX = w.addShape(Shape.single(Prim.box(Vec3(0.5, 6., 8.))));
+  let wallZ = w.addShape(Shape.single(Prim.box(Vec3(8., 6., 0.5))));
+  stat(&uni w, floor, Vec3(0., -0.5, 0.));
+  stat(&uni w, wallX, Vec3(-8.5, 5., 0.));
+  stat(&uni w, wallX, Vec3(8.5, 5., 0.));
+  stat(&uni w, wallZ, Vec3(0., 5., -8.5));
+  stat(&uni w, wallZ, Vec3(0., 5., 8.5));
+  let boxS = w.addShape(Shape.single(Prim.box(Vec3(0.3, 0.2, 0.25))));
+  let sphereS = w.addShape(Shape.single(Prim.sphere(0.25)));
+  let capsuleS = w.addShape(Shape.single(Prim.capsule(0.15, 0.25)));
+  let cylinderS = w.addShape(Shape.single(Prim.cylinder(0.2, 0.2)));
+  var pts = List[Vec3]();
+  pts.push(Vec3(-0.25, -0.2, -0.25)); pts.push(Vec3(0.25, -0.2, -0.25)); pts.push(Vec3(0.25, -0.2, 0.25));
+  pts.push(Vec3(-0.25, -0.2, 0.25)); pts.push(Vec3(0., 0.3, 0.));
+  let hullS = w.addShape(Shape.single(convexHull(pts.view())));
+  var kinds = List[u32]();
+  kinds.push(boxS); kinds.push(sphereS); kinds.push(capsuleS); kinds.push(cylinderS); kinds.push(hullS);
+  var n = 0;
+  while n < 1000 {
+    let cx = n % 10;
+    let cz = (n / 10) % 10;
+    let cy = n / 100;
+    let shape = *kinds[usize.from(n % 5)];
+    let jx = rr(&uni rng, -0.1, 0.1);
+    let jz = rr(&uni rng, -0.1, 0.1);
+    let ang = rr(&uni rng, 0., 3.);
+    let ax = rr(&uni rng, -1., 1.);
+    let az = rr(&uni rng, -1., 1.);
+    dyn(&uni w, shape, Vec3(-6. + f32.from(cx) * 1.3 + jx, 1. + f32.from(cy) * 0.9, -6. + f32.from(cz) * 1.3 + jz),
+      Quat.angleAxis(ang, Vec3(ax, 1., az).normalize()));
+    n = n + 1;
+  }
+  w
+}
+
+fn argInt(s: &str) i64 {
+  var n = 0i64; var i = 0usize;
+  while i < s.len { n = n * 10i64 + i64.from(s[i]) - 48i64; i += 1usize; }
+  n
+}
+
+// the state after the steps: the sum of the y of every body, the sum of |x|+|z|, the highest y
+fn summary(w: &World, n: usize) {
+  var sy = 0.0; var sh = 0.0; var top = -1000.0;
+  var b = 0usize;
+  var cnt = 0;
+  while b < w.bodies.len() {
+    let id = w.idOf(u32.from(b));
+    if !id.isNone() {
+      let p = w.positionOf(id);
+      if w.massOf(id) > 0. {
+        sy = sy + f64.from(p.y); sh = sh + f64.from(p.x.abs() + p.z.abs());
+        if f64.from(p.y) > top { top = f64.from(p.y); }
+        cnt = cnt + 1;
+      }
+    }
+    b = b + 1usize;
+  }
+  print <- "OUT dynamic ", cnt, " sumY ", sy, " sumHoriz ", sh, " top ", top, "\n";
+}
+
+fn stepMode(heap: bool, steps: i32) i32 {
+  var spent = 0i64; var passes = 0i64; var first = true;
+  while spent < 300000000i64 || passes < 2i64 {
+    var w = if heap { buildHeap() } else { buildPyramid() };
+    let t0 = Instant.now();
+    var i = 0;
+    while i < steps { w.step(1. / 60.); i = i + 1; }
+    spent = spent + t0.elapsed().nanos();
+    if first { first = false; summary(&w, 0usize); }
+    passes += 1i64;
+  }
+  printInt(spent / passes); print <- "\n";
+  0i32
+}
+
+fn rayMode(kind: u8) i32 {
+  var keep = List[u32]();
+  var w = buildHeap();
+  w.refreshBodies();
+  w.updateBroadPhase(1. / 60.);
+  var spent = 0i64; var passes = 0i64; var first = true;
+  while spent < 300000000i64 || passes < 2i64 {
+    var rng = Rng(777u64);
+    var hits = 0; var sumT = 0.0;
+    let t0 = Instant.now();
+    var i = 0;
+    while i < 20000 {
+      let ox = rr(&uni rng, -8., 8.); let oz = rr(&uni rng, -8., 8.);
+      let dx = rr(&uni rng, -0.3, 0.3); let dz = rr(&uni rng, -0.3, 0.3);
+      if kind == 1u8 {
+        var ids = List[u32]();
+        w.bp.queryRay(Vec3(ox, 12., oz), Vec3(dx, -1., dz).normalize(), 100., 0xFFFFFFFFu32, &uni ids);
+        hits = hits + i32.from(ids.len());
+      } else if kind == 2u8 {
+        w.bp.queryRay(Vec3(ox, 12., oz), Vec3(dx, -1., dz).normalize(), 100., 0xFFFFFFFFu32, &uni keep);
+        hits = hits + i32.from(keep.len());
+      } else if kind == 3u8 {
+        let d = Vec3(dx, -1., dz).normalize();
+        sumT = sumT + f64.from(d.x + ox + oz);
+      } else {
+        let h = w.castRay(Vec3(ox, 12., oz), Vec3(dx, -1., dz).normalize(), 100., QueryFilter.all());
+        if h.hit { hits = hits + 1; sumT = sumT + f64.from(h.t); }
+      }
+      i = i + 1;
+    }
+    spent = spent + t0.elapsed().nanos();
+    if first { first = false; print <- "OUT hits ", hits, " sumT ", sumT, "\n"; }
+    passes += 1i64;
+  }
+  printInt(spent / passes); print <- "\n";
+  0i32
+}
+
+fn narrowMode(kind: &str) i32 {
+  var a = Shape.single(Prim.box(Vec3(0.5, 0.5, 0.5)));
+  var b = Shape.single(Prim.box(Vec3(0.5, 0.5, 0.5)));
+  var dy = 0.9f;
+  if kind[0] == 104u8 {  // hull
+    var pts = List[Vec3]();
+    var k = 0u32;
+    while k < 20u32 {
+      let ang = f32.from(k) * 2.399963;
+      let y = 1. - 2. * (f32.from(k) + 0.5) / 20.;
+      let r = (1. - y * y).sqrt();
+      pts.push(Vec3(0.5 * r * cos(ang), 0.5 * y, 0.5 * r * sin(ang)));
+      k = k + 1u32;
+    }
+    a = Shape.single(convexHull(pts.view())); b = Shape.single(convexHull(pts.view())); dy = 0.8f;
+  } else if kind[0] == 99u8 {  // capsule
+    a = Shape.single(Prim.capsule(0.3, 0.5)); b = Shape.single(Prim.capsule(0.3, 0.5)); dy = 0.5f;
+  } else if kind[3] == 115u8 {  // boxsphere
+    b = Shape.single(Prim.sphere(0.5));
+  }
+  var spent = 0i64; var passes = 0i64; var first = true;
+  while spent < 300000000i64 || passes < 2i64 {
+    var touching = 0; var points = 0; var sumDepth = 0.0;
+    let t0 = Instant.now();
+    var i = 0u32;
+    while i < 20000u32 {
+      let s = f32.from(i % 100u32) * 0.001;
+      let xa = Rigid(Vec3(0., 0., 0.), Quat.angleAxis(s, Vec3(0., 1., 0.)));
+      let xb = Rigid(Vec3(0.1 + s, dy, 0.2), Quat.angleAxis(0.3 + s, Vec3(1., 1., 0.).normalize()));
+      var out = List[Manifold]();
+      collide(&a, xa, &b, xb, 0.02, &uni out);
+      if out.len() > 0usize {
+        touching = touching + 1;
+        var m = 0usize;
+        while m < out.len() { points = points + i32.from(out[m].count); sumDepth = sumDepth + f64.from(out[m].deepest()); m = m + 1usize; }
+      }
+      i = i + 1u32;
+    }
+    spent = spent + t0.elapsed().nanos();
+    if first { first = false; print <- "OUT touching ", touching, " points ", points, " sumDeepest ", sumDepth, "\n"; }
+    passes += 1i64;
+  }
+  printInt(spent / passes); print <- "\n";
+  0i32
+}
+
+fn main() i32 {
+  let args = process.args();
+  let mode = args[1].view();
+  if mode[0] == 112u8 { return stepMode(false, 120); }
+  if mode[0] == 104u8 { return stepMode(true, 180); }
+  if mode[0] == 114u8 { return rayMode(if mode.len > 3usize { mode[3] - 97u8 } else { 0u8 }); }  // ray; rayb (broad phase alone), rayc (the same, list reused), rayd (rng only)
+  narrowMode(args[2].view())
+}

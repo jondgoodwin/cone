@@ -16,6 +16,106 @@ pub fn zeroPose(count: usize) Pose {
   p
 }
 
+alias V4 = Vector[f32, 4];
+
+fn splat(x: f32) V4 inline { V4() <- fill x }
+
+fn ldv(s: &Array[f32], at: usize) V4 inline { Vector[f32, 4].load(s, at) }
+
+// geomath's slerp constants (Eberly's), for the four-wide series below
+let slerpU: Array[f32, 8] = [0.333333333333333f, 0.100000000000000f, 0.047619047619048f,
+  0.027777777777778f, 0.018181818181818f, 0.012820512820513f, 0.009523809523810f,
+  0.013978731275863f];
+let slerpV: Array[f32, 8] = [0.333333333333333f, 0.400000000000000f, 0.428571428571429f,
+  0.444444444444444f, 0.454545454545455f, 0.461538461538462f, 0.466666666666667f,
+  0.894638801655200f];
+
+// poseik's blendMasked, written into `a` instead of a new pose (a layer's blend makes no list and copies nothing). A bone the mask or the weight leaves at 0 is left as it is, and a bone whose two rotations are within about 4 degrees of each other takes the normalised straight blend, which is within 1e-5 of the spherical one there (one bone at a time it costs no series; four at a time the series is worked out for all four and dropped for the near ones).
+fn blendMaskedInto(a: &uni Pose, b: &Pose, t: f32, mask: &List[f32]) {
+  let n = a.count();
+  var i = 0usize;
+  let mv = mask.view();
+  // four bones at a time (a lane a bone): both rotation blends are worked out for the four and each lane takes the one its own dot picks
+  while i + 4usize <= n {
+    let w = splat(t) * ldv(mv, i);
+    if (w > splat(0.)).any() {
+      let a0 = *a.locals[i]; let a1 = *a.locals[i + 1usize]; let a2 = *a.locals[i + 2usize]; let a3 = *a.locals[i + 3usize];
+      let b0 = *b.locals[i]; let b1 = *b.locals[i + 1usize]; let b2 = *b.locals[i + 2usize]; let b3 = *b.locals[i + 3usize];
+      let ax = V4() <- a0.rotation.x, a1.rotation.x, a2.rotation.x, a3.rotation.x;
+      let ay = V4() <- a0.rotation.y, a1.rotation.y, a2.rotation.y, a3.rotation.y;
+      let az = V4() <- a0.rotation.z, a1.rotation.z, a2.rotation.z, a3.rotation.z;
+      let aw = V4() <- a0.rotation.w, a1.rotation.w, a2.rotation.w, a3.rotation.w;
+      let bx = V4() <- b0.rotation.x, b1.rotation.x, b2.rotation.x, b3.rotation.x;
+      let bqy = V4() <- b0.rotation.y, b1.rotation.y, b2.rotation.y, b3.rotation.y;
+      let bz = V4() <- b0.rotation.z, b1.rotation.z, b2.rotation.z, b3.rotation.z;
+      let bw = V4() <- b0.rotation.w, b1.rotation.w, b2.rotation.w, b3.rotation.w;
+      let d = ax * bx + ay * bqy + az * bz + aw * bw;
+      // the straight blend
+      let sx = ax + (bx - ax) * w; let sy = ay + (bqy - ay) * w; let sz = az + (bz - az) * w; let sw = aw + (bw - aw) * w;
+      // the spherical one (Quat.slerp's series, four at a time)
+      let neg = d < splat(0.);
+      let dm1 = neg.select(splat(0.) - d, d) - splat(1.);
+      let topp = splat(1.) - w;
+      let sqT = w * w; let sqD = topp * topp;
+      var ct = splat(1.); var cd = splat(1.);
+      var k = 8usize;
+      while k > 0usize {
+        k = k - 1usize;
+        ct = splat(1.) + (splat(slerpU[k]) * sqT - splat(slerpV[k])) * dm1 * ct;
+        cd = splat(1.) + (splat(slerpU[k]) * sqD - splat(slerpV[k])) * dm1 * cd;
+      }
+      let ctw = neg.select(splat(0.) - w, w) * ct;
+      let cdw = topp * cd;
+      let hx = ax * cdw + bx * ctw; let hy = ay * cdw + bqy * ctw; let hz = az * cdw + bz * ctw; let hw = aw * cdw + bw * ctw;
+      let near = d >= splat(0.9995);
+      let rx = near.select(sx, hx); let ry = near.select(sy, hy); let rz = near.select(sz, hz); let rw = near.select(sw, hw);
+      let len = (rx * rx + ry * ry + rz * rz + rw * rw).sqrt();
+      let inv = (len > splat(0.)).select(splat(1.) / len, splat(0.));
+      let qx = rx * inv; let qy = ry * inv; let qz = rz * inv; let qw = rw * inv;
+      let tx = V4() <- a0.translation.x, a1.translation.x, a2.translation.x, a3.translation.x;
+      let ty = V4() <- a0.translation.y, a1.translation.y, a2.translation.y, a3.translation.y;
+      let tz = V4() <- a0.translation.z, a1.translation.z, a2.translation.z, a3.translation.z;
+      let ovx = V4() <- b0.translation.x, b1.translation.x, b2.translation.x, b3.translation.x;
+      let ovy = V4() <- b0.translation.y, b1.translation.y, b2.translation.y, b3.translation.y;
+      let ovz = V4() <- b0.translation.z, b1.translation.z, b2.translation.z, b3.translation.z;
+      let s1 = splat(1.) - w;
+      let nx = s1 * tx + w * ovx; let ny = s1 * ty + w * ovy; let nz = s1 * tz + w * ovz;
+      let ssx = V4() <- a0.scale.x, a1.scale.x, a2.scale.x, a3.scale.x;
+      let ssy = V4() <- a0.scale.y, a1.scale.y, a2.scale.y, a3.scale.y;
+      let ssz = V4() <- a0.scale.z, a1.scale.z, a2.scale.z, a3.scale.z;
+      let obx = V4() <- b0.scale.x, b1.scale.x, b2.scale.x, b3.scale.x;
+      let oby = V4() <- b0.scale.y, b1.scale.y, b2.scale.y, b3.scale.y;
+      let obz = V4() <- b0.scale.z, b1.scale.z, b2.scale.z, b3.scale.z;
+      let mx = s1 * ssx + w * obx; let my = s1 * ssy + w * oby; let mz = s1 * ssz + w * obz;
+      var l = 0usize;
+      while l < 4usize {
+        if w[l] > 0. {
+          a.locals.set(i + l, Transform3(Vec3(nx[l], ny[l], nz[l]), Quat(qx[l], qy[l], qz[l], qw[l]), Vec3(mx[l], my[l], mz[l])));
+        }
+        l = l + 1usize;
+      }
+    }
+    i = i + 4usize;
+  }
+  while i < n {
+    let w = t * (*mask[i]);
+    if w > 0. {
+      let ta = *a.locals[i];
+      let tb = *b.locals[i];
+      let d = ta.rotation.dot(tb.rotation);
+      var r = ta.rotation;
+      if d >= 0.9995 {
+        r = Quat(ta.rotation.x + (tb.rotation.x - ta.rotation.x) * w, ta.rotation.y + (tb.rotation.y - ta.rotation.y) * w,
+          ta.rotation.z + (tb.rotation.z - ta.rotation.z) * w, ta.rotation.w + (tb.rotation.w - ta.rotation.w) * w).normalize();
+      } else {
+        r = ta.rotation.slerp(tb.rotation, w).normalize();
+      }
+      a.locals.set(i, Transform3(ta.translation.lerp(tb.translation, w), r, ta.scale.lerp(tb.scale, w)));
+    }
+    i = i + 1usize;
+  }
+}
+
 /// Add a turn to a delta pose: bone `b` turns by `q` more, in its parent's frame, after what it already has
 pub fn deltaRotate(p: &uni Pose, b: usize, q: Quat) {
   p.setRotation(b, (q * p.rotation(b)).normalize());
@@ -131,9 +231,9 @@ pub struct LayerStack {
         if l.kind == LAYER_ADDITIVE {
           // addPose at weight 1 puts the whole delta on; the masked blend then scales it by weight times mask
           let added = addPose(&out, &zero, &l.pose, 1.);
-          out = blendMasked(&out, &added, l.weight, &l.mask.w);
+          blendMaskedInto(&uni out, &added, l.weight, &l.mask.w);
         } else {
-          out = blendMasked(&out, &l.pose, l.weight, &l.mask.w);
+          blendMaskedInto(&uni out, &l.pose, l.weight, &l.mask.w);
         }
       }
       i = i + 1usize;

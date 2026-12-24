@@ -147,7 +147,7 @@ fn @initpure init() {
   if p == null {
     panic("memtrace: out of memory");
   }
-  libc.memset(p, 0i32, size);
+  trust { libc.memset(p, 0i32, size); }
   theState = Atomic[usize].of(p as usize);
   phaseKind = trace.Kind1[&str].make("memory.phase", "memory", trace.Level.Debug, "text");
   if wantedByEnv() {
@@ -165,22 +165,22 @@ fn readOut(buf: &uni Array[u8, 1024]) usize {
   var n = 0usize;
   #if #os == .windows {
     let name = [77u16, 69u16, 77u16, 84u16, 82u16, 65u16, 67u16, 69u16, 95u16, 79u16, 85u16, 84u16, 0u16];
-    let v = _wgetenv(&name as *u16);
+    let v = trust _wgetenv(&name as *u16);
     if v == null {
       return 0usize;
     }
-    while n < 1023usize && *(v + n) != 0u16 {
-      let c = *(v + n);
+    while trust (n < 1023usize && *(v + n) != 0u16) {
+      let c = trust *(v + n);
       buf[n] = if c < 128u16 {u8.from(c)} else {255u8};
       n = n + 1usize;
     }
   } #else {
-    let v = libc.getenv("MEMTRACE_OUT");
+    let v = trust libc.getenv("MEMTRACE_OUT");
     if v == null {
       return 0usize;
     }
-    while n < 1023usize && *(v + n) != 0u8 {
-      buf[n] = *(v + n);
+    while n < 1023usize && trust *(v + n) != 0u8 {
+      buf[n] = trust *(v + n);
       n = n + 1usize;
     }
   }
@@ -208,16 +208,18 @@ pub struct MemSink is trace.Sink {
       return false;
     }
     let st = state();
-    (*st).kinds[id] = k as usize;
-    (*st).isPhase[id] = if k.name == "memory.phase" {1u8} else {0u8};
-    (*st).perInst[id] = if startsWith(k.name, "pool.") || startsWith(k.name, "genpool.") || startsWith(k.name, "densepool.") || startsWith(k.name, "bufpool.cache") {1u8} else {0u8};
+    trust {
+      (*st).kinds[id] = k as usize;
+      (*st).isPhase[id] = if k.name == "memory.phase" {1u8} else {0u8};
+      (*st).perInst[id] = if startsWith(k.name, "pool.") || startsWith(k.name, "genpool.") || startsWith(k.name, "densepool.") || startsWith(k.name, "bufpool.cache") {1u8} else {0u8};
+    }
     var t = 0u8;
     if startsWith(k.name, "list.") || startsWith(k.name, "string.") || startsWith(k.name, "deque.") || startsWith(k.name, "dict.") {
       if endsWith(k.name, ".make") {t = 1u8;}
       if endsWith(k.name, ".grow") {t = 2u8;}
       if endsWith(k.name, ".drop") {t = 3u8;}
     }
-    (*st).tie[id] = t;
+    trust { (*st).tie[id] = t; }
     true
   }
 
@@ -278,14 +280,16 @@ fn lockAddr(st: *State) {
   while true {
     var seen = 0u32;
     var taken = false;
-    seen, taken = mem.atomicCompareSwap[u32](&(*st).addrLock as *u32, 0u32, 1u32, MemOrder.Acquire, MemOrder.Relaxed);
+    trust {
+      seen, taken = mem.atomicCompareSwap[u32](&(*st).addrLock as *u32, 0u32, 1u32, MemOrder.Acquire, MemOrder.Relaxed);
+    }
     if taken {
       return;
     }
   }
 }
 
-fn unlockAddr(st: *State) {
+fn unlockAddr(st: *State) trust {
   mem.atomicStore[u32](&(*st).addrLock as *u32, 0u32, MemOrder.Release);
 }
 
@@ -297,17 +301,17 @@ fn addrHash(at: u64) usize {
 
 // The live entry of a block's address, or null
 fn addrFind(st: *State, at: u64) *AddrEntry {
-  if (*st).addrs == null {
+  if trust ((*st).addrs == null) {
     return null as *AddrEntry;
   }
   var i = addrHash(at);
   var probes = 0usize;
   while probes < addrSlots {
-    let e = (*st).addrs + i;
-    if (*e).addr == at {
+    let e = trust { (*st).addrs + i };
+    if trust ((*e).addr == at) {
       return e;
     }
-    if (*e).addr == 0u64 {
+    if trust ((*e).addr == 0u64) {
       return null as *AddrEntry;
     }
     i = i + 1usize;
@@ -321,21 +325,23 @@ fn addrFind(st: *State, at: u64) *AddrEntry {
 
 // A block made or moved to an address: the first free or removed slot (the table, filled over a half, drops it)
 fn addrPut(st: *State, at: u64, cap: u64, birth: u64, grows: u64) {
-  if (*st).addrs == null || (*st).addrLive > u32.from(addrSlots / 2usize) {
-    (*st).addrDropped = (*st).addrDropped + 1u64;
+  if trust ((*st).addrs == null || (*st).addrLive > u32.from(addrSlots / 2usize)) {
+    trust { (*st).addrDropped = (*st).addrDropped + 1u64; }
     return;
   }
   var i = addrHash(at);
   while true {
-    let e = (*st).addrs + i;
-    if (*e).addr == 0u64 || (*e).addr == 1u64 || (*e).addr == at {
-      if (*e).addr != at {
-        (*st).addrLive = (*st).addrLive + 1u32;
+    let e = trust { (*st).addrs + i };
+    if trust ((*e).addr == 0u64 || (*e).addr == 1u64 || (*e).addr == at) {
+      if trust ((*e).addr != at) {
+        trust { (*st).addrLive = (*st).addrLive + 1u32; }
       }
-      (*e).addr = at;
-      (*e).cap = cap;
-      (*e).birth = birth;
-      (*e).grows = grows;
+      trust {
+        (*e).addr = at;
+        (*e).cap = cap;
+        (*e).birth = birth;
+        (*e).grows = grows;
+      }
       return;
     }
     i = i + 1usize;
@@ -353,22 +359,26 @@ pub fn install() bool {
     return false;
   }
   let st = state();
-  let f = libc.fopen(cstr.fromPtr(&buf as *u8), "wb");
+  let f = trust libc.fopen(cstr.fromPtr(&buf as *u8), "wb");
   if f == null {
     return false;
   }
-  (*st).file = f;
+  trust { (*st).file = f; }
   #if #defined("MEMSTATS") { msAsk(34u32, 0usize); }
-  (*st).buf = RawBlocks.alloc(bufBytes, 16usize);
-  (*st).merged = RawBlocks.alloc(mergedSlots * mem.sizeof[Entry](), 16usize) as *Entry;
-  if (*st).buf == null || (*st).merged == null {
+  trust {
+    (*st).buf = RawBlocks.alloc(bufBytes, 16usize);
+    (*st).merged = RawBlocks.alloc(mergedSlots * mem.sizeof[Entry](), 16usize) as *Entry;
+  }
+  if trust ((*st).buf == null || (*st).merged == null) {
     #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
     return false;
   }
-  libc.memset((*st).merged as *u8, 0i32, mergedSlots * mem.sizeof[Entry]());
-  (*st).addrs = libc.calloc(addrSlots, mem.sizeof[AddrEntry]()) as *AddrEntry;
+  trust {
+    libc.memset((*st).merged as *u8, 0i32, mergedSlots * mem.sizeof[Entry]());
+    (*st).addrs = libc.calloc(addrSlots, mem.sizeof[AddrEntry]()) as *AddrEntry;
+  }
   #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
-  (*st).period = trace.clockFrequency() / 10u64;
+  trust { (*st).period = trace.clockFrequency() / 10u64; }
   if !trace.install(Uni[MemSink](MemSink(0u32))) {
     return false;
   }
@@ -383,11 +393,13 @@ pub fn install() bool {
 // --- the output buffer: appended under the sample lock only ---
 
 fn putByte(st: *State, b: u8) {
-  if (*st).bufUsed == bufBytes {
+  if trust ((*st).bufUsed == bufBytes) {
     drain(st);
   }
-  *((*st).buf + (*st).bufUsed) = b;
-  (*st).bufUsed = (*st).bufUsed + 1usize;
+  trust {
+    *((*st).buf + (*st).bufUsed) = b;
+    (*st).bufUsed = (*st).bufUsed + 1usize;
+  }
 }
 
 fn putStr(st: *State, s: &str) {
@@ -435,7 +447,7 @@ fn putText(st: *State, s: &str) {
   }
 }
 
-fn drain(st: *State) {
+fn drain(st: *State) trust {
   if (*st).bufUsed > 0usize && (*st).file != null {
     let wrote = libc.fwrite((*st).buf, 1usize, (*st).bufUsed, (*st).file);
     if wrote != (*st).bufUsed {
@@ -461,16 +473,18 @@ fn slotFor(t: *Entry, n: usize, filled: *u32, kind: u32, elem: u64, who: u64, in
   var probes = 0usize;
   while probes < n {
     let e = t + i;
-    if mem.atomicLoad[u32](&(*e).used as *u32, MemOrder.Acquire) == 0u32 {
-      (*e).kind = kind;
-      (*e).elem = elem;
-      (*e).who = who;
-      (*e).inst = inst;
-      *filled = *filled + 1u32;
-      mem.atomicStore[u32](&(*e).used as *u32, 1u32, MemOrder.Release);
+    if trust (mem.atomicLoad[u32](&(*e).used as *u32, MemOrder.Acquire) == 0u32) {
+      trust {
+        (*e).kind = kind;
+        (*e).elem = elem;
+        (*e).who = who;
+        (*e).inst = inst;
+        *filled = *filled + 1u32;
+        mem.atomicStore[u32](&(*e).used as *u32, 1u32, MemOrder.Release);
+      }
       return e;
     }
-    if (*e).kind == kind && (*e).elem == elem && (*e).who == who && (*e).inst == inst {
+    if trust ((*e).kind == kind && (*e).elem == elem && (*e).who == who && (*e).inst == inst) {
       return e;
     }
     i = i + 1usize;
@@ -504,15 +518,17 @@ fn localTable(st: *State) *Local {
   if l == null || t == null {
     return null as *Local;
   }
-  libc.memset(t as *u8, 0i32, slots * mem.sizeof[Entry]());
-  (*l).entries = t;
-  (*l).filled = 0u32;
-  (*l).dropped = 0u64;
-  let at = mem.atomicAdd[u32](&(*st).nthreads as *u32, 1u32, MemOrder.AcqRel);
+  trust {
+    libc.memset(t as *u8, 0i32, slots * mem.sizeof[Entry]());
+    (*l).entries = t;
+    (*l).filled = 0u32;
+    (*l).dropped = 0u64;
+  }
+  let at = trust mem.atomicAdd[u32](&(*st).nthreads as *u32, 1u32, MemOrder.AcqRel);
   if usize.from(at) >= maxThreads {
     return null as *Local;
   }
-  (*st).locals[usize.from(at)] = l as usize;
+  trust { (*st).locals[usize.from(at)] = l as usize; }
   myLocal = l as usize;
   l
 }
@@ -523,7 +539,7 @@ fn recordEvent(e: &trace.Event) {
   if id >= maxKinds {
     return;
   }
-  if (*st).isPhase[id] != 0u8 {
+  if trust ((*st).isPhase[id] != 0u8) {
     phaseMark(st, e);
     return;
   }
@@ -534,13 +550,13 @@ fn recordEvent(e: &trace.Event) {
   let elem = u64At(e, 0usize);
   let n = u64At(e, 1usize);
   var aux = u64At(e, 3usize);
-  let inst = if (*st).perInst[id] != 0u8 {u64At(e, 2usize)} else {0u64};
+  let inst = trust { if (*st).perInst[id] != 0u8 {u64At(e, 2usize)} else {0u64} };
   // A collection's make, grow and drop are tied by its block's address (inst; a grow's aux is the new address)
   var ex1 = 0u64;
   var ex2 = 0u64;
   var ex3 = 0u64;
   var ex4 = 0u64;
-  let tie = (*st).tie[id];
+  let tie = trust (*st).tie[id];
   if tie != 0u8 {
     let at = u64At(e, 2usize);
     lockAddr(st);
@@ -554,10 +570,12 @@ fn recordEvent(e: &trace.Event) {
       var grows = 0u64;
       aux = 0u64;
       if old != null {
-        aux = (*old).cap;
-        born = (*old).birth;
-        grows = (*old).grows;
-        (*old).addr = 1u64; (*st).addrLive = (*st).addrLive - 1u32;
+        trust {
+          aux = (*old).cap;
+          born = (*old).birth;
+          grows = (*old).grows;
+          (*old).addr = 1u64; (*st).addrLive = (*st).addrLive - 1u32;
+        }
       }
       addrPut(st, newAt, n, born, grows + 1u64);
       if newAt != at {
@@ -567,43 +585,51 @@ fn recordEvent(e: &trace.Event) {
     } else {
       let old = addrFind(st, at);
       if old != null {
-        ex3 = e.time - (*old).birth;
-        ex4 = (*old).grows;
-        (*old).addr = 1u64; (*st).addrLive = (*st).addrLive - 1u32;
+        trust {
+          ex3 = e.time - (*old).birth;
+          ex4 = (*old).grows;
+          (*old).addr = 1u64; (*st).addrLive = (*st).addrLive - 1u32;
+        }
       }
     }
     unlockAddr(st);
   }
   var who = e.ctx.cause;
-  if usize.from((*l).filled) * 4usize > slots * 3usize {
+  if trust (usize.from((*l).filled) * 4usize > slots * 3usize) {
     who = overflowActor;
   }
-  let s = slotFor((*l).entries, slots, &mut (*l).filled as *u32, u32.from(id), elem, who, inst);
+  let s = trust slotFor((*l).entries, slots, &mut (*l).filled as *u32, u32.from(id), elem, who, inst);
   if s == null {
-    (*l).dropped = (*l).dropped + 1u64;
+    trust { (*l).dropped = (*l).dropped + 1u64; }
     return;
   }
-  (*s).count = (*s).count + 1u64;
-  (*s).sumN = (*s).sumN + n;
-  if n > (*s).maxN {
-    (*s).maxN = n;
+  trust {
+    (*s).count = (*s).count + 1u64;
+    (*s).sumN = (*s).sumN + n;
   }
-  (*s).sumAux = (*s).sumAux + aux;
-  if aux > (*s).maxAux {
-    (*s).maxAux = aux;
+  if trust (n > (*s).maxN) {
+    trust { (*s).maxN = n; }
   }
-  (*s).lastAux = aux;
-  (*s).lastT = e.time;
-  (*s).ex1 = (*s).ex1 + ex1;
-  (*s).ex2 = (*s).ex2 + ex2;
-  (*s).ex3 = (*s).ex3 + ex3;
-  (*s).ex4 = (*s).ex4 + ex4;
+  trust { (*s).sumAux = (*s).sumAux + aux; }
+  if trust (aux > (*s).maxAux) {
+    trust { (*s).maxAux = aux; }
+  }
+  trust {
+    (*s).lastAux = aux;
+    (*s).lastT = e.time;
+    (*s).ex1 = (*s).ex1 + ex1;
+    (*s).ex2 = (*s).ex2 + ex2;
+    (*s).ex3 = (*s).ex3 + ex3;
+    (*s).ex4 = (*s).ex4 + ex4;
+  }
   // the time of the next sample
-  let due = mem.atomicLoad[u64](&(*st).nextSample as *u64, MemOrder.Relaxed);
+  let due = trust mem.atomicLoad[u64](&(*st).nextSample as *u64, MemOrder.Relaxed);
   if due == 0u64 {
     var seen = 0u64;
     var took = false;
-    seen, took = mem.atomicCompareSwap[u64](&(*st).nextSample as *u64, 0u64, e.time + (*st).period, MemOrder.AcqRel, MemOrder.Relaxed);
+    trust {
+      seen, took = mem.atomicCompareSwap[u64](&(*st).nextSample as *u64, 0u64, e.time + (*st).period, MemOrder.AcqRel, MemOrder.Relaxed);
+    }
     return;
   }
   if e.time >= due {
@@ -632,14 +658,16 @@ fn lockSample(st: *State) {
   while true {
     var seen = 0u32;
     var taken = false;
-    seen, taken = mem.atomicCompareSwap[u32](&(*st).sampleLock as *u32, 0u32, 1u32, MemOrder.Acquire, MemOrder.Relaxed);
+    trust {
+      seen, taken = mem.atomicCompareSwap[u32](&(*st).sampleLock as *u32, 0u32, 1u32, MemOrder.Acquire, MemOrder.Relaxed);
+    }
     if taken {
       return;
     }
   }
 }
 
-fn unlockSample(st: *State) {
+fn unlockSample(st: *State) trust {
   mem.atomicStore[u32](&(*st).sampleLock as *u32, 0u32, MemOrder.Release);
 }
 
@@ -647,7 +675,9 @@ fn unlockSample(st: *State) {
 fn sample(st: *State, now: u64, all: bool) {
   var seen = 0u32;
   var taken = false;
-  seen, taken = mem.atomicCompareSwap[u32](&(*st).sampleLock as *u32, 0u32, 1u32, MemOrder.Acquire, MemOrder.Relaxed);
+  trust {
+    seen, taken = mem.atomicCompareSwap[u32](&(*st).sampleLock as *u32, 0u32, 1u32, MemOrder.Acquire, MemOrder.Relaxed);
+  }
   if !taken {
     return;
   }
@@ -656,61 +686,71 @@ fn sample(st: *State, now: u64, all: bool) {
 }
 
 fn doSample(st: *State, now: u64, all: bool) {
-  if (*st).file == null {
+  if trust ((*st).file == null) {
     return;
   }
-  mem.atomicStore[u64](&(*st).nextSample as *u64, now + (*st).period, MemOrder.Relaxed);
+  trust {
+    mem.atomicStore[u64](&(*st).nextSample as *u64, now + (*st).period, MemOrder.Relaxed);
+  }
   // sum every thread's table into the merged one
-  let m = (*st).merged;
+  let m = trust (*st).merged;
   var i = 0usize;
   while i < mergedSlots {
     let e = m + i;
-    (*e).count = 0u64;
-    (*e).sumN = 0u64;
-    (*e).maxN = 0u64;
-    (*e).sumAux = 0u64;
-    (*e).maxAux = 0u64;
-    (*e).lastAux = 0u64;
-    (*e).lastT = 0u64;
-    (*e).ex1 = 0u64;
-    (*e).ex2 = 0u64;
-    (*e).ex3 = 0u64;
-    (*e).ex4 = 0u64;
+    trust {
+      (*e).count = 0u64;
+      (*e).sumN = 0u64;
+      (*e).maxN = 0u64;
+      (*e).sumAux = 0u64;
+      (*e).maxAux = 0u64;
+      (*e).lastAux = 0u64;
+      (*e).lastT = 0u64;
+      (*e).ex1 = 0u64;
+      (*e).ex2 = 0u64;
+      (*e).ex3 = 0u64;
+      (*e).ex4 = 0u64;
+    }
     i = i + 1usize;
   }
   var dropped = 0u64;
-  var nth = usize.from(mem.atomicLoad[u32](&(*st).nthreads as *u32, MemOrder.Acquire));
+  var nth = trust usize.from(mem.atomicLoad[u32](&(*st).nthreads as *u32, MemOrder.Acquire));
   if nth > maxThreads {
     nth = maxThreads;
   }
   var t = 0usize;
   while t < nth {
-    let l = (*st).locals[t] as *Local;
-    dropped = dropped + (*l).dropped;
+    let l = trust (*st).locals[t] as *Local;
+    trust { dropped = dropped + (*l).dropped; }
     var j = 0usize;
     while j < slots {
-      let src = (*l).entries + j;
-      if mem.atomicLoad[u32](&(*src).used as *u32, MemOrder.Acquire) != 0u32 {
-        let d = slotFor(m, mergedSlots, &mut (*st).mergedFilled as *u32, (*src).kind, (*src).elem, (*src).who, (*src).inst);
+      let src = trust { (*l).entries + j };
+      if trust (mem.atomicLoad[u32](&(*src).used as *u32, MemOrder.Acquire) != 0u32) {
+        let d = trust slotFor(m, mergedSlots, &mut (*st).mergedFilled as *u32, (*src).kind, (*src).elem, (*src).who, (*src).inst);
         if d == null {
-          (*st).mergedDropped = (*st).mergedDropped + 1u64;
+          trust { (*st).mergedDropped = (*st).mergedDropped + 1u64; }
         } else {
-          (*d).count = (*d).count + (*src).count;
-          (*d).sumN = (*d).sumN + (*src).sumN;
-          if (*src).maxN > (*d).maxN {
-            (*d).maxN = (*src).maxN;
+          trust {
+            (*d).count = (*d).count + (*src).count;
+            (*d).sumN = (*d).sumN + (*src).sumN;
           }
-          (*d).ex1 = (*d).ex1 + (*src).ex1;
-          (*d).ex2 = (*d).ex2 + (*src).ex2;
-          (*d).ex3 = (*d).ex3 + (*src).ex3;
-          (*d).ex4 = (*d).ex4 + (*src).ex4;
-          (*d).sumAux = (*d).sumAux + (*src).sumAux;
-          if (*src).maxAux > (*d).maxAux {
-            (*d).maxAux = (*src).maxAux;
+          if trust ((*src).maxN > (*d).maxN) {
+            trust { (*d).maxN = (*src).maxN; }
           }
-          if (*src).lastT >= (*d).lastT {
-            (*d).lastT = (*src).lastT;
-            (*d).lastAux = (*src).lastAux;
+          trust {
+            (*d).ex1 = (*d).ex1 + (*src).ex1;
+            (*d).ex2 = (*d).ex2 + (*src).ex2;
+            (*d).ex3 = (*d).ex3 + (*src).ex3;
+            (*d).ex4 = (*d).ex4 + (*src).ex4;
+            (*d).sumAux = (*d).sumAux + (*src).sumAux;
+          }
+          if trust ((*src).maxAux > (*d).maxAux) {
+            trust { (*d).maxAux = (*src).maxAux; }
+          }
+          if trust ((*src).lastT >= (*d).lastT) {
+            trust {
+              (*d).lastT = (*src).lastT;
+              (*d).lastAux = (*src).lastAux;
+            }
           }
         }
       }
@@ -718,54 +758,54 @@ fn doSample(st: *State, now: u64, all: bool) {
     }
     t = t + 1usize;
   }
-  (*st).samples = (*st).samples + 1u64;
+  trust { (*st).samples = (*st).samples + 1u64; }
   putStr(st, if all {"{\"s\":\"total\",\"t\":"} else {"{\"s\":\"sample\",\"t\":"});
   putU64(st, now);
   putStr(st, ",\"dropped\":");
-  putU64(st, dropped + (*st).mergedDropped);
+  trust { putU64(st, dropped + (*st).mergedDropped); }
   putStr(st, ",\"keys\":[");
   var first = true;
   i = 0usize;
   while i < mergedSlots {
     let e = m + i;
-    if (*e).used != 0u32 && (*e).count != 0u64 && (all || (*e).count != (*e).prev) {
+    if trust ((*e).used != 0u32 && (*e).count != 0u64 && (all || (*e).count != (*e).prev)) {
       if !first {
         putByte(st, 44u8);
       }
       first = false;
       putStr(st, "\n{\"k\":\"");
-      let info = (*st).kinds[usize.from((*e).kind)] as &trace.Info;
+      let info = trust (*st).kinds[usize.from((*e).kind)] as &trace.Info;
       putText(st, info.name);
       putStr(st, "\",\"e\":");
-      putU64(st, (*e).elem);
+      trust { putU64(st, (*e).elem); }
       putStr(st, ",\"a\":");
-      putU64(st, (*e).who);
+      trust { putU64(st, (*e).who); }
       putStr(st, ",\"i\":");
-      putU64(st, (*e).inst);
+      trust { putU64(st, (*e).inst); }
       putStr(st, ",\"c\":");
-      putU64(st, (*e).count);
+      trust { putU64(st, (*e).count); }
       putStr(st, ",\"n\":");
-      putU64(st, (*e).sumN);
+      trust { putU64(st, (*e).sumN); }
       putStr(st, ",\"nx\":");
-      putU64(st, (*e).maxN);
+      trust { putU64(st, (*e).maxN); }
       putStr(st, ",\"x\":");
-      putU64(st, (*e).sumAux);
+      trust { putU64(st, (*e).sumAux); }
       putStr(st, ",\"xx\":");
-      putU64(st, (*e).maxAux);
+      trust { putU64(st, (*e).maxAux); }
       putStr(st, ",\"xl\":");
-      putU64(st, (*e).lastAux);
-      if (*e).ex1 != 0u64 || (*e).ex2 != 0u64 || (*e).ex3 != 0u64 || (*e).ex4 != 0u64 {
+      trust { putU64(st, (*e).lastAux); }
+      if trust ((*e).ex1 != 0u64 || (*e).ex2 != 0u64 || (*e).ex3 != 0u64 || (*e).ex4 != 0u64) {
         putStr(st, ",\"mv\":");
-        putU64(st, (*e).ex1);
+        trust { putU64(st, (*e).ex1); }
         putStr(st, ",\"mc\":");
-        putU64(st, (*e).ex2);
+        trust { putU64(st, (*e).ex2); }
         putStr(st, ",\"lf\":");
-        putU64(st, (*e).ex3);
+        trust { putU64(st, (*e).ex3); }
         putStr(st, ",\"gr\":");
-        putU64(st, (*e).ex4);
+        trust { putU64(st, (*e).ex4); }
       }
       putByte(st, 125u8);
-      (*e).prev = (*e).count;
+      trust { (*e).prev = (*e).count; }
     }
     i = i + 1usize;
   }
@@ -775,14 +815,16 @@ fn doSample(st: *State, now: u64, all: bool) {
 // At the program's end: the totals block, the buffer written, the file closed
 fn finish() {
   let st = state();
-  if (*st).file == null {
+  if trust ((*st).file == null) {
     return;
   }
   lockSample(st);
   doSample(st, trace.ticks(), true);
   drain(st);
-  libc.fflush((*st).file);
-  libc.fclose((*st).file);
-  (*st).file = null as *libc.FILE;
+  trust {
+    libc.fflush((*st).file);
+    libc.fclose((*st).file);
+    (*st).file = null as *libc.FILE;
+  }
   unlockSample(st);
 }

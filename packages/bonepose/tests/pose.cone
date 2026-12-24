@@ -175,10 +175,148 @@ fn testAim() {
   near((foot - (*models[THIGH_R]).translation).length(), legLen, 0.002, "clamped to the leg's length");
 }
 
+// Forward kinematics written out by hand: each bone's model transform is its parent's times its local one.
+fn wobbled(s: &Skeleton) Pose {
+  var p = s.restPose();
+  var i = 0usize;
+  while i < s.boneCount() {
+    let l = *p.locals[i];
+    let f = f32.from(i);
+    p.locals.set(i, Transform3(l.translation + Vec3(0.01 * f, -0.02, 0.005 * f),
+      (Quat.angleAxis(0.1 * f + 0.2, Vec3(0.3, 0.8, 0.5).normalize()) * l.rotation).normalize(),
+      Vec3(1. + 0.01 * f, 0.9, 1.1)));
+    i = i + 1usize;
+  }
+  p
+}
+
+fn sameT(a: Transform3, b: Transform3) bool {
+  let d = fmaxf(a.translation.distance(b.translation), a.scale.distance(b.scale));
+  let q = fmaxf(fmaxf(a.rotation.x - b.rotation.x, b.rotation.x - a.rotation.x), fmaxf(fmaxf(a.rotation.y - b.rotation.y, b.rotation.y - a.rotation.y),
+    fmaxf(fmaxf(a.rotation.z - b.rotation.z, b.rotation.z - a.rotation.z), fmaxf(a.rotation.w - b.rotation.w, b.rotation.w - a.rotation.w))));
+  d < 0.000001 && q < 0.000001
+}
+
+fn fmaxf(a: f32, b: f32) f32 { if a > b { return a; } b }
+
+fn testModelTransforms() {
+  let s = humanoid(1.75);
+  let pose = wobbled(&s);
+  var models = List[Transform3]();
+  models.push(Transform3.identity());   // stale contents are cleared
+  s.modelTransforms(&pose, &uni models);
+  expectInt(i64.from(models.len()), i64.from(s.boneCount()), "one model transform for each bone");
+  var want = List[Transform3]();
+  var ok = true;
+  var i = 0usize;
+  while i < s.boneCount() {
+    let p = (*s.bones[i]).parent;
+    let lt = *pose.locals[i];
+    if p < 0i32 { want.push(lt); } else { want.push((*want[usize.from(p)]) * lt); }
+    if !sameT(*models[i], *want[i]) { ok = false; }
+    i = i + 1usize;
+  }
+  expectBool(ok, true, "every bone's model transform is its parent's times its local one");
+  // recompose from bone 5 after changing it gives what a full pass gives
+  var pose2 = wobbled(&s);
+  let l5 = *pose2.locals[5usize];
+  pose2.locals.set(5usize, Transform3(l5.translation + Vec3(0.1, 0., 0.), l5.rotation, l5.scale));
+  s.recompose(&pose2, &uni models, 5usize);
+  var full = List[Transform3]();
+  s.modelTransforms(&pose2, &uni full);
+  ok = true;
+  i = 0usize;
+  while i < s.boneCount() {
+    if !sameT(*models[i], *full[i]) { ok = false; }
+    i = i + 1usize;
+  }
+  expectBool(ok, true, "recompose from a changed bone equals a full pass");
+}
+
+// The solver recomposes the limb's top and what is below it, and nothing else: a bone beside the limb keeps whatever
+// its model held, even one that comes after the middle bone in the skeleton.
+fn nearT(a: Transform3, b: Transform3) bool {
+  let q = a.rotation.x * b.rotation.x + a.rotation.y * b.rotation.y + a.rotation.z * b.rotation.z + a.rotation.w * b.rotation.w;
+  a.translation.distance(b.translation) < 0.0001 && q > 0.99999
+}
+
+fn bone(s: &uni Skeleton, parent: i32, at: Vec3) {
+  s.addBone(parent, Transform3(at, Quat.identity(), Vec3(1., 1., 1.)));
+}
+
+// Solve the limb whose top is bone 1, with a marker in the models of the bones in `others` beforehand: those keep the
+// marker, every other bone equals a full pass over the solved pose
+fn solveBelow(s: &Skeleton, others: &List[usize], label: &Array[u8]) {
+  var pose = s.restPose();
+  pose.setRotation(2usize, Quat.angleAxis(0.4, Vec3(1., 0., 0.)));
+  var models = List[Transform3]();
+  s.modelTransforms(&pose, &uni models);
+  var j = 0usize;
+  while j < others.len() {
+    models.set(*others[j], Transform3(Vec3(9., 9., 9.), Quat.identity(), Vec3(1., 1., 1.)));
+    j = j + 1usize;
+  }
+  aimLimb(s, &uni pose, &uni models, 1usize, Vec3(0.3, -1.2, -0.4), Vec3(0., 0., -1.), 0.3);
+  var full = List[Transform3]();
+  s.modelTransforms(&pose, &uni full);
+  var ok = true;
+  var kept = true;
+  var i = 0usize;
+  while i < s.boneCount() {
+    var other = false;
+    j = 0usize;
+    while j < others.len() { if *others[j] == i { other = true; } j = j + 1usize; }
+    if other {
+      if (*models[i]).translation.distance(Vec3(9., 9., 9.)) > 0. { kept = false; }
+    } else if !nearT(*models[i], *full[i]) { ok = false; }
+    i = i + 1usize;
+  }
+  expectBool(ok, true, label);
+  expectBool(kept, true, "a bone beside the limb is left alone");
+}
+
+fn testBelow() {
+  // 0 root, 1 thigh<0, 2 shin<1, 3 other<0, 4 foot<2, 5 twist<1, 6 toe<4, 7 tail<3
+  var s = Skeleton();
+  bone(&uni s, -1i32, Vec3(0., 0., 0.));
+  bone(&uni s, 0i32, Vec3(0.1, 0., 0.));
+  bone(&uni s, 1i32, Vec3(0., -1., 0.));
+  bone(&uni s, 0i32, Vec3(-0.1, 0., 0.));
+  bone(&uni s, 2i32, Vec3(0., -1., 0.));
+  bone(&uni s, 1i32, Vec3(0., -0.5, 0.1));
+  bone(&uni s, 4i32, Vec3(0., 0., -0.2));
+  bone(&uni s, 3i32, Vec3(0., -1., 0.));
+  var others = List[usize]();
+  others.push(0usize); others.push(3usize); others.push(7usize);
+  solveBelow(&s, &others, "the limb's subtree is recomposed");
+
+  // More than 256 bones past the top: a long chain below the foot, then a bone beside the limb, a bone at the chain's
+  // end, one below the outsider and one below the far bone
+  var long = Skeleton();
+  bone(&uni long, -1i32, Vec3(0., 0., 0.));
+  bone(&uni long, 0i32, Vec3(0.1, 0., 0.));
+  bone(&uni long, 1i32, Vec3(0., -1., 0.));
+  bone(&uni long, 2i32, Vec3(0., -1., 0.));
+  var i = 4usize;
+  while i < 300usize {
+    bone(&uni long, i32.from(i - 1usize), Vec3(0., -0.001, 0.));
+    i = i + 1usize;
+  }
+  bone(&uni long, 0i32, Vec3(0.5, 0., 0.));     // 300, beside
+  bone(&uni long, 299i32, Vec3(0., -0.001, 0.)); // 301, below
+  bone(&uni long, 300i32, Vec3(0., -1., 0.));    // 302, beside
+  bone(&uni long, 301i32, Vec3(0., -0.001, 0.)); // 303, below
+  var far = List[usize]();
+  far.push(0usize); far.push(300usize); far.push(302usize);
+  solveBelow(&long, &far, "a subtree reaching more than 256 bones past the top is recomposed");
+}
+
 fn main() i32 {
   testChain();
   testHumanoid();
   testSolve();
   testAim();
+  testModelTransforms();
+  testBelow();
   done()
 }

@@ -366,7 +366,7 @@ pub struct Url is Default {
   pub fn parse(text: &str) Result[Url, UrlError] {
     var u = Url();
     let t = trimEnds(text);
-    let e = parseInto(t, &uni u);
+    let e = parseInto(t, &uni u, "");
     if !e.isNone() {return Err[Url, UrlError](e);}
     if u.scheme.len() == 0usize {return Err[Url, UrlError](UrlError.make(0usize, "a URL starts with its scheme, as 'https:'"));}
     let f = finish(&uni u);
@@ -506,20 +506,30 @@ fn isScheme(s: &Array[u8]) bool {
 // A path, query or fragment's text, made tidy (see READING): its error, or
 // none
 fn tidy(s: &Array[u8], base: usize, out: &uni String) UrlError {
+  // Room made once, and a run of bytes that stay as they are moves in one block copy
+  // (a byte at a time grew the text again and again from nothing)
+  if s.len == 0usize {return UrlError.none();}
+  if out.len() == 0usize {*out = String.withCapacity(s.len + 8usize);}
   var i = 0usize;
+  var run = 0usize;
   while i < s.len {
     let c = s[i];
     if isControl(c) {return UrlError.make(base + i, "a URL holds a control character");}
-    if needsEncoding(c) {appendEncoded(out, c);} else {out.appendByte(c);}
+    if needsEncoding(c) {
+      out.appendBytes(&s[run ..< i]);
+      appendEncoded(out, c);
+      run = i + 1usize;
+    }
     i = i + 1usize;
   }
+  out.appendBytes(&s[run ..< s.len]);
   UrlError.none()
 }
 
 // A reference's parts, read from t into u by RFC 3986's appendix B: its
 // error, or none. Nothing is required: Url.parse and resolution check what
 // they need
-fn parseInto(t: &Array[u8], u: &uni Url) UrlError {
+fn parseInto(t: &Array[u8], u: &uni Url, pre: &Array[u8]) UrlError {
   // The scheme: before a ':' that comes before any '/', '?' or '#'
   var i = 0usize;
   while i < t.len && t[i] != ':' && t[i] != '/' && t[i] != '?' && t[i] != '#' {i = i + 1usize;}
@@ -528,6 +538,7 @@ fn parseInto(t: &Array[u8], u: &uni Url) UrlError {
     let s = &t[0usize ..< i];
     if !isScheme(s) {return UrlError.make(0usize, "a scheme is a letter, then letters, digits, '+', '-' and '.'");}
     var k = 0usize;
+    u.scheme = String.withCapacity(s.len);
     while k < s.len {
       u.scheme.appendByte(lower(s[k]));
       k = k + 1usize;
@@ -547,6 +558,12 @@ fn parseInto(t: &Array[u8], u: &uni Url) UrlError {
   // The path, up to '?' or '#'
   var end = pos;
   while end < t.len && t[end] != '?' && t[end] != '#' {end = end + 1usize;}
+  // A relative path, with no scheme or authority before it, starts from 'pre' (the base's directory,
+  // RFC 3986's merge), so the merged path is written once, with no second String
+  if end > pos && pre.len > 0usize && u.scheme.len() == 0usize && !u.hasAuthority && t[pos] != '/' {
+    u.path = String.withCapacity(pre.len + (end - pos) + 8usize);
+    u.path.appendBytes(pre);
+  }
   let pe = tidy(&t[pos ..< end], pos, &uni u.path);
   if !pe.isNone() {return pe;}
   pos = end;
@@ -617,6 +634,7 @@ fn parseAuthority(a: &Array[u8], base: usize, u: &uni Url) UrlError {
   } else {
     while hostEnd < hp.len && hp[hostEnd] != ':' {hostEnd = hostEnd + 1usize;}
     let h = &hp[0usize ..< hostEnd];
+    u.host = String.withCapacity(h.len);
     k = 0usize;
     while k < h.len {
       let c = h[k];
@@ -728,7 +746,7 @@ fn finish(u: &uni Url) UrlError {
     if !u.hasAuthority || u.host.len() == 0usize {return UrlError.make(0usize, "an http or https URL has a host");}
   }
   // A dot segment needs a '.', so a path without one is left as it is, with no copy
-  if u.path.len() > 0usize && hasDot(u.path.view()) {u.path = removeDotSegments(u.path.view());}
+  if u.path.len() > 0usize && hasDot(u.path.view()) {dotsInPlace(&mut u.path);}
   if u.isHttp() && u.path.len() == 0usize {u.path = String.from("/");}
   UrlError.none()
 }
@@ -774,6 +792,67 @@ pub fn removeDotSegments(text: &str) String {
   out
 }
 
+// removeDotSegments done inside the String: the output is never longer than the input read so far
+// (each step writes at most what it consumes), so it is written behind the read position
+fn dotsInPlace(s: &mut String) {
+  let n = s.len();
+  let w = dotsBytes(s.viewMut(), n);
+  s.truncate(w);
+}
+
+// The bytes of b[0..n] without their dot segments, moved to the front: how many remain
+fn dotsBytes(b: &mut Array[u8], n: usize) usize {
+  var i = 0usize;
+  var w = 0usize;
+  while i < n {
+    let rl = n - i;
+    let c0 = b[i];
+    let c1 = if rl >= 2usize {b[i + 1usize]} else {0u8};
+    let c2 = if rl >= 3usize {b[i + 2usize]} else {0u8};
+    if c0 == '.' && c1 == '.' && c2 == '/' {
+      i = i + 3usize;                                         // A
+    } else if c0 == '.' && c1 == '/' {
+      i = i + 2usize;                                         // A
+    } else if c0 == '/' && c1 == '.' && c2 == '/' {
+      i = i + 2usize;                                         // B: '/./' becomes '/'
+    } else if rl == 2usize && c0 == '/' && c1 == '.' {
+      b[w] = '/';                                             // B: '/.' becomes '/'
+      w = w + 1usize;
+      i = n;
+    } else if rl >= 4usize && c0 == '/' && c1 == '.' && c2 == '.' && b[i + 3usize] == '/' {
+      w = lastSlash(b, w);                                    // C
+      i = i + 3usize;
+    } else if rl == 3usize && c0 == '/' && c1 == '.' && c2 == '.' {
+      w = lastSlash(b, w);                                    // C
+      b[w] = '/';
+      w = w + 1usize;
+      i = n;
+    } else if (rl == 1usize && c0 == '.') || (rl == 2usize && c0 == '.' && c1 == '.') {
+      i = n;                                                  // D
+    } else {
+      // E: the first segment, with its '/', moves to the output
+      var j = i + 1usize;
+      while j < n && b[j] != '/' {j = j + 1usize;}
+      while i < j {
+        b[w] = b[i];
+        w = w + 1usize;
+        i = i + 1usize;
+      }
+    }
+  }
+  w
+}
+
+// Where the last '/' of b[0..w] is (0 when there is none): the text before it is kept
+fn lastSlash(b: &Array[u8], w: usize) usize {
+  var k = w;
+  while k > 0usize {
+    k = k - 1usize;
+    if b[k] == '/' {return k;}
+  }
+  0usize
+}
+
 // s without its last segment and the '/' before it
 fn dropLastSegment(s: &mut String) {
   let v = s.view();
@@ -788,26 +867,17 @@ fn dropLastSegment(s: &mut String) {
   s.truncate(0usize);
 }
 
-// base's path merged with a relative path (RFC 3986, 5.2.3)
-fn merge(base: &Url, rel: &str) String {
-  if base.hasAuthority && base.path.len() == 0usize {
-    var out = String.from("/");
-    out.append(rel);
-    return out;
-  }
-  let v = base.path.view();
-  var k = v.len;
-  while k > 0usize && v[k - 1usize] != '/' {k = k - 1usize;}
-  var out = String.from(&v[0usize ..< k]);
-  out.append(rel);
-  out
-}
-
 /// The reference ref resolved against base, an absolute URL (RFC 3986,
 /// 5.2.2), and checked as Url.parse checks one
 pub fn resolveRef(base: &Url, ref: &str) Result[Url, UrlError] {
   var r = Url();
-  let e = parseInto(trimEnds(ref), &uni r);
+  // Where a relative path starts from: the base's directory (merge, RFC 3986 5.2.3)
+  let bp: &Array[u8] = base.path.view();
+  var k = bp.len;
+  while k > 0usize && bp[k - 1usize] != '/' {k = k - 1usize;}
+  let slash: &Array[u8] = "/";
+  let pre: &Array[u8] = if base.hasAuthority && bp.len == 0usize {slash} else {&bp[0usize ..< k]};
+  let e = parseInto(trimEnds(ref), &uni r, pre);
   if !e.isNone() {return Err[Url, UrlError](e);}
   var t = Url();
   if r.scheme.len() > 0usize {
@@ -836,11 +906,8 @@ pub fn resolveRef(base: &Url, ref: &str) Result[Url, UrlError] {
           t.hasQuery = base.hasQuery;
         }
       } else {
-        if path.view()[0usize] == '/' {
-          t.path = path;
-        } else {
-          t.path = merge(base, path.view());
-        }
+        // 'path' is already the merged path when the reference's was relative (parseInto seeded it)
+        t.path = path;
         t.query = query;
         t.hasQuery = hasQuery;
       }

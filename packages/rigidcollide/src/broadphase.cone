@@ -55,6 +55,69 @@ fn byKey(a: &SortKey, b: &SortKey) i32 {
   if a.key < b.key { -1i32 } else if a.key > b.key { 1i32 } else if a.id < b.id { -1i32 } else if a.id > b.id { 1i32 } else { 0i32 }
 }
 
+// A node of the tree the queries use: a leaf (count > 0) holds 'count' ids from 'first' on in the order list; an inner node
+// (count == 0) has its left child next to it and its right child at 'first'.
+struct TreeNode {
+  lo: Vec3;
+  hi: Vec3;
+  first: u32;
+  count: u32;
+}
+
+// A body as a leaf of the tree holds it, in the order of the order list: its box, layer and id side by side, so a query reads
+// one cache line, not the id and then the proxy.
+struct LeafEntry {
+  lo: Vec3;
+  hi: Vec3;
+  layer: u32;
+  id: u32;
+}
+
+// Sorts a query's ids ascending: an insertion sort for the few a ray finds, the library sort for a long list.
+fn sortIds(out: &uni List[u32]) {
+  let n = out.len();
+  if n > 24usize { out.sortByIntKey(fn(x: &u32) u64 { u64.from(*x) }); return; }
+  var a = 1usize;
+  while a < n {
+    var b = a;
+    while b > 0usize && *out[b - 1usize] > *out[b] {
+      out.swap(b - 1usize, b);
+      b = b - 1usize;
+    }
+    a = a + 1usize;
+  }
+}
+
+struct TreeJob {
+  lo: usize;
+  hi: usize;
+  parent: i32;
+  isRight: bool;
+  depth: u32;
+}
+
+// Whether the ray from o, whose reciprocal direction is inv (from `rayRecip`, so no slab is a NaN), crosses the box lo..hi
+// within maxT (the slab test of rayBoxEnter).
+fn rayBoxHit(o: Vec3, inv: Vec3, lo: Vec3, hi: Vec3, maxT: f32) bool inline {
+  let x1 = (lo.x - o.x) * inv.x;
+  let x2 = (hi.x - o.x) * inv.x;
+  let y1 = (lo.y - o.y) * inv.y;
+  let y2 = (hi.y - o.y) * inv.y;
+  let z1 = (lo.z - o.z) * inv.z;
+  let z2 = (hi.z - o.z) * inv.z;
+  let tmin = maxf(maxf(maxf(minf(x1, x2), minf(y1, y2)), minf(z1, z2)), 0.f);
+  let tmax = minf(minf(minf(maxf(x1, x2), maxf(y1, y2)), maxf(z1, z2)), maxT);
+  tmin <= tmax
+}
+
+// The tree is worth building once this many queries ran with no body added, moved or removed in between, and from this many bodies
+// on: a build costs about as much as that many scans of the list.
+const TreeAfter = 24usize;
+const TreeMin = 48usize;
+const TreeLeaf = 4usize;
+// From this depth on the build splits by count, so the tree is at most MaxTreeDepth + log2(bodies / TreeLeaf) deep, under 64.
+const MaxTreeDepth = 24u32;
+
 fn byPair(a: &BodyPair, b: &BodyPair) i32 {
   if a.a < b.a { -1i32 } else if a.a > b.a { 1i32 } else if a.b < b.b { -1i32 } else if a.b > b.b { 1i32 } else { 0i32 }
 }
@@ -67,6 +130,13 @@ fn byPair(a: &BodyPair, b: &BodyPair) i32 {
 pub struct SweepAndPrune is Default, BroadPhase {
   proxies: List[Proxy];
   count: usize;
+  // The tree over the live boxes, built when queries are many (see TreeAfter); dirty says it no longer matches the boxes.
+  nodes: List[TreeNode];
+  order: List[u32];
+  leafs: List[LeafEntry];
+  stack: List[u32];
+  dirty: bool;
+  idle: usize;
 
   /// Returns how many bodies are in the broad phase.
   pub fn len(self: &) usize { count }
@@ -79,6 +149,8 @@ pub struct SweepAndPrune is Default, BroadPhase {
     }
     if !proxies[i].alive { count = count + 1usize; }
     proxies.set(i, Proxy(true, box, layer, mask, isStatic));
+    dirty = true;
+    idle = 0usize;
   }
 
   /// Gives a body its new box; an id that is not in use is ignored.
@@ -88,6 +160,8 @@ pub struct SweepAndPrune is Default, BroadPhase {
       var p = *proxies[i];
       p.box = box;
       proxies.set(i, p);
+      dirty = true;
+      idle = 0usize;
     }
   }
 
@@ -99,6 +173,8 @@ pub struct SweepAndPrune is Default, BroadPhase {
       p.alive = false;
       proxies.set(i, p);
       count = count - 1usize;
+      dirty = true;
+      idle = 0usize;
     }
   }
 
@@ -157,9 +233,114 @@ pub struct SweepAndPrune is Default, BroadPhase {
     out.sortBy(&byPair);
   }
 
+  // Whether the queries can use the tree: it is built once enough queries came with no change between them, so a world that moves
+  // its bodies and asks a few questions a step pays for no build.
+  fn treeReady(self: &uni) bool {
+    if !dirty { return true; }
+    idle = idle + 1usize;
+    if count >= TreeMin && idle >= TreeAfter {
+      buildTree();
+      dirty = false;
+      return true;
+    }
+    false
+  }
+
+  // Builds the tree over the live boxes: a node's ids are split about the middle of the widest spread of their box centres.
+  fn buildTree(self: &uni) {
+    nodes.clear();
+    order.clear();
+    var i = 0usize;
+    while i < proxies.len() {
+      if proxies[i].alive { order.push(u32.from(i)); }
+      i = i + 1usize;
+    }
+    if order.len() == 0usize { return; }
+    var jobs = List[TreeJob]();
+    jobs.push(TreeJob(0usize, order.len(), -1i32, false, 0u32));
+    while jobs.len() > 0usize {
+      let job = *jobs[jobs.len() - 1usize];
+      jobs.pop();
+      let me = nodes.len();
+      if job.parent >= 0i32 && job.isRight {
+        var pn = *nodes[usize.from(job.parent)];
+        pn.first = u32.from(me);
+        nodes.set(usize.from(job.parent), pn);
+      }
+      var bb = Aabb3();
+      var cb = Aabb3();
+      var k = job.lo;
+      while k < job.hi {
+        let b = proxies[usize.from(*order[k])].box;
+        bb = bb.union(b);
+        cb = cb.enclose(b.center());
+        k = k + 1usize;
+      }
+      let n = job.hi - job.lo;
+      var split = job.lo + n / 2usize;
+      if n > TreeLeaf && job.depth < MaxTreeDepth {
+        let ext = cb.max - cb.min;
+        var ax = 0usize;
+        if ext.y > vecGet(ext, ax) { ax = 1usize; }
+        if ext.z > vecGet(ext, ax) { ax = 2usize; }
+        let mid = 0.5 * (vecGet(cb.min, ax) + vecGet(cb.max, ax));
+        var a = job.lo;
+        var z = job.hi;
+        while a < z {
+          if vecGet(proxies[usize.from(*order[a])].box.center(), ax) < mid { a = a + 1usize; } else { z = z - 1usize; order.swap(a, z); }
+        }
+        if a > job.lo && a < job.hi { split = a; }
+      }
+      if n <= TreeLeaf {
+        nodes.push(TreeNode(bb.min, bb.max, u32.from(job.lo), u32.from(n)));
+      } else {
+        nodes.push(TreeNode(bb.min, bb.max, 0u32, 0u32));
+        jobs.push(TreeJob(split, job.hi, i32.from(me), true, job.depth + 1u32));
+        jobs.push(TreeJob(job.lo, split, i32.from(me), false, job.depth + 1u32));
+      }
+    }
+    leafs.clear();
+    leafs.reserve(order.len());
+    var q = 0usize;
+    while q < order.len() {
+      let id = *order[q];
+      let p = proxies[usize.from(id)];
+      leafs.push(LeafEntry(p.box.min, p.box.max, p.layer, id));
+      q = q + 1usize;
+    }
+  }
+
   /// Replaces `out` with the ids, ascending, of the bodies whose boxes overlap box and whose layer meets mask.
   pub fn queryBox(self: &uni, box: Aabb3, mask: u32, out: &uni List[u32]) {
     out.clear();
+    if treeReady() {
+      if nodes.len() == 0usize { return; }
+      stack.clear();
+      stack.push(0u32);
+      while stack.len() > 0usize {
+        let ni = usize.from(*stack[stack.len() - 1usize]);
+        stack.pop();
+        let nd = *nodes[ni];
+        if nd.lo.x <= box.max.x && box.min.x <= nd.hi.x && nd.lo.y <= box.max.y && box.min.y <= nd.hi.y
+            && nd.lo.z <= box.max.z && box.min.z <= nd.hi.z {
+          if nd.count == 0u32 {
+            stack.push(nd.first);
+            stack.push(u32.from(ni + 1usize));
+          } else {
+            var k = usize.from(nd.first);
+            let end = k + usize.from(nd.count);
+            while k < end {
+              let e = leafs[k];
+              if (e.layer & mask) != 0u32 && e.lo.x <= box.max.x && box.min.x <= e.hi.x && e.lo.y <= box.max.y && box.min.y <= e.hi.y
+                  && e.lo.z <= box.max.z && box.min.z <= e.hi.z { out.push(e.id); }
+              k = k + 1usize;
+            }
+          }
+        }
+      }
+      sortIds(out);
+      return;
+    }
     var i = 0usize;
     while i < proxies.len() {
       if proxies[i].alive && (proxies[i].layer & mask) != 0u32 && proxies[i].box.overlaps(box) { out.push(u32.from(i)); }
@@ -170,8 +351,35 @@ pub struct SweepAndPrune is Default, BroadPhase {
   /// Replaces `out` with the ids, ascending, of the bodies whose layer meets mask and whose boxes the ray crosses within maxT.
   pub fn queryRay(self: &uni, origin: Vec3, dir: Vec3, maxT: f32, mask: u32, out: &uni List[u32]) {
     out.clear();
-    let inv = Vec3(if dir.x.abs() > 1.0e-20 { 1. / dir.x } else { 1.0e20 }, if dir.y.abs() > 1.0e-20 { 1. / dir.y } else { 1.0e20 },
-                       if dir.z.abs() > 1.0e-20 { 1. / dir.z } else { 1.0e20 });
+    let inv = Vec3(rayRecip(dir.x), rayRecip(dir.y), rayRecip(dir.z));
+    if treeReady() {
+      if nodes.len() == 0usize { return; }
+      // the build caps the tree at MaxTreeDepth deep, so this stack of 64 always holds
+      var stk = Array[u32, 64]() <- fill 0u32;
+      var sp = 1usize;
+      while sp > 0usize {
+        sp = sp - 1usize;
+        let ni = usize.from(stk[sp]);
+        let nd = nodes[ni];
+        if rayBoxHit(origin, inv, nd.lo, nd.hi, maxT) {
+          if nd.count == 0u32 {
+            stk[sp] = nd.first;
+            stk[sp + 1usize] = u32.from(ni + 1usize);
+            sp = sp + 2usize;
+          } else {
+            var k = usize.from(nd.first);
+            let end = k + usize.from(nd.count);
+            while k < end {
+              let e = leafs[k];
+              if (e.layer & mask) != 0u32 && rayBoxHit(origin, inv, e.lo, e.hi, maxT) { out.push(e.id); }
+              k = k + 1usize;
+            }
+          }
+        }
+      }
+      sortIds(out);
+      return;
+    }
     var i = 0usize;
     while i < proxies.len() {
       if proxies[i].alive && (proxies[i].layer & mask) != 0u32 {

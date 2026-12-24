@@ -10,10 +10,13 @@
 /// The most triangles a leaf of a mesh's bounding volume hierarchy holds.
 pub const BvhLeafSize = 4usize;
 const BvhBins = 12usize;
+// Below this depth a node splits at the median, so a walk's stack of 128 always holds.
+const MaxBuildDepth = 40u32;
+const NoOwner = 0xffffffffu32;
 
 fn triBounds(verts: &List[Vec3], idx: &List[u32], t: usize) Aabb3 {
-  Aabb3().enclose(*verts[usize.from(*idx[3usize * t])]).enclose(*verts[usize.from(*idx[3usize * t + 1usize])])
-    .enclose(*verts[usize.from(*idx[3usize * t + 2usize])])
+  boxEnclose(boxEnclose(boxEnclose(Aabb3(), *verts[usize.from(*idx[3usize * t])]), *verts[usize.from(*idx[3usize * t + 1usize])]),
+    *verts[usize.from(*idx[3usize * t + 2usize])])
 }
 
 fn area(b: Aabb3) f32 {
@@ -36,7 +39,14 @@ pub fn edgeIsActive(t: Tri, nb: Tri) bool {
 // that runs the other way in another triangle. An edge with no partner is active.
 fn computeEdgeFlags(verts: &List[Vec3], idx: &List[u32]) EdgeMasks {
   let nt = idx.len() / 3usize;
-  var owner = Dict[u64, u32]();
+  // An open-addressed table of directed edges (key to triangle * 4 + edge), at most half full; NoOwner marks a free slot.
+  var cap = 16usize;
+  while cap < 6usize * nt { cap = cap * 2usize; }
+  let mask = u64.from(cap - 1usize);
+  var keys = List[u64].withCapacity(cap);
+  var owners = List[u32].withCapacity(cap);
+  var c = 0usize;
+  while c < cap { keys.push(0u64); owners.push(NoOwner); c = c + 1usize; }
   var flags = EdgeMasks();
   var t = 0usize;
   while t < nt { flags.push(EdgeMask.all()); t = t + 1usize; }
@@ -49,8 +59,10 @@ fn computeEdgeFlags(verts: &List[Vec3], idx: &List[u32]) EdgeMasks {
       // the key of the directed edge reversed: its partner is stored under the forward key
       let fwd = (u64.from(va) << 32u64) | u64.from(vb);
       let rev = (u64.from(vb) << 32u64) | u64.from(va);
-      if owner.containsKey(&rev) {
-        let other = usize.from(*owner[&rev]);
+      var rslot = usize.from(((u64.from(vb) * 73856093u64) ^ (u64.from(va) * 19349663u64)) & mask);
+      while *owners[rslot] != NoOwner && *keys[rslot] != rev { rslot = (rslot + 1usize) & (cap - 1usize); }
+      if *owners[rslot] != NoOwner {
+        let other = usize.from(*owners[rslot]);
         let ot = other / 4usize;
         let oe = other % 4usize;
         let t1 = Tri(*verts[usize.from(*idx[3usize * t])], *verts[usize.from(*idx[3usize * t + 1usize])], *verts[usize.from(*idx[3usize * t + 2usize])]);
@@ -62,7 +74,10 @@ fn computeEdgeFlags(verts: &List[Vec3], idx: &List[u32]) EdgeMasks {
           flags.set(ot, fo.without(oe));
         }
       } else {
-        owner.insert(fwd, u32.from(t * 4usize + e));
+        var slot = usize.from(((u64.from(va) * 73856093u64) ^ (u64.from(vb) * 19349663u64)) & mask);
+        while *owners[slot] != NoOwner && *keys[slot] != fwd { slot = (slot + 1usize) & (cap - 1usize); }
+        keys.set(slot, fwd);
+        owners.set(slot, u32.from(t * 4usize + e));
       }
       e = e + 1usize;
     }
@@ -76,6 +91,7 @@ struct Job {
   hi: usize;
   parent: i32;
   isRight: bool;
+  depth: u32;
 }
 
 /// Returns a triangle mesh prim built from vertices and triangle indices, with a bounding volume hierarchy for it.
@@ -97,7 +113,7 @@ pub fn meshPrim(verts: List[Vec3], indices: List[u32]) Prim {
   t = 0usize;
   while t < nt { order.push(u32.from(t)); t = t + 1usize; }
   var stack = List[Job]();
-  if nt > 0usize { stack.push(Job(0usize, nt, -1i32, false)); }
+  if nt > 0usize { stack.push(Job(0usize, nt, -1i32, false, 0u32)); }
   while stack.len() > 0usize {
     let job = *stack[stack.len() - 1usize];
     stack.pop();
@@ -111,8 +127,8 @@ pub fn meshPrim(verts: List[Vec3], indices: List[u32]) Prim {
     var cb = Aabb3();
     var k = job.lo;
     while k < job.hi {
-      bb = bb.union(*boxes[usize.from(*order[k])]);
-      cb = cb.enclose(*cents[usize.from(*order[k])]);
+      bb = boxUnion(bb, *boxes[usize.from(*order[k])]);
+      cb = boxEnclose(cb, *cents[usize.from(*order[k])]);
       k = k + 1usize;
     }
     let count = job.hi - job.lo;
@@ -126,40 +142,46 @@ pub fn meshPrim(verts: List[Vec3], indices: List[u32]) Prim {
       if ext.z > vecGet(ext, axis) { axis = 2usize; }
       let lo = vecGet(cb.min, axis);
       let span = vecGet(ext, axis);
-      if span < 1.0e-9 {
+      if span < 1.0e-9 || job.depth >= MaxBuildDepth {
         isLeaf = count <= 16usize;
         split = job.lo + count / 2usize;
       } else {
-        var binBox = List[Aabb3]();
-        var binCount = List[usize]();
-        var b = 0usize;
-        while b < BvhBins { binBox.push(Aabb3()); binCount.push(0usize); b = b + 1usize; }
+        var binBox = Array[Aabb3, 12]() <- fill Aabb3();
+        var binCount = Array[usize, 12]() <- fill 0usize;
         k = job.lo;
         while k < job.hi {
           let ti = usize.from(*order[k]);
           var bi = usize.from(u32.from(((vecGet(*cents[ti], axis) - lo) / span) * f32.from(BvhBins)));
           if bi >= BvhBins { bi = BvhBins - 1usize; }
-          binBox.set(bi, (*binBox[bi]).union(*boxes[ti]));
-          binCount.set(bi, *binCount[bi] + 1usize);
+          binBox[bi] = boxUnion(binBox[bi], *boxes[ti]);
+          binCount[bi] = binCount[bi] + 1usize;
           k = k + 1usize;
+        }
+        // the box and count of bin b and every bin after it, so each split costs one step
+        var rightBox = Array[Aabb3, 12]() <- fill Aabb3();
+        var rightCount = Array[usize, 12]() <- fill 0usize;
+        var b = BvhBins - 1usize;
+        var accBox = Aabb3();
+        var accN = 0usize;
+        while b > 0usize {
+          accBox = boxUnion(accBox, binBox[b]);
+          accN = accN + binCount[b];
+          rightBox[b] = accBox;
+          rightCount[b] = accN;
+          b = b - 1usize;
         }
         // cost of splitting after bin s
         var bestCost = bigNumber;
         var bestBin = 0usize;
+        var lb = Aabb3();
+        var ln = 0usize;
         var s = 0usize;
         while s + 1usize < BvhBins {
-          var lb = Aabb3();
-          var rb = Aabb3();
-          var ln = 0usize;
-          var rn = 0usize;
-          b = 0usize;
-          while b < BvhBins {
-            if b <= s { lb = lb.union(*binBox[b]); ln = ln + *binCount[b]; }
-            else { rb = rb.union(*binBox[b]); rn = rn + *binCount[b]; }
-            b = b + 1usize;
-          }
+          lb = boxUnion(lb, binBox[s]);
+          ln = ln + binCount[s];
+          let rn = rightCount[s + 1usize];
           if ln > 0usize && rn > 0usize {
-            let cost = area(lb) * f32.from(ln) + area(rb) * f32.from(rn);
+            let cost = area(lb) * f32.from(ln) + area(rightBox[s + 1usize]) * f32.from(rn);
             if cost < bestCost { bestCost = cost; bestBin = s; }
           }
           s = s + 1usize;
@@ -183,8 +205,8 @@ pub fn meshPrim(verts: List[Vec3], indices: List[u32]) Prim {
       p.bvh.push(BvhNode(bb.min, bb.max, u32.from(job.lo), u32.from(count)));
     } else {
       p.bvh.push(BvhNode(bb.min, bb.max, 0u32, 0u32));
-      stack.push(Job(split, job.hi, i32.from(me), true));
-      stack.push(Job(job.lo, split, i32.from(me), false));
+      stack.push(Job(split, job.hi, i32.from(me), true, job.depth + 1u32));
+      stack.push(Job(job.lo, split, i32.from(me), false, job.depth + 1u32));
     }
   }
   // reordered triangle list

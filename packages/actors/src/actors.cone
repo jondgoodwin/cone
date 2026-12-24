@@ -2454,7 +2454,7 @@ struct Header {
 /// else. It declares Sendable, taken on trust: the runtime orders every
 /// hand-off of what it holds. It says nothing of the state, which is not in
 /// its type, so the state's type is never asked.
-pub struct Mailbox[M: Sendable] is Sendable {
+pub struct Mailbox[M: Sendable] is trust Sendable {
   hdr: Header;
 
   fn made(h: Header) Mailbox[M] {Mailbox[M](h)}
@@ -3309,7 +3309,7 @@ fn traceRunEnd(h: *Header, id: u64, behaviour: u64) {
 /// replyOp (the reply of an awaited operation, counted in opsStarted until it
 /// is spent) and replySpent (the reply has been answered in place, ANSWERED IN
 /// PLACE below: nothing else in `meta` means anything then, except replyOp).
-pub struct Reply is Sendable {
+pub struct Reply is trust Sendable {
   to: *Header = null;
   at: *u8 = null;
   id: u64 = 0u64;
@@ -4845,7 +4845,7 @@ pub trait AsyncTwoWayGeneratorWithEnd[T, In, E] {
 /// envelope is moved out); it writes the value as answerNow does. One never
 /// answered is let go as a Reply is (the awaiting behaviour is abandoned). R is
 /// in no field, as Awaitable's is not
-pub struct ReplyOf[R] is Sendable {
+pub struct ReplyOf[R] is trust Sendable {
   reply: Reply;
 
   /// Answer with v, as answerNow does, and spend the envelope. `var self` is so
@@ -5572,19 +5572,19 @@ const steerGainPercent = 15u64;
 // Only reads and thieves' own fields: no cost to the owner. A queue is refused only while its head moves
 // fast enough that the owner finishes the thief's share first, or for the bound after the watch began while it stands still
 fn ageOk(v: *Worker, hd: u64, t: u64, now: u64, bound: u64) bool {
-  let sc = (*v).sched;
+  let sc = trust (*v).sched;
   if steerOn.loadOrdered(MemOrder.Relaxed) != 0u32 {
     return true;
   }
-  let ok = (*v).obsOk.loadOrdered(MemOrder.Relaxed);
-  if ok != 0u64 && now >= ok && now - ok < (*sc).okTicks {
+  let ok = trust (*v).obsOk.loadOrdered(MemOrder.Relaxed);
+  if ok != 0u64 && now >= ok && now - ok < trust (*sc).okTicks {
     return true;
   }
-  let at = (*v).obsAt.loadOrdered(MemOrder.Relaxed);
-  let h0 = (*v).obsHead.loadOrdered(MemOrder.Relaxed);
+  let at = trust (*v).obsAt.loadOrdered(MemOrder.Relaxed);
+  let h0 = trust (*v).obsHead.loadOrdered(MemOrder.Relaxed);
   if at == 0u64 || hd < h0 || now < at {
-    (*v).obsHead.storeOrdered(hd, MemOrder.Relaxed);
-    (*v).obsAt.storeOrdered(now, MemOrder.Relaxed);
+    trust (*v).obsHead.storeOrdered(hd, MemOrder.Relaxed);
+    trust (*v).obsAt.storeOrdered(now, MemOrder.Relaxed);
     return false;
   }
   let dt = now - at;
@@ -5593,13 +5593,13 @@ fn ageOk(v: *Worker, hd: u64, t: u64, now: u64, bound: u64) bool {
   }
   let n = t - hd;
   let k = n - n / 2u64;
-  if k * dt > (*sc).costTicks * (hd - h0) {
-    (*v).obsOk.storeOrdered(now, MemOrder.Relaxed);
+  if k * dt > trust (*sc).costTicks * (hd - h0) {
+    trust (*v).obsOk.storeOrdered(now, MemOrder.Relaxed);
     return true;
   }
   if dt >= 4u64 * bound {
-    (*v).obsHead.storeOrdered(hd, MemOrder.Relaxed);
-    (*v).obsAt.storeOrdered(now, MemOrder.Relaxed);
+    trust (*v).obsHead.storeOrdered(hd, MemOrder.Relaxed);
+    trust (*v).obsAt.storeOrdered(now, MemOrder.Relaxed);
   }
   false
 }
@@ -5607,23 +5607,23 @@ fn ageOk(v: *Worker, hd: u64, t: u64, now: u64, bound: u64) bool {
 // What a look at the queues says: 0 no work; 1 work to take (the inject queue, a loop piece, a queue
 // whose rule says steal); 2 only work that is not yet worth taking
 fn workState(w: *Worker, now: u64) u32 {
-  let s = (*w).sched;
-  if (*s).injectLen.load() != 0u64 || taskWork(s) || seemWork.loadOrdered(MemOrder.Relaxed) != 0u32 {
+  let s = trust (*w).sched;
+  if trust (*s).injectLen.load() != 0u64 || taskWork(s) || seemWork.loadOrdered(MemOrder.Relaxed) != 0u32 {
     return 1u32;
   }
   var fresh = false;
   var i = 0u32;
-  while i < (*s).nworkers {
+  while i < trust (*s).nworkers {
     let v = workerAt(s, i);
-    let hd = (*v).head.load();
-    let t = (*v).tail.load();
+    let hd = trust (*v).head.load();
+    let t = trust (*v).tail.load();
     if t != hd {
-      if v as usize == w as usize || ageOk(v, hd, t, now, (*s).ageTicks) {
+      if v as usize == w as usize || ageOk(v, hd, t, now, trust (*s).ageTicks) {
         return 1u32;
       }
       fresh = true;
-    } else if (*v).obsAt.loadOrdered(MemOrder.Relaxed) != 0u64 {
-      (*v).obsAt.storeOrdered(0u64, MemOrder.Relaxed);
+    } else if trust (*v).obsAt.loadOrdered(MemOrder.Relaxed) != 0u64 {
+      trust (*v).obsAt.storeOrdered(0u64, MemOrder.Relaxed);
     }
     i = i + 1u32;
   }
@@ -6047,8 +6047,8 @@ fn anyWork(s: *Sched) bool {
 // spins (a spinner stays while any work is queued, and looks at all of it once more
 // after it leaves 'spinning': spin)
 fn parkWork(w: *Worker) bool {
-  let s = (*w).sched;
-  if (*s).spinning.load() == 0u32 {
+  let s = trust (*w).sched;
+  if trust (*s).spinning.load() == 0u32 {
     return anyWork(s);
   }
   workState(w, clockTicks()) == 1u32
@@ -6915,7 +6915,7 @@ fn cnWorkerEnd() trust {
 }
 
 // What a worker thread is handed
-struct WorkerArg is Sendable {
+struct WorkerArg is trust Sendable {
   /// The worker this thread is to become.
   pub w: *Worker;
 }

@@ -97,7 +97,7 @@ DOMAINS = [
   ]),
   ("Worlds, input and interfaces", [
    ("window", "A window to render into, opened through SDL, and the glue of a render loop around it."),
-   ("screencapture", "Capturing a window or a monitor of Windows into a picture of a chosen size, frame by frame, with Windows Graphics Capture; a gpu texture can be filled from it."),
+   ("screencapture", "Capturing a window or a monitor of Windows into a picture of a chosen size, frame by frame, with Windows Graphics Capture; a gpu texture can be filled from it. On macOS it builds but captures nothing."),
    ("sdl", "Raw bindings to SDL3: video, windows, Vulkan surfaces, clocks, the event queue and audio streams."),
    ("input", "The keyboard and the mouse as a program reads them: raw events, state, and named actions with bindings."),
    ("controls", "Cameras steered by input actions, giving back a pose."),
@@ -192,6 +192,7 @@ DOMAINS = [
   ]),
   ("Files and folders", [
    ("fs", "Files and folders, synchronously: read, write, map, list, walk, find by pattern (glob), copy a folder, remove, temp files and folders."),
+   ("fswatch", "Watches folders for changes an actor awaits: the system's own events on Windows and Linux, polling as the fallback; debounced."),
    ("path", "File paths taken apart and put together, as text; asks the file system nothing."),
   ]),
   ("Databases", [
@@ -257,6 +258,7 @@ DOMAINS = [
    ("binarytext", "Bytes as text: Base64 and hex, one-shot and streaming."),
    ("textcodec", "UTF-16 (both byte orders, byte-order marks), Latin-1 and Windows-1252 to and from UTF-8, in Cone."),
    ("uuid", "UUIDs (RFC 9562): random v4, time-ordered v7, parse and print."),
+   ("compact", "a compact binary format on core's Serialize and Deserialize (varints, no field names), with a self-describing mode; experimental."),
    ("cryptohash", "SHA-256, SHA-512, SHA-1, SHA-3 and MD5 (not for security), HMAC, constant-time comparison, PBKDF2 and HKDF."),
    ("imagedecode", "PNG and JPEG decoders and a PNG writer, with no C library."),
    ("csv", "CSV (RFC 4180) read and written as text, in Cone, with no C library."),
@@ -329,10 +331,12 @@ SUBJECTS = {
  "process": "subprocess spawn child exec command shell run pipe",
  "bigint": "big-number bignum bigints biginteger arbitrary-precision large-number integer",
  "uuid": "guid unique-identifier id",
+ "compact": "binary serialization serialize varint postcard bincode msgpack cbor",
  "ratelimit": "throttle throttling 429 retry-after quota limit rate-limit token-bucket gcra",
  "csv": "spreadsheet excel tsv comma-separated table",
  "openxr": "virtual-reality vr ar xr headset oculus quest",
  "fs": "file files folder directory read write filesystem",
+ "fswatch": "watch watcher file change changes notify inotify reload debounce",
  "path": "filename file-name folder directory",
  "json": "javascript-object-notation parse serialize",
  "yaml": "yml config",

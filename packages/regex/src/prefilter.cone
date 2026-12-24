@@ -1,0 +1,198 @@
+// ======== The prefilter: where a match of a pattern of literals could begin ========
+//
+// A pattern that is an alternation of words (`whale|ship|harpoon`), or any pattern whose every
+// match begins with one of a few short literals, can be searched for those literals before the
+// DFA reads a byte. The prefilter keeps the first `k` bytes (1 to 3) of each literal, `k` the
+// shortest literal's length, and tests sixteen positions of the text at once: for each literal,
+// lane i of `text[at + i] == b0` and `text[at + i + 1] == b1` and so on, the literals' masks
+// or-ed. The search then starts the DFA at the first position whose mask bit is set, and the DFA
+// does the exact check; a position the filter passes in error costs a few DFA steps, one it
+// rejects costs a share of a few vector instructions. (Rust's regex does the same with
+// Teddy's table-driven shuffles; Cone's vectors have no table shuffle, so this compares
+// each literal's bytes.)
+
+// The most literals the filter keeps; more and the vector work costs more than the DFA's own skip
+const pfMaxLits = 8usize;
+const pfBlock = 16usize;
+
+struct Prefilter {
+  /// How many bytes of each literal are tested (0: no prefilter).
+  pub k: usize;
+  /// How many literals.
+  pub n: usize;
+  /// Each literal's first byte, first, second and third, broadcast to every lane.
+  pub v0: List[Vector[u8, 16]];
+  pub v1: List[Vector[u8, 16]];
+  pub v2: List[Vector[u8, 16]];
+  /// The same bytes in order, `k` for each literal, for the last few positions of a text.
+  pub raw: List[u8];
+
+  pub fn none() Prefilter {
+    Prefilter(0usize, 0usize, List[Vector[u8, 16]](), List[Vector[u8, 16]](), List[Vector[u8, 16]](), List[u8]())
+  }
+
+  /// The prefilter for `lits`, a list of literals each of at least one byte, or `none()` when
+  /// there are too many or the shortest is too short to tell the places apart.
+  pub fn build(lits: &List[List[u8]]) Prefilter {
+    var pf = Prefilter.none();
+    if lits.len() == 0 { return pf; }
+    var k = 3usize;
+    var i = 0usize;
+    while i < lits.len() {
+      if (*lits[i]).len() < k { k = (*lits[i]).len(); }
+      i = i + 1;
+    }
+    if k == 0 { return pf; }
+    i = 0;
+    while i < lits.len() {
+      let l = &lits[i];
+      // a literal whose first k bytes are already in the filter adds nothing
+      var dup = false;
+      var j = 0usize;
+      while j < pf.n {
+        var same = true;
+        var b = 0usize;
+        while b < k { if *pf.raw[j * k + b] != (*l)[b] { same = false; } b = b + 1; }
+        if same { dup = true; }
+        j = j + 1;
+      }
+      if !dup {
+        var b = 0usize;
+        while b < k { pf.raw.push((*l)[b]); b = b + 1; }
+        pf.v0.push(Vector[u8, 16]() <- fill (*l)[0]);
+        pf.v1.push(Vector[u8, 16]() <- fill (if k > 1 { (*l)[1] } else { 0u8 }));
+        pf.v2.push(Vector[u8, 16]() <- fill (if k > 2 { (*l)[2] } else { 0u8 }));
+        pf.n = pf.n + 1;
+      }
+      i = i + 1;
+    }
+    if pf.n > pfMaxLits { return Prefilter.none(); }
+    pf.k = k;
+    // padded to eight with the first literal again, for the unrolled scan
+    while pf.v0.len() < pfMaxLits {
+      pf.v0.push(*pf.v0[0]);
+      pf.v1.push(*pf.v1[0]);
+      pf.v2.push(*pf.v2[0]);
+    }
+    pf
+  }
+
+  // The hit mask of the sixteen positions from `at`, a bit for each (bit i: a literal's first `k` bytes begin at at + i)
+  fn blockBits(self: &, text: &Array[u8], at: usize) u64 {
+    let k = self.k;
+    let a = Vector[u8, 16].load(text, at);
+    var hit = a == *self.v0[0];
+    if k == 1 {
+      var j = 1usize;
+      while j < self.n { hit = hit | (a == *self.v0[j]); j = j + 1; }
+    } else if k == 2 {
+      let b = Vector[u8, 16].load(text, at + 1);
+      hit = hit & (b == *self.v1[0]);
+      var j = 1usize;
+      while j < self.n { hit = hit | ((a == *self.v0[j]) & (b == *self.v1[j])); j = j + 1; }
+    } else {
+      let b = Vector[u8, 16].load(text, at + 1);
+      let c = Vector[u8, 16].load(text, at + 2);
+      hit = hit & (b == *self.v1[0]) & (c == *self.v2[0]);
+      var j = 1usize;
+      while j < self.n { hit = hit | ((a == *self.v0[j]) & (b == *self.v1[j]) & (c == *self.v2[j])); j = j + 1; }
+    }
+    hit.bits()
+  }
+
+  /// The first position at or after `from` where one of the literals' first `k` bytes begins, or
+  /// noPos if there is none.
+  pub fn next(self: &, text: &Array[u8], from: usize) usize {
+    let len = text.len;
+    let k = self.k;
+    var i = from;
+    // three bytes of up to eight literals, the commonest, unrolled with the literals' vectors held
+    // in locals (the lists' bounds checks and loop cost more than the compares); the lists are
+    // padded to eight with the first literal again, which changes no answer
+    if k == 3 && self.n <= 4 {
+      let p0 = *self.v0[0]; let q0 = *self.v1[0]; let r0 = *self.v2[0];
+      let p1 = *self.v0[1]; let q1 = *self.v1[1]; let r1 = *self.v2[1];
+      let p2 = *self.v0[2]; let q2 = *self.v1[2]; let r2 = *self.v2[2];
+      let p3 = *self.v0[3]; let q3 = *self.v1[3]; let r3 = *self.v2[3];
+      while i + pfBlock + 2 <= len {
+        let a = Vector[u8, 16].load(text, i);
+        let b = Vector[u8, 16].load(text, i + 1);
+        let c = Vector[u8, 16].load(text, i + 2);
+        let hit = (((a == p0) & (b == q0) & (c == r0)) | ((a == p1) & (b == q1) & (c == r1))) |
+                  (((a == p2) & (b == q2) & (c == r2)) | ((a == p3) & (b == q3) & (c == r3)));
+        let bits = hit.bits();
+        if bits != 0u64 { return i + usize.from(bits.trailingZeros()); }
+        i = i + pfBlock;
+      }
+    } else if k == 3 {
+      let p0 = *self.v0[0]; let q0 = *self.v1[0]; let r0 = *self.v2[0];
+      let p1 = *self.v0[1]; let q1 = *self.v1[1]; let r1 = *self.v2[1];
+      let p2 = *self.v0[2]; let q2 = *self.v1[2]; let r2 = *self.v2[2];
+      let p3 = *self.v0[3]; let q3 = *self.v1[3]; let r3 = *self.v2[3];
+      let p4 = *self.v0[4]; let q4 = *self.v1[4]; let r4 = *self.v2[4];
+      let p5 = *self.v0[5]; let q5 = *self.v1[5]; let r5 = *self.v2[5];
+      let p6 = *self.v0[6]; let q6 = *self.v1[6]; let r6 = *self.v2[6];
+      let p7 = *self.v0[7]; let q7 = *self.v1[7]; let r7 = *self.v2[7];
+      while i + pfBlock + 2 <= len {
+        let a = Vector[u8, 16].load(text, i);
+        let b = Vector[u8, 16].load(text, i + 1);
+        let c = Vector[u8, 16].load(text, i + 2);
+        let h0 = ((a == p0) & (b == q0) & (c == r0)) | ((a == p1) & (b == q1) & (c == r1));
+        let h1 = ((a == p2) & (b == q2) & (c == r2)) | ((a == p3) & (b == q3) & (c == r3));
+        let h2 = ((a == p4) & (b == q4) & (c == r4)) | ((a == p5) & (b == q5) & (c == r5));
+        let h3 = ((a == p6) & (b == q6) & (c == r6)) | ((a == p7) & (b == q7) & (c == r7));
+        let bits = ((h0 | h1) | (h2 | h3)).bits();
+        if bits != 0u64 { return i + usize.from(bits.trailingZeros()); }
+        i = i + pfBlock;
+      }
+    }
+    // sixteen positions at a time while the last of them still has k bytes after it
+    while i + pfBlock + k - 1 <= len {
+      let bits = self.blockBits(text, i);
+      if bits != 0u64 { return i + usize.from(bits.trailingZeros()); }
+      i = i + pfBlock;
+    }
+    // the positions left, when the text had room for a whole block: the last block again, which
+    // overlaps positions already tried (they had no hit, so the first hit is still the first)
+    if i + k <= len && len - from >= pfBlock + k - 1 {
+      let j = len - (pfBlock + k - 1);
+      let bits = self.blockBits(text, j);
+      if bits != 0u64 { return j + usize.from(bits.trailingZeros()); }
+      return noPos;
+    }
+    // the tail of a shorter text, a position at a time
+    while i + k <= len {
+      var j = 0usize;
+      while j < self.n {
+        var b = 0usize;
+        while b < k && text[i + b] == *self.raw[j * k + b] { b = b + 1; }
+        if b == k { return i; }
+        j = j + 1;
+      }
+      i = i + 1;
+    }
+    noPos
+  }
+}
+
+// -------- the literals every match begins with, from the pattern --------
+
+// Add to `out` the literals one of which every match of the node begins with, each at least a
+// byte; false if the node has no such set (some match might begin with another byte, or with no byte)
+fn collectStarts(p: &Parser, id: u32, out: &uni List[List[u8]]) bool {
+  let n = p.nodes[usize.from(id)];
+  if n.kind == nGroup { return collectStarts(p, n.first, out); }
+  if n.kind == nAlt {
+    var k = 0usize;
+    while k < usize.from(n.count) {
+      if !collectStarts(p, p.kids[usize.from(n.first) + k], out) { return false; }
+      k = k + 1;
+    }
+    return n.count > 0;
+  }
+  var one = List[u8]();
+  collectPrefix(p, id, &uni one);
+  if one.len() == 0 { return false; }
+  out.push(one);
+  true
+}

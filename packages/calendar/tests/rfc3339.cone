@@ -143,6 +143,57 @@ fn timestamps() {
   expectInt(bad, 0, "every stride written and read back");
 }
 
+// The usual twenty-byte text takes a short path; it must answer as the general scan does, for the good and the bad
+fn usualShape() {
+  let texts: Array[&str, 22] = [
+    "1970-01-01T00:00:00Z", "2026-10-03T14:05:09Z", "2026-10-03t14:05:09z", "2024-02-29T23:59:59Z",
+    "2000-02-29T00:00:00Z", "2023-02-29T00:00:00Z", "1900-02-29T00:00:00Z", "2023-13-01T00:00:00Z",
+    "2023-00-10T00:00:00Z", "2023-01-32T00:00:00Z", "2023-01-00T00:00:00Z", "2023-01-01T24:00:00Z",
+    "2023-01-01T00:60:00Z", "2023-01-01T00:00:60Z", "2023-01-01T0a:00:00Z", "2023-01-01 00:00:00Z",
+    "2023/01/01T00:00:00Z", "1678-01-01T00:00:00Z", "2261-12-31T23:59:59Z", "1677-12-31T23:59:59Z",
+    "2262-01-01T00:00:00Z", "2023-04-31T00:00:00Z"
+  ];
+  var i = 0usize;
+  while i < 22usize {
+    expectStr(readTimestamp(texts[i]).view(), readDateTime(texts[i]).view(), texts[i]);
+    i = i + 1usize;
+  }
+  // Every whole second at a stride, written and read back
+  var bad = 0i64;
+  var secs = -9223372035i64;
+  while secs < 9223372035i64 {
+    let t = Timestamp.fromUnixNanos(secs * 1000000000i64);
+    match calendar.parseRfc3339(calendar.rfc3339(t).view()) {
+      case let Ok(ok) { if ok != t { bad = bad + 1i64; } }
+      case is Err { bad = bad + 1i64; }
+    }
+    secs = secs + 8000017i64;
+  }
+  expectInt(bad, 0, "whole seconds across the range, written and read back");
+}
+
+// The Timestamp writer reads the date by its own arithmetic; it must write what the DateTime route writes, on every
+// day a Timestamp holds, at the start, in the middle and at the end of the day, and at the range's two ends
+fn timestampText() {
+  var bad = 0i64;
+  var day = -106750i64;
+  while day <= 106750i64 {
+    let base = day * 86400000000000i64;
+    let t0 = Timestamp.fromUnixNanos(base);
+    let t1 = Timestamp.fromUnixNanos(base + 43200123456789i64);
+    let t2 = Timestamp.fromUnixNanos(base + 86399999999999i64);
+    if calendar.rfc3339(t0) != DateTime.fromTimestamp(t0).rfc3339() { bad = bad + 1i64; }
+    if calendar.rfc3339(t1) != DateTime.fromTimestamp(t1).rfc3339() { bad = bad + 1i64; }
+    if calendar.rfc3339(t2) != DateTime.fromTimestamp(t2).rfc3339() { bad = bad + 1i64; }
+    day = day + 1i64;
+  }
+  expectInt(bad, 0, "every day of a Timestamp's range, three times of day");
+  let lo = Timestamp.fromUnixNanos(-9223372036854775807i64 - 1i64);
+  let hi = Timestamp.fromUnixNanos(9223372036854775807i64);
+  expectStr(calendar.rfc3339(lo).view(), DateTime.fromTimestamp(lo).rfc3339().view(), "the earliest Timestamp");
+  expectStr(calendar.rfc3339(hi).view(), DateTime.fromTimestamp(hi).rfc3339().view(), "the latest Timestamp");
+}
+
 fn readingGood() {
   // RFC 3339's own examples (section 5.8), but for its leap second
   reads("1985-04-12T23:20:50.52Z", "1985-04-12T23:20:50.52Z", "RFC 3339: a fraction");
@@ -234,6 +285,8 @@ fn readingBad() {
 fn main() i32 {
   writing();
   timestamps();
+  usualShape();
+  timestampText();
   readingGood();
   readingBad();
   done()

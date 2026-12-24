@@ -6,7 +6,7 @@
 // to 16 bytes as integer registers ('i64' or '[2 x i64]'), and a result of 8
 // bytes or less as the integer of its size; a larger struct as a pointer to a
 // copy (not 'byval'), and a larger result through 'sret'. The caller widens a
-// char or a short.
+// char or a short. An enum with no payload is C's enum, the integer its tag is.
 mod module_c_byvalue_arm64_shape;
 
 struct Ext2 { pub a: i32; pub b: i32; }                    // 8 bytes: i64
@@ -21,6 +21,9 @@ struct Int3 { pub a: i32; pub b: i32; pub c: i32; }         // 12 bytes: [2 x i6
 struct Big3 { pub a: i64; pub b: i64; pub c: i64; }         // 24 bytes: memory
 struct V2 { pub a: Vector[f32, 4]; pub b: Vector[f32, 4]; }  // short vectors: [2 x <4 x float>]
 struct V1 { pub a: Vector[f32, 4]; }
+pub enum Kind: u32 { None, Full, Lines }                   // no payload: C's enum, an i32
+pub enum Small: u8 { Low = 1, High = 200 }                 // an i8, widened by the caller
+pub enum Offset: i16 { Minus = -300, Plus = 300 }          // an i16, widened by its sign
 
 extern {
   fn @c ext_sum(e: Ext2) i32;
@@ -43,6 +46,11 @@ extern {
   fn @c narrow(a: i8, b: u8, c: i16, d: u16) i8;
   fn @c v2_sum(v: V2) f32;
   fn @c v1_make(f: f32) V1;
+  fn @c kind_code(k: Kind) i32;
+  fn @c kind_next(k: Kind) Kind;
+  fn @c small_code(s: Small, n: Offset) i32;
+  fn @c small_make(n: i32) Small;
+  fn @c eight_then_kind(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, k: Kind, i: u32, j: i32) i64;
 }
 
 pub fn @c cone_vec3(v: Vec3, k: f32) Vec3 {
@@ -53,6 +61,9 @@ pub fn @c cone_ext(e: Ext2) i32 {
 }
 pub fn @c cone_dbl4(v: Dbl4) Dbl4 {
   Dbl4(v.d, v.c, v.b, v.a)
+}
+pub fn @c cone_kind(k: Kind, s: Small) Kind {
+  if s == Small.High {Kind.Lines} else {k}
 }
 
 fn main() {
@@ -75,6 +86,9 @@ fn main() {
   let c = cone_vec3(z, 2.);
   let h = cone_ext(e);
   let o = cone_dbl4(d);
+  let k = kind_next(Kind.Full);
+  let ks = kind_code(k) + small_code(small_make(200), Offset.Minus);
+  let kk = eight_then_kind(1, 2, 3, 4, 5, 6, 7, 8, cone_kind(k, Small.Low), 9u32, 10);
 
   // Through '&fn @c', the call a direct one makes: the aggregate copying pass
   // (genlaggcopy.c) leaves its homogeneous aggregate alone, as it does the

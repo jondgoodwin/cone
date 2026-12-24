@@ -475,9 +475,15 @@ pub struct List[T] is trust Default, ShapeChanging, Sendable, Hash if T is Eq &&
   /// Rust's with_capacity does, and builds of known length (clone, from a slice or str) are exact; growth (push,
   /// reserve and the appends) doubles, and from empty starts at 8, 4 or 1 element by size. The block may move:
   /// every borrow into it, and every slice from `view`, is then stale.
-  pub fn reserve(self: &mut, more: usize) {
+  pub fn reserve(self: &mut, more: usize) inline {
     // 'used <= cap', so 'cap - used' does not wrap, where 'used + more' could
     if more <= cap - used { return; }
+    self.growFor(more);
+  }
+
+  // The part of 'reserve' that makes a bigger block, out of line so that the room test above
+  // inlines into every push and append and costs them one compare and a branch
+  fn growFor(self: &mut, more: usize) {
     if more > (0usize - 1usize) - used { listTooMany(); }
     var want = cap * 2usize;
     if want < used + more { want = used + more; }
@@ -1190,6 +1196,107 @@ pub struct List[T] is trust Default, ShapeChanging, Sendable, Hash if T is Eq &&
     self.viewMut().sortByKey(key, region);
   }
 
+  /// Put its values in order by the unsigned integer key `key(x)` gives each, keeping the order of equal ones, in linear
+  /// time: the stable order of `sortByKey` with a key that is a `u64`, which a key made of several fields packs into
+  /// (a pair of `u32` as `(a << 32) | b`).
+  ///
+  /// It is a radix sort, least significant byte first, over a block of scratch as large as the list, and a second block
+  /// of 16 KB for the counts, both from the list's own region and given back before it returns. A byte of the key that
+  /// every value shares is not sorted on, so keys that fit 16 bits take two passes, not eight. `key` is asked once of
+  /// each value for the counts and once of each value in every pass, so it should be cheap, and it must give the same
+  /// answer each time it is asked of the same value. A short list (under 192 values) is left to `sortByKey`, which
+  /// compares and needs no scratch.
+  pub fn sortByIntKey[F: fn(x: &T) u64](self: &mut, key: &F) {
+    if used < 192usize {
+      self.viewMut().sortByKey(key, region);
+      return;
+    }
+    self.radixSort(key);
+    #if #debug {
+      var i = 1usize;
+      while i < used {
+        if key(trust (ptr + (i - 1usize)) as &T) > key(trust (ptr + i) as &T) {
+          panic("sortByIntKey: the key is not the same each time it is asked: the result is not in order by it");
+        }
+        i = i + 1usize;
+      }
+    }
+  }
+
+  // The radix sort of 'sortByIntKey' for a list of 'used' >= 2 values. One pass over the values counts, for each of the
+  // key's 8 bytes, how many values have each byte value (8 tables of 256, in one block); a byte one value holds in all
+  // is skipped; each remaining byte, least significant first, scatters the values by that byte from where they are to
+  // the other of two blocks (the list's and the scratch), by the table turned into the places the byte values start at.
+  // The values are moved, not copied. While 'key' runs, the blocks hold every value between them: the one being read
+  // from holds them all (the list for the first pass, the scratch for the next) and is what 'root' says, for a
+  // collector the key may run.
+  fn radixSort[F: fn(x: &T) u64](self: &mut, key: &F) trust {
+    let n = used;
+    let counts = blockNew[usize](region, 2048usize);
+    var z = 0usize;
+    while z < 2048usize { *(counts + z) = 0usize; z = z + 1usize; }
+    var i = 0usize;
+    while i < n {
+      let k = key((ptr + i) as &T);
+      var b = 0usize;
+      while b < 8usize {
+        let at = counts + (b * 256usize + usize.from((k >> u64.from(b * 8usize)) & 255u64));
+        *at = *at + 1usize;
+        b = b + 1usize;
+      }
+      i = i + 1usize;
+    }
+    // The bytes to sort on, as the places each byte value's values start at
+    let first = key(ptr as &T);
+    var active = 0u32;
+    var b = 0usize;
+    while b < 8usize {
+      let t = counts + b * 256usize;
+      if *(t + usize.from((first >> u64.from(b * 8usize)) & 255u64)) != n {
+        active = active | (1u32 << u32.from(b));
+        var sum = 0usize;
+        var v = 0usize;
+        while v < 256usize {
+          let c = *(t + v);
+          *(t + v) = sum;
+          sum = sum + c;
+          v = v + 1usize;
+        }
+      }
+      b = b + 1usize;
+    }
+    if active == 0u32 { blockFree(region, counts, 2048usize); return; }
+    let scratch = blockNew[T](region, n);
+    var root = RadixRoot[T](null, 0usize);
+    var from = ptr;
+    var to = scratch;
+    b = 0usize;
+    while b < 8usize {
+      if (active & (1u32 << u32.from(b))) != 0u32 {
+        let t = counts + b * 256usize;
+        let shift = u64.from(b * 8usize);
+        root.p = from;
+        root.n = n;
+        i = 0usize;
+        while i < n {
+          let at = t + usize.from((key((from + i) as &T) >> shift) & 255u64);
+          let place = *at;
+          *at = place + 1usize;
+          mem.moveRaw(to + place, from + i, 1usize);
+          i = i + 1usize;
+        }
+        let spare = from;
+        from = to;
+        to = spare;
+      }
+      b = b + 1usize;
+    }
+    root.n = 0usize;
+    if from != ptr { mem.moveRaw(ptr, from, n); }
+    blockFree(region, scratch, n);
+    blockFree(region, counts, 2048usize);
+  }
+
 
   // After a ranged drain: the n values that began at 'at' move down to follow the
   // values the list still holds, and it counts them again. (ListDrain's death calls it,
@@ -1616,6 +1723,18 @@ pub struct PriorityQueue[P, T] is Default, ShapeChanging, Sendable, CarriesRegio
   pub fn peek(self: &) Option[(&P, &T)] {
     if prios.used == 0usize { return None; }
     Some[(&P, &T)]((trust prios.ptr as &P, trust items.ptr as &T))
+  }
+}
+
+// What a radix sort reads its values from while its key runs, which no collector reaches by itself when it is the
+// scratch block (raw memory): a local of this type is a root, as a List is, and its 'gcTraceElements' walks the 'n'
+// values at 'p'. (A type with no traced T has no trace, so nothing is registered for it.)
+struct RadixRoot[T] is GcTraceElements {
+  p: *T;
+  n: usize;
+
+  fn gcTraceElements(self: &mut) ArrayMutItems[T] {
+    ArrayMutItems[T](trust mem.sliceFromPartsMut[T](p, n), 0usize)
   }
 }
 
@@ -2354,14 +2473,40 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
   // the in-room path above stays small enough to inline into the caller's loop
   fn appendBytesLong(self: &mut, b: &Array[u8]) {
     let n = b.len;
-    strOn(); buf.reserve(n + 1usize); strOff();
-    if n > 0usize {
-      // One block copy, as List.appendSliceCopy does; the reserve has room
-      // for the bytes and the NUL, so seal() finds the NUL's room
-      trust mem.moveRawInto(buf.ptr + buf.used, b as *u8, n);
-      buf.used = buf.used + n;
+    #if #defined("MEMSTATS") {
+      strOn(); buf.reserve(n + 1usize); strOff();
+      if n > 0usize {
+        trust mem.moveRawInto(buf.ptr + buf.used, b as *u8, n);
+        buf.used = buf.used + n;
+      }
+      self.seal();
+    } #else {
+      if buf.cap == 0usize && n > 0usize {
+        // The first bytes, whose length is known: one block of exactly the bytes and the NUL, allocated
+        // (not resized from nothing), and filled by one copy. The region is not asked how much room
+        // it gives: 'cap' is the bytes asked for, which any block of that many bytes holds, and is the
+        // count a later 'resize' or 'release' is handed (see MemRegion, "The size a region gives"), so
+        // a region that rounds up keeps its extra room unused until the block grows. Nothing needs
+        // sealing: the NUL is the last byte of the block, written here. The block is the
+        // region's own, so no 'reserve' (whose first-block rule would make 8 bytes or more)
+        buf.ptr = blockNew[u8](buf.region, n + 1usize);
+        buf.cap = n + 1usize;
+        trust mem.moveRawInto(buf.ptr, b as *u8, n);
+        trust mem.writeRaw(buf.ptr + n, 0u8);
+        buf.used = n;
+        return;
+      }
+      buf.reserve(n + 1usize);
+      if n > 0usize {
+        // One block copy, as List.appendSliceCopy does; the reserve has room
+        // for the bytes and the NUL, which is therefore written without the
+        // room check 'seal' makes. 'n == 0' on a String with no block gets a block here
+        // (one of the reserve's first size) and its NUL, as it always did
+        trust mem.moveRawInto(buf.ptr + buf.used, b as *u8, n);
+        buf.used = buf.used + n;
+      }
+      trust mem.writeRaw(buf.ptr + buf.used, 0u8);
     }
-    self.seal();
   }
 
   /// Add the byte `b` at the end
@@ -2399,40 +2544,40 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
 
   /// Add an unsigned integer in decimal, as `appendInt` adds a signed one
   pub fn appendUInt(self: &mut, n: u64) {
-    // The length first, a divide by 10000 for each four digits, so the digits can be
-    // written straight into the block, last first, two to a step
-    var count = 1usize;
-    var big = n;
-    while big >= 10000u64 { big = big / 10000u64; count = count + 4usize; }
-    if big >= 1000u64 { count = count + 3usize; }
-    else if big >= 100u64 { count = count + 2usize; }
-    else if big >= 10u64 { count = count + 1usize; }
+    // The length from the highest set bit (1233/4096 of a digit per bit, one less where n is under the
+    // power of ten that names), so no loop and no divide comes before the digits are written.
+    // (n | 1 for the length of 0, which is one digit; it never moves n over a power of ten, which is even.)
+    let m = n | 1u64;
+    let bits = 64u32 - m.leadingZeros();
+    let guess = usize.from((bits * 1233u32) >> 12u32);
+    let count = guess + 1usize - usize.from(m < powersOfTen[guess]);
     // One reserve: room for the digits and the NUL. Every store below is inside it: the digits
     // fill exactly buf.used .. buf.used + count. (Not a flat 21: a reserve past what is needed
     // doubles a buffer that has just filled to its brim.)
-    strOn(); buf.reserve(count + 1usize); strOff();
-    let end = buf.ptr + buf.used + count;
-    var at = end;
+    // (Room already there, the usual case, costs one comparison and no call.)
+    if buf.cap - buf.used <= count { strOn(); buf.reserve(count + 1usize); strOff(); }
+    var at = buf.ptr + buf.used + count;
+    let nul = at;
     var rest = n;
-    while rest >= 100u64 {
-      let pair = u8.from(rest % 100u64);
-      rest = rest / 100u64;
-      let tens = pair / 10u8;
+    // Eight digits to a step, last first: the remainder of a divide by 10^8 is written while the quotient goes on
+    while rest >= 100000000u64 {
+      let q = rest / 100000000u64;
+      at = at - 8usize;
+      digits8(at, u32.from(rest - q * 100000000u64));
+      rest = q;
+    }
+    // Under eight digits left, two to a step
+    var low = u32.from(rest);
+    while low >= 100u32 {
+      let q = low / 100u32;
       at = at - 2usize;
-      trust mem.writeRaw(at, tens + '0');
-      trust mem.writeRaw(at + 1usize, pair - tens * 10u8 + '0');
+      storeWord2(at, digitPairs[usize.from(low - q * 100u32)]);
+      low = q;
     }
-    if rest >= 10u64 {
-      let pair = u8.from(rest);
-      let tens = pair / 10u8;
-      trust mem.writeRaw(at - 2usize, tens + '0');
-      trust mem.writeRaw(at - 1usize, pair - tens * 10u8 + '0');
-    }
-    else {
-      trust mem.writeRaw(at - 1usize, u8.from(rest) + '0');
-    }
+    if low >= 10u32 { storeWord2(at - 2usize, digitPairs[usize.from(low)]); }
+    else { trust mem.writeRaw(at - 1usize, u8.from(low) + '0'); }
+    trust mem.writeRaw(nul, 0u8);
     buf.used = buf.used + count;
-    self.seal();
   }
 
   /// A float as the shortest text that reads back as it (core's FloatText): "0.1", "1.0", "-0.0", "1e+16", "inf".
@@ -2754,6 +2899,39 @@ fn loadWord2(p: *u8) u16 inline {
 fn storeWord2(p: *u8, v: u16) inline {
   var g = v;
   trust mem.moveRaw[u8](p, (&uni g) as *u8, 2usize);
+}
+
+// The two digit characters of each number 0..99 as one little-endian u16 (the tens character in the low byte), so
+// `appendUInt` writes two digits with one store: entry i is (48 + i / 10) | ((48 + i % 10) << 8)
+let digitPairs: Array[u16, 100] = [
+  0x3030u16, 0x3130u16, 0x3230u16, 0x3330u16, 0x3430u16, 0x3530u16, 0x3630u16, 0x3730u16, 0x3830u16, 0x3930u16,
+  0x3031u16, 0x3131u16, 0x3231u16, 0x3331u16, 0x3431u16, 0x3531u16, 0x3631u16, 0x3731u16, 0x3831u16, 0x3931u16,
+  0x3032u16, 0x3132u16, 0x3232u16, 0x3332u16, 0x3432u16, 0x3532u16, 0x3632u16, 0x3732u16, 0x3832u16, 0x3932u16,
+  0x3033u16, 0x3133u16, 0x3233u16, 0x3333u16, 0x3433u16, 0x3533u16, 0x3633u16, 0x3733u16, 0x3833u16, 0x3933u16,
+  0x3034u16, 0x3134u16, 0x3234u16, 0x3334u16, 0x3434u16, 0x3534u16, 0x3634u16, 0x3734u16, 0x3834u16, 0x3934u16,
+  0x3035u16, 0x3135u16, 0x3235u16, 0x3335u16, 0x3435u16, 0x3535u16, 0x3635u16, 0x3735u16, 0x3835u16, 0x3935u16,
+  0x3036u16, 0x3136u16, 0x3236u16, 0x3336u16, 0x3436u16, 0x3536u16, 0x3636u16, 0x3736u16, 0x3836u16, 0x3936u16,
+  0x3037u16, 0x3137u16, 0x3237u16, 0x3337u16, 0x3437u16, 0x3537u16, 0x3637u16, 0x3737u16, 0x3837u16, 0x3937u16,
+  0x3038u16, 0x3138u16, 0x3238u16, 0x3338u16, 0x3438u16, 0x3538u16, 0x3638u16, 0x3738u16, 0x3838u16, 0x3938u16,
+  0x3039u16, 0x3139u16, 0x3239u16, 0x3339u16, 0x3439u16, 0x3539u16, 0x3639u16, 0x3739u16, 0x3839u16, 0x3939u16
+];
+// 10^i for i from 0 to 19, for the digit count of a u64
+let powersOfTen: Array[u64, 20] = [
+  1u64, 10u64, 100u64, 1000u64, 10000u64, 100000u64, 1000000u64, 10000000u64, 100000000u64, 1000000000u64,
+  10000000000u64, 100000000000u64, 1000000000000u64, 10000000000000u64, 100000000000000u64, 1000000000000000u64,
+  10000000000000000u64, 100000000000000000u64, 1000000000000000000u64, 10000000000000000000u64
+];
+
+// Eight decimal digits of v (under 10^8, with its leading zeros) at p .. p + 8, as four pair stores
+fn digits8(p: *u8, v: u32) inline {
+  let hi = v / 10000u32;
+  let lo = v - hi * 10000u32;
+  let h1 = hi / 100u32;
+  let l1 = lo / 100u32;
+  storeWord2(p, digitPairs[usize.from(h1)]);
+  storeWord2(p + 2usize, digitPairs[usize.from(hi - h1 * 100u32)]);
+  storeWord2(p + 4usize, digitPairs[usize.from(l1)]);
+  storeWord2(p + 6usize, digitPairs[usize.from(lo - l1 * 100u32)]);
 }
 
 // Set bucket i's control byte, and its copy past the end if it is among the first 8.

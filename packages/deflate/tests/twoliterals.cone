@@ -1,0 +1,50 @@
+// The inflater's hot loop reads two literals from one table entry when their codes fit together in the
+// table's bits. Data whose symbols come from a few small alphabets (so the codes are short, 1 to 6 bits) makes
+// such entries everywhere, in dynamic blocks (levels 2 to 9), with runs of literals broken by matches; each
+// level's stream must inflate back to the data. (Master passes it too: the change is speed only.)
+
+mod twoliterals;
+
+import testing use *;
+import collections use *;
+import deflate use *;
+
+// A deterministic stream of bytes, drawn from four alphabets of different sizes in blocks of 5000 bytes
+fn makeData(n: usize) List[u8] {
+  var data = List[u8]();
+  data.reserve(n);
+  var s = 12345u64;
+  var i = 0usize;
+  while i < n {
+    s = s * 6364136223846793005u64 + 1442695040888963407u64;
+    let r = usize.from(s >> 33u64);
+    let kind = (i / 5000usize) % 4usize;
+    var b = 0usize;
+    if kind == 0usize { b = (r % 3usize) * (r % 7usize) % 5usize; }
+    else if kind == 1usize { b = r % 16usize; }
+    else if kind == 2usize { b = (r % 40usize) * (r % 3usize) / 2usize + 100usize; }
+    else { b = (r >> 3usize) % 256usize; }
+    data.push(u8.from(b));
+    i += 1usize;
+  }
+  data
+}
+
+fn main() i32 {
+  let n = 300000usize;
+  let data = makeData(n);
+  var level = 1;
+  while level <= 9 {
+    let z = rawDeflate(data.view(), level);
+    var used = 0usize;
+    match inflate(z.view(), 0usize, n, &uni used) {
+      case var Ok(out) {
+        expectInt(i64.from(out.len()), i64.from(n), "all the bytes came out");
+        expect(out.view() == data.view(), "the bytes are the data");
+      }
+      case let Err(e) { expect(false, "inflate of the stream"); }
+    }
+    level += 1;
+  }
+  done()
+}

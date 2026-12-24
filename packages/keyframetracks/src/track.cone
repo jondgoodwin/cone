@@ -31,7 +31,7 @@ pub const TK_F32 = 0u32;
 pub const TK_VEC2 = 1u32;
 /// Track kind: a [`Vec3`], 3 floats.
 pub const TK_VEC3 = 2u32;
-/// Track kind: a unit quaternion, 4 floats (x y z w), blended by slerp.
+/// Track kind: a unit quaternion, 4 floats (x y z w), blended by [`slerpQuat`].
 pub const TK_QUAT = 3u32;
 /// Track kind: a colour, 4 floats of linear RGBA, mixed in the track's colour space.
 pub const TK_COLOR = 4u32;
@@ -78,14 +78,20 @@ fn ld(l: &List[f32], i: usize) f32 { *l[i] }
 /// The unit quaternion the fraction t of the way from a to b along the
 /// shortest arc (t outside 0..1 extrapolates along the same great circle).
 ///
-/// Exact: sin((1-t) theta) a + sin(t theta) b over sin theta, falling back to
-/// a normalised straight blend when the two are nearly equal
+/// Quaternions whose dot is at least 0.9995 (a turn of up to about 3.6 degrees) are nearly equal, and are blended
+/// straight: (1-t) a + t b, normalised. For t in 0..1 and a dot of at least 0.9 (a turn of up to about 52 degrees) it is
+/// geomath's series slerp, normalised, within 2e-6 of the exact form; elsewhere it is exact: sin((1-t) theta) a +
+/// sin(t theta) b over sin theta
 pub fn slerpQuat(a: Quat, b: Quat, t: f32) Quat {
   var d = a.dot(b);
   var sg: f32 = 1.;
   if d < 0. { sg = -1.; d = -d; }
   var w1 = 1. - t;
   var w2 = t;
+  if d >= 0.9 && d < 0.9995 && t >= 0. && t <= 1. {
+    // a small turn between keys: Eberly's series in geomath's slerp (no sin or acos), well under 1e-6 from the exact form at these angles
+    return a.slerp(b, t).normalize();
+  }
   if d < 0.9995 {
     let theta = acos(d);
     let sn = sin(theta);
@@ -120,17 +126,19 @@ pub struct Track {
   pub inTan: List[f32];
   /// The Hermite out-tangent of each key, `comps` floats for each key, in value per second.
   pub outTan: List[f32];
+  // Where the last lookup found its segment: a hint that the next lookup tries first (a clip played forward moves on by 0 or 1 keys). It is only a hint, checked against the key times every time, so any value gives the same answer; a relaxed atomic, so a clip shared between threads stays a pure function.
+  cursor: Atomic[u32];
 
   /// An empty track of that kind (`TK_` constant); a colour track mixes in OKLab.
   pub fn make(kind: u32) Track {
     Track(kind, kindComps(kind), SPACE_OKLAB, List[f32](), List[f32](), List[u32](),
-      List[u32](), List[f32](), List[f32](), List[f32]())
+      List[u32](), List[f32](), List[f32](), List[f32](), Atomic[u32].of(0u32))
   }
 
   /// A vector of `n` floats (morph weights, a parameter set)
   pub fn makeVecN(n: usize) Track {
     Track(TK_VECN, n, SPACE_OKLAB, List[f32](), List[f32](), List[u32](),
-      List[u32](), List[f32](), List[f32](), List[f32]())
+      List[u32](), List[f32](), List[f32](), List[f32](), Atomic[u32].of(0u32))
   }
 
   /// A colour track mixed in `space` (SPACE_OKLAB by default for `make`)
@@ -356,13 +364,39 @@ pub struct Track {
 
   // The index k of the last key at or before t (keys 0 to n-2 only)
   fn segment(self: &, t: f32) usize {
+    let n = times.len();
+    // the cursor's segment, or the next one: the usual answer of a clip played forward
+    let c = usize.from(cursor.loadOrdered(MemOrder.Relaxed));
+    if c + 1usize < n && ld(&times, c) <= t {
+      if t < ld(&times, c + 1usize) { return c; }
+      if c + 2usize < n && t < ld(&times, c + 2usize) {
+        cursor.storeOrdered(u32.from(c + 1usize), MemOrder.Relaxed);
+        return c + 1usize;
+      }
+    }
     var lo = 0usize;
-    var hi = times.len() - 1usize;
+    var hi = n - 1usize;
     while hi - lo > 1usize {
       let mid = (lo + hi) / 2usize;
       if ld(&times, mid) <= t { lo = mid; } else { hi = mid; }
     }
+    cursor.storeOrdered(u32.from(lo), MemOrder.Relaxed);
     lo
+  }
+
+  // The segment a four-wide blend can take at t: a time between the first and last keys, on a linear segment. `times.len()` when evalRaw must answer instead (before the first key, at or after the last, a step, a curve)
+  fn linearSegment(self: &, t: f32) usize {
+    let n = times.len();
+    if n < 2usize || t < ld(&times, 0usize) || t >= ld(&times, n - 1usize) { return n; }
+    let k = segment(t);
+    if *interps[k] != INTERP_LINEAR { return n; }
+    k
+  }
+
+  // The eased progress of linear segment k at t, as evalRaw works it out
+  fn linearAlpha(self: &, t: f32, k: usize) f32 {
+    let t0 = ld(&times, k);
+    ease(*eases[k], (t - t0) / (ld(&times, k + 1usize) - t0), ld(&shapes, k * 4usize), ld(&shapes, k * 4usize + 1usize))
   }
 
   // The tangent (value per second) of key j by finite differences over the

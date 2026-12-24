@@ -1,0 +1,281 @@
+// The key cursor, writing by binding index, and slerp's small-angle path: none changes an answer.
+//
+// A track remembers where its last lookup landed and tries that segment (and the next) first. Every answer must be
+// the one a track with no memory gives, to the last bit, whatever order the times come in: so each time asked is
+// answered by the track in use and by a fresh clone of it (cursor at the start), and the two must be equal.
+//   - a long track of 120 keys with irregular times, asked forward in small steps, backward, in random jumps, and at
+//     every key time and just either side of it
+//   - repeated key times (0 1 1 1 2 3), a one-key track and a two-key track
+//   - a clip sampled again and again into the same Sample (the by-index path), into a Sample that already holds
+//     other bindings, and into one whose bindings are in another order (the search path): each equals a fresh sample
+//   - slerp between two nearby rotations (dot 0.9 up to 1) with t from 0 to 1 is within 2e-6 of sin/acos's exact form,
+//     and has length 1; outside 0..1 it is still the exact form
+//   - two rotations with a dot of 0.9995 or more are blended straight (a + (b - a) t, normalised), not by slerp,
+//     by slerpQuat and by a clip sampled four tracks at a time (at t 0.211 the two differ by about 5e-7)
+mod cursor;
+
+import libc;
+import testing use *;
+import collections use *;
+import geomath use *;
+import keyframetracks use *;
+
+const T1 = 1u32;
+const T2 = 2u32;
+const PX = 1030u32;
+const PR = 1031u32;
+
+var @threadlocal seed: u32 = 12345u32;
+
+fn rnd() f32 {
+  seed = seed * 1664525u32 + 1013904223u32;
+  f32.from(seed >> 8u32) / 16777216.
+}
+
+fn longTrack() Track {
+  var t = Track.make(TK_F32);
+  var k = 0usize;
+  while k < 120usize {
+    t.addF32(f32.from(k) * 0.1 + f32.from(k % 3usize) * 0.01, f32.from((k * k) % 17usize), INTERP_LINEAR);
+    k = k + 1usize;
+  }
+  t
+}
+
+fn sameF(a: f32, b: f32) bool { a == b }
+
+// every time in the list asked of `tr`, against a fresh clone each time; the number of times that differed
+fn mismatches(tr: &Track, ts: &List[f32]) i64 {
+  var bad = 0i64;
+  var i = 0usize;
+  while i < ts.len() {
+    let t = *ts[i];
+    let fresh = tr.clone();
+    if !sameF(tr.evalF32(t), fresh.evalF32(t)) { bad = bad + 1i64; }
+    i = i + 1usize;
+  }
+  bad
+}
+
+fn testLong() {
+  let tr = longTrack();
+  var fwd = List[f32]();
+  var t: f32 = -0.5;
+  while t < 12.5 { fwd.push(t); t = t + 0.0137; }
+  expectInt(mismatches(&tr, &fwd), 0i64, "forward in small steps: every answer equals a fresh track's");
+  var back = List[f32]();
+  var i = fwd.len();
+  while i > 0usize { i = i - 1usize; back.push(*fwd[i]); }
+  expectInt(mismatches(&tr, &back), 0i64, "backward in small steps: equal");
+  var jumps = List[f32]();
+  i = 0usize;
+  while i < 1500usize { jumps.push(rnd() * 13. - 0.5); i = i + 1usize; }
+  expectInt(mismatches(&tr, &jumps), 0i64, "random jumps: equal");
+  var edges = List[f32]();
+  var k = 0usize;
+  while k < tr.len() {
+    let kt = *tr.times[k];
+    edges.push(kt - 0.0001); edges.push(kt); edges.push(kt + 0.0001);
+    k = k + 1usize;
+  }
+  expectInt(mismatches(&tr, &edges), 0i64, "at each key time and just either side of it: equal");
+  // the values are right as well, not only the same: key 10 is at 1.0 + 0.01 and holds (10 * 10) % 17 = 15
+  expectFloat(f64.from(tr.evalF32(*tr.times[10usize])), 15., 0.0001, "at key 10 the value is that key's");
+  expectFloat(f64.from(tr.evalF32(*tr.times[119usize] + 5.)), f64.from((119usize * 119usize) % 17usize), 0.0001, "after the last key it holds the last value");
+  expectFloat(f64.from(tr.evalF32(-3.)), 0., 0.0001, "before the first key it holds the first value");
+}
+
+fn testShort() {
+  var rep = Track.make(TK_F32);
+  rep.addF32(0., 0., INTERP_LINEAR); rep.addF32(1., 1., INTERP_LINEAR); rep.addF32(1., 5., INTERP_LINEAR);
+  rep.addF32(1., 6., INTERP_LINEAR); rep.addF32(2., 7., INTERP_LINEAR); rep.addF32(3., 9., INTERP_LINEAR);
+  var ts = List[f32]();
+  ts.push(0.5); ts.push(1.); ts.push(1.5); ts.push(0.9999); ts.push(1.); ts.push(2.); ts.push(2.5); ts.push(1.); ts.push(3.); ts.push(0.);
+  ts.push(1.); ts.push(1.0001); ts.push(2.9999); ts.push(0.5);
+  expectInt(mismatches(&rep, &ts), 0i64, "repeated key times: equal to a fresh track");
+  var one = Track.make(TK_F32);
+  one.addF32(2., 7., INTERP_LINEAR);
+  var two = Track.make(TK_F32);
+  two.addF32(1., 3., INTERP_LINEAR); two.addF32(2., 7., INTERP_LINEAR);
+  var ts2 = List[f32]();
+  ts2.push(0.); ts2.push(1.); ts2.push(1.5); ts2.push(2.); ts2.push(3.); ts2.push(1.5); ts2.push(0.);
+  expectInt(mismatches(&one, &ts2), 0i64, "one key: equal");
+  expectInt(mismatches(&two, &ts2), 0i64, "two keys: equal");
+  expectFloat(f64.from(two.evalF32(1.5)), 5., 0.0001, "two keys: halfway is 5");
+}
+
+fn clipOf() Clip {
+  var c = Clip.make("c", LOOP_LOOP);
+  c.addTrack(T1, PX, longTrack());
+  var q = Track.make(TK_QUAT);
+  q.addQuat(0., Quat.identity(), INTERP_LINEAR);
+  q.addQuat(1., Quat(0., 0.3826834, 0., 0.9238795), INTERP_LINEAR);
+  q.addQuat(3., Quat(0.3826834, 0., 0., 0.9238795), INTERP_LINEAR);
+  c.addTrack(T2, PR, q);
+  c
+}
+
+fn sameSample(a: &Sample, b: &Sample) bool {
+  if !sameF(a.getF32(T1, PX, -99.), b.getF32(T1, PX, -98.)) { return false; }
+  let qa = a.getQuat(T2, PR, Quat.identity());
+  let qb = b.getQuat(T2, PR, Quat(9., 9., 9., 9.));
+  sameF(qa.x, qb.x) && sameF(qa.y, qb.y) && sameF(qa.z, qb.z) && sameF(qa.w, qb.w)
+}
+
+fn testSamples() {
+  let c = clipOf();
+  var reused = Sample();
+  var ok = true;
+  var t: f32 = 0.;
+  var n = 0i64;
+  while t < 14. {
+    let fresh = clipOf().sample(t);
+    c.sampleInto(f64.from(t), &uni reused);
+    if !sameSample(&reused, &fresh) { ok = false; }
+    n = n + 1i64;
+    t = t + 0.0731;
+  }
+  expectBool(ok, true, "a Sample sampled into again and again equals a fresh sample each time");
+  expectInt(i64.from(reused.len()), 2i64, "the reused sample has the clip's two bindings and no more");
+  // a sample that already holds another binding first: the clip's bindings are found by the search
+  var other = Sample();
+  var one = List[f32]();
+  one.push(4.);
+  other.push(77u32, 5u32, TK_F32, &one, 1.);
+  ok = true;
+  t = 0.;
+  while t < 14. {
+    let fresh = clipOf().sample(t);
+    c.sampleInto(f64.from(t), &uni other);
+    if !sameSample(&other, &fresh) { ok = false; }
+    t = t + 0.131;
+  }
+  expectBool(ok, true, "a sample holding another binding first: equal");
+  expectInt(i64.from(other.len()), 3i64, "that sample holds its own binding and the clip's two");
+  expectFloat(f64.from(other.getF32(77u32, 5u32, -1.)), 4., 0.00001, "and its own binding is untouched");
+  // the clip's bindings in the other order
+  var rev = Sample();
+  var rq = List[f32]();
+  rq.push(0.); rq.push(0.); rq.push(0.); rq.push(1.);
+  rev.push(T2, PR, TK_QUAT, &rq, 1.);
+  rev.push(T1, PX, TK_F32, &one, 1.);
+  ok = true;
+  t = 0.;
+  while t < 14. {
+    let fresh = clipOf().sample(t);
+    c.sampleInto(f64.from(t), &uni rev);
+    if !sameSample(&rev, &fresh) { ok = false; }
+    t = t + 0.131;
+  }
+  expectBool(ok, true, "a sample with the clip's bindings in the other order: equal");
+  expectInt(i64.from(rev.len()), 2i64, "and no binding is added");
+}
+
+fn exactSlerp(a: Quat, b: Quat, t: f32) Quat {
+  var d = a.dot(b);
+  var sg: f32 = 1.;
+  if d < 0. { sg = -1.; d = -d; }
+  let theta = acos(d);
+  let sn = sin(theta);
+  let w1 = sin((1. - t) * theta) / sn;
+  let w2 = sin(t * theta) / sn * sg;
+  Quat(a.x * w1 + b.x * w2, a.y * w1 + b.y * w2, a.z * w1 + b.z * w2, a.w * w1 + b.w * w2).normalize()
+}
+
+fn testSlerp() {
+  var worst: f32 = 0.;
+  var worstLen: f32 = 0.;
+  var used = 0i64;
+  var i = 0usize;
+  while i < 4000usize {
+    let a = Quat(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5, rnd() - 0.5).normalize();
+    // b: a turned by up to about 90 degrees (dot down to 0.7) about a random axis, sometimes negated
+    let ax = Vec3(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5).normalize();
+    let ang = rnd() * 1.6;
+    let s = sin(ang * 0.5);
+    var b = (Quat(ax.x * s, ax.y * s, ax.z * s, cos(ang * 0.5)) * a).normalize();
+    if i % 2usize == 1usize { b = Quat(-b.x, -b.y, -b.z, -b.w); }
+    let d = fabsf(a.dot(b));
+    let t = rnd();
+    if d >= 0.9 && d < 0.9995 {
+      used = used + 1i64;
+      let got = slerpQuat(a, b, t);
+      let want = exactSlerp(a, b, t);
+      let e = fmaxf(fmaxf(fabsf(got.x - want.x), fabsf(got.y - want.y)), fmaxf(fabsf(got.z - want.z), fabsf(got.w - want.w)));
+      if e > worst { worst = e; }
+      let l = fabsf(got.dot(got) - 1.);
+      if l > worstLen { worstLen = l; }
+    }
+    i = i + 1usize;
+  }
+  expectBool(used > 500i64, true, "enough pairs fell in the small-angle band");
+  expectBool(worst < 0.000002, true, "small angles: within 2e-6 of the exact form");
+  expectBool(worstLen < 0.000002, true, "small angles: length 1");
+  // t outside 0..1 is the exact form: extrapolating 135 degrees from a 90 degree key pair
+  let a = Quat.identity();
+  let b = Quat(0., 0.3826834, 0., 0.9238795);
+  let got = slerpQuat(a, b, 3.);
+  let want = exactSlerp(a, b, 3.);
+  expectFloat(f64.from(got.y), f64.from(want.y), 0.000001, "t of 3 extrapolates along the great circle");
+}
+
+// the normalised straight blend of a and b (the shorter way round)
+fn straight(a: Quat, b: Quat, t: f32) Quat {
+  var w2 = t;
+  if a.dot(b) < 0. { w2 = -t; }
+  let w1 = 1. - t;
+  Quat(a.x * w1 + b.x * w2, a.y * w1 + b.y * w2, a.z * w1 + b.z * w2, a.w * w1 + b.w * w2).normalize()
+}
+
+fn apart(a: Quat, b: Quat) f32 {
+  fmaxf(fmaxf(fabsf(a.x - b.x), fabsf(a.y - b.y)), fmaxf(fabsf(a.z - b.z), fabsf(a.w - b.w)))
+}
+
+// pairs with a dot of about 0.99955 (the quaternions 0.03 radians apart), at t 0.211, where the straight blend and
+// slerp are furthest apart
+fn testStraight() {
+  var worst: f32 = 0.;
+  var c = Clip.make("s", LOOP_ONCE);
+  var keys = List[Quat]();
+  var i = 0usize;
+  while i < 200usize {
+    let a = Quat(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5, rnd() - 0.5).normalize();
+    let ax = Vec3(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5).normalize();
+    let s = sin(0.03);
+    var b = (Quat(ax.x * s, ax.y * s, ax.z * s, cos(0.03)) * a).normalize();
+    if i % 2usize == 1usize { b = Quat(-b.x, -b.y, -b.z, -b.w); }
+    let e = apart(slerpQuat(a, b, 0.211), straight(a, b, 0.211));
+    if e > worst { worst = e; }
+    if i < 4usize {
+      var q = Track.make(TK_QUAT);
+      q.addQuat(0., a, INTERP_LINEAR);
+      q.addQuat(1., b, INTERP_LINEAR);
+      c.addTrack(u32.from(i), PR, q);
+      keys.push(a);
+      keys.push(b);
+    }
+    i = i + 1usize;
+  }
+  expectBool(worst < 0.00000025, true, "a dot of 0.9995 or more: slerpQuat is the normalised straight blend");
+  let got = c.sample(0.211);
+  worst = 0.;
+  i = 0usize;
+  while i < 4usize {
+    let e = apart(got.getQuat(u32.from(i), PR, Quat.identity()), straight(*keys[i * 2usize], *keys[i * 2usize + 1usize], 0.211));
+    if e > worst { worst = e; }
+    i = i + 1usize;
+  }
+  expectBool(worst < 0.00000025, true, "and so is a clip's sample of four such tracks");
+}
+
+fn fabsf(x: f32) f32 { if x < 0. { return -x; } x }
+fn fmaxf(a: f32, b: f32) f32 { if a > b { return a; } b }
+
+fn main() i32 {
+  testLong();
+  testShort();
+  testSamples();
+  testSlerp();
+  testStraight();
+  done()
+}

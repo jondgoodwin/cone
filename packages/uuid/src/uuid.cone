@@ -143,19 +143,50 @@ fn hexRun(t: &Array[u8], at: usize, count: usize) u64 {
   acc | (u64.from(bad) << 56u64)
 }
 
-// The low 'count' bytes of w (count at most 8), most significant first, as two lower-case hex digits
-// each, into buf from 'at'. The bounds checks are the array's own
-fn putBytes(buf: &uni Array[u8, 36], at: usize, w: u64, count: usize) {
-  let digits: &Array[u8] = "0123456789abcdef";
-  var k = 0usize;
-  var shift = u64.from(count * 8usize);
-  while k < count {
-    shift = shift - 8u64;
-    let b = usize.from((w >> shift) & 255u64);
-    buf[at + 2usize * k] = digits[b >> 4usize];
-    buf[at + 2usize * k + 1usize] = digits[b & 15usize];
-    k = k + 1usize;
-  }
+// The eight lower-case hex digits of v, as the bytes of a word whose lowest byte is v's highest digit (so
+// stored little-endian the digits read in order). The nibbles are put in reverse order (swap the nibbles of
+// each byte, then the bytes), spread one to a byte, and made into characters: digit + '0', and 39 more for
+// the digits from 10 up ('a' - '0' - 10), found by adding 6 and looking at bit 4
+fn hexWord(v: u32) u64 {
+  var r = ((v & 0x0F0F0F0Fu32) << 4u32) | ((v >> 4u32) & 0x0F0F0F0Fu32);
+  r = ((r & 0xFFu32) << 24u32) | ((r & 0xFF00u32) << 8u32) | ((r >> 8u32) & 0xFF00u32) | (r >> 24u32);
+  var x = u64.from(r);
+  x = (x | (x << 16u64)) & 0x0000FFFF0000FFFFu64;
+  x = (x | (x << 8u64)) & 0x00FF00FF00FF00FFu64;
+  x = (x | (x << 4u64)) & 0x0F0F0F0F0F0F0F0Fu64;
+  let letters = ((x + 0x0606060606060606u64) >> 4u64) & 0x0101010101010101u64;
+  x + 0x3030303030303030u64 + letters * 39u64
+}
+
+// Eight (or four) bytes at p, which may be at any address: moved as bytes through a local, which the
+// optimizer makes one store (the way deflate's 'storeU64' does)
+fn store64(p: *u8, v: u64) inline {
+  var g = v;
+  trust mem.moveRaw[u8](p, (&uni g) as *u8, 8usize);
+}
+
+fn store32(p: *u8, v: u64) inline {
+  var g = u32.from(v & 0xFFFFFFFFu64);
+  trust mem.moveRaw[u8](p, (&uni g) as *u8, 4usize);
+}
+
+// The 36 characters of the text of (hi, lo) into the bytes at p: the hyphens at 8, 13, 18 and 23, the 32 digits
+// as four words of eight, the groups of the text cut out of them
+fn @needstrust put36(p: *u8, hi: u64, lo: u64) inline {
+  let a = hexWord(u32.from(hi >> 32u64));
+  let b = hexWord(u32.from(hi & 0xFFFFFFFFu64));
+  let c = hexWord(u32.from(lo >> 32u64));
+  let d = hexWord(u32.from(lo & 0xFFFFFFFFu64));
+  store64(p, a);
+  trust mem.writeRaw[u8](p + 8usize, '-');
+  store32(p + 9usize, b);
+  trust mem.writeRaw[u8](p + 13usize, '-');
+  store32(p + 14usize, b >> 32u64);
+  trust mem.writeRaw[u8](p + 18usize, '-');
+  store32(p + 19usize, c);
+  trust mem.writeRaw[u8](p + 23usize, '-');
+  store32(p + 24usize, c >> 32u64);
+  store64(p + 28usize, d);
 }
 
 // The eight bytes of a word, most significant first, into buf at 'at'
@@ -285,15 +316,16 @@ pub struct Uuid is Eq, Ordered, Hash {
 
   /// Lower case, hyphenated: 'out <- uuid' or 'String() <- uuid'
   pub fn toText(self: &, out: &uni TextOut) {
-    // The 36 characters are made on the stack, at fixed places (the hyphens at 8, 13, 18 and 23)
+    // Where the writer has room for all 36 bytes, they are made in place; else on the stack and appended
+    if out.len + 36usize <= out.cap {
+      trust put36(out.dest() + out.len, hi, lo);
+      out.len = out.len + 36usize;
+      return;
+    }
     var text = Array[u8, 36]() <- fill '-';
-    putBytes(&uni text, 0usize, hi >> 32u64, 4usize);
-    putBytes(&uni text, 9usize, hi >> 16u64, 2usize);
-    putBytes(&uni text, 14usize, hi, 2usize);
-    putBytes(&uni text, 19usize, lo >> 48u64, 2usize);
-    putBytes(&uni text, 24usize, lo, 6usize);
+    trust put36((&uni text) as *u8, hi, lo);
     let made: &Array[u8] = &text;
-    out <- (made as &str);
+    out <- (trust made as &str);
   }
 
   /// Whether the two have the same 128 bits.

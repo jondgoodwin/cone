@@ -1,0 +1,771 @@
+// The physical atmosphere (atmosphere.cone, atmosphere.slang: Hillaire 2020) on a real GPU with
+// no window. Its tables are built by compute and read by atmosphere.slang's own functions
+// through a probe (atmosphere.slang here), exactly as a shader that draws with them does.
+// Earth's air, the aerosol 0.1 (the island's clear day), a viewer on the ground unless it says.
+//
+// 1. Sun directly up: a blue zenith (blue greater than red), a sensible noon (zenith between 1000
+//    and 50000 nits).
+// 2. Sun on the horizon: a red-orange horizon towards the sun (red above green above blue, 3
+//    degrees up, in the sun's direction).
+// 3. Sun 10 degrees below the horizon: the sky no brighter than 1e-3 of noon's (the mean over 1000
+//    random directions of the upper hemisphere); and darker still for the sun at -30 degrees.
+// 4. The sun's illuminance at noon on the ground: between 90 000 and 130 000 lux, by the GPU and by
+//    the CPU's 'Atmosphere.sunIlluminance', the two within 3 percent of each other.
+// 5. The sun's transmittance falls monotonically with the air mass (the sun's elevation falling
+//    from 90 degrees to 0 and 1 degree below it), in red, green and blue, by the GPU and the CPU; the
+//    GPU's within 3 percent (or 0.003) of the CPU's, which sums its own 256 steps.
+// 6. 1000 random directions at heights 0 and 3000 m, for the sun at 45, 2, -5, -10 and -30 degrees:
+//    no NaN, no infinity, no negative radiance, in the sky and in the aerial perspective (random
+//    distances to 100 km), no negative transmittance. The aerial perspective's transmittance
+//    falls with distance and its light is blue-biased by day.
+// 7. The same inputs give the same bytes twice: all of it, the tables built again from nothing.
+// 8. No Vulkan call failed, and the validation layer said nothing.
+
+mod atmosphere;
+
+import testing use *;
+import stdio use *;
+import libc;
+import geomath use *;
+import gpu use *;
+import render use *;
+
+const MAX_QUERIES = 1024u32;
+
+fn preference() u32 {
+  let env = trust libc.getenv("GPU_POWER_PREFERENCE");
+  if (env as usize) != 0usize && trust libc.strcmp(cstr.fromPtr(env), "low-power") == 0i32 { return POWER_PREFERENCE_LOW_POWER; }
+  POWER_PREFERENCE_HIGH_PERFORMANCE
+}
+
+// The tables and the probe that reads them
+struct Probe {
+  tables: AtmosphereTables;
+  shader: ShaderModule;
+  layout: BindGroupLayout;
+  pipelineLayout: PipelineLayout;
+  pipeline: ComputePipeline;
+  group: BindGroup;
+  queries: Buffer;
+  results: Buffer;
+  readA: Buffer;
+  readB: Buffer;
+  queryData: Array[f32, 8192];
+  rng: u64;
+}
+
+fn makeProbe(device: &uni Device) Probe {
+  var tables = AtmosphereTables.create(device);
+  require(tables.isValid(), "the atmosphere's tables and passes");
+  var shader = device.createShaderModule(&ATMOSPHEREPROBE_SPIRV);
+  let cs = SHADER_STAGE_COMPUTE;
+  let entries = [BindGroupLayoutEntry(binding: 0u32, visibility: cs),
+    BindGroupLayoutEntry(binding: 1u32, visibility: cs, kind: BINDING_KIND_TEXTURE),
+    BindGroupLayoutEntry(binding: 2u32, visibility: cs, kind: BINDING_KIND_TEXTURE),
+    BindGroupLayoutEntry(binding: 3u32, visibility: cs, kind: BINDING_KIND_TEXTURE, viewDimension: TEXTURE_VIEW_DIMENSION_3D),
+    BindGroupLayoutEntry(binding: 5u32, visibility: cs, kind: BINDING_KIND_SAMPLER),
+    BindGroupLayoutEntry(binding: 6u32, visibility: cs, bufferType: BUFFER_BINDING_TYPE_READ_ONLY_STORAGE),
+    BindGroupLayoutEntry(binding: 7u32, visibility: cs, bufferType: BUFFER_BINDING_TYPE_STORAGE)];
+  var layout = device.createBindGroupLayout(&entries);
+  let layouts = [&layout];
+  var pipelineLayout = device.createPipelineLayout(&layouts, 0u32);
+  let desc = ComputePipelineDescriptor(layout: &pipelineLayout, module: &shader, entryPoint: "probeMain");
+  var pipeline = device.createComputePipeline(&desc);
+  var queries = device.createBuffer(u64.from(MAX_QUERIES) * 32u64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
+  var results = device.createBuffer(u64.from(MAX_QUERIES) * 64u64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
+  var readA = device.createBuffer(u64.from(MAX_QUERIES) * 64u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
+  var readB = device.createBuffer(u64.from(MAX_QUERIES) * 64u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
+  let groupEntries = [BindGroupEntry.buffer(0u32, &tables.params), BindGroupEntry.texture(1u32, &tables.transmittanceTableView),
+    BindGroupEntry.texture(2u32, &tables.skyViewTableView), BindGroupEntry.texture(3u32, &tables.aerialTableView),
+    BindGroupEntry.sampler(5u32, &tables.sampler), BindGroupEntry.buffer(6u32, &queries), BindGroupEntry.buffer(7u32, &results)];
+  var group = device.createBindGroup(&layout, &groupEntries);
+  require(shader.isValid() && pipeline.isValid() && group.isValid(), "the probe's shader, pipeline and group");
+  Probe(tables, shader, layout, pipelineLayout, pipeline, group, queries, results, readA, readB,
+    Array[f32, 8192]() <- fill 0.f, 88172645463325252u64)
+}
+
+// A random number in [0, 1)
+fn rand(p: &uni Probe) f32 {
+  p.rng = p.rng * 6364136223846793005u64 + 1442695040888963407u64;
+  f32.from(u32.from(p.rng >> 40u64)) / 16777216.
+}
+
+// A random unit vector: 'upper' keeps it above the horizon
+fn randomDirection(p: &uni Probe, upper: bool) Vec3 {
+  let y0 = rand(p) * 2. - 1.;
+  let y = if upper { if y0 < 0. { 0. - y0 } else { y0 } } else { y0 };
+  let a = rand(p) * 6.2831853;
+  let s = (1. - y * y).max(0.).sqrt();
+  Vec3(s * cos(a), y, s * sin(a))
+}
+
+// Query 'i': a direction, a distance, a sun
+fn setQuery(p: &uni Probe, i: u32, dir: Vec3, meters: f32, sun: Vec3) {
+  let k = usize.from(i) * 8usize;
+  p.queryData[k] = dir.x;
+  p.queryData[k + 1usize] = dir.y;
+  p.queryData[k + 2usize] = dir.z;
+  p.queryData[k + 3usize] = meters;
+  p.queryData[k + 4usize] = sun.x;
+  p.queryData[k + 5usize] = sun.y;
+  p.queryData[k + 6usize] = sun.z;
+  p.queryData[k + 7usize] = 0.;
+}
+
+// The sun at 'deg' degrees of elevation, towards +x
+fn sunAt(deg: f32) Vec3 { Vec3(cos(radians(deg)), sin(radians(deg)), 0.) }
+
+// Fill the tables for 'sun' and a viewer 'height' metres up (the air's too, if 'rebuild'), run the
+// probe on the first 'count' queries, and leave the results in the readback buffer A, or B if 'second'
+fn run(device: &uni Device, p: &uni Probe, air: &Atmosphere, sun: Vec3, height: f32, count: u32, rebuild: bool, second: bool) {
+  device.queue.writeBuffer(&p.queries, 0u64, &p.queryData as *u8, u64.from(count) * 32u64);
+  var encoder = device.createCommandEncoder();
+  if rebuild { p.tables.setAir(device, &uni encoder, air); }
+  p.tables.setView(device, &uni encoder, sun, height);
+  {
+    var pass = encoder.beginComputePass();
+    pass.setPipeline(&p.pipeline);
+    pass.setBindGroup(0u32, &p.group);
+    pass.dispatchWorkgroups((count + 63u32) / 64u32, 1u32, 1u32);
+    pass.end();
+  }
+  let bytes = u64.from(count) * 64u64;
+  if second { encoder.copyBufferToBuffer(&p.results, 0u64, &p.readB, 0u64, bytes); }
+  else { encoder.copyBufferToBuffer(&p.results, 0u64, &p.readA, 0u64, bytes); }
+  device.queue.submit(encoder.finish());
+  device.endFrame();
+  device.waitIdle();
+}
+
+// Result float 'k' (0 to 15) of query 'i' in the readback 'r'
+fn res(r: *u8, i: u32, k: u32) f32 trust { *((r + (usize.from(i) * 16usize + usize.from(k)) * 4usize) as *f32) }
+
+fn luma(r: f32, g: f32, b: f32) f32 { 0.2126 * r + 0.7152 * g + 0.0722 * b }
+
+// Whether 'x' is a finite number, not below 'lo'
+fn sane(x: f32, lo: f32) bool { x == x && x >= lo && x < 1.0e30 }
+
+// The mean sky luminance over the first 'count' (upper hemisphere) queries
+fn meanSky(r: *u8, count: u32) f32 {
+  var sum: f32 = 0.;
+  var i = 0u32;
+  while i < count {
+    sum = sum + luma(res(r, i, 0u32), res(r, i, 1u32), res(r, i, 2u32));
+    i = i + 1u32;
+  }
+  sum / f32.from(count)
+}
+
+fn main() i32 {
+  var instance = Instance.create("atmosphere");
+  require(instance.isValid(), "a Vulkan 1.3 instance");
+  var none = Surface.none();
+  var adapter = instance.requestAdapter(&none, preference());
+  require(adapter.isValid(), "an adapter");
+  var device = adapter.requestDevice();
+  require(device.isValid(), "a device");
+  var probe = makeProbe(&uni device);
+  let air = Atmosphere();
+  let a = probe.readA.mappedRange();
+  let b = probe.readB.mappedRange();
+
+  // ---- 1. Noon ----
+  let up = Vec3(0., 1., 0.);
+  setQuery(&uni probe, 0u32, up, 1000., up);
+  // Query 1 looks 60 degrees from the zenith: the zenith itself is the sun's aureole when the sun is there
+  setQuery(&uni probe, 1u32, Vec3(0.8660254, 0.5, 0.), 1000., up);
+  run(&uni device, &uni probe, &air, up, 0., 2u32, true, false);
+  let zr = res(a, 0u32, 0u32);
+  let zg = res(a, 0u32, 1u32);
+  let zb = res(a, 0u32, 2u32);
+  expect(zb > zr, "a blue zenith with the sun straight up");
+  let yr = res(a, 1u32, 0u32);
+  let yg = res(a, 1u32, 1u32);
+  let yb = res(a, 1u32, 2u32);
+  expect(yb > 2. * yr && yb > yg, "a blue sky 60 degrees from the zenith with the sun straight up");
+  let zl = luma(yr, yg, yb);
+  expect(zl > 1000. && zl < 50000., "a noon sky 60 degrees from the zenith between 1000 and 50000 nits");
+  let noonLux = luma(res(a, 0u32, 12u32), res(a, 0u32, 13u32), res(a, 0u32, 14u32));
+  let noonCpu = air.sunIlluminance(0., up);
+  let noonCpuLux = luma(noonCpu.x, noonCpu.y, noonCpu.z);
+  expect(noonLux > 90000. && noonLux < 130000., "the sun's illuminance at noon on the ground, by the GPU, between 90 000 and 130 000 lux");
+  expect(noonCpuLux > 90000. && noonCpuLux < 130000., "the sun's illuminance at noon on the ground, by the CPU, between 90 000 and 130 000 lux");
+  expectFloat(f64.from(noonLux), f64.from(noonCpuLux), f64.from(noonCpuLux) * 0.03, "the GPU's and the CPU's illuminance agree");
+  // The mean over 1000 random directions above the horizon: noon's, for part 3
+  var i = 0u32;
+  while i < 1000u32 {
+    let d = randomDirection(&uni probe, true);
+    setQuery(&uni probe, i, d, 5000., up);
+    i = i + 1u32;
+  }
+  run(&uni device, &uni probe, &air, up, 0., 1000u32, false, false);
+  let noonMean = meanSky(a, 1000u32);
+  expect(noonMean > 500., "a bright mean noon sky");
+
+  // ---- 2. The sun on the horizon ----
+  let horizon = sunAt(0.);
+  setQuery(&uni probe, 0u32, sunAt(3.), 1000., horizon);
+  run(&uni device, &uni probe, &air, horizon, 0., 1u32, false, false);
+  let hr = res(a, 0u32, 0u32);
+  let hg = res(a, 0u32, 1u32);
+  let hb = res(a, 0u32, 2u32);
+  expect(hr > hg && hg > hb && hr > 2. * hb, "a red-orange horizon towards the sun on the horizon (red above green above blue)");
+
+  // ---- 3. The sun below the horizon ----
+  i = 0u32;
+  while i < 1000u32 {
+    let d = randomDirection(&uni probe, true);
+    setQuery(&uni probe, i, d, 5000., up);
+    i = i + 1u32;
+  }
+  run(&uni device, &uni probe, &air, sunAt(-10.), 0., 1000u32, false, false);
+  let tenBelow = meanSky(a, 1000u32);
+  expect(tenBelow < noonMean * 0.001, "the sky with the sun 10 degrees down is under 1e-3 of noon's");
+  expect(tenBelow > 0.0001, "a dim night value, not zero, with the sun 10 degrees down");
+  run(&uni device, &uni probe, &air, sunAt(-30.), 0., 1000u32, false, false);
+  let thirtyBelow = meanSky(a, 1000u32);
+  expect(thirtyBelow <= tenBelow * 1.0001 && thirtyBelow > 0.0001, "darker still for the sun at -30 degrees, but not black");
+
+  // ---- 4 and 5. The sun's transmittance falls with the air mass ----
+  let elevations: Array[f32, 16] = [90., 70., 50., 30., 20., 12., 8., 5., 3., 2., 1., 0.5, 0., -0.2, -0.5, -1.];
+  i = 0u32;
+  while i < 16u32 {
+    setQuery(&uni probe, i, up, 1000., sunAt(elevations[usize.from(i)]));
+    i = i + 1u32;
+  }
+  run(&uni device, &uni probe, &air, up, 0., 16u32, false, false);
+  var gpuDrops = 0u32;
+  var cpuDrops = 0u32;
+  var disagree = 0u32;
+  var prevG = Vec3(2., 2., 2.);
+  var prevC = Vec3(2., 2., 2.);
+  i = 0u32;
+  while i < 16u32 {
+    let g = Vec3(res(a, i, 8u32), res(a, i, 9u32), res(a, i, 10u32));
+    let c = air.sunTransmittance(0., sunAt(elevations[usize.from(i)]));
+    if g.x > prevG.x + 1.0e-5 || g.y > prevG.y + 1.0e-5 || g.z > prevG.z + 1.0e-5 { gpuDrops = gpuDrops + 1u32; }
+    if c.x > prevC.x + 1.0e-5 || c.y > prevC.y + 1.0e-5 || c.z > prevC.z + 1.0e-5 { cpuDrops = cpuDrops + 1u32; }
+    // Compared by the sun's elevation, whose GPU result is the transmittance table's, cut by the limb
+    let tol = 0.003 + 0.03 * c.y;
+    if (g.x - c.x).abs() > tol || (g.y - c.y).abs() > tol || (g.z - c.z).abs() > tol { disagree = disagree + 1u32; }
+    prevG = g;
+    prevC = c;
+    i = i + 1u32;
+  }
+  expectUInt(u64.from(gpuDrops), 0u64, "the GPU's sun transmittance never rises as the sun sinks (16 elevations, red green blue)");
+  expectUInt(u64.from(cpuDrops), 0u64, "the CPU's sun transmittance never rises as the sun sinks (16 elevations, red green blue)");
+  expectUInt(u64.from(disagree), 0u64, "the GPU's and the CPU's sun transmittance agree at the 16 elevations");
+  expect(prevG.x < 0.01 && prevG.y < 0.01 && prevG.z < 0.01, "the sun is dark one degree below the horizon");
+
+  // ---- 6. No NaN, no negative radiance ----
+  let suns: Array[f32, 5] = [45., 2., -5., -10., -30.];
+  let heights: Array[f32, 2] = [0., 3000.];
+  var bad = 0u32;
+  var badAerial = 0u32;
+  var rises = 0u32;
+  var runs = 0u32;
+  var s = 0usize;
+  while s < 5usize {
+    var h = 0usize;
+    while h < 2usize {
+      i = 0u32;
+      while i < 1000u32 {
+        let d = randomDirection(&uni probe, false);
+        let m = 10. + rand(&uni probe) * 100000.;
+        setQuery(&uni probe, i, d, m, sunAt(suns[s]));
+        i = i + 1u32;
+      }
+      run(&uni device, &uni probe, &air, sunAt(suns[s]), heights[h], 1000u32, false, false);
+      i = 0u32;
+      while i < 1000u32 {
+        var k = 0u32;
+        while k < 3u32 {
+          if !sane(res(a, i, k), 0.) { bad = bad + 1u32; }
+          if !sane(res(a, i, 4u32 + k), 0.) { badAerial = badAerial + 1u32; }
+          if !sane(res(a, i, 8u32 + k), 0.) { bad = bad + 1u32; }
+          if !sane(res(a, i, 12u32 + k), 0.) { bad = bad + 1u32; }
+          k = k + 1u32;
+        }
+        let alpha = res(a, i, 7u32);
+        if !(alpha == alpha) || alpha < 0. || alpha > 1.0001 { badAerial = badAerial + 1u32; }
+        i = i + 1u32;
+      }
+      runs = runs + 1u32;
+      h = h + 1usize;
+    }
+    s = s + 1usize;
+  }
+  expectUInt(u64.from(runs), 10u64, "ten runs of 1000 directions (5 suns, 2 heights)");
+  expectUInt(u64.from(bad), 0u64, "no NaN, infinity or negative sky radiance or transmittance in 10 000 directions");
+  expectUInt(u64.from(badAerial), 0u64, "no NaN, infinity or negative aerial perspective, and its transmittance within 0 and 1");
+
+  // The aerial perspective by day: along a level direction, its light grows and its transmittance falls
+  // with distance, and it is bluer than the sun's own colour
+  let level = Vec3(0., 0.05, 1.);
+  let dists: Array[f32, 4] = [2000., 8000., 20000., 50000.];
+  i = 0u32;
+  while i < 4u32 {
+    setQuery(&uni probe, i, level, dists[usize.from(i)], sunAt(45.));
+    i = i + 1u32;
+  }
+  run(&uni device, &uni probe, &air, sunAt(45.), 0., 4u32, false, false);
+  i = 1u32;
+  while i < 4u32 {
+    if res(a, i, 7u32) >= res(a, i - 1u32, 7u32) { rises = rises + 1u32; }
+    if luma(res(a, i, 4u32), res(a, i, 5u32), res(a, i, 6u32)) <= luma(res(a, i - 1u32, 4u32), res(a, i - 1u32, 5u32), res(a, i - 1u32, 6u32)) {
+      rises = rises + 1u32;
+    }
+    i = i + 1u32;
+  }
+  expectUInt(u64.from(rises), 0u64, "the aerial perspective's light grows and its transmittance falls with distance");
+  expect(res(a, 2u32, 6u32) > res(a, 2u32, 4u32), "the aerial perspective 20 km away is blue (blue above red)");
+
+  // ---- 7. The same bytes twice ----
+  i = 0u32;
+  while i < 1000u32 {
+    let d = randomDirection(&uni probe, false);
+    let m = 10. + rand(&uni probe) * 100000.;
+    setQuery(&uni probe, i, d, m, sunAt(8.));
+    i = i + 1u32;
+  }
+  run(&uni device, &uni probe, &air, sunAt(8.), 3000., 1000u32, true, false);
+  run(&uni device, &uni probe, &air, sunAt(8.), 3000., 1000u32, true, true);
+  var differing = 0u32;
+  var w = 0usize;
+  while w < 16000usize {
+    if trust *((a + w * 4usize) as *u32) != trust *((b + w * 4usize) as *u32) { differing = differing + 1u32; }
+    w = w + 1usize;
+  }
+  expectUInt(u64.from(differing), 0u64, "the same inputs, the tables built again from nothing, give the same bytes twice (16 000 words)");
+
+  // ---- 8. ----
+  expectUInt(u64.from(failures()), 0u64, "no Vulkan call failed");
+  expectUInt(u64.from(validationMessages()), 0u64, "no validation message");
+  done()
+}
+
+// spirv-begin atmosphereprobe.spv ATMOSPHEREPROBE_SPIRV
+// Written by tools/shaders/shaders.py from atmosphereprobe.slang (sha256 e785085bb2248f347572d00dd94d8e0faf9c168fd32afe17423d499307432975): do not edit.
+let ATMOSPHEREPROBE_SPIRV: Array[u32, 2516] = [
+  0x07230203u32, 0x00010500u32, 0x00280000u32, 0x000003d7u32, 0x00000000u32, 0x00020011u32,
+  0x00000001u32, 0x000b000au32, 0x5f565053u32, 0x5f52484bu32, 0x726f7473u32, 0x5f656761u32,
+  0x66667562u32, 0x735f7265u32, 0x61726f74u32, 0x635f6567u32, 0x7373616cu32, 0x00000000u32,
+  0x0006000bu32, 0x00000060u32, 0x4c534c47u32, 0x6474732eu32, 0x3035342eu32, 0x00000000u32,
+  0x0003000eu32, 0x00000000u32, 0x00000001u32, 0x000e000fu32, 0x00000005u32, 0x00000002u32,
+  0x626f7270u32, 0x69614d65u32, 0x0000006eu32, 0x00000015u32, 0x00000030u32, 0x00000050u32,
+  0x000000f7u32, 0x00000057u32, 0x0000013fu32, 0x000001a3u32, 0x0000001du32, 0x00060010u32,
+  0x00000002u32, 0x00000011u32, 0x00000040u32, 0x00000001u32, 0x00000001u32, 0x00030003u32,
+  0x0000000bu32, 0x00000001u32, 0x00070005u32, 0x00000012u32, 0x75727453u32, 0x72757463u32,
+  0x75426465u32, 0x72656666u32, 0x00000000u32, 0x00060006u32, 0x00000012u32, 0x00000000u32,
+  0x656d5f5fu32, 0x7265626du32, 0x00000030u32, 0x00040005u32, 0x00000015u32, 0x72657571u32,
+  0x00736569u32, 0x00030005u32, 0x0000001eu32, 0x00000069u32, 0x00080005u32, 0x0000002eu32,
+  0x6f6d7441u32, 0x65687073u32, 0x61506572u32, 0x736d6172u32, 0x6474735fu32, 0x00303431u32,
+  0x00050006u32, 0x0000002eu32, 0x00000000u32, 0x6e616c70u32, 0x00007465u32, 0x00060006u32,
+  0x0000002eu32, 0x00000001u32, 0x6c796172u32, 0x68676965u32, 0x00000000u32, 0x00040006u32,
+  0x0000002eu32, 0x00000002u32, 0x0065696du32, 0x00050006u32, 0x0000002eu32, 0x00000003u32,
+  0x6e6f7a6fu32, 0x00000065u32, 0x00050006u32, 0x0000002eu32, 0x00000004u32, 0x756f7267u32,
+  0x0000646eu32, 0x00050006u32, 0x0000002eu32, 0x00000005u32, 0x546e7573u32, 0x0000706fu32,
+  0x00040006u32, 0x0000002eu32, 0x00000006u32, 0x006e7573u32, 0x00050006u32, 0x0000002eu32,
+  0x00000007u32, 0x77656976u32, 0x00000000u32, 0x00040005u32, 0x00000030u32, 0x61726170u32,
+  0x0000736du32, 0x00070005u32, 0x0000004eu32, 0x74535752u32, 0x74637572u32, 0x64657275u32,
+  0x66667542u32, 0x00007265u32, 0x00060006u32, 0x0000004eu32, 0x00000000u32, 0x656d5f5fu32,
+  0x7265626du32, 0x00000030u32, 0x00040005u32, 0x00000050u32, 0x75736572u32, 0x0073746cu32,
+  0x00050005u32, 0x00000057u32, 0x656e696cu32, 0x6c437261u32, 0x00706d61u32, 0x00060005u32,
+  0x000000f7u32, 0x56796b73u32, 0x54776569u32, 0x656c6261u32, 0x00000000u32, 0x00050005u32,
+  0x0000013fu32, 0x69726561u32, 0x61546c61u32, 0x00656c62u32, 0x00070005u32, 0x000001a3u32,
+  0x6e617274u32, 0x74696d73u32, 0x636e6174u32, 0x62615465u32, 0x0000656cu32, 0x00050005u32,
+  0x00000002u32, 0x626f7270u32, 0x69614d65u32, 0x0000006eu32, 0x00040047u32, 0x00000013u32,
+  0x00000006u32, 0x00000010u32, 0x00030047u32, 0x00000012u32, 0x00000002u32, 0x00050048u32,
+  0x00000012u32, 0x00000000u32, 0x00000023u32, 0x00000000u32, 0x00040047u32, 0x00000015u32,
+  0x00000021u32, 0x00000006u32, 0x00040047u32, 0x00000015u32, 0x00000022u32, 0x00000000u32,
+  0x00030047u32, 0x00000015u32, 0x00000018u32, 0x00040047u32, 0x0000001du32, 0x0000000bu32,
+  0x0000001cu32, 0x00040047u32, 0x00000029u32, 0x00000006u32, 0x00000010u32, 0x00030047u32,
+  0x0000002eu32, 0x00000002u32, 0x00050048u32, 0x0000002eu32, 0x00000000u32, 0x00000023u32,
+  0x00000000u32, 0x00050048u32, 0x0000002eu32, 0x00000001u32, 0x00000023u32, 0x00000010u32,
+  0x00050048u32, 0x0000002eu32, 0x00000002u32, 0x00000023u32, 0x00000020u32, 0x00050048u32,
+  0x0000002eu32, 0x00000003u32, 0x00000023u32, 0x00000030u32, 0x00050048u32, 0x0000002eu32,
+  0x00000004u32, 0x00000023u32, 0x00000040u32, 0x00050048u32, 0x0000002eu32, 0x00000005u32,
+  0x00000023u32, 0x00000050u32, 0x00050048u32, 0x0000002eu32, 0x00000006u32, 0x00000023u32,
+  0x00000060u32, 0x00050048u32, 0x0000002eu32, 0x00000007u32, 0x00000023u32, 0x00000070u32,
+  0x00040047u32, 0x00000030u32, 0x00000021u32, 0x00000000u32, 0x00040047u32, 0x00000030u32,
+  0x00000022u32, 0x00000000u32, 0x00030047u32, 0x0000004eu32, 0x00000002u32, 0x00050048u32,
+  0x0000004eu32, 0x00000000u32, 0x00000023u32, 0x00000000u32, 0x00040047u32, 0x00000050u32,
+  0x00000021u32, 0x00000007u32, 0x00040047u32, 0x00000050u32, 0x00000022u32, 0x00000000u32,
+  0x00040047u32, 0x00000057u32, 0x00000021u32, 0x00000005u32, 0x00040047u32, 0x00000057u32,
+  0x00000022u32, 0x00000000u32, 0x00040047u32, 0x000000f7u32, 0x00000021u32, 0x00000002u32,
+  0x00040047u32, 0x000000f7u32, 0x00000022u32, 0x00000000u32, 0x00040047u32, 0x0000013fu32,
+  0x00000021u32, 0x00000003u32, 0x00040047u32, 0x0000013fu32, 0x00000022u32, 0x00000000u32,
+  0x00040047u32, 0x000001a3u32, 0x00000021u32, 0x00000001u32, 0x00040047u32, 0x000001a3u32,
+  0x00000022u32, 0x00000000u32, 0x00020013u32, 0x00000001u32, 0x00030021u32, 0x00000003u32,
+  0x00000001u32, 0x00030016u32, 0x00000006u32, 0x00000020u32, 0x00040017u32, 0x00000007u32,
+  0x00000006u32, 0x00000004u32, 0x00040015u32, 0x00000010u32, 0x00000020u32, 0x00000000u32,
+  0x0003001du32, 0x00000013u32, 0x00000007u32, 0x0003001eu32, 0x00000012u32, 0x00000013u32,
+  0x00040020u32, 0x00000014u32, 0x0000000cu32, 0x00000012u32, 0x00040017u32, 0x0000001au32,
+  0x00000010u32, 0x00000003u32, 0x00040020u32, 0x0000001cu32, 0x00000001u32, 0x0000001au32,
+  0x0004002bu32, 0x00000010u32, 0x00000020u32, 0x00000002u32, 0x0004002bu32, 0x00000010u32,
+  0x00000022u32, 0x00000001u32, 0x00020014u32, 0x00000023u32, 0x00040015u32, 0x00000027u32,
+  0x00000020u32, 0x00000001u32, 0x0004002bu32, 0x00000027u32, 0x00000028u32, 0x00000000u32,
+  0x00040020u32, 0x00000029u32, 0x0000000cu32, 0x00000007u32, 0x000a001eu32, 0x0000002eu32,
+  0x00000007u32, 0x00000007u32, 0x00000007u32, 0x00000007u32, 0x00000007u32, 0x00000007u32,
+  0x00000007u32, 0x00000007u32, 0x00040020u32, 0x0000002fu32, 0x00000002u32, 0x0000002eu32,
+  0x00040020u32, 0x00000031u32, 0x00000002u32, 0x00000007u32, 0x0004002bu32, 0x00000027u32,
+  0x00000040u32, 0x00000005u32, 0x0004002bu32, 0x00000027u32, 0x00000043u32, 0x00000006u32,
+  0x0004002bu32, 0x00000027u32, 0x00000046u32, 0x00000007u32, 0x0004002bu32, 0x00000010u32,
+  0x0000004cu32, 0x00000004u32, 0x0003001eu32, 0x0000004eu32, 0x00000013u32, 0x00040020u32,
+  0x0000004fu32, 0x0000000cu32, 0x0000004eu32, 0x00040017u32, 0x00000051u32, 0x00000006u32,
+  0x00000003u32, 0x0002001au32, 0x00000054u32, 0x00040020u32, 0x00000056u32, 0x00000000u32,
+  0x00000054u32, 0x00040020u32, 0x00000066u32, 0x00000007u32, 0x00000007u32, 0x0004002bu32,
+  0x00000006u32, 0x0000006eu32, 0x3b03126fu32, 0x00040020u32, 0x0000007au32, 0x00000007u32,
+  0x00000023u32, 0x00040017u32, 0x00000081u32, 0x00000006u32, 0x00000002u32, 0x0004002bu32,
+  0x00000006u32, 0x00000087u32, 0x3727c5acu32, 0x00030029u32, 0x00000023u32, 0x00000089u32,
+  0x0004002bu32, 0x00000006u32, 0x00000091u32, 0x3f800000u32, 0x0004002bu32, 0x00000006u32,
+  0x0000009fu32, 0x00000000u32, 0x00040020u32, 0x000000adu32, 0x00000007u32, 0x00000081u32,
+  0x0004002bu32, 0x00000006u32, 0x000000bcu32, 0xbf800000u32, 0x0004002bu32, 0x00000006u32,
+  0x000000bfu32, 0x40490fdbu32, 0x00040020u32, 0x000000c9u32, 0x00000007u32, 0x00000006u32,
+  0x0004002bu32, 0x00000006u32, 0x000000ccu32, 0x3f000000u32, 0x00090019u32, 0x000000f4u32,
+  0x00000006u32, 0x00000001u32, 0x00000002u32, 0x00000000u32, 0x00000000u32, 0x00000001u32,
+  0x00000000u32, 0x00040020u32, 0x000000f6u32, 0x00000000u32, 0x000000f4u32, 0x0003001bu32,
+  0x000000f8u32, 0x000000f4u32, 0x0004002bu32, 0x00000006u32, 0x00000100u32, 0x3f333333u32,
+  0x0004002bu32, 0x00000006u32, 0x00000101u32, 0x3f666666u32, 0x0004002bu32, 0x00000006u32,
+  0x00000102u32, 0x3fb33333u32, 0x0006002cu32, 0x00000051u32, 0x000000ffu32, 0x00000100u32,
+  0x00000101u32, 0x00000102u32, 0x0006002cu32, 0x00000051u32, 0x00000104u32, 0x0000009fu32,
+  0x0000009fu32, 0x0000009fu32, 0x0004002bu32, 0x00000006u32, 0x00000134u32, 0x42000000u32,
+  0x0004002bu32, 0x00000006u32, 0x00000137u32, 0x3c800000u32, 0x00090019u32, 0x0000013cu32,
+  0x00000006u32, 0x00000002u32, 0x00000002u32, 0x00000000u32, 0x00000000u32, 0x00000001u32,
+  0x00000000u32, 0x00040020u32, 0x0000013eu32, 0x00000000u32, 0x0000013cu32, 0x0003001bu32,
+  0x00000140u32, 0x0000013cu32, 0x0006002cu32, 0x00000051u32, 0x00000146u32, 0x0000009fu32,
+  0x0000009fu32, 0x0000009fu32, 0x0004002bu32, 0x00000006u32, 0x00000194u32, 0x358637bdu32,
+  0x0005002cu32, 0x00000081u32, 0x0000019eu32, 0x0000009fu32, 0x0000009fu32, 0x0005002cu32,
+  0x00000081u32, 0x0000019fu32, 0x00000091u32, 0x00000091u32, 0x0004002bu32, 0x00000006u32,
+  0x000001c1u32, 0x38d1b717u32, 0x0004002bu32, 0x00000006u32, 0x000001c3u32, 0x40000000u32,
+  0x0004002bu32, 0x00000006u32, 0x000001cau32, 0x40400000u32, 0x0004002bu32, 0x00000010u32,
+  0x000001d2u32, 0x00000003u32, 0x0004003bu32, 0x00000014u32, 0x00000015u32, 0x0000000cu32,
+  0x0004003bu32, 0x0000001cu32, 0x0000001du32, 0x00000001u32, 0x0004003bu32, 0x0000002fu32,
+  0x00000030u32, 0x00000002u32, 0x0004003bu32, 0x0000004fu32, 0x00000050u32, 0x0000000cu32,
+  0x0004003bu32, 0x00000056u32, 0x00000057u32, 0x00000000u32, 0x0004003bu32, 0x000000f6u32,
+  0x000000f7u32, 0x00000000u32, 0x0004003bu32, 0x0000013eu32, 0x0000013fu32, 0x00000000u32,
+  0x0004003bu32, 0x000000f6u32, 0x000001a3u32, 0x00000000u32, 0x0004002bu32, 0x00000010u32,
+  0x000001e7u32, 0x00000000u32, 0x0004002bu32, 0x00000006u32, 0x000003c6u32, 0x3b2aaaabu32,
+  0x0004002bu32, 0x00000006u32, 0x000003c8u32, 0x3f7eac6fu32, 0x0004002bu32, 0x00000006u32,
+  0x000003c9u32, 0x3b97b426u32, 0x0004002bu32, 0x00000006u32, 0x000003cbu32, 0x3f7da6c1u32,
+  0x0004002bu32, 0x00000006u32, 0x000003cdu32, 0x3f783e10u32, 0x0003002eu32, 0x00000051u32,
+  0x000003ceu32, 0x0004002bu32, 0x00000006u32, 0x000003cfu32, 0xbf000000u32, 0x0004002bu32,
+  0x00000006u32, 0x000003d0u32, 0x3783126fu32, 0x00050036u32, 0x00000001u32, 0x00000002u32,
+  0x00000000u32, 0x00000003u32, 0x000200f8u32, 0x00000004u32, 0x0004003bu32, 0x00000066u32,
+  0x000003b4u32, 0x00000007u32, 0x0004003bu32, 0x00000066u32, 0x000003adu32, 0x00000007u32,
+  0x0004003bu32, 0x00000066u32, 0x000003abu32, 0x00000007u32, 0x0004003bu32, 0x00000066u32,
+  0x00000390u32, 0x00000007u32, 0x0004003bu32, 0x00000066u32, 0x0000038eu32, 0x00000007u32,
+  0x0004003bu32, 0x00000066u32, 0x00000389u32, 0x00000007u32, 0x0004003bu32, 0x000000c9u32,
+  0x000002a0u32, 0x00000007u32, 0x0004003bu32, 0x0000007au32, 0x000002a1u32, 0x00000007u32,
+  0x0004003bu32, 0x000000adu32, 0x00000233u32, 0x00000007u32, 0x0004003bu32, 0x000000c9u32,
+  0x0000021du32, 0x00000007u32, 0x0004003bu32, 0x0000007au32, 0x0000021eu32, 0x00000007u32,
+  0x000300f7u32, 0x000001e5u32, 0x00000000u32, 0x000300fbu32, 0x000001e7u32, 0x000001e6u32,
+  0x000200f8u32, 0x000001e6u32, 0x00050044u32, 0x00000010u32, 0x00000011u32, 0x00000015u32,
+  0x00000000u32, 0x0004003du32, 0x0000001au32, 0x0000001bu32, 0x0000001du32, 0x00050051u32,
+  0x00000010u32, 0x0000001eu32, 0x0000001bu32, 0x00000000u32, 0x00050084u32, 0x00000010u32,
+  0x0000001fu32, 0x0000001eu32, 0x00000020u32, 0x00050080u32, 0x00000010u32, 0x00000021u32,
+  0x0000001fu32, 0x00000022u32, 0x000500aeu32, 0x00000023u32, 0x00000024u32, 0x00000021u32,
+  0x00000011u32, 0x000300f7u32, 0x0000000fu32, 0x00000000u32, 0x000400fau32, 0x00000024u32,
+  0x0000000eu32, 0x0000000fu32, 0x000200f8u32, 0x0000000eu32, 0x000200f9u32, 0x000001e5u32,
+  0x000200f8u32, 0x0000000fu32, 0x00060041u32, 0x00000029u32, 0x0000002au32, 0x00000015u32,
+  0x00000028u32, 0x0000001fu32, 0x0004003du32, 0x00000007u32, 0x0000002bu32, 0x0000002au32,
+  0x00060041u32, 0x00000029u32, 0x0000002cu32, 0x00000015u32, 0x00000028u32, 0x00000021u32,
+  0x0004003du32, 0x00000007u32, 0x0000002du32, 0x0000002cu32, 0x00050041u32, 0x00000031u32,
+  0x00000032u32, 0x00000030u32, 0x00000028u32, 0x0004003du32, 0x00000007u32, 0x00000033u32,
+  0x00000032u32, 0x00050041u32, 0x00000031u32, 0x00000041u32, 0x00000030u32, 0x00000040u32,
+  0x0004003du32, 0x00000007u32, 0x00000042u32, 0x00000041u32, 0x00050041u32, 0x00000031u32,
+  0x00000044u32, 0x00000030u32, 0x00000043u32, 0x0004003du32, 0x00000007u32, 0x00000045u32,
+  0x00000044u32, 0x00050041u32, 0x00000031u32, 0x00000047u32, 0x00000030u32, 0x00000046u32,
+  0x0004003du32, 0x00000007u32, 0x00000048u32, 0x00000047u32, 0x0003003eu32, 0x00000389u32,
+  0x00000033u32, 0x0003003eu32, 0x0000038eu32, 0x00000042u32, 0x0003003eu32, 0x00000390u32,
+  0x00000048u32, 0x00050084u32, 0x00000010u32, 0x0000004bu32, 0x0000001eu32, 0x0000004cu32,
+  0x00060041u32, 0x00000029u32, 0x0000004du32, 0x00000050u32, 0x00000028u32, 0x0000004bu32,
+  0x0008004fu32, 0x00000051u32, 0x00000052u32, 0x0000002bu32, 0x0000002bu32, 0x00000000u32,
+  0x00000001u32, 0x00000002u32, 0x0003003eu32, 0x000003abu32, 0x00000033u32, 0x0003003eu32,
+  0x000003adu32, 0x00000042u32, 0x0004003du32, 0x00000054u32, 0x00000055u32, 0x00000057u32,
+  0x0006000cu32, 0x00000051u32, 0x000001f2u32, 0x00000060u32, 0x00000045u32, 0x00000052u32,
+  0x00050051u32, 0x00000006u32, 0x00000216u32, 0x00000033u32, 0x00000000u32, 0x00050051u32,
+  0x00000006u32, 0x00000219u32, 0x00000048u32, 0x00000000u32, 0x0007000cu32, 0x00000006u32,
+  0x0000021au32, 0x00000060u32, 0x00000028u32, 0x00000219u32, 0x0000006eu32, 0x00050081u32,
+  0x00000006u32, 0x0000021bu32, 0x00000216u32, 0x0000021au32, 0x000300f7u32, 0x00000231u32,
+  0x00000000u32, 0x000300fbu32, 0x000001e7u32, 0x00000221u32, 0x000200f8u32, 0x00000221u32,
+  0x0007004fu32, 0x00000081u32, 0x00000222u32, 0x000001f2u32, 0x000001f2u32, 0x00000000u32,
+  0x00000002u32, 0x0007004fu32, 0x00000081u32, 0x00000223u32, 0x00000045u32, 0x000003ceu32,
+  0x00000000u32, 0x00000002u32, 0x0006000cu32, 0x00000006u32, 0x00000224u32, 0x00000060u32,
+  0x00000042u32, 0x00000222u32, 0x0006000cu32, 0x00000006u32, 0x00000225u32, 0x00000060u32,
+  0x00000042u32, 0x00000223u32, 0x000500b8u32, 0x00000023u32, 0x00000226u32, 0x00000224u32,
+  0x00000087u32, 0x000300f7u32, 0x0000022au32, 0x00000000u32, 0x000400fau32, 0x00000226u32,
+  0x00000227u32, 0x00000228u32, 0x000200f8u32, 0x00000227u32, 0x0003003eu32, 0x0000021eu32,
+  0x00000089u32, 0x000200f9u32, 0x0000022au32, 0x000200f8u32, 0x00000228u32, 0x000500b8u32,
+  0x00000023u32, 0x00000229u32, 0x00000225u32, 0x00000087u32, 0x0003003eu32, 0x0000021eu32,
+  0x00000229u32, 0x000200f9u32, 0x0000022au32, 0x000200f8u32, 0x0000022au32, 0x0004003du32,
+  0x00000023u32, 0x0000022bu32, 0x0000021eu32, 0x000300f7u32, 0x0000022du32, 0x00000000u32,
+  0x000400fau32, 0x0000022bu32, 0x0000022cu32, 0x0000022du32, 0x000200f8u32, 0x0000022cu32,
+  0x0003003eu32, 0x0000021du32, 0x00000091u32, 0x000200f9u32, 0x00000231u32, 0x000200f8u32,
+  0x0000022du32, 0x00050094u32, 0x00000006u32, 0x0000022eu32, 0x00000222u32, 0x00000223u32,
+  0x00050085u32, 0x00000006u32, 0x0000022fu32, 0x00000224u32, 0x00000225u32, 0x00050088u32,
+  0x00000006u32, 0x00000230u32, 0x0000022eu32, 0x0000022fu32, 0x0003003eu32, 0x0000021du32,
+  0x00000230u32, 0x000200f9u32, 0x00000231u32, 0x000200f8u32, 0x00000231u32, 0x0004003du32,
+  0x00000006u32, 0x00000232u32, 0x0000021du32, 0x0004003du32, 0x00000007u32, 0x000001f9u32,
+  0x000003abu32, 0x00050051u32, 0x00000006u32, 0x000001fau32, 0x000001f9u32, 0x00000000u32,
+  0x00050085u32, 0x00000006u32, 0x000001fbu32, 0x000001fau32, 0x000001fau32, 0x00050085u32,
+  0x00000006u32, 0x000001fcu32, 0x0000021bu32, 0x0000021bu32, 0x00050088u32, 0x00000006u32,
+  0x000001fdu32, 0x000001fbu32, 0x000001fcu32, 0x00050083u32, 0x00000006u32, 0x000001feu32,
+  0x00000091u32, 0x000001fdu32, 0x0007000cu32, 0x00000006u32, 0x000001ffu32, 0x00000060u32,
+  0x00000028u32, 0x000001feu32, 0x0000009fu32, 0x0006000cu32, 0x00000006u32, 0x00000200u32,
+  0x00000060u32, 0x0000001fu32, 0x000001ffu32, 0x0004007fu32, 0x00000006u32, 0x00000201u32,
+  0x00000200u32, 0x00050051u32, 0x00000006u32, 0x00000202u32, 0x000001f2u32, 0x00000001u32,
+  0x00050051u32, 0x00000006u32, 0x00000238u32, 0x000001f9u32, 0x00000000u32, 0x00050085u32,
+  0x00000006u32, 0x00000239u32, 0x0000021bu32, 0x0000021bu32, 0x00050085u32, 0x00000006u32,
+  0x0000023au32, 0x00000238u32, 0x00000238u32, 0x00050083u32, 0x00000006u32, 0x0000023bu32,
+  0x00000239u32, 0x0000023au32, 0x0007000cu32, 0x00000006u32, 0x0000023cu32, 0x00000060u32,
+  0x00000028u32, 0x0000023bu32, 0x0000009fu32, 0x0006000cu32, 0x00000006u32, 0x0000023du32,
+  0x00000060u32, 0x0000001fu32, 0x0000023cu32, 0x00050088u32, 0x00000006u32, 0x0000023eu32,
+  0x0000023du32, 0x0000021bu32, 0x0008000cu32, 0x00000006u32, 0x0000023fu32, 0x00000060u32,
+  0x0000002bu32, 0x0000023eu32, 0x000000bcu32, 0x00000091u32, 0x0006000cu32, 0x00000006u32,
+  0x00000240u32, 0x00000060u32, 0x00000011u32, 0x0000023fu32, 0x00050083u32, 0x00000006u32,
+  0x00000241u32, 0x000000bfu32, 0x00000240u32, 0x0008000cu32, 0x00000006u32, 0x00000242u32,
+  0x00000060u32, 0x0000002bu32, 0x00000202u32, 0x000000bcu32, 0x00000091u32, 0x0006000cu32,
+  0x00000006u32, 0x00000243u32, 0x00000060u32, 0x00000011u32, 0x00000242u32, 0x000500bfu32,
+  0x00000023u32, 0x00000244u32, 0x00000202u32, 0x00000201u32, 0x000300f7u32, 0x00000255u32,
+  0x00000000u32, 0x000400fau32, 0x00000244u32, 0x00000245u32, 0x0000024du32, 0x000200f8u32,
+  0x00000245u32, 0x00050088u32, 0x00000006u32, 0x00000246u32, 0x00000243u32, 0x00000241u32,
+  0x00050083u32, 0x00000006u32, 0x00000247u32, 0x00000091u32, 0x00000246u32, 0x0008000cu32,
+  0x00000006u32, 0x00000248u32, 0x00000060u32, 0x0000002bu32, 0x00000247u32, 0x0000009fu32,
+  0x00000091u32, 0x0006000cu32, 0x00000006u32, 0x00000249u32, 0x00000060u32, 0x0000001fu32,
+  0x00000248u32, 0x00050083u32, 0x00000006u32, 0x0000024au32, 0x00000091u32, 0x00000249u32,
+  0x00050085u32, 0x00000006u32, 0x0000024cu32, 0x0000024au32, 0x000000ccu32, 0x0004003du32,
+  0x00000081u32, 0x000003d1u32, 0x00000233u32, 0x00060052u32, 0x00000081u32, 0x000003d2u32,
+  0x0000024cu32, 0x000003d1u32, 0x00000001u32, 0x0003003eu32, 0x00000233u32, 0x000003d2u32,
+  0x000200f9u32, 0x00000255u32, 0x000200f8u32, 0x0000024du32, 0x00050083u32, 0x00000006u32,
+  0x0000024eu32, 0x00000243u32, 0x00000241u32, 0x00050088u32, 0x00000006u32, 0x0000024fu32,
+  0x0000024eu32, 0x00000240u32, 0x0008000cu32, 0x00000006u32, 0x00000250u32, 0x00000060u32,
+  0x0000002bu32, 0x0000024fu32, 0x0000009fu32, 0x00000091u32, 0x0006000cu32, 0x00000006u32,
+  0x00000251u32, 0x00000060u32, 0x0000001fu32, 0x00000250u32, 0x00050085u32, 0x00000006u32,
+  0x00000253u32, 0x00000251u32, 0x000000ccu32, 0x00050081u32, 0x00000006u32, 0x00000254u32,
+  0x00000253u32, 0x000000ccu32, 0x0004003du32, 0x00000081u32, 0x000003d3u32, 0x00000233u32,
+  0x00060052u32, 0x00000081u32, 0x000003d4u32, 0x00000254u32, 0x000003d3u32, 0x00000001u32,
+  0x0003003eu32, 0x00000233u32, 0x000003d4u32, 0x000200f9u32, 0x00000255u32, 0x000200f8u32,
+  0x00000255u32, 0x00050085u32, 0x00000006u32, 0x00000258u32, 0x00000232u32, 0x000003cfu32,
+  0x00050081u32, 0x00000006u32, 0x00000259u32, 0x00000258u32, 0x000000ccu32, 0x0008000cu32,
+  0x00000006u32, 0x0000025au32, 0x00000060u32, 0x0000002bu32, 0x00000259u32, 0x0000009fu32,
+  0x00000091u32, 0x0006000cu32, 0x00000006u32, 0x0000025bu32, 0x00000060u32, 0x0000001fu32,
+  0x0000025au32, 0x0004003du32, 0x00000081u32, 0x000003d5u32, 0x00000233u32, 0x00060052u32,
+  0x00000081u32, 0x000003d6u32, 0x0000025bu32, 0x000003d5u32, 0x00000000u32, 0x0003003eu32,
+  0x00000233u32, 0x000003d6u32, 0x00050051u32, 0x00000006u32, 0x0000025du32, 0x000003d6u32,
+  0x00000000u32, 0x00050081u32, 0x00000006u32, 0x00000266u32, 0x0000025du32, 0x000003c6u32,
+  0x00050085u32, 0x00000006u32, 0x00000269u32, 0x00000266u32, 0x000003c8u32, 0x00050051u32,
+  0x00000006u32, 0x00000260u32, 0x000003d6u32, 0x00000001u32, 0x00050081u32, 0x00000006u32,
+  0x0000026du32, 0x00000260u32, 0x000003c9u32, 0x00050085u32, 0x00000006u32, 0x00000270u32,
+  0x0000026du32, 0x000003cbu32, 0x00050050u32, 0x00000081u32, 0x00000262u32, 0x00000269u32,
+  0x00000270u32, 0x0004003du32, 0x000000f4u32, 0x00000205u32, 0x000000f7u32, 0x00050056u32,
+  0x000000f8u32, 0x00000206u32, 0x00000205u32, 0x00000055u32, 0x00070058u32, 0x00000007u32,
+  0x00000207u32, 0x00000206u32, 0x00000262u32, 0x00000002u32, 0x0000009fu32, 0x0008004fu32,
+  0x00000051u32, 0x00000209u32, 0x00000207u32, 0x00000207u32, 0x00000000u32, 0x00000001u32,
+  0x00000002u32, 0x00050051u32, 0x00000006u32, 0x0000020au32, 0x000001f9u32, 0x00000003u32,
+  0x0005008eu32, 0x00000051u32, 0x0000020bu32, 0x000000ffu32, 0x0000020au32, 0x0007000cu32,
+  0x00000051u32, 0x0000020cu32, 0x00000060u32, 0x00000028u32, 0x00000209u32, 0x00000104u32,
+  0x0004003du32, 0x00000007u32, 0x0000020eu32, 0x000003adu32, 0x0008004fu32, 0x00000051u32,
+  0x0000020fu32, 0x0000020eu32, 0x0000020eu32, 0x00000000u32, 0x00000001u32, 0x00000002u32,
+  0x00050085u32, 0x00000051u32, 0x00000210u32, 0x0000020cu32, 0x0000020fu32, 0x00050081u32,
+  0x00000051u32, 0x00000211u32, 0x00000210u32, 0x0000020bu32, 0x00050050u32, 0x00000007u32,
+  0x0000010bu32, 0x00000211u32, 0x0000009fu32, 0x0003003eu32, 0x0000004du32, 0x0000010bu32,
+  0x00050080u32, 0x00000010u32, 0x0000010du32, 0x0000004bu32, 0x00000022u32, 0x00060041u32,
+  0x00000029u32, 0x0000010eu32, 0x00000050u32, 0x00000028u32, 0x0000010du32, 0x00050051u32,
+  0x00000006u32, 0x0000010fu32, 0x0000002bu32, 0x00000003u32, 0x0003003eu32, 0x000003b4u32,
+  0x00000042u32, 0x0004003du32, 0x00000054u32, 0x00000111u32, 0x00000057u32, 0x0006000cu32,
+  0x00000051u32, 0x00000273u32, 0x00000060u32, 0x00000045u32, 0x00000052u32, 0x000300f7u32,
+  0x000002b4u32, 0x00000000u32, 0x000300fbu32, 0x000001e7u32, 0x000002a4u32, 0x000200f8u32,
+  0x000002a4u32, 0x0007004fu32, 0x00000081u32, 0x000002a5u32, 0x00000273u32, 0x00000273u32,
+  0x00000000u32, 0x00000002u32, 0x0007004fu32, 0x00000081u32, 0x000002a6u32, 0x00000045u32,
+  0x000003ceu32, 0x00000000u32, 0x00000002u32, 0x0006000cu32, 0x00000006u32, 0x000002a7u32,
+  0x00000060u32, 0x00000042u32, 0x000002a5u32, 0x0006000cu32, 0x00000006u32, 0x000002a8u32,
+  0x00000060u32, 0x00000042u32, 0x000002a6u32, 0x000500b8u32, 0x00000023u32, 0x000002a9u32,
+  0x000002a7u32, 0x00000087u32, 0x000300f7u32, 0x000002adu32, 0x00000000u32, 0x000400fau32,
+  0x000002a9u32, 0x000002aau32, 0x000002abu32, 0x000200f8u32, 0x000002aau32, 0x0003003eu32,
+  0x000002a1u32, 0x00000089u32, 0x000200f9u32, 0x000002adu32, 0x000200f8u32, 0x000002abu32,
+  0x000500b8u32, 0x00000023u32, 0x000002acu32, 0x000002a8u32, 0x00000087u32, 0x0003003eu32,
+  0x000002a1u32, 0x000002acu32, 0x000200f9u32, 0x000002adu32, 0x000200f8u32, 0x000002adu32,
+  0x0004003du32, 0x00000023u32, 0x000002aeu32, 0x000002a1u32, 0x000300f7u32, 0x000002b0u32,
+  0x00000000u32, 0x000400fau32, 0x000002aeu32, 0x000002afu32, 0x000002b0u32, 0x000200f8u32,
+  0x000002afu32, 0x0003003eu32, 0x000002a0u32, 0x00000091u32, 0x000200f9u32, 0x000002b4u32,
+  0x000200f8u32, 0x000002b0u32, 0x00050094u32, 0x00000006u32, 0x000002b1u32, 0x000002a5u32,
+  0x000002a6u32, 0x00050085u32, 0x00000006u32, 0x000002b2u32, 0x000002a7u32, 0x000002a8u32,
+  0x00050088u32, 0x00000006u32, 0x000002b3u32, 0x000002b1u32, 0x000002b2u32, 0x0003003eu32,
+  0x000002a0u32, 0x000002b3u32, 0x000200f9u32, 0x000002b4u32, 0x000200f8u32, 0x000002b4u32,
+  0x0004003du32, 0x00000006u32, 0x000002b5u32, 0x000002a0u32, 0x00050085u32, 0x00000006u32,
+  0x00000279u32, 0x000002b5u32, 0x000003cfu32, 0x00050081u32, 0x00000006u32, 0x0000027au32,
+  0x00000279u32, 0x000000ccu32, 0x0008000cu32, 0x00000006u32, 0x0000027bu32, 0x00000060u32,
+  0x0000002bu32, 0x0000027au32, 0x0000009fu32, 0x00000091u32, 0x0006000cu32, 0x00000006u32,
+  0x0000027cu32, 0x00000060u32, 0x0000001fu32, 0x0000027bu32, 0x00050051u32, 0x00000006u32,
+  0x0000027du32, 0x00000273u32, 0x00000001u32, 0x0006000cu32, 0x00000006u32, 0x0000027eu32,
+  0x00000060u32, 0x00000006u32, 0x0000027du32, 0x0004006eu32, 0x00000027u32, 0x0000027fu32,
+  0x0000027eu32, 0x0004006fu32, 0x00000006u32, 0x00000280u32, 0x0000027fu32, 0x0006000cu32,
+  0x00000006u32, 0x00000281u32, 0x00000060u32, 0x00000004u32, 0x0000027du32, 0x0006000cu32,
+  0x00000006u32, 0x00000282u32, 0x00000060u32, 0x0000001fu32, 0x00000281u32, 0x00050085u32,
+  0x00000006u32, 0x00000283u32, 0x00000280u32, 0x00000282u32, 0x00050081u32, 0x00000006u32,
+  0x00000284u32, 0x00000283u32, 0x00000091u32, 0x00050085u32, 0x00000006u32, 0x00000285u32,
+  0x00000284u32, 0x000000ccu32, 0x00050085u32, 0x00000006u32, 0x00000287u32, 0x0000010fu32,
+  0x000003d0u32, 0x0008000cu32, 0x00000006u32, 0x00000288u32, 0x00000060u32, 0x0000002bu32,
+  0x00000287u32, 0x0000009fu32, 0x00000091u32, 0x0006000cu32, 0x00000006u32, 0x00000289u32,
+  0x00000060u32, 0x0000001fu32, 0x00000288u32, 0x00050085u32, 0x00000006u32, 0x0000028au32,
+  0x00000289u32, 0x00000134u32, 0x0008000cu32, 0x00000006u32, 0x0000028bu32, 0x00000060u32,
+  0x0000002bu32, 0x0000028au32, 0x0000009fu32, 0x00000091u32, 0x00050083u32, 0x00000006u32,
+  0x0000028cu32, 0x00000289u32, 0x00000137u32, 0x0007000cu32, 0x00000006u32, 0x0000028du32,
+  0x00000060u32, 0x00000028u32, 0x0000028cu32, 0x0000009fu32, 0x00050081u32, 0x00000006u32,
+  0x000002b9u32, 0x0000027cu32, 0x00000137u32, 0x00050085u32, 0x00000006u32, 0x000002bcu32,
+  0x000002b9u32, 0x000003cdu32, 0x00050081u32, 0x00000006u32, 0x000002c0u32, 0x00000285u32,
+  0x00000137u32, 0x00050085u32, 0x00000006u32, 0x000002c3u32, 0x000002c0u32, 0x000003cdu32,
+  0x00060050u32, 0x00000051u32, 0x00000290u32, 0x000002bcu32, 0x000002c3u32, 0x0000028du32,
+  0x0004003du32, 0x0000013cu32, 0x00000291u32, 0x0000013fu32, 0x00050056u32, 0x00000140u32,
+  0x00000292u32, 0x00000291u32, 0x00000111u32, 0x00070058u32, 0x00000007u32, 0x00000293u32,
+  0x00000292u32, 0x00000290u32, 0x00000002u32, 0x0000009fu32, 0x0008004fu32, 0x00000051u32,
+  0x00000295u32, 0x00000293u32, 0x00000293u32, 0x00000000u32, 0x00000001u32, 0x00000002u32,
+  0x0007000cu32, 0x00000051u32, 0x00000296u32, 0x00000060u32, 0x00000028u32, 0x00000295u32,
+  0x00000146u32, 0x0004003du32, 0x00000007u32, 0x00000298u32, 0x000003b4u32, 0x0008004fu32,
+  0x00000051u32, 0x00000299u32, 0x00000298u32, 0x00000298u32, 0x00000000u32, 0x00000001u32,
+  0x00000002u32, 0x00050085u32, 0x00000051u32, 0x0000029au32, 0x00000296u32, 0x00000299u32,
+  0x0005008eu32, 0x00000051u32, 0x0000029bu32, 0x0000029au32, 0x0000028bu32, 0x00050051u32,
+  0x00000006u32, 0x0000029cu32, 0x00000293u32, 0x00000003u32, 0x0008000cu32, 0x00000006u32,
+  0x0000029du32, 0x00000060u32, 0x0000002eu32, 0x00000091u32, 0x0000029cu32, 0x0000028bu32,
+  0x00050050u32, 0x00000007u32, 0x0000029eu32, 0x0000029bu32, 0x0000029du32, 0x0003003eu32,
+  0x0000010eu32, 0x0000029eu32, 0x0008004fu32, 0x00000051u32, 0x00000152u32, 0x0000002du32,
+  0x0000002du32, 0x00000000u32, 0x00000001u32, 0x00000002u32, 0x0006000cu32, 0x00000051u32,
+  0x00000153u32, 0x00000060u32, 0x00000045u32, 0x00000152u32, 0x00050050u32, 0x00000007u32,
+  0x00000154u32, 0x00000153u32, 0x0000009fu32, 0x00050080u32, 0x00000010u32, 0x00000156u32,
+  0x0000004bu32, 0x00000020u32, 0x00060041u32, 0x00000029u32, 0x00000157u32, 0x00000050u32,
+  0x00000028u32, 0x00000156u32, 0x0004003du32, 0x00000007u32, 0x000003a0u32, 0x00000390u32,
+  0x0004003du32, 0x00000007u32, 0x0000039eu32, 0x0000038eu32, 0x0004003du32, 0x00000007u32,
+  0x00000399u32, 0x00000389u32, 0x0004003du32, 0x00000054u32, 0x0000015au32, 0x00000057u32,
+  0x00050051u32, 0x00000006u32, 0x000002d1u32, 0x00000399u32, 0x00000000u32, 0x00050051u32,
+  0x00000006u32, 0x000002d4u32, 0x000003a0u32, 0x00000000u32, 0x0007000cu32, 0x00000006u32,
+  0x000002d5u32, 0x00000060u32, 0x00000028u32, 0x000002d4u32, 0x0000006eu32, 0x00050081u32,
+  0x00000006u32, 0x000002d6u32, 0x000002d1u32, 0x000002d5u32, 0x00050051u32, 0x00000006u32,
+  0x000002c9u32, 0x00000154u32, 0x00000001u32, 0x00050051u32, 0x00000006u32, 0x000002dbu32,
+  0x00000399u32, 0x00000000u32, 0x0007000cu32, 0x00000006u32, 0x000002dcu32, 0x00000060u32,
+  0x00000028u32, 0x000002d6u32, 0x000002dbu32, 0x00050051u32, 0x00000006u32, 0x000002e7u32,
+  0x00000399u32, 0x00000000u32, 0x00050051u32, 0x00000006u32, 0x000002e8u32, 0x00000399u32,
+  0x00000001u32, 0x00050085u32, 0x00000006u32, 0x000002e9u32, 0x000002e8u32, 0x000002e8u32,
+  0x00050085u32, 0x00000006u32, 0x000002eau32, 0x000002e7u32, 0x000002e7u32, 0x00050083u32,
+  0x00000006u32, 0x000002ebu32, 0x000002e9u32, 0x000002eau32, 0x0007000cu32, 0x00000006u32,
+  0x000002ecu32, 0x00000060u32, 0x00000028u32, 0x000002ebu32, 0x0000009fu32, 0x0006000cu32,
+  0x00000006u32, 0x000002edu32, 0x00000060u32, 0x0000001fu32, 0x000002ecu32, 0x00050085u32,
+  0x00000006u32, 0x000002eeu32, 0x000002dcu32, 0x000002dcu32, 0x00050083u32, 0x00000006u32,
+  0x000002efu32, 0x000002eeu32, 0x000002eau32, 0x0007000cu32, 0x00000006u32, 0x000002f0u32,
+  0x00000060u32, 0x00000028u32, 0x000002efu32, 0x0000009fu32, 0x0006000cu32, 0x00000006u32,
+  0x000002f1u32, 0x00000060u32, 0x0000001fu32, 0x000002f0u32, 0x00050085u32, 0x00000006u32,
+  0x000002f2u32, 0x000002c9u32, 0x000002c9u32, 0x00050083u32, 0x00000006u32, 0x000002f3u32,
+  0x000002f2u32, 0x00000091u32, 0x00050085u32, 0x00000006u32, 0x000002f4u32, 0x000002eeu32,
+  0x000002f3u32, 0x00050081u32, 0x00000006u32, 0x000002f5u32, 0x000002f4u32, 0x000002e9u32,
+  0x0004007fu32, 0x00000006u32, 0x000002f6u32, 0x000002dcu32, 0x00050085u32, 0x00000006u32,
+  0x000002f7u32, 0x000002f6u32, 0x000002c9u32, 0x0007000cu32, 0x00000006u32, 0x000002f8u32,
+  0x00000060u32, 0x00000028u32, 0x000002f5u32, 0x0000009fu32, 0x0006000cu32, 0x00000006u32,
+  0x000002f9u32, 0x00000060u32, 0x0000001fu32, 0x000002f8u32, 0x00050081u32, 0x00000006u32,
+  0x000002fau32, 0x000002f7u32, 0x000002f9u32, 0x0007000cu32, 0x00000006u32, 0x000002fbu32,
+  0x00000060u32, 0x00000028u32, 0x0000009fu32, 0x000002fau32, 0x00050083u32, 0x00000006u32,
+  0x000002fcu32, 0x000002e8u32, 0x000002dcu32, 0x00050081u32, 0x00000006u32, 0x000002fdu32,
+  0x000002f1u32, 0x000002edu32, 0x00050083u32, 0x00000006u32, 0x000002feu32, 0x000002fbu32,
+  0x000002fcu32, 0x00050083u32, 0x00000006u32, 0x000002ffu32, 0x000002fdu32, 0x000002fcu32,
+  0x0007000cu32, 0x00000006u32, 0x00000300u32, 0x00000060u32, 0x00000028u32, 0x000002ffu32,
+  0x00000194u32, 0x00050088u32, 0x00000006u32, 0x00000301u32, 0x000002feu32, 0x00000300u32,
+  0x00050088u32, 0x00000006u32, 0x00000302u32, 0x000002f1u32, 0x000002edu32, 0x00050050u32,
+  0x00000081u32, 0x00000303u32, 0x00000301u32, 0x00000302u32, 0x0008000cu32, 0x00000081u32,
+  0x00000307u32, 0x00000060u32, 0x0000002bu32, 0x00000303u32, 0x0000019eu32, 0x0000019fu32,
+  0x0004003du32, 0x000000f4u32, 0x000002deu32, 0x000001a3u32, 0x00050056u32, 0x000000f8u32,
+  0x000002dfu32, 0x000002deu32, 0x0000015au32, 0x00070058u32, 0x00000007u32, 0x000002e0u32,
+  0x000002dfu32, 0x00000307u32, 0x00000002u32, 0x0000009fu32, 0x0008004fu32, 0x00000051u32,
+  0x000002e2u32, 0x000002e0u32, 0x000002e0u32, 0x00000000u32, 0x00000001u32, 0x00000002u32,
+  0x00050051u32, 0x00000006u32, 0x0000030cu32, 0x00000399u32, 0x00000000u32, 0x00050085u32,
+  0x00000006u32, 0x0000030du32, 0x0000030cu32, 0x0000030cu32, 0x00050085u32, 0x00000006u32,
+  0x0000030eu32, 0x000002d6u32, 0x000002d6u32, 0x00050088u32, 0x00000006u32, 0x0000030fu32,
+  0x0000030du32, 0x0000030eu32, 0x00050083u32, 0x00000006u32, 0x00000310u32, 0x00000091u32,
+  0x0000030fu32, 0x0007000cu32, 0x00000006u32, 0x00000311u32, 0x00000060u32, 0x00000028u32,
+  0x00000310u32, 0x0000009fu32, 0x0006000cu32, 0x00000006u32, 0x00000312u32, 0x00000060u32,
+  0x0000001fu32, 0x00000311u32, 0x0004007fu32, 0x00000006u32, 0x00000313u32, 0x00000312u32,
+  0x0008000cu32, 0x00000006u32, 0x00000314u32, 0x00000060u32, 0x0000002bu32, 0x000002c9u32,
+  0x000000bcu32, 0x00000091u32, 0x0006000cu32, 0x00000006u32, 0x00000315u32, 0x00000060u32,
+  0x00000011u32, 0x00000314u32, 0x0008000cu32, 0x00000006u32, 0x00000316u32, 0x00000060u32,
+  0x0000002bu32, 0x00000313u32, 0x000000bcu32, 0x00000091u32, 0x0006000cu32, 0x00000006u32,
+  0x00000317u32, 0x00000060u32, 0x00000011u32, 0x00000316u32, 0x00050083u32, 0x00000006u32,
+  0x00000318u32, 0x00000317u32, 0x00000315u32, 0x00050051u32, 0x00000006u32, 0x00000319u32,
+  0x00000399u32, 0x00000002u32, 0x0007000cu32, 0x00000006u32, 0x0000031au32, 0x00000060u32,
+  0x00000028u32, 0x00000319u32, 0x000001c1u32, 0x00050085u32, 0x00000006u32, 0x0000031bu32,
+  0x000001c3u32, 0x0000031au32, 0x00050088u32, 0x00000006u32, 0x0000031cu32, 0x00000318u32,
+  0x0000031bu32, 0x00050081u32, 0x00000006u32, 0x0000031du32, 0x000000ccu32, 0x0000031cu32,
+  0x0008000cu32, 0x00000006u32, 0x0000031eu32, 0x00000060u32, 0x0000002bu32, 0x0000031du32,
+  0x0000009fu32, 0x00000091u32, 0x00050085u32, 0x00000006u32, 0x0000031fu32, 0x0000031eu32,
+  0x0000031eu32, 0x00050085u32, 0x00000006u32, 0x00000320u32, 0x000001c3u32, 0x0000031eu32,
+  0x00050083u32, 0x00000006u32, 0x00000321u32, 0x000001cau32, 0x00000320u32, 0x00050085u32,
+  0x00000006u32, 0x00000322u32, 0x0000031fu32, 0x00000321u32, 0x0005008eu32, 0x00000051u32,
+  0x000002ccu32, 0x000002e2u32, 0x00000322u32, 0x00050050u32, 0x00000007u32, 0x000001cfu32,
+  0x000002ccu32, 0x0000009fu32, 0x0003003eu32, 0x00000157u32, 0x000001cfu32, 0x00050080u32,
+  0x00000010u32, 0x000001d1u32, 0x0000004bu32, 0x000001d2u32, 0x00060041u32, 0x00000029u32,
+  0x000001d3u32, 0x00000050u32, 0x00000028u32, 0x000001d1u32, 0x0004003du32, 0x00000054u32,
+  0x000001d6u32, 0x00000057u32, 0x0008004fu32, 0x00000051u32, 0x00000327u32, 0x0000039eu32,
+  0x0000039eu32, 0x00000000u32, 0x00000001u32, 0x00000002u32, 0x00050051u32, 0x00000006u32,
+  0x00000337u32, 0x00000399u32, 0x00000000u32, 0x00050051u32, 0x00000006u32, 0x0000033au32,
+  0x000003a0u32, 0x00000000u32, 0x0007000cu32, 0x00000006u32, 0x0000033bu32, 0x00000060u32,
+  0x00000028u32, 0x0000033au32, 0x0000006eu32, 0x00050081u32, 0x00000006u32, 0x0000033cu32,
+  0x00000337u32, 0x0000033bu32, 0x00050051u32, 0x00000006u32, 0x0000032fu32, 0x00000154u32,
+  0x00000001u32, 0x00050051u32, 0x00000006u32, 0x00000341u32, 0x00000399u32, 0x00000000u32,
+  0x0007000cu32, 0x00000006u32, 0x00000342u32, 0x00000060u32, 0x00000028u32, 0x0000033cu32,
+  0x00000341u32, 0x00050051u32, 0x00000006u32, 0x0000034du32, 0x00000399u32, 0x00000000u32,
+  0x00050051u32, 0x00000006u32, 0x0000034eu32, 0x00000399u32, 0x00000001u32, 0x00050085u32,
+  0x00000006u32, 0x0000034fu32, 0x0000034eu32, 0x0000034eu32, 0x00050085u32, 0x00000006u32,
+  0x00000350u32, 0x0000034du32, 0x0000034du32, 0x00050083u32, 0x00000006u32, 0x00000351u32,
+  0x0000034fu32, 0x00000350u32, 0x0007000cu32, 0x00000006u32, 0x00000352u32, 0x00000060u32,
+  0x00000028u32, 0x00000351u32, 0x0000009fu32, 0x0006000cu32, 0x00000006u32, 0x00000353u32,
+  0x00000060u32, 0x0000001fu32, 0x00000352u32, 0x00050085u32, 0x00000006u32, 0x00000354u32,
+  0x00000342u32, 0x00000342u32, 0x00050083u32, 0x00000006u32, 0x00000355u32, 0x00000354u32,
+  0x00000350u32, 0x0007000cu32, 0x00000006u32, 0x00000356u32, 0x00000060u32, 0x00000028u32,
+  0x00000355u32, 0x0000009fu32, 0x0006000cu32, 0x00000006u32, 0x00000357u32, 0x00000060u32,
+  0x0000001fu32, 0x00000356u32, 0x00050085u32, 0x00000006u32, 0x00000358u32, 0x0000032fu32,
+  0x0000032fu32, 0x00050083u32, 0x00000006u32, 0x00000359u32, 0x00000358u32, 0x00000091u32,
+  0x00050085u32, 0x00000006u32, 0x0000035au32, 0x00000354u32, 0x00000359u32, 0x00050081u32,
+  0x00000006u32, 0x0000035bu32, 0x0000035au32, 0x0000034fu32, 0x0004007fu32, 0x00000006u32,
+  0x0000035cu32, 0x00000342u32, 0x00050085u32, 0x00000006u32, 0x0000035du32, 0x0000035cu32,
+  0x0000032fu32, 0x0007000cu32, 0x00000006u32, 0x0000035eu32, 0x00000060u32, 0x00000028u32,
+  0x0000035bu32, 0x0000009fu32, 0x0006000cu32, 0x00000006u32, 0x0000035fu32, 0x00000060u32,
+  0x0000001fu32, 0x0000035eu32, 0x00050081u32, 0x00000006u32, 0x00000360u32, 0x0000035du32,
+  0x0000035fu32, 0x0007000cu32, 0x00000006u32, 0x00000361u32, 0x00000060u32, 0x00000028u32,
+  0x0000009fu32, 0x00000360u32, 0x00050083u32, 0x00000006u32, 0x00000362u32, 0x0000034eu32,
+  0x00000342u32, 0x00050081u32, 0x00000006u32, 0x00000363u32, 0x00000357u32, 0x00000353u32,
+  0x00050083u32, 0x00000006u32, 0x00000364u32, 0x00000361u32, 0x00000362u32, 0x00050083u32,
+  0x00000006u32, 0x00000365u32, 0x00000363u32, 0x00000362u32, 0x0007000cu32, 0x00000006u32,
+  0x00000366u32, 0x00000060u32, 0x00000028u32, 0x00000365u32, 0x00000194u32, 0x00050088u32,
+  0x00000006u32, 0x00000367u32, 0x00000364u32, 0x00000366u32, 0x00050088u32, 0x00000006u32,
+  0x00000368u32, 0x00000357u32, 0x00000353u32, 0x00050050u32, 0x00000081u32, 0x00000369u32,
+  0x00000367u32, 0x00000368u32, 0x0008000cu32, 0x00000081u32, 0x0000036du32, 0x00000060u32,
+  0x0000002bu32, 0x00000369u32, 0x0000019eu32, 0x0000019fu32, 0x0004003du32, 0x000000f4u32,
+  0x00000344u32, 0x000001a3u32, 0x00050056u32, 0x000000f8u32, 0x00000345u32, 0x00000344u32,
+  0x000001d6u32, 0x00070058u32, 0x00000007u32, 0x00000346u32, 0x00000345u32, 0x0000036du32,
+  0x00000002u32, 0x0000009fu32, 0x0008004fu32, 0x00000051u32, 0x00000348u32, 0x00000346u32,
+  0x00000346u32, 0x00000000u32, 0x00000001u32, 0x00000002u32, 0x00050051u32, 0x00000006u32,
+  0x00000372u32, 0x00000399u32, 0x00000000u32, 0x00050085u32, 0x00000006u32, 0x00000373u32,
+  0x00000372u32, 0x00000372u32, 0x00050085u32, 0x00000006u32, 0x00000374u32, 0x0000033cu32,
+  0x0000033cu32, 0x00050088u32, 0x00000006u32, 0x00000375u32, 0x00000373u32, 0x00000374u32,
+  0x00050083u32, 0x00000006u32, 0x00000376u32, 0x00000091u32, 0x00000375u32, 0x0007000cu32,
+  0x00000006u32, 0x00000377u32, 0x00000060u32, 0x00000028u32, 0x00000376u32, 0x0000009fu32,
+  0x0006000cu32, 0x00000006u32, 0x00000378u32, 0x00000060u32, 0x0000001fu32, 0x00000377u32,
+  0x0004007fu32, 0x00000006u32, 0x00000379u32, 0x00000378u32, 0x0008000cu32, 0x00000006u32,
+  0x0000037au32, 0x00000060u32, 0x0000002bu32, 0x0000032fu32, 0x000000bcu32, 0x00000091u32,
+  0x0006000cu32, 0x00000006u32, 0x0000037bu32, 0x00000060u32, 0x00000011u32, 0x0000037au32,
+  0x0008000cu32, 0x00000006u32, 0x0000037cu32, 0x00000060u32, 0x0000002bu32, 0x00000379u32,
+  0x000000bcu32, 0x00000091u32, 0x0006000cu32, 0x00000006u32, 0x0000037du32, 0x00000060u32,
+  0x00000011u32, 0x0000037cu32, 0x00050083u32, 0x00000006u32, 0x0000037eu32, 0x0000037du32,
+  0x0000037bu32, 0x00050051u32, 0x00000006u32, 0x0000037fu32, 0x00000399u32, 0x00000002u32,
+  0x0007000cu32, 0x00000006u32, 0x00000380u32, 0x00000060u32, 0x00000028u32, 0x0000037fu32,
+  0x000001c1u32, 0x00050085u32, 0x00000006u32, 0x00000381u32, 0x000001c3u32, 0x00000380u32,
+  0x00050088u32, 0x00000006u32, 0x00000382u32, 0x0000037eu32, 0x00000381u32, 0x00050081u32,
+  0x00000006u32, 0x00000383u32, 0x000000ccu32, 0x00000382u32, 0x0008000cu32, 0x00000006u32,
+  0x00000384u32, 0x00000060u32, 0x0000002bu32, 0x00000383u32, 0x0000009fu32, 0x00000091u32,
+  0x00050085u32, 0x00000006u32, 0x00000385u32, 0x00000384u32, 0x00000384u32, 0x00050085u32,
+  0x00000006u32, 0x00000386u32, 0x000001c3u32, 0x00000384u32, 0x00050083u32, 0x00000006u32,
+  0x00000387u32, 0x000001cau32, 0x00000386u32, 0x00050085u32, 0x00000006u32, 0x00000388u32,
+  0x00000385u32, 0x00000387u32, 0x0005008eu32, 0x00000051u32, 0x00000332u32, 0x00000348u32,
+  0x00000388u32, 0x00050085u32, 0x00000051u32, 0x00000329u32, 0x00000327u32, 0x00000332u32,
+  0x00050050u32, 0x00000007u32, 0x000001e2u32, 0x00000329u32, 0x0000009fu32, 0x0003003eu32,
+  0x000001d3u32, 0x000001e2u32, 0x000200f9u32, 0x000001e5u32, 0x000200f8u32, 0x000001e5u32,
+  0x000100fdu32, 0x00010038u32
+];
+// spirv-end

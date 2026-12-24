@@ -1,0 +1,103 @@
+// The hooks a position-only format needs (design chat, 22 Dec 2026, row 1653): 'some' (before a Some's value),
+// 'float32' and 'readFloat32' (a 32-bit float keeps its width), 'beginRecordOf' (the reader is told a record's field
+// count), and 'readSome' (after readNone answered false). Each is a trait method with a default, so the other tests'
+// serializers, which override none of them, are unchanged (their .out files show the defaults at work).
+// Checked by hand against P { a: Option[u8], b: f32, c: Option[u8] } written as a=Some(7), b=1.5, c=None:
+//   write: record 3, field a 0, some, uint 7, field b 1, float32 1.5, field c 2, none, endrecord
+//   read:  recordof 3, then the fields by position 0, 1, 2: a: readNone false, readSome, uint 7;
+//          b: float32 1.5; c: readNone true. The reading side must not call beginRecord, since 'beginRecordOf' is overridden.
+
+mod meta_serialize_hooks;
+
+import stdio use *;
+import collections use *;
+
+struct Recorder is Serializer { pub log: String;
+  pub fn boolean(self: &uni, b: bool) { self.log <- "bool ", b, "\n"; }
+  pub fn int(self: &uni, n: i64) { self.log <- "int ", n, "\n"; }
+  pub fn uint(self: &uni, n: u64) { self.log <- "uint ", n, "\n"; }
+  pub fn float(self: &uni, x: f64) { self.log <- "float ", x, "\n"; }
+  pub fn float32(self: &uni, x: f32) { self.log <- "float32 ", x, "\n"; }
+  pub fn some(self: &uni) { self.log <- "some\n"; }
+  pub fn text(self: &uni, s: &str) { self.log <- "text ", s, "\n"; }
+  pub fn bytes(self: &uni, b: &Array[u8]) { self.log <- "bytes ", b.len(), "\n"; }
+  pub fn none(self: &uni) { self.log <- "none\n"; }
+  pub fn beginSeq(self: &uni, len: usize) { self.log <- "seq ", len, "\n"; }
+  pub fn endSeq(self: &uni) { self.log <- "endseq\n"; }
+  pub fn beginMap(self: &uni, len: usize) { self.log <- "map ", len, "\n"; }
+  pub fn mapKey(self: &uni) { self.log <- "key\n"; }
+  pub fn mapValue(self: &uni) { self.log <- "value\n"; }
+  pub fn endMap(self: &uni) { self.log <- "endmap\n"; }
+  pub fn beginRecord(self: &uni, typeName: &str, len: usize) { self.log <- "record ", len, "\n"; }
+  pub fn field(self: &uni, name: &str, index: usize) { self.log <- "field ", name, " ", index, "\n"; }
+  pub fn endRecord(self: &uni) { self.log <- "endrecord\n"; }
+  pub fn unitVariant(self: &uni, enumName: &str, index: u32, name: &str) { self.log <- "unit ", name, "\n"; }
+  pub fn beginVariant(self: &uni, enumName: &str, index: u32, name: &str, len: usize) { self.log <- "variant ", name, "\n"; }
+  pub fn endVariant(self: &uni) { self.log <- "endvariant\n"; }
+}
+
+// A positional reader of P's one value: a=Some(7), b=1.5, c=None
+struct Reader is Deserializer {
+  pub log: String;
+  pub count: usize;
+  pub at: usize;
+  pub nones: usize;     // how many readNone answers have been given: a is the first (false), c the second (true)
+
+  fn gone[V](self: &uni) Result[V, DataError] { Err[V, DataError](DataError.custom("not scripted")) }
+  fn ok[V](v: V) Result[V, DataError] { Ok[V, DataError](v) }
+
+  pub fn readBool(self: &uni) Result[bool, DataError] { self.gone[bool]() }
+  pub fn readInt(self: &uni) Result[i64, DataError] { self.gone[i64]() }
+  pub fn readUInt(self: &uni) Result[u64, DataError] { self.log <- "uint 7\n"; Ok[u64, DataError](7u64) }
+  pub fn readFloat(self: &uni) Result[f64, DataError] { self.log <- "float (wrong: f32 asked)\n"; Ok[f64, DataError](1.5) }
+  pub fn readFloat32(self: &uni) Result[f32, DataError] { self.log <- "float32 1.5\n"; Ok[f32, DataError](1.5f32) }
+  pub fn readTextInto(self: &uni, out: &uni TextOut) Result[void, DataError] { self.gone[void]() }
+  pub fn matchField(self: &uni, names: &<FieldNames) Result[usize, DataError] { self.gone[usize]() }
+  pub fn readNone(self: &uni) Result[bool, DataError] {
+    self.nones = self.nones + 1usize;
+    let none = self.nones == 2usize;
+    self.log <- "readNone ", none, "\n";
+    Ok[bool, DataError](none)
+  }
+  pub fn readSome(self: &uni) Result[void, DataError] { self.log <- "readSome\n"; Ok[void, DataError](nil) }
+  pub fn beginSeq(self: &uni) Result[void, DataError] { self.gone[void]() }
+  pub fn nextElement(self: &uni) Result[bool, DataError] { self.gone[bool]() }
+  pub fn beginMap(self: &uni) Result[void, DataError] { self.gone[void]() }
+  pub fn nextEntry(self: &uni) Result[bool, DataError] { self.gone[bool]() }
+  pub fn beginRecord(self: &uni, typeName: &str) Result[void, DataError] { self.log <- "beginRecord (wrong: beginRecordOf overrides)\n"; Ok[void, DataError](nil) }
+  pub fn beginRecordOf(self: &uni, typeName: &str, count: usize) Result[void, DataError] {
+    self.log <- "recordof ", count, "\n";
+    self.count = count;
+    Ok[void, DataError](nil)
+  }
+  pub fn nextField(self: &uni) Result[FieldKey, DataError] {
+    if self.at == self.count { return Ok[FieldKey, DataError](FieldKey.End); }
+    let i = self.at;
+    self.at = self.at + 1usize;
+    Ok[FieldKey, DataError](FieldKey.Index(i))
+  }
+  pub fn beginVariant(self: &uni) Result[FieldKey, DataError] { self.gone[FieldKey]() }
+  pub fn matchVariant(self: &uni, names: &<VariantNames) Result[usize, DataError] { self.gone[usize]() }
+  pub fn endVariant(self: &uni) Result[void, DataError] { self.gone[void]() }
+  pub fn skipValue(self: &uni) Result[void, DataError] { self.gone[void]() }
+}
+
+struct P is Serialize, Deserialize[P] { pub a: Option[u8]; pub b: f32; pub c: Option[u8]; }
+
+fn main() {
+  var rec = Recorder(String());
+  let p = P(Some[u8](7u8), 1.5f32, None[u8]);
+  serializeValue(&p, &uni rec);
+  print <- "== write\n";
+  printStr(rec.log.view());
+
+  var rd = Reader(String(), 0usize, 0usize, 0usize);
+  match deserializeValue[P](&uni rd, heapRegion()) {
+    case let Ok(v) {
+      print <- "== read\n";
+      printStr(rd.log.view());
+      print <- "a ", v.a.unwrap(), " b ", v.b, " c ", v.c.isTrue(), "\n";
+    }
+    case is Err { print <- "read failed\n"; }
+  }
+}

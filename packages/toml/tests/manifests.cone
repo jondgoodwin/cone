@@ -13,9 +13,17 @@
 // and perhaps "gpu", quiet, a list of test names, os, a non-empty list
 // from "windows", "linux" and "macos", and reaches, a list of package names;
 // [link] and each of its sections holding only libraries,
-// paths and runtime, each a list of strings. Every repository manifest keeps to that,
-// and here each must also be named for its folder and build a library or an
-// executable. A manifest that does not is printed with what is wrong.
+// paths and runtime, each a list of strings; and the tables of [native]
+// ('read_natives'): [native] holds only tables, one for each library,
+// [native.<name>]; that holds version (a string starting with a digit) and
+// licence (a non-empty string), both required, and any of libraries, paths and
+// runtime (lists of strings), pkgconfig and install (strings); and the
+// sections [native.<name>.windows], .linux and .macos, each holding any of
+// those five keys, and each perhaps a table [native.<name>.<system>.fetch]
+// holding only url, version, sha256, files, root, paths and signer. Every
+// repository manifest keeps to that, and here each must also be named for its
+// folder and build a library or an executable. A manifest that does not is
+// printed with what is wrong.
 
 mod manifests;
 
@@ -86,7 +94,7 @@ fn checkManifest(file: &Path, folder: &str) String {
   let names = doc.names();
   var i = 0usize;
   while i < names.len() {
-    if !(oneOf(names[i].view(), "package", "link") || names[i].equals("build") || isLinkSection(names[i].view())) {
+    if !(oneOf(names[i].view(), "package", "link") || names[i].equals("build") || isLinkSection(names[i].view()) || isNativeTable(names[i].view())) {
       var m = String.from("a table that is not Congo's: ");
       m.append(names[i].view());
       return m;
@@ -161,7 +169,154 @@ fn checkManifest(file: &Path, folder: &str) String {
     }
     i = i + 1usize;
   }
+  // [native] and its tables
+  i = 0usize;
+  while i < names.len() {
+    if isNativeTable(names[i].view()) {
+      let wrong = checkNative(&doc, names[i].view());
+      if !wrong.isEmpty() { return wrong; }
+    }
+    i = i + 1usize;
+  }
   String()
+}
+
+// How many parts a table's name has: 'a.b.c' has 3
+fn partCount(name: &str) usize {
+  var n = 1usize;
+  var i = 0usize;
+  while i < name.len() {
+    if name[i] == '.' { n = n + 1usize; }
+    i = i + 1usize;
+  }
+  n
+}
+
+// The name's first count parts, 'a.b' for 'a.b.c.d' and 2
+fn firstParts(name: &str, count: usize) String {
+  var i = 0usize;
+  var seen = 0usize;
+  while i < name.len() {
+    if name[i] == '.' {
+      seen = seen + 1usize;
+      if seen == count { return String.from(&name[0usize ..< i]); }
+    }
+    i = i + 1usize;
+  }
+  String.from(name)
+}
+
+// The name's last part, 'd' for 'a.b.c.d'
+fn lastPart(name: &str) String {
+  var i = name.len();
+  while i > 0usize {
+    if name[i - 1usize] == '.' { return String.from(&name[i ..< name.len()]); }
+    i = i - 1usize;
+  }
+  String.from(name)
+}
+
+// Whether name is [native] or one of its tables
+fn isNativeTable(name: &str) bool {
+  name == "native" || (name.len() > 7usize && &name[0usize ..< 7usize] == "native.")
+}
+
+fn isSystem(name: &str) bool {
+  oneOf(name, "windows", "linux") || name == "macos"
+}
+
+// Whether the space-separated words hold word
+fn hasWord(words: &str, word: &str) bool {
+  var start = 0usize;
+  var i = 0usize;
+  while i <= words.len() {
+    if i == words.len() || words[i] == ' ' {
+      if &words[start ..< i] == word { return true; }
+      start = i + 1usize;
+    }
+    i = i + 1usize;
+  }
+  false
+}
+
+// Whether every key of t is one of the space-separated words of strings (each
+// a string) or of lists (each a list of strings); "" when so, else what is wrong
+fn nativeKeys(t: &toml.Table, strings: &str, lists: &str) String {
+  let keys = t.keys();
+  var j = 0usize;
+  while j < keys.len() {
+    let k = keys[j].view();
+    if hasWord(strings, k) {
+      if t.getString(k) is None { return String.from("a [native] key that is not a string"); }
+    }
+    else if hasWord(lists, k) {
+      if t.getStrings(k) is None { return String.from("a [native] key that is not a list of strings"); }
+    }
+    else { return String.from("a [native] key that is not Congo's"); }
+    j = j + 1usize;
+  }
+  String()
+}
+
+// Whether s is empty or only spaces
+fn isBlank(s: &str) bool {
+  var i = 0usize;
+  while i < s.len() {
+    if s[i] != ' ' { return false; }
+    i = i + 1usize;
+  }
+  true
+}
+
+// What is wrong with [native] or one of its tables, read as Congo's
+// read_natives reads it: "" when nothing is
+fn checkNative(doc: &toml.Document, name: &str) String {
+  let t = &doc[name];
+  let parts = partCount(name);
+  if parts == 1usize {
+    if t.keys().len() > 0usize { return String.from("[native] holding keys, not one table for each library"); }
+    return String();
+  }
+  // Each library's own table, with its version and licence, is there
+  if !doc.has(firstParts(name, 2usize).view()) {
+    return String.from("a [native] section of a library with no [native.<name>]");
+  }
+  if parts == 2usize {
+    let wrong = nativeKeys(t, "version licence pkgconfig install", "libraries paths runtime");
+    if !wrong.isEmpty() { return wrong; }
+    match t.getString("version") {
+      case let Some(v) {
+        let first = v.view();
+        if first.len() == 0usize || !(first[0usize] >= '0' && first[0usize] <= '9') {
+          return String.from("a [native.<name>] version that does not start with a digit");
+        }
+      }
+      case is None { return String.from("a [native.<name>] with no version"); }
+    }
+    match t.getString("licence") {
+      case let Some(l) {
+        if isBlank(l.view()) { return String.from("a [native.<name>] with an empty licence"); }
+      }
+      case is None { return String.from("a [native.<name>] with no licence"); }
+    }
+    return String();
+  }
+  if parts == 3usize {
+    if !isSystem(lastPart(name).view()) { return String.from("a [native.<name>.<section>] that is not a system's"); }
+    return nativeKeys(t, "pkgconfig install", "libraries paths runtime");
+  }
+  if parts == 4usize && lastPart(name).equals("fetch") && isSystem(lastPart(firstParts(name, 3usize).view()).view()) {
+    let keys = t.keys();
+    var j = 0usize;
+    while j < keys.len() {
+      if !(oneOf(keys[j].view(), "url", "version") || oneOf(keys[j].view(), "sha256", "files") || oneOf(keys[j].view(), "root", "paths") || keys[j].equals("signer")) {
+        return String.from("a [native] fetch key that is not Congo's");
+      }
+      j = j + 1usize;
+    }
+    return String();
+  }
+  String.from("a [native] table that is not Congo's")
 }
 
 // Whether name is a system's section of [link]
@@ -249,8 +404,10 @@ fn repository() {
 
   // Spot checks, through the files themselves
   let sdl = readPackage(&packages, "sdl");
-  isList(&sdl["link"], "libraries", "SDL3", "sdl links SDL3");
-  isList(&sdl["link"], "runtime", "SDL3", "sdl has SDL3.dll copied beside its programs");
+  expect(sdl.has("native.sdl"), "sdl declares [native.sdl]");
+  isStr(&sdl["native.sdl"], "version", "3.0", "sdl wants SDL 3.0 or later");
+  isList(&sdl["native.sdl.windows"], "libraries", "SDL3", "sdl links SDL3 on Windows");
+  isList(&sdl["native.sdl.windows"], "runtime", "SDL3", "sdl has SDL3.dll copied beside its programs");
   isStr(&sdl["package"], "output", "library", "sdl is a library");
   let env = readPackage(&packages, "env");
   expect(!env.has("link"), "env has no plain [link]: shell32 is Windows only");
@@ -262,8 +419,9 @@ fn repository() {
   isList(&iocore["link.windows"], "libraries", "ws2_32|ntdll", "iocore links Winsock and ntdll on Windows");
   let tls = readPackage(&packages, "tls");
   expect(!tls.has("link"), "tls has no plain [link]: each system's libraries differ");
-  isList(&tls["link.windows"], "libraries", "libssl|libcrypto|crypt32", "tls on Windows");
-  isList(&tls["link.linux"], "libraries", "ssl|crypto", "tls on Linux");
+  isList(&tls["link.windows"], "libraries", "crypt32", "tls links Windows' crypt32");
+  isList(&tls["native.openssl.windows"], "libraries", "libssl|libcrypto", "tls on Windows");
+  isList(&tls["native.openssl.linux"], "libraries", "ssl|crypto", "tls on Linux");
   let geomath = readPackage(&packages, "geomath");
   isList(&geomath["package"], "targets", "native|gpu", "geomath is marked for the GPU");
   let own = readPackage(&packages, "toml");

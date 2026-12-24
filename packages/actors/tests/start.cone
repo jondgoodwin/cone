@@ -58,7 +58,7 @@ fn slotPtr(i: usize) *u64 {
   (usize.from(table.load()) + i * 8usize) as *u64
 }
 
-fn initTable() {
+fn initTable() trust {
   let b = libc.malloc(32usize);
   var i = 0usize;
   while i < 4usize {
@@ -72,14 +72,14 @@ fn initTable() {
 fn hungOp(i: usize) actors.Awaitable[u64] {
   actors.Awaitable[u64].make(fn(rp: actors.ReplyOf[u64]) [i] {
     let b = libc.malloc(mem.sizeof[actors.ReplyOf[u64]]());
-    mem.writeRaw[actors.ReplyOf[u64]](b as *actors.ReplyOf[u64], rp);
-    mem.atomicStore[u64](slotPtr(i), u64.from(b as usize), MemOrder.SeqCst);
+    trust mem.writeRaw[actors.ReplyOf[u64]](b as *actors.ReplyOf[u64], rp);
+    trust mem.atomicStore[u64](slotPtr(i), u64.from(b as usize), MemOrder.SeqCst);
   })
 }
 
-fn slotHeld(i: usize) bool {mem.atomicLoad[u64](slotPtr(i), MemOrder.SeqCst) != 0u64}
+fn slotHeld(i: usize) bool trust {mem.atomicLoad[u64](slotPtr(i), MemOrder.SeqCst) != 0u64}
 
-fn slotAnswer(i: usize, v: u64) {
+fn slotAnswer(i: usize, v: u64) trust {
   let b = usize.from(mem.atomicLoad[u64](slotPtr(i), MemOrder.SeqCst)) as *actors.ReplyOf[u64];
   mem.atomicStore[u64](slotPtr(i), 0u64, MemOrder.SeqCst);
   let rp = mem.readRaw[actors.ReplyOf[u64]](b);
@@ -93,7 +93,7 @@ struct Note is Move {
   fn final(self: &uni) {notes.add(1u64);}
 }
 
-fn noteOp() actors.Awaitable[Note] {
+fn noteOp() actors.Awaitable[Note] trust {
   actors.Awaitable[Note].make(fn(rp: actors.ReplyOf[Note]) {
     let b = libc.malloc(mem.sizeof[actors.ReplyOf[Note]]());
     mem.writeRaw[actors.ReplyOf[Note]](b as *actors.ReplyOf[Note], rp);
@@ -101,7 +101,7 @@ fn noteOp() actors.Awaitable[Note] {
   })
 }
 
-fn noteAnswer(n: u64) {
+fn noteAnswer(n: u64) trust {
   let b = usize.from(hungNote.load()) as *actors.ReplyOf[Note];
   hungNote.store(0u64);
   let rp = mem.readRaw[actors.ReplyOf[Note]](b);
@@ -115,7 +115,7 @@ fn instantNote() actors.Awaitable[Note] {
 
 // The context-word form: its context is the address of 'ofCtx' (41); run
 // answers 41 + 1
-fn ofRun(ctx: *u8, rp: actors.Reply) {
+fn ofRun(ctx: *u8, rp: actors.Reply) trust {
   runs.add(1u64);
   actors.answerNow[u64](rp, *(ctx as *u64) + 1u64);
 }
@@ -124,7 +124,7 @@ fn ofDrop(ctx: *u8) {
   drops.add(1u64);
 }
 
-fn ofOp() actors.Awaitable[u64] {
+fn ofOp() actors.Awaitable[u64] trust {
   actors.Awaitable[u64].of(&ofCtx as *u8, &ofRun, &ofDrop)
 }
 

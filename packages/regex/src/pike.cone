@@ -125,7 +125,13 @@ struct Pike {
     if from <= tlen && n * (tlen - from + 1) <= backtrackBudget {
       return backtrack(prog, text, from, tlen, false);
     }
-    if !pikeRun(prog, text, from, earliest, 2) { return false; }
+    // the match's bounds: by the lazy DFAs when they take this text, else by the Pike VM
+    var r = 2u32;
+    if from <= tlen && n <= dfaMaxStates && tlen - from >= minText && (dfas.len() == 0 || dfasOk()) {
+      r = dfaSearch(prog, text, from, earliest);
+      if r == 0 { return false; }
+    }
+    if r != 1 && !pikeRun(prog, text, from, earliest, 2) { return false; }
     let s = *result[0];
     let e = *result[1];
     if n * (e - s + 1) <= backtrackBudget {
@@ -141,7 +147,7 @@ struct Pike {
     let dp = &prog.dp;
     if dfas.len() == 0 { dfas.push(Dfa.empty()); dfas.push(Dfa.empty()); }
     if !(&dfas[0usize]).ready { (&mut dfas[0usize]).setup(&dp.fwd, dp, false, if nslots == 0 { dp.budget } else { dp.budget / 2 }); }
-    let e = (&mut dfas[0usize]).forward(&dp.fwd, dp, text, from, earliest, prog.prefix.view());
+    let e = (&mut dfas[0usize]).forward(&dp.fwd, dp, text, from, earliest, prog.prefix.view(), &prog.pf);
     if e == gaveUp { return 2; }
     if e == noPos { return 0; }
     if nslots == 0 { return 1; }
@@ -464,7 +470,7 @@ fn findPrefix(text: &Array[u8], from: usize, prefix: &Array[u8]) usize {
   // the prefix: core's `findFrom` first looks for the prefix's rarest byte, which pays only on a
   // long text (on 'ERROR' in 132000 short lines, it cost 15% of a search)
   if from <= text.len && text.len - from >= shortScan {
-    match (text as &str).findFrom(prefix as &str, from) {
+    match (trust text as &str).findFrom(trust prefix as &str, from) {
       case let Some(i) { return i; }
       case is None { return noPos; }
     }
@@ -474,7 +480,7 @@ fn findPrefix(text: &Array[u8], from: usize, prefix: &Array[u8]) usize {
   let base = text as *u8;
   var i = from;
   while i <= last {
-    let hit = libc.memchr(base + i, first, last - i + 1);
+    let hit = trust libc.memchr(base + i, first, last - i + 1);
     if hit == null { return noPos; }
     i = (hit as usize) - (base as usize);
     var k = 1usize;

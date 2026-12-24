@@ -52,8 +52,10 @@
 //! (ignored unless all digits); any other field is ignored; and an empty line
 //! dispatches the event gathered, unless no `data` line was seen (the block's
 //! event type is then forgotten, and `id` and `retry` have still taken effect).
+//! An `id` becomes `lastId()` at that empty line, not before, and stands for the
+//! later blocks that have none; `retry` takes effect at its own line.
 //! A stream that ends in the middle of an event discards it, as the standard
-//! says: the Reader has nothing to do at the end. Bytes are kept as they
+//! says, its `id` with it: the Reader has nothing to do at the end. Bytes are kept as they
 //! arrived: nothing checks they are UTF-8 (the standard decodes with
 //! replacement characters; here the program that wants text decides).
 //!
@@ -294,6 +296,8 @@ pub struct Reader {
   dataBuf: String;        // the block's data lines, each followed by an LF
   dataSet: bool;          // a data line was seen in the block
   seenId: String;         // the stream's last event id
+  nextId: String;         // the block's id, which becomes seenId at the empty line
+  idSet: bool;            // an id line was seen in the block
   blockRetry: i64;        // the block's retry, or -1
   reconnect: i64;         // the stream's reconnection time, or -1
   afterCr: bool;          // the last byte was a CR: an LF now is the same line ending
@@ -306,7 +310,7 @@ pub struct Reader {
 
   /// A Reader holding at most limit bytes of line and gathered data.
   pub fn withLimit(limit: usize) Reader {
-    Reader(String(), String(), String(), false, String(), -1i64, -1i64, false, true,
+    Reader(String(), String(), String(), false, String(), String(), false, -1i64, -1i64, false, true,
       limit, false)
   }
 
@@ -324,31 +328,51 @@ pub struct Reader {
 
   /// Take the next bytes of the stream; the events they complete are appended to out.
   pub fn feed(self: &uni, bytes: &Array[u8], out: &uni List[Event]) {
+    // Line by line, not byte by byte: the bytes up to the next line ending are one run, held against the
+    // bound once, and a line that arrives whole in this piece is read where it lies, never copied
     var i = 0usize;
     while i < bytes.len {
       if over {return;}
-      let c = bytes[i];
-      i = i + 1usize;
       if afterCr {
         afterCr = false;
-        if c == lf {continue;}
+        if bytes[i] == lf {
+          i = i + 1usize;
+          continue;
+        }
       }
-      if c == cr || c == lf {
-        afterCr = c == cr;
-        self.endLine(out);
+      let j = lineEnd(bytes, i);
+      let run = &bytes[i ..< j];
+      // Room for the run: what the bound leaves beside the line held and the data gathered. The byte that
+      // passes the bound is held, then the Reader takes no more (pending is the bound and one).
+      let room = limit - (line.len() + dataBuf.len());
+      if run.len > room {
+        line.appendBytes(&run[0usize ..< room + 1usize]);
+        over = true;
+        return;
+      }
+      if j == bytes.len {
+        line.appendBytes(run);
+        return;
+      }
+      afterCr = bytes[j] == cr;
+      i = j + 1usize;
+      if line.len() == 0usize {
+        self.endLine(run, out);
       } else {
-        line.appendByte(c);
-        if line.len() + dataBuf.len() > limit {over = true;}
+        // The line began in an earlier piece: it is moved out so that the fields can be changed while it is
+        // read, and moved back empty, with its room kept
+        var cur = String();
+        cur <-> line;
+        cur.appendBytes(run);
+        self.endLine(cur.view() as &Array[u8], out);
+        cur.clear();
+        line <-> cur;
       }
     }
   }
 
   // A line is whole
-  fn endLine(self: &uni, out: &uni List[Event]) {
-    // The line is moved out so that the fields can be changed while it is read
-    var cur = String();
-    cur <-> line;
-    let raw = cur.view() as &Array[u8];
+  fn endLine(self: &uni, raw: &Array[u8], out: &uni List[Event]) {
     var text = raw;
     if first {
       first = false;
@@ -389,8 +413,9 @@ pub struct Reader {
         k = k + 1usize;
       }
       if !nul {
-        seenId.clear();
-        seenId.appendBytes(value);
+        nextId.clear();
+        nextId.appendBytes(value);
+        idSet = true;
       }
     } else if same(name, "retry") {
       if value.len > 0usize && value.len <= 15usize {
@@ -410,22 +435,60 @@ pub struct Reader {
     }
   }
 
-  // An empty line: the block's event, if it had data
+  // An empty line: the block's id takes effect, then its event goes out, if it had data. The event's
+  // strings are made at their own size and the Reader's buffers keep their room, so the next block's lines
+  // are gathered without growing them again (row 1694, part 4b: moving the buffers out made every event
+  // regrow its data buffer by realloc, and the profile put malloc, realloc and free at about 35% of the
+  // reader).
   fn dispatch(self: &uni, out: &uni List[Event]) {
-    if dataSet {
-      var d = String();
-      d <-> dataBuf;
-      d.truncate(d.len() - 1usize);
-      var name = String();
-      name <-> eventType;
-      out.push(Event(name, d, seenId.clone(), blockRetry));
-    } else {
-      eventType.clear();
-      dataBuf.clear();
+    if idSet {
+      seenId.clear();
+      seenId.appendBytes(nextId.view() as &Array[u8]);
+      idSet = false;
     }
+    if dataSet {
+      let dv = dataBuf.view() as &Array[u8];
+      var d = String.withCapacity(dv.len - 1usize);
+      d.appendBytes(&dv[0usize ..< dv.len - 1usize]);
+      var name = String.withCapacity(eventType.len());
+      name.appendBytes(eventType.view() as &Array[u8]);
+      out.push(Event(name, d, seenId.clone(), blockRetry));
+    }
+    eventType.clear();
+    dataBuf.clear();
     dataSet = false;
     blockRetry = -1i64;
   }
+}
+
+// A word at any byte address, moved as bytes through a local, which the optimiser makes one unaligned load
+// ('mem.readRaw[u64]' would promise the word's alignment).
+fn loadWord(p: *u8) u64 inline {
+  var g = 0u64;
+  trust mem.moveRaw[u8]((&uni g) as *u8, p, 8usize);
+  g
+}
+
+// Where the first CR or LF is in bytes from 'from' on, or bytes.len when there is none. Eight bytes at a
+// time (row 1694, part 4b; the byte loop cost about 1 ns a byte of a 1000-byte line): a byte of a word
+// xor 0x0A is zero where the byte is LF, and (x - 0x01..) & ~x & 0x80.. flags a zero byte, exactly in the
+// lowest flagged byte (a borrow can only spoil a byte above a true zero), so the lowest flag is the first
+// CR or LF in the word. The bytes after the last whole word are read one at a time.
+fn lineEnd(bytes: &Array[u8], from: usize) usize {
+  let n = bytes.len;
+  let p = bytes as *u8;
+  var j = from;
+  while j + 8usize <= n {
+    let w = loadWord(p + j);
+    let x = w ^ 0x0A0A0A0A0A0A0A0Au64;
+    let y = w ^ 0x0D0D0D0D0D0D0D0Du64;
+    let m = ((x - 0x0101010101010101u64) & ~x & 0x8080808080808080u64) |
+      ((y - 0x0101010101010101u64) & ~y & 0x8080808080808080u64);
+    if m != 0u64 {return j + usize.from(m.trailingZeros() >> 3u32);}
+    j = j + 8usize;
+  }
+  while j < n && bytes[j] != cr && bytes[j] != lf {j = j + 1usize;}
+  j
 }
 
 // Whether a field name is the lower-case word
