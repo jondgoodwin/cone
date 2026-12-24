@@ -123,6 +123,11 @@ int lifeParmsDeclare(LifeParms *parms, Name *name, INode *at);
 // generic is instanced at, since a lifetime is never instanced
 INode *lifeErased(INode *type);
 
+// 'type' with the lifetimes a type parameter's bound names (''+T') taken out,
+// where it names no other: what a closure's unwritten parameter or result is
+// typed as, so that it is elided as a written '&P' would be
+INode *lifeUnbounded(INode *type);
+
 // Does a value of this type hold a borrow of the lifetime 'life' (NULL for the
 // unnamed one)? A borrow of ''static' is held by nothing in this sense: it ties
 // the value to no caller lifetime.
@@ -276,6 +281,13 @@ int lifeSigMeets(struct FnSigNode *impl, struct FnSigNode *req, int recv);
 // hold and 'req''s may not, or 0 where it is something else
 uint32_t lifeSigMeetsWhy(struct FnSigNode *impl, struct FnSigNode *req);
 
+// A callable bound's signature as an instance made it, to be met by a function:
+// a parameter written 'x: T' whose type the instance made a borrow with no name
+// (a trait's own parameter, which is erased) is given a name, and the result's
+// names are told to be outlasted by it, as ''+T' was before substitution. 'sig'
+// itself where there is none
+struct FnSigNode *lifeBoundSigNamed(struct FnSigNode *sig);
+
 // Spell what a signature promises about lifetimes into a type's symbol name
 // (nameType), where it differs from what the signature promises unannotated:
 // 'G' (where v0 puts a signature's lifetimes), a digit per promise, '_'. Two
@@ -312,7 +324,7 @@ char *lifeSigSpell(char *bufp, struct FnSigNode *sig);
 // once per instance (lifeInstanceLend): the method meeting each requirement
 // lends by its own reference to its result, adding 'unnamed >= ''+X'; a
 // callable's own signature hands back what an input lends, adding
-// ''+T >= ''+U' for that input, or lends by what its 'self' reaches, adding
+// ''+T >= ''+U' for that input, or lends by its own reference, adding
 // 'unnamed >= ''+U'. A signature that cannot be read is taken to do both.
 //
 // On a virtual reference, '&<Trait + 'a' (RefNode.bound), it says what the

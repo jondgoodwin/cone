@@ -250,8 +250,9 @@ enum NodeTags {
 
 // A parameter of a callable bound written as a bare type parameter, 'fn(x: T) U':
 // what an instance puts there holds real lifetimes, which a written '&P' does not
-// (lifeBoundsRelate). 0x4000 is free on a variable.
-#define FlagBoundTypeParm 0x4000    // VarDcl: a callable bound's parameter, 'x: T'
+// (lifeBoundSigNamed). 0x0080 is free on a variable (0x4000 and 0x8000 are the
+// type check's marks).
+#define FlagBoundTypeParm 0x0080    // VarDcl: a callable bound's parameter, 'x: T'
 
 // A macro's value parameter written 'a: lazy T': its argument is substituted
 // whole wherever the parameter appears, rather than evaluated once

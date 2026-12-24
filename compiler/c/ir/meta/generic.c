@@ -2566,6 +2566,7 @@ FnSigNode *genericFnTypeSig(INode *type) {
 
 // Does this type meet the signature, a checked one?
 static int genericSigMeets(INode *type, FnSigNode *sig) {
+    sig = lifeBoundSigNamed(sig);
     FnSigNode *fnsig = genericFnTypeSig(type);
     if (fnsig)
         return fnSigMeets(fnsig, sig);
@@ -2610,6 +2611,7 @@ static int genericSigMeetWhy(char *buf, size_t size, INode *type, FnSigNode *sig
     INode *dcl = itypeGetTypeDcl(type);
     char wanted[256] = "";
     genericFnSigCat(wanted, sizeof(wanted), sig);
+    sig = lifeBoundSigNamed(sig);
     FnSigLayoutDiff diff;
     char layout[700];
     FnSigNode *fnsig = genericFnTypeSig(type);

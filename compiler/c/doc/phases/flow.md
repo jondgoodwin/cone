@@ -1544,7 +1544,7 @@ the captures take the name of the reference that reaches them. What a callable
 bound's result holds (`U` in `F: fn(x: T) U`) is asked of the argument's own
 signature, once per instance (`lifeLendWhere`): `'+T >= '+U` where it lets that
 input flow to its result (`pick`'s does, a function returning a global does not),
-and `unnamed >= '+U` where its `()` lends by its `self` or what `self` holds. A
+and `unnamed >= '+U` where its `()` lends by its own reference. A
 signature that cannot be read is taken to do both. So a type worked out from a
 callable's result (`Option.map`, `andThen`, `List`'s cursor, a free generic)
 carries what that result borrows. The bound's own signature carries `'+T >= '+U`
