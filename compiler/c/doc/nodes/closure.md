@@ -121,7 +121,9 @@ function. (`selfmethod` stays reserved.)
 4. **The hidden struct** (`closureBuild`) is a `StructNode` named `closure#N`,
    joined to the module of the enclosing function and added to its nodes so that
    it is generated. Its fields are the state entries, then a field for each
-   captured variable holding `&` or `&mut` of its type. Its one method is `()`,
+   captured variable holding `&` or `&mut` of its type, every one under a private
+   name (`closureFieldName`): nothing but `()` reads what a closure holds, so a
+   generic reading `f.k` is refused. Its one method is `()`,
    `pub`, a `FnDclNode` whose `closure` field (a `ClosureInfo`) says what the
    body holds; its parameters are the literal's after a `self` of the struct, its
    body the literal's block. It is checked as any struct is, the method from the
@@ -169,6 +171,58 @@ type (`closureContextTail`) is held to the rule of a function: a last line with 
 where the type is a value, or none where it is `void`, is `ErrorTailSemi` or
 `ErrorTailOpen`, and where the type is `void` an else-less `if` with a path that gives a value
 is refused as above (`closureContextTail` asks `closureTailGivesValue`). A closure that writes its type is judged by the parser as a function is.
+
+## Lifetimes
+
+**The `()` signature says what the result borrows from** (row 1736), and nothing
+else does: a caller, a generic and a trait reference read it there.
+
+**Which closures.** Where a written parameter and the result both hold a borrow and
+no lifetime is named (`lifeSigElides`), the author's signature is elided as they wrote
+it, before `self` is added: `fn(x: &P) &i64` is `fn(x: &'a P) &'a i64`. `self` is
+`&'closure` (a name no source writes), and each capture, with each state entry holding
+a borrow, has a lifetime of its own in the hidden struct: `'cN` for the reference to
+the captured variable and, where the variable's type holds borrows, `'cNi` for what
+is in it, `'cNi >= 'cN` (`closureLifeNames`, `closureLifeDeclare`). A closure needing
+more names than a struct may declare (`LifeMaxSlots`) is left as before, and so is a
+closure whose result holds no borrow or that is given none: its signature is elided
+with `self` in it, so `fn(x: &P) { out.push(x) }` still needs its caller held, and
+`fn(x: i64) [var kept = 5i64] &i64 { &kept }` still lends what it keeps. Generators
+are not touched.
+
+**Which orders.** The candidates for the `()` signature's `where` clause are: a name
+outlives the unnamed lifetime (a capture the result can come from), the unnamed one
+outlives a name (a parameter the body stores into a capture, `seen.push(x)`), and one
+capture's name outlives another's (the body stores one capture's borrow into another).
+They are found as the permissions are, by trying (`closureOrderFind`): none; where the
+body fails, all, then less each group and then each single order the body does without.
+The permissions are tried with every order on, so a lifetime refusal is not taken for a
+permission's. A trial checks and flow walks the closure's body in the middle of type
+checking the function around it, before that function is flowed, so a refusal the
+flow walk would give is what a trial sees. A result type read off the body is found by a
+trial first, since the elision asks whether it holds a borrow.
+
+**What the signature cannot say.** A borrow of what the closure keeps (`&held` of a
+state entry, when the closure is also given a borrow) is a borrow of `self`, whose
+lifetime the result does not name: the body is refused (`loanApart`), saying to write
+the closure as a struct whose `()` names the lifetime, as here, where the one unnamed
+lifetime is `self`'s, `x`'s and the result's:
+
+```
+struct Kept {
+  held: i64;
+  fn `()`(self: &, x: &P) &i64 { if x.n > 3i64 { &x.n } else { &self.held } }
+}
+```
+
+**What callers hold.** A capture the signature gives out to nothing is *blind*
+([flow](../phases/flow.md), "Blind"): the closure keeps it frozen, and a result that
+cannot hold a closure does not get it. So `xs.iter().map(x => &x.n)` keeps its results,
+and a captured `k` that the closure only reads stays free. **Not yet:** a closure that
+stores its argument into a capture cannot go through `map` or another adapter: the
+adapter's own body is refused (`ErrorCallEscape`, joining `self` and `f`), as it is for
+a hand-written callable struct, since a trait's default method does not take `Self` as
+bounded by its trait.
 
 ## A closure given to a call
 
@@ -454,6 +508,8 @@ says so, and the object defines the hidden struct's methods, internally
 | `parser/parseexpr.c` | `parseClosureFn`, `parseClosureArrow`, `parseClosureArrowBody` | both forms; `parseAssignFrom` reads a body that changes something |
 | `ir/exp/closure.c` | `closureNameRes`, `closureNoteUse` | resolve a literal; note a variable its body names |
 | | `closureTypeCheck`, `closureTry`, `closureBuild` | the lowering; a guess under which the body is tried; the hidden struct |
+| | `closureLifeNames`, `closureLifeDeclare`, `closureOrderFind`, `closureCapsBlind` | each capture's lifetimes; the `where` orders found by trial; the captures nothing comes out of |
+| `ir/types/lifetime.c` | `lifeSigElides` | whether `()` is elided as written, before `self` is added |
 | | `closureUse`, `closureSelfParm` | a name that is a field; the `self` a member is reached through |
 | | `closureImplicitReturn`, `closureReturnTypeCheck` | the return type read off the paths |
 | | `cloneClosureNode` | a copy of a literal, for a generic's instance and for the attempts |
