@@ -1,0 +1,80 @@
+// The calls trait_vref_owner_nested cannot make (row 1714). A virtual call on a trait object
+// held by a struct whose method is read-only ('self: &') is refused where a path to the
+// object is shared: the object could reach back to its owner and replace itself while it
+// runs. Case 2 and 11: the held object is a counted owner ('Rc'), shared by definition. Case 3:
+// the held object is a sole owner, but the method that calls it is the trait's own, which takes
+// a '&' (as a counted owner's must), so the proof of one holder does not reach it. Case 5 and 6:
+// the call is in a closure's body, where the closure's own environment is a path a held or
+// shared closure reaches (an open finding: the body cannot say it is the only holder).
+// The sole-owner forms that are accepted, with a '&uni' from the owner down, are in
+// trait_vref_owner_nested.
+
+mod trait_vref_owner_counted;
+
+// 2. A counted virtual owner holding a counted virtual owner
+trait Show2 { pub fn show(self: &) u64; }
+struct A2 is Show2 {
+  pub n: u64;
+  pub fn show(self: &) u64 {n}
+}
+struct One2 is Show2 {
+  first: Rc[mut, Show2];
+  pub fn show(self: &) u64 {first.show()}   //~ ErrorShapeReshape "'Rc[mut, Show2]' that owns"
+}
+
+// 3. A counted virtual owner holding a sole virtual owner
+trait Show3 { pub fn show(self: &) u64; }
+struct A3 is Show3 {
+  pub n: u64;
+  pub fn show(self: &) u64 {n}
+}
+struct One3 is Show3 {
+  first: Uni[Show3];
+  pub fn show(self: &) u64 {first.show()}   //~ ErrorShapeReshape "'Uni[Show3]' that owns"
+}
+
+// 5. A closure holding a sole virtual owner, called in the closure's body
+trait Show5 { pub fn show(self: &uni) u64; }
+struct A5 is Show5 {
+  pub n: u64;
+  pub fn show(self: &uni) u64 {n}
+}
+fn make5() Uni[Show5] { Uni[A5](1u64) }
+fn case5() u64 {
+  let f = Uni[fn() u64](fn() [h = make5()] u64 { h.show() });   //~ ErrorShapeReshape "'Uni[Show5]' that owns"
+  f()
+}
+
+// 6. A closure holding a sole owner of a closure, called in the closure's body
+fn case6() u64 {
+  let g = Uni[fn() u64](fn() u64 { 1u64 });
+  var f = Uni[fn() u64](fn() [var h = g] u64 { h() });   //~ ErrorShapeReshape "'Uni[fn() u64]' that owns"
+  f()
+}
+
+// 11. A counted virtual owner in an enum variant
+trait Show11 { pub fn show(self: &) u64; }
+enum Node11 is Show11 {
+  pub fn show(self: &) u64;
+  struct Leaf {
+    pub n: u64;
+    pub fn show(self: &) u64 {n}
+  }
+  struct Pair {
+    first: Rc[mut, Show11];
+    pub fn show(self: &) u64 {first.show()}   //~ ErrorShapeReshape "'Rc[mut, Show11]' that owns"
+  }
+}
+
+// 12. Two counted owners of one object (trait_vref_final's 'c' and 'd'): a call through either
+trait Look { pub fn look(self: &) i64; }
+struct Small is Look {
+  pub n: i64;
+  pub fn look(self: &) i64 {n}
+}
+fn twoOwners() i64 {
+  let c: Rc[mut, Look] = Rc[mut, Small](12);
+  let d = c;
+  let again = &c;
+  d.look()   //~ ErrorShapeReshape "'Rc[mut, Look]' that owns"
+}

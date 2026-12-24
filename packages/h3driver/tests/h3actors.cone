@@ -58,7 +58,7 @@ struct Seen {
 }
 
 // A client value and a server value, from the acceptor and connector, driven to a request answered and a close
-fn oneConnection(acc: &Uni[H3Acceptor], con: &Uni[H3Connector], tag: u32, start: Instant) Seen {
+fn oneConnection(acc: &imm Uni[H3Acceptor], con: &imm Uni[H3Connector], tag: u32, start: Instant) Seen {
   var now = start;
   let cAddr = SocketAddr.localhost(u16.from(50000u32 + tag));
   let sAddr = SocketAddr.localhost(4433u16);
@@ -184,7 +184,7 @@ struct Many {
   lost: bool;              // the connection ended with a failure
 }
 
-fn manyRequests(acc: &Uni[H3Acceptor], con: &Uni[H3Connector], start: Instant) Many {
+fn manyRequests(acc: &imm Uni[H3Acceptor], con: &imm Uni[H3Connector], start: Instant) Many {
   var now = start;
   let cAddr = SocketAddr.localhost(51000u16);
   let sAddr = SocketAddr.localhost(4433u16);
@@ -286,7 +286,7 @@ fn workerRun(w: Work) u32 {
   var k = 0u32;
   let t0 = Instant.now();
   while k < 24u32 {
-    let s = oneConnection(&*w.acc, &*w.con, w.base + k, t0);
+    let s = oneConnection(&imm *w.acc, &imm *w.con, w.base + k, t0);
     if s.ok && s.routed {good = good + 1u32;}
     k = k + 1u32;
   }
@@ -325,7 +325,7 @@ fn main() i32 {
   };
 
   // One connection, through the traits alone
-  let one = oneConnection(&acc, &con, 0u32, Instant.now());
+  let one = oneConnection(&imm acc, &imm con, 0u32, Instant.now());
   expect(one.ok, "one connection: a request answered whole, both ends closed cleanly");
   if !one.ok {printStr(one.why.view()); printStr("\n");}
   expect(one.routed, "the routing reads agree: an Initial, a key, the server's IDs");
@@ -344,14 +344,14 @@ fn main() i32 {
 
   // The streams granted are those a connection's budget covers (THE BLOCK BUDGET): at the default 64 MiB pool
   // a hundred at a count of 51, and four at 256
-  let full = manyRequests(&acc, &con, Instant.now());
+  let full = manyRequests(&imm acc, &imm con, Instant.now());
   expectUInt(u64.from(full.answered), 100u64, "count 51: a hundred requests answered");
   expectUInt(u64.from(full.most), 100u64, "count 51: all of them open at once");
   let narrow = match plug.acceptor(&scfg, 256usize) {
     case var Ok(a) {a}
     case let Err(f) {printStr("no acceptor\n"); return 1i32;}
   };
-  let few = manyRequests(&narrow, &con, Instant.now());
+  let few = manyRequests(&imm narrow, &imm con, Instant.now());
   expect(!few.lost, "count 256: the connection is kept");
   expectUInt(u64.from(few.answered), 100u64, "count 256: a hundred requests answered");
   expectUInt(u64.from(few.most), 4u64, "count 256: four open at once");

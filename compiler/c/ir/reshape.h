@@ -87,7 +87,7 @@ enum ReshapeReach {
 unsigned reshapeReach(INode *type, INode *cont, int writable);
 // A read-only virtual reference that is a call's receiver: reshapeReach asks it as a closure is (row 968)
 extern INode *rcRecvRO;
-// Is a virtual call's receiver, lent as an owner's own, asked as any argument is (row 968)? Off: part B of row 1707
+// Is a virtual call's receiver, lent as an owner's own, asked as any argument is (row 968)? On (a mutant sets it to 0 to show the tests need it)
 extern int reshapeAskVirtualRecv;
 
 // Does a value of 'type' hand over code that may write by a shared 'mut' owner it holds, which no
