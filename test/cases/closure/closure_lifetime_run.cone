@@ -1,0 +1,117 @@
+// What a closure's result borrows from is what its signature says, as for any
+// function. The signature is the one its author wrote: a written parameter and the
+// result share one lifetime, and the compiler gives the hidden 'self' and each
+// capture a lifetime of its own, ordering only those the body's result (or a
+// store) needs. So 'map' to a borrow keeps its results, a capture that is only
+// read ties nothing, and a capture the result can come from is tied. Every value
+// is worked out by hand and written at its line.
+//
+// closure_lifetime_reject and closure_lifetime_kept_reject hold the refusals.
+
+mod closure_lifetime_run;
+
+import stdio use *;
+import collections use String, List;
+
+struct P { pub n: i64; pub m: i64; }
+struct W { pub r: &P; }
+
+fn items() List[P] {
+  var l = List[P]();
+  l.push(P(1i64, 10i64));
+  l.push(P(5i64, 2i64));
+  l
+}
+
+fn show(v: &List[&i64]) {
+  each i in 0usize ..< v.len() {
+    print <- **v[i], " ";
+  }
+  print <- "\n";
+}
+
+// The result borrows from the parameter alone
+fn mapped(l: &List[P]) List[&i64] {
+  List.from(l.iter().map(fn(x: &P) &i64 { &x.n }))
+}
+
+// The same, the result's type read off the body
+fn inferred(l: &List[P]) List[&i64] {
+  List.from(l.iter().map(fn(x: &P) { &x.n }))
+}
+
+fn arrow(l: &List[P]) List[&i64] {
+  List.from(l.iter().map(x => &x.n))
+}
+
+// A captured number the closure only reads ties nothing
+fn readsLocal(l: &List[P]) List[&i64] {
+  let k = 3i64;
+  List.from(l.iter().map(fn(x: &P) &i64 { if x.m > k { &x.n } else { &x.m } }))
+}
+
+// The result can come from the captured 'big' too, so it is tied to it, and 'k' not
+fn orBig(l: &List[P], big: &P) List[&i64] {
+  let k = 3i64;
+  List.from(l.iter().map(fn(x: &P) &i64 { if x.n > k { &x.n } else { &big.n } }))
+}
+
+struct Holder {
+  pub d: i64;
+  // Falls back to a member of 'self'
+  pub fn pick(self: &, l: &List[P]) List[&i64] {
+    List.from(l.iter().map(fn(x: &P) &i64 { if x.n > 3i64 { &x.n } else { &self.d } }))
+  }
+}
+
+fn main() {
+  let l = items();
+
+  show(&mapped(&l));          // 1 5
+  show(&inferred(&l));        // 1 5
+  show(&arrow(&l));           // 1 5
+  show(&readsLocal(&l));      // 1 2: P(5, 2)'s m is not over 3, so its m
+
+  let big = P(100i64, 0i64);
+  show(&orBig(&l, &big));     // 100 5
+
+  // 'k' changes while a result is still used: it is not one the result holds
+  var k = 3i64;
+  let v = List.from(l.iter().map(fn(x: &P) &i64 { if x.n > k { &x.n } else { &big.n } }));
+  k = 9i64;
+  print <- **v[0usize] + k, "\n";                   // 109
+
+  // Used locally, part of the parameter or of a captured local
+  let j = 3i64;
+  var f = fn(x: &P) &i64 { if x.n > 3i64 { &x.n } else { &j } };
+  let a = P(1i64, 10i64);
+  let b = P(5i64, 2i64);
+  print <- *f(&a), " ", *f(&b), "\n";               // 3 5
+
+  // A parameter stored into a captured list, and part of it returned
+  var seen = List[&P]();
+  var keeps = fn(x: &P) &i64 { seen.push(x); &x.n };
+  let r = keeps(&b);
+  print <- *r, " ", seen[0usize].n, "\n";           // 5 5
+
+  // A parameter stored into a captured variable
+  var last: &P = &a;
+  var takes = fn(x: &P) &i64 { last = x; &x.n };
+  let s = takes(&b);
+  print <- *s, " ", last.n, "\n";                   // 5 5
+
+  // A capture's borrow stored into a captured list
+  let four = 4i64;
+  var kept = List[&i64]();
+  var notes = fn(x: &P) &i64 { kept.push(&four); &x.n };
+  let t = notes(&b);
+  print <- *t, " ", *kept[0usize], "\n";            // 5 4
+
+  // A parameter that is a struct holding a borrow, and a captured local read
+  let three = 3i64;
+  var w = fn(h: W) &i64 { if h.r.n > three { &h.r.n } else { &h.r.m } };
+  print <- *w(W(&a)), " ", *w(W(&b)), "\n";         // 10 5
+
+  let holder = Holder(50i64);
+  show(&holder.pick(&l));     // 50 5
+}
