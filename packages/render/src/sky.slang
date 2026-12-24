@@ -1,7 +1,7 @@
 // The render package's procedural sky, a Slang module ('import sky;'): a
 // simple analytic dusk, a function of direction alone, in linear HDR
-// radiance. It stands in for a physical atmosphere (Hillaire's, to come):
-// the zenith fades into a horizon band, a glow gathers round the sun and
+// radiance. It stands in for a physical atmosphere (atmosphere.slang has
+// Hillaire's, which a program opts into): the zenith fades into a horizon band, a glow gathers round the sun and
 // lies along the horizon, and below the horizon the ground darkens out of a
 // haze. Two optional structures give a glossy surface something to reflect:
 // a thin bright line along the horizon, and streaks of cloud (the noise

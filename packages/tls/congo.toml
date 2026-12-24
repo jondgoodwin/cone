@@ -2,18 +2,47 @@
 name = "tls"
 version = "0.1.0"
 output = "library"
+os = ["windows", "linux", "macos"]
 
-# Windows: OpenSSL 3.5.9, CPython's signed MSVC build: its import libraries
-# (libssl, libcrypto) and DLLs come from `python tools/deps/fetch.py`, which
-# puts them in deps/openssl/ at the repository's root (git ignores it). The
-# DLLs are copied beside every program that imports tls, at any depth. crypt32,
-# the Windows SDK's, is the OS's certificate verifier.
-[link.windows]
-libraries = ["libssl", "libcrypto", "crypt32"]
-paths = ["../../deps/openssl"]
+# OpenSSL, declared by name and version (tools/congo/README.md, "Native
+# libraries"). Linux: the system's, 3.0 or later (Ubuntu's libssl-dev), found
+# by pkg-config. macOS has none of its own to link: Homebrew's, found the same
+# way or in its lib folder. Windows has none either, so Congo fetches CPython's
+# signed MSVC build of OpenSSL 3.5.9 (cpython-bin-deps, tag openssl-bin-3.5.9,
+# amd64/): each file is checked against the SHA-256 below and each DLL's
+# signature against the signer, then cached for good under
+# %LOCALAPPDATA%\congo\native. The import libraries (libssl, libcrypto) link,
+# and the DLLs are copied beside every program that imports tls, at any depth.
+# tools/deps/fetch.py makes the same pins into deps/openssl, which
+# tools/deps/build_ngtcp2.py builds over.
+[native.openssl]
+version = "3.0"
+licence = "Apache-2.0"
+install = "apt install libssl-dev (Debian, Ubuntu), dnf install openssl-devel (Fedora), brew install openssl@3 (macOS)"
+
+[native.openssl.linux]
+libraries = ["ssl", "crypto"]
+
+[native.openssl.macos]
+libraries = ["ssl", "crypto"]
+
+[native.openssl.windows]
+libraries = ["libssl", "libcrypto"]
 runtime = ["libssl-3", "libcrypto-3"]
 
-# Linux: the system's OpenSSL, libssl and libcrypto (Ubuntu's libssl-dev),
-# which the linker finds where it always looks.
-[link.linux]
-libraries = ["ssl", "crypto"]
+[native.openssl.windows.fetch]
+url = "https://raw.githubusercontent.com/python/cpython-bin-deps/openssl-bin-3.5.9/amd64/"
+version = "3.5.9"
+signer = "Python Software Foundation"
+# Each file: its SHA-256, a space, its name (appended to url).
+files = [
+  "8957182a9c385bfd9f3f790921de2ddc614cf91f99edbed4e9e5446a46504e32  libssl-3.dll",
+  "75495fe0e079ab00d49be740d3c710a0b94e3f74f9648cb7cc9f768fc7f52319  libcrypto-3.dll",
+  "01752aede9145e6acb6e24d8d173d72d960f5e3d0d89b3618b24a8b64bf9ec7c  libssl.lib",
+  "4db850f374711397dab048c4c0cf04d4efb1f96d1a56c24e42ef8aec814e87be  libcrypto.lib",
+  "ed72ce2b51ee58f117e5a021e2e04af158857f40269fbc03491f0b2a99dbcc96  LICENSE.txt",
+]
+
+# crypt32, the Windows SDK's, is the OS's certificate verifier.
+[link.windows]
+libraries = ["crypt32"]

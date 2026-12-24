@@ -71,7 +71,7 @@ fn absent[T](o: Option[T]) bool { match o { case is None { true } else { false }
 fn number(s: &String) u64 { u64.parse(s.view()) || 0u64 }
 
 // n bytes to each stream: stdout 'a', stderr 'B'
-fn childStreams(n: usize) i32 {
+fn childStreams(n: usize) i32 trust {
   var chunk = Array[u8, 4096]() <- fill 0u8;
   let cp: *u8 = &[]chunk as *u8;
   var done = 0usize;
@@ -91,7 +91,7 @@ fn childStreams(n: usize) i32 {
 }
 
 // Reads its standard input to the end and reports "count sum" of the bytes
-fn childSum() i32 {
+fn childSum() i32 trust {
   var buf = Array[u8, 4096]() <- fill 0u8;
   let bp: *u8 = &[]buf as *u8;
   var count = 0u64;
@@ -133,7 +133,7 @@ fn entryIs(e: &Array[u8], name: &Array[u8]) bool {
 }
 
 // Every entry of this child's environment of that name, each "NAME=value|" (non-ASCII shown as '?')
-fn childEnvMatch(name: &String, want: &String) i32 {
+fn childEnvMatch(name: &String, want: &String) i32 trust {
   // (written between '<' and '>', so that the child always writes something)
   var out = String.from("<");
   #if #os == .windows {
@@ -169,7 +169,7 @@ fn childEnvMatch(name: &String, want: &String) i32 {
   if out.equals(want.view()) { 0i32 } else { 3i32 }
 }
 
-fn child(a: &List[String]) i32 {
+fn child(a: &List[String]) i32 trust {
   let mode = &a[2usize];
   if mode.equals("envmatch") { return childEnvMatch(&a[3usize], &a[4usize]); }
   if mode.equals("sum") { return childSum(); }
@@ -207,29 +207,29 @@ fn readAll(end: usize) String {
     var ov = Array[usize, 5]() <- fill 0usize;
     let ovw: *usize = &[]ov as *usize;
     let op: *u8 = ovw as *u8;
-    ov[3usize] = CreateEventW(null, 1i32, 0i32, null);
+    ov[3usize] = trust CreateEventW(null, 1i32, 0i32, null);
     var more = true;
     while more {
       ov[0usize] = 0usize;
       ov[1usize] = 0usize;
       var got = 0u32;
-      let ok = ReadFile(end, bp, 4096u32, null, op);
-      var failed = ok == 0i32 && GetLastError() != 997u32;
+      let ok = trust ReadFile(end, bp, 4096u32, null, op);
+      var failed = ok == 0i32 && trust GetLastError() != 997u32;
       if ok == 0i32 && !failed {
-        WaitForSingleObject(ov[3usize], 20000u32);
-        if GetOverlappedResult(end, op, &uni got, 0i32) == 0i32 { failed = true; }
+        trust WaitForSingleObject(ov[3usize], 20000u32);
+        if trust GetOverlappedResult(end, op, &uni got, 0i32) == 0i32 { failed = true; }
       }
       else if ok != 0i32 {
-        GetOverlappedResult(end, op, &uni got, 0i32);
+        trust GetOverlappedResult(end, op, &uni got, 0i32);
       }
       if failed || got == 0u32 {
         more = false;
       } else {
-        data.appendBytes(mem.sliceFromParts(bp, usize.from(got)));
+        data.appendBytes(trust mem.sliceFromParts(bp, usize.from(got)));
       }
     }
-    CloseHandle(ov[3usize]);
-    CloseHandle(end);
+    trust CloseHandle(ov[3usize]);
+    trust CloseHandle(end);
   } #else {
     var more = true;
     while more {
@@ -246,7 +246,7 @@ fn readAll(end: usize) String {
 }
 
 // All of data through our end of a child's stdin (Windows: overlapped, waited for; POSIX: blocking). True if all went.
-fn writeAll(end: usize, data: &String) bool {
+fn writeAll(end: usize, data: &String) bool trust {
   let all: &Array[u8] = data.view();
   let total = all.len;
   let base: *u8 = all as *u8;
@@ -285,7 +285,7 @@ fn writeAll(end: usize, data: &String) bool {
 
 fn closeEnd(e: usize) {
   if e == noEnd { return; }
-  #if #os == .windows { CloseHandle(e); } #else { closeFd(i32.from(e)); }
+  #if #os == .windows { trust CloseHandle(e); } #else { closeFd(i32.from(e)); }
 }
 
 fn command(exe: &str, mode: &str, arg: &str) List[String] {
@@ -328,10 +328,10 @@ fn waitFor(lp: &uni Loop, raw: usize, seconds: i64) Waited {
 
 fn gone(id: u32) bool {
   #if #os == .windows {
-    let h = OpenProcess(synchronize, 0i32, id);
+    let h = trust OpenProcess(synchronize, 0i32, id);
     if h == 0usize { return true; }
-    let r = WaitForSingleObject(h, 3000u32) == 0u32;
-    CloseHandle(h);
+    let r = trust WaitForSingleObject(h, 3000u32) == 0u32;
+    trust CloseHandle(h);
     r
   } #else {
     kill(i32.from(id), 0i32) != 0i32
@@ -402,7 +402,7 @@ fn launchEnv(exe: &str, lp: &uni Loop) {
   expect(after.equals(before.view()), "14: this program's own PATH is as it was");
 }
 
-fn main(argc: i32, argv: **u8) i32 {
+fn main(argc: i32, argv: **u8) i32 trust {
   let a = process.args();
   if a.len() >= 3usize && a[1usize].equals("--child") { return child(&a); }
 

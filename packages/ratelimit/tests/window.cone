@@ -1,0 +1,84 @@
+// The sliding window, on instants the test chooses: the limit within one window, the boundary to the nanosecond, grants
+// spread across the window, a request above the limit, and reservations that queue.
+
+mod window;
+
+import testing use *;
+import time use Duration, Instant;
+import ratelimit use Grant, Limiter, SlidingWindow;
+
+// A grant as a number: -1 never, 0 granted, otherwise the nanoseconds to wait
+fn ns(g: Grant) i64 {
+  match g {
+    case is Granted {0i64}
+    case let After(d) {d.nanos()}
+    case is Never {-1i64}
+  }
+}
+
+fn at(n: i64) Instant {Instant.fromNanos(n)}
+
+fn main() i32 {
+  let sec = 1000000000i64;
+  // 3 in any second
+  var w = SlidingWindow.per(3u32, Duration.fromSeconds(1i64));
+  expectInt(i64.from(w.available(at(0i64))), 3i64, "an empty window has the whole limit");
+  expectInt(ns(w.check(at(0i64), 1u32)), 0i64, "first");
+  expectInt(ns(w.check(at(0i64), 2u32)), 0i64, "two more at once");
+  expectInt(i64.from(w.available(at(0i64))), 0i64, "the limit is spent");
+  expectInt(ns(w.check(at(0i64), 1u32)), sec, "the fourth waits a whole window");
+  expectInt(ns(w.check(at(sec - 1i64), 1u32)), 1i64, "a nanosecond before the window ends: one to go");
+  expectInt(ns(w.check(at(sec), 3u32)), 0i64, "exactly one window later all three are free again");
+  expectInt(ns(w.check(at(sec), 1u32)), sec, "and spent again");
+
+  // grants spread over the window free up one at a time, each exactly a window after it was made
+  var s = SlidingWindow.per(3u32, Duration.fromSeconds(1i64));
+  expectInt(ns(s.check(at(0i64), 1u32)), 0i64, "spread: at 0");
+  expectInt(ns(s.check(at(400000000i64), 1u32)), 0i64, "spread: at 400 ms");
+  expectInt(ns(s.check(at(800000000i64), 1u32)), 0i64, "spread: at 800 ms");
+  expectInt(ns(s.check(at(900000000i64), 1u32)), 100000000i64, "spread: the fourth waits for the first to age out");
+  expectInt(ns(s.check(at(999999999i64), 1u32)), 1i64, "spread: a nanosecond early");
+  expectInt(ns(s.check(at(sec), 1u32)), 0i64, "spread: the first aged out");
+  expectInt(ns(s.check(at(sec), 1u32)), 400000000i64, "spread: the second ages out at 1.4 s");
+  expectInt(ns(s.check(at(sec + 400000000i64), 1u32)), 0i64, "spread: on the nanosecond");
+
+  // a clock that does not move, or goes back, frees nothing
+  var c = SlidingWindow.per(1u32, Duration.fromSeconds(1i64));
+  expectInt(ns(c.check(at(5000i64), 1u32)), 0i64, "still: taken");
+  expectInt(ns(c.check(at(5000i64), 1u32)), sec, "still: same instant, nothing freed");
+  expectInt(ns(c.check(at(1000i64), 1u32)), sec + 4000i64, "still: a clock set back frees nothing");
+
+  // a year idle, then the whole limit and no more
+  var y = SlidingWindow.per(3u32, Duration.fromSeconds(1i64));
+  expectInt(ns(y.check(at(0i64), 3u32)), 0i64, "a year: burst taken");
+  let year = 365i64 * 24i64 * 3600i64 * sec;
+  expectInt(i64.from(y.available(at(year))), 3i64, "a year later: the limit again");
+  expectInt(ns(y.check(at(year), 4u32)), -1i64, "a year: above the limit is never");
+
+  // a request above the limit is never, and takes nothing
+  var big = SlidingWindow.per(3u32, Duration.fromSeconds(1i64));
+  expectInt(ns(big.check(at(0i64), 4u32)), -1i64, "n above the limit is never");
+  expectInt(ns(big.reserve(at(0i64), 4u32)), -1i64, "reserve says never too");
+  expectInt(i64.from(big.available(at(0i64))), 3i64, "and took nothing");
+
+  // a limit of zero grants nothing
+  var z = SlidingWindow.per(0u32, Duration.fromSeconds(1i64));
+  expectInt(ns(z.check(at(0i64), 1u32)), -1i64, "limit 0: never");
+  expectInt(ns(z.check(at(0i64), 0u32)), 0i64, "limit 0: asking for none is fine");
+
+  // reservations queue in order, a window apart
+  var r = SlidingWindow.per(1u32, Duration.fromSeconds(1i64));
+  expectInt(ns(r.reserve(at(0i64), 1u32)), 0i64, "queue: first now");
+  expectInt(ns(r.reserve(at(0i64), 1u32)), sec, "queue: second after one window");
+  expectInt(ns(r.reserve(at(0i64), 1u32)), 2i64 * sec, "queue: third after two");
+  expectInt(ns(r.reserve(at(sec / 2i64), 1u32)), 5i64 * sec / 2i64, "queue: a fourth half a second on");
+  expectInt(ns(r.check(at(3i64 * sec), 1u32)), sec, "queue: the fourth went at 3 s, so a check there waits a window");
+  expectInt(i64.from(r.available(at(3i64 * sec + 1i64))), 0i64, "queue: and the window is spent");
+  expectInt(ns(r.check(at(4i64 * sec), 1u32)), 0i64, "queue: a window after the last, a check passes");
+
+  // fresh gives an empty window of the same settings
+  let f = r.fresh();
+  var f2 = f;
+  expectInt(ns(f2.check(at(0i64), 1u32)), 0i64, "fresh: empty");
+  done()
+}

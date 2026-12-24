@@ -187,19 +187,30 @@ pub struct Safetensors {
       case let Some(t) {
         if t.dtype == ST_I32 { return None; }
         let b = self.bytesOf(file, t);
-        var out = List[f32].withCapacity(t.elements());
-        var i = 0usize;
+        let n = t.elements();
+        // Written in place into a list of the right length, with the element type chosen once, so the loops are
+        // plain loads and stores (a push per element, with its capacity check, and a type test per element, were
+        // 3.3x the Rust reader; row 1697 part 7)
+        var out = List[f32]();
+        out.resize(n, 0.0f32);
+        let dp = out.viewMut() as *f32;
+        let sp = b as *u8;
         if t.dtype == ST_F32 {
-          while i < t.elements() {
-            let w = u32.from(b[4usize * i]) | (u32.from(b[4usize * i + 1usize]) << 8u32)
-              | (u32.from(b[4usize * i + 2usize]) << 16u32) | (u32.from(b[4usize * i + 3usize]) << 24u32);
-            out.push(f32.fromBits(w));
+          trust mem.moveRaw[u8](dp as *u8, sp, 4usize * n);
+        } else if t.dtype == ST_BF16 {
+          var i = 0usize;
+          while i < n {
+            var h = 0u16;
+            trust mem.moveRaw[u8]((&uni h) as *u8, sp + (2usize * i), 2usize);
+            trust mem.writeRaw[f32](dp + i, bfloat16BitsToF32(h));
             i = i + 1usize;
           }
         } else {
-          while i < t.elements() {
-            let h = u16.from(b[2usize * i]) | (u16.from(b[2usize * i + 1usize]) << 8u16);
-            if t.dtype == ST_BF16 { out.push(bfloat16BitsToF32(h)); } else { out.push(halfBitsToF32(h)); }
+          var i = 0usize;
+          while i < n {
+            var h = 0u16;
+            trust mem.moveRaw[u8]((&uni h) as *u8, sp + (2usize * i), 2usize);
+            trust mem.writeRaw[f32](dp + i, halfBitsToF32(h));
             i = i + 1usize;
           }
         }
@@ -363,7 +374,10 @@ pub fn parseSafetensors(file: &Array[u8]) Result[Safetensors, SafetensorsError] 
       }
       continue;
     }
-    let tv = root.get(key);
+    // This member's own value, found by its place: a lookup by name scans the members, which for a header of
+    // thousands of tensors is most of the parse. Only a name already seen is looked up by name, since that
+    // finds the first member of the name, as it always has
+    let tv = if out.byName.contains(key) { root.get(key) } else { root.valueAt(k - 1usize) };
     var info = TensorInfo(String.from(key), 0u32, List[usize](), 0usize, 0usize);
     match tv {
       case let Some(t) {

@@ -1,0 +1,108 @@
+// The system's watch limit makes the Linux watcher rescan, and the rescan is reported (row 1529). The limit is a system
+// setting (fs.inotify.max_user_watches) that a test must not change on a shared machine, so the real check runs only
+// when CONE_FSWATCH_WATCHLIMIT=<n> names the limit the machine has been set to (the bench VM job lowers it to n with sudo,
+// and puts it back): the watcher is armed on an almost empty tree, then n + 100 folders appear, more than the system will
+// watch; the batches that come must hold a `Rescanned`, and skipped() counts the folders left unwatched. Without the
+// variable (or on Windows, which has no such limit) the test passes with nothing to check.
+
+mod watchlimittest;
+
+import testing use *;
+import collections use List, String;
+import path use Path;
+import fs;
+import time use Duration;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import actors;
+import aio;
+import fswatch use *;
+import libc;
+import stdio use printStr;
+
+actor Watchdog {
+  pub async fn guard(self) {
+    let z = await aio.sleep(Duration.fromSeconds(60i64));
+    printStr("WATCHDOG: a wait never ended\n");
+    libc.exit(2i32);
+  }
+}
+
+fn limitSet() u32 trust {
+  let val = libc.getenv("CONE_FSWATCH_WATCHLIMIT");
+  if val as usize == 0usize { return 0u32; }
+  var n = 0u32;
+  var p = val;
+  while *p >= 48u8 && *p <= 57u8 {
+    n = n * 10u32 + u32.from(*p - 48u8);
+    p = p + 1;
+  }
+  n
+}
+
+actor Filler {
+  pub async fn run(self, root: Path, n: u32, out: OneshotSender[u64]) {
+    var o = WatchOptions.defaults();
+    o.backend = WatchBackend.Native;
+    o.recursive = true;
+    o.debounce = Duration.fromMillis(100i64);
+    var l = List[Path]();
+    l.push(root.clone());
+    var seen = 0u64;
+    match await Watcher.over(&l, &o) {
+      case let Ok(w) {
+        var i = 0u32;
+        while i < n + 100u32 {
+          var name = String.from("d");
+          name.appendUInt(u64.from(i));
+          _ = fs.makeDir(&root.join(name.view()));
+          i = i + 1u32;
+        }
+        var rounds = 0u32;
+        while seen == 0u64 && rounds < 30u32 {
+          match await w.next() {
+            case let Ok(batch) {
+              each c in batch {
+                match c {
+                  case is Rescanned { seen = 1u64; }
+                  else {}
+                }
+              }
+            }
+            case is Err { rounds = 99u32; }
+          }
+          rounds = rounds + 1u32;
+        }
+        let sk = await w.skipped();
+        if seen == 1u64 && sk == 0usize { seen = 2u64; }    // a rescan, but no folder counted as left unwatched
+        w.close();
+      }
+      case is Err { seen = 777u64; }
+    }
+    var d = out;
+    d.send(seen);
+  }
+}
+
+fn main() i32 {
+  initAll();
+  let n = limitSet();
+  if n == 0u32 {
+    expectUInt(1u64, 1u64, "no watch limit is set for this run (CONE_FSWATCH_WATCHLIMIT): nothing to check");
+    return done();
+  }
+  actors.configure(actors.Options(workers: 1u32));
+  var root = Path.from("");
+  var temp: Option[fs.TempDir] = None;
+  match fs.tempDir() {
+    case var Ok(t) { root = t.path().clone(); temp = Some[fs.TempDir](t); }
+    case is Err { require(false, "tempDir"); }
+  }
+  let dog = Watchdog();
+  dog.guard();
+  var tx: OneshotSender[u64];
+  var rx: OneshotReceiver[u64];
+  tx, rx = Oneshot[u64].make();
+  Filler().run(root.clone(), n, tx);
+  expectUInt(rx.recv() || 0u64, 1u64, "reaching the system's watch limit is reported as Rescanned, and skipped() counts the folders");
+  done()
+}

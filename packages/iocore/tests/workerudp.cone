@@ -51,8 +51,20 @@ struct Ev {
   hi: u32;
 }
 
+// macOS's struct kevent
+struct Kev {
+  pub ident: usize;
+  pub filter: i16;
+  pub flags: u16;
+  pub fflags: u32;
+  pub data: i64;
+  pub udata: usize;
+}
+
 extern {
   fn @c epoll_create1(flags: i32) i32;
+  fn @c kqueue() i32;
+  fn @c kevent(kq: i32, changes: *Kev, nchanges: i32, events: *Kev, nevents: i32, limit: *i64) i32;
   fn @c epoll_wait(epfd: i32, events: *Ev, max: i32, timeout: i32) i32;
   fn @c close(fd: i32) i32;
   fn @c(system) CreateIoCompletionPort(h: usize, port: usize, key: usize, threads: u32) usize;
@@ -60,16 +72,18 @@ extern {
   fn @c(system) CloseHandle(h: usize) i32;
 }
 
-// The test's port: Linux's epoll instance, Windows' completion port
-fn openPort() usize {
+// The test's port: Linux's epoll instance, macOS's kqueue, Windows' completion port
+fn openPort() usize trust {
   #if #os == .windows {
     CreateIoCompletionPort(0xFFFFFFFFFFFFFFFFusize, 0usize, 0usize, 1u32)
+  } #elif #os == .macos {
+    usize.from(kqueue())
   } #else {
     usize.from(epoll_create1(0i32))
   }
 }
 
-fn closePort(port: usize) {
+fn closePort(port: usize) trust {
   #if #os == .windows {
     CloseHandle(port);
   } #else {
@@ -79,7 +93,7 @@ fn closePort(port: usize) {
 
 // Wait up to ms for the port's next event and give it to the table; what it
 // answers is appended to out. False when nothing came
-fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool {
+fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool trust {
   #if #os == .windows {
     var bytes = 0u32;
     var key = 0usize;
@@ -87,6 +101,12 @@ fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool {
     GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
     if ovp == 0usize {return false;}
     sh.udpCompleted(ovp as *OpCore, bytes, out);
+    true
+  } #elif #os == .macos {
+    var ev = Kev(0usize, 0i16, 0u16, 0u32, 0i64, 0usize);
+    var limit: Array[i64, 2] = [i64.from(ms / 1000u32), i64.from(ms % 1000u32) * 1000000i64];
+    if kevent(i32.from(port), null, 0i32, &mut ev as *Kev, 1i32, &mut limit as *i64) < 1i32 {return false;}
+    sh.udpReady(u32.from(ev.udata & 0xFFFFFFFFusize), u32.from(ev.udata >> 32usize), eventBits(&mut ev as usize), out);
     true
   } #else {
     var ev = Ev(0u32, 0u32, 0u32);
@@ -119,7 +139,7 @@ fn portOf(lp: &uni Loop, h: Handle) u16 {
   }
 }
 
-fn recvFromOn(pool: &OpPool[Ask], h: Handle) *OpCore {
+fn recvFromOn(pool: &OpPool[Ask], h: Handle) *OpCore trust {
   let r = pool.take(Ask(1u64));
   let c = &mut (*r).core as *OpCore as &uni OpCore;
   c.kind = diag.kindRecvFrom;
@@ -129,7 +149,7 @@ fn recvFromOn(pool: &OpPool[Ask], h: Handle) *OpCore {
 }
 
 // A batch receive, n buffers of 64 bytes of room
-fn recvManyOn(pool: &OpPool[Ask], h: Handle, n: usize) *OpCore {
+fn recvManyOn(pool: &OpPool[Ask], h: Handle, n: usize) *OpCore trust {
   let r = pool.take(Ask(2u64));
   let c = &mut (*r).core as *OpCore as &uni OpCore;
   c.kind = diag.kindRecvMany;
@@ -144,7 +164,7 @@ fn recvManyOn(pool: &OpPool[Ask], h: Handle, n: usize) *OpCore {
   r as *OpCore
 }
 
-fn sendToOn(pool: &OpPool[Ask], h: Handle, port: u16, text: &Array[u8]) *OpCore {
+fn sendToOn(pool: &OpPool[Ask], h: Handle, port: u16, text: &Array[u8]) *OpCore trust {
   let r = pool.take(Ask(3u64));
   let c = &mut (*r).core as *OpCore as &uni OpCore;
   c.kind = diag.kindSendTo;
@@ -204,7 +224,7 @@ fn gone(pool: &OpPool[Ask], p: *OpCore) Held {
   held
 }
 
-fn main() i32 {
+fn main() i32 trust {
   initAll();
   let port = openPort();
   var lp = Loop.mustMake();
@@ -325,7 +345,8 @@ fn main() i32 {
       let bg = gone(&pool, b);
       out.clear();
     }
-    // The receiver sees them in that order
+    // The receiver sees them in that order (macOS: once a thread of the system's own has delivered them)
+    thread.sleep(Duration.fromMillis(30i64));
     let r1 = recvFromOn(&pool, rx);
     expectUInt(u64.from(start(&sh, rx, r1)), u64.from(issueDone), "6: the first datagram is there");
     let r2 = recvFromOn(&pool, rx);

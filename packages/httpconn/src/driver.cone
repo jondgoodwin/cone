@@ -492,8 +492,9 @@ pub struct Driver {
     // 'feed' go on with what the layer holds; and a layer that failed in
     // 'transmit' (a pool refusal) is read at once
     let again = {
-      let c = self.conns.borrowAt(i).unwrap();
-      (c.feedHeld && coreCredit(c) >= self.feedNeed(c)) || lay(c).failed()
+      let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+      let need = feedNeedOf(cfg.recvFor(c.isH2), c);
+      (c.feedHeld && coreCredit(c) >= need) || lay(c).failed()
     };
     if again {self.markDirty(i);}
     self.layerCall(lp, i);
@@ -552,7 +553,10 @@ pub struct Driver {
   // taken), so the end is never fed ahead of a record the credit stopped
   fn feed(self: &uni, lp: &uni Loop, i: u32, now: Instant) {
     // The layer's own calls may reshape the pool, so each use of the entry borrows it afresh
-    let need = self.feedNeed(self.conns.borrowAt(i).unwrap());
+    let need = {
+      let c0 = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
+      feedNeedOf(cfg.recvFor(c0.isH2), c0)
+    };
     (match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}}).feedHeld = false;
     while self.conns.borrowAt(i).unwrap().decided {
       // A core that has ended takes and drops what it is given, so it never holds
@@ -567,13 +571,13 @@ pub struct Driver {
       if b.len() == 0usize {break;}
       coreInput((match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}}), b, now);
     }
-    let ended = lay(self.conns.borrowAt(i).unwrap()).peerEnded();
+    let ended = lay((match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}})).peerEnded();
     let c = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if ended && !c.eofFed {
       c.eofFed = true;
       coreInput(c, IoBuf(), now);
     }
-    if lay(self.conns.borrowAt(i).unwrap()).failed() {
+    if lay((match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}})).failed() {
       self.layerFailed(lp, i);
     }
   }
@@ -583,9 +587,8 @@ pub struct Driver {
   // plaintext. A Plain layer's buffers are at most 'recvSize', so a plain
   // connection with a small 'maxBuffered' is not made to wait for more credit
   // than it can ever have
-  fn feedNeed(self: &, c: &Conn) usize {
-    let rs = cfg.recvFor(c.isH2);
-    if rs > feedRecord || !lay(c).givesRecords() {rs} else {feedRecord}
+  fn feedNeed(self: &, c: &uni Conn) usize {
+    feedNeedOf(cfg.recvFor(c.isH2), c)
   }
 
   // The layer has failed: its text is the reason, a pool refusal (the layer's
@@ -1135,7 +1138,7 @@ pub struct Driver {
   // Everything sent and taken by the kernel: a server's answered requests
   // are done
   fn flushDone(self: &uni, lp: &uni Loop, i: u32) {
-    let c0 = self.conns.borrowAt(i).unwrap();
+    let c0 = match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if c0.flushing.len() == 0usize || !flushedOf(c0) {return;}
     while true {
       // taken again each turn: finishReq changes the pools
@@ -1148,7 +1151,7 @@ pub struct Driver {
   }
 
   // (HTTP/1.1: HTTP/2's requests are done by their own marks, flushDone2)
-  fn flushed(self: &, i: u32) bool {flushedOf(self.conns.borrowAt(i).unwrap())}
+  fn flushed(self: &uni, i: u32) bool {flushedOf((match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}}))}
 
   // A request waiting to send its body hears when it may
   fn writable(self: &uni, i: u32) {
@@ -1260,7 +1263,7 @@ pub struct Driver {
       var l = self.takeLayer(i);
       l.closeSend();
       self.putLayer(i, l);
-      if lay(self.conns.borrowAt(i).unwrap()).pending() > 0usize {
+      if lay((match self.conns.borrowUniAt(i) {case let Some(v) {v} case is None {panic("unwrap of None")}})).pending() > 0usize {
         self.transmit(lp, i, now);
         return;
       }
@@ -2283,10 +2286,10 @@ pub struct Driver {
   /// What a connection's layer says of itself, for diagnostics: `plain`, or a
   /// TLS session's version, cipher, ALPN and handshake time; empty when the
   /// connection names none.
-  pub fn layerInfo(self: &, conn: ConnId) String {
+  pub fn layerInfo(self: &uni, conn: ConnId) String {
     let ci = self.connIndex(conn);
     if ci == noEntry {return String();}
-    lay(self.conns.borrowAt(ci).unwrap()).describe()
+    lay((match self.conns.borrowUniAt(ci) {case let Some(v) {v} case is None {panic("unwrap of None")}})).describe()
   }
 
   /// The address a connection is connected to (the one being tried, while
@@ -2428,7 +2431,11 @@ fn toFlushingOf(c: &uni Conn, r: &uni Req, ri: u32) {
   if c.current == ri {c.current = noEntry;}
 }
 
-fn flushedOf(c: &Conn) bool {
+fn feedNeedOf(rs: usize, c: &uni Conn) usize {
+  if rs > feedRecord || !lay(c).givesRecords() {rs} else {feedRecord}
+}
+
+fn flushedOf(c: &uni Conn) bool {
   c.sendsOut == 0u32 && c.core.queued() == 0usize && lay(c).pending() == 0usize
 }
 

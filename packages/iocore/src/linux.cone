@@ -1,4 +1,6 @@
 // Linux: everything iocore asks of the OS, in one place, beside windows.cone.
+// macOS too, but for what it does its own way, which is darwin.cone's: there
+// 'epoll' below is a kqueue, whose events are given epoll's form.
 // The loop is an epoll instance, with an eventfd that other threads wake it
 // by (their packets wait in a queue of the Port, under a lock, and the
 // eventfd says there are some) and a timerfd that ends its wait on time.
@@ -133,10 +135,18 @@ struct AddrInfoLx {
   pub addrlen: u32;
   /// Padding that the C struct has after ai_addrlen.
   pub pad: u32;
+  // macOS has the name before the address
+  #if #os == .macos {
+  /// ai_canonname: the host's canonical name, when it was asked for; otherwise null.
+  pub canonname: *u8;
+  /// ai_addr: the socket address of this result.
+  pub addr: *u8;
+  } #else {
   /// ai_addr: the socket address of this result.
   pub addr: *u8;
   /// ai_canonname: the host's canonical name, when it was asked for; otherwise null.
   pub canonname: *u8;
+  }
   /// ai_next: the next result in the list, or null at the end.
   pub next: *AddrInfoLx;
 }
@@ -162,7 +172,11 @@ extern {
   fn @c("sendmsg") sysSendmsg(fd: i32, msg: *MsgHdrLx, flags: i32) i64;
   fn @c("recvmmsg") sysRecvmmsg(fd: i32, msgs: *MmsgHdrLx, vlen: u32, flags: i32, timeout: *u8) i32;
   fn @c("open") sysOpen(path: *u8, flags: i32, mode: u32) i32;
-  fn @c("fcntl") sysFcntl(fd: i32, cmd: i32, arg: i32) i32 trust;
+  #if #os == .macos {
+    fn @c("cone_fcntl") sysFcntl(fd: i32, cmd: i32, arg: i32) i32 trust;
+  } #else {
+    fn @c("fcntl") sysFcntl(fd: i32, cmd: i32, arg: i32) i32 trust;
+  }
   fn @c("syscall") sysSyscall(n: i64, a: i64, b: i64) i64;
   fn @c("waitid") sysWaitid(idtype: i32, id: u32, info: *u8, options: i32) i32;
   fn @c("signal") sysSignal(sig: i32, handler: usize) usize;
@@ -196,28 +210,37 @@ const datumTimer = 2u32;
 // Sockets
 const afInetLx = 2i32;
 const sockStreamLx = 1i32;
-const solSocketLx = 1i32;
-const soReuseAddr = 2i32;
-const soError = 4i32;
-const soLingerLx = 13i32;
-const soKeepAliveLx = 9i32;                         // SO_KEEPALIVE
-const tcpKeepIdleLx = 4i32;                         // TCP_KEEPIDLE, seconds
-const tcpKeepIntvlLx = 5i32;                        // TCP_KEEPINTVL, seconds
-const tcpKeepCntLx = 6i32;                          // TCP_KEEPCNT
-const tcpUserTimeoutLx = 18i32;                     // TCP_USER_TIMEOUT, milliseconds
-const msgNoSignal = 0x4000i32;
+const solSocketLx = #if #os == .macos {0xFFFFi32} #else {1i32};
+const soReuseAddr = #if #os == .macos {0x0004i32} #else {2i32};
+const soError = #if #os == .macos {0x1007i32} #else {4i32};
+const soLingerLx = #if #os == .macos {0x0080i32} #else {13i32};
+const soKeepAliveLx = #if #os == .macos {0x0008i32} #else {9i32};    // SO_KEEPALIVE
+const tcpKeepIdleLx = #if #os == .macos {0x10i32} #else {4i32};      // TCP_KEEPIDLE (macOS: TCP_KEEPALIVE), seconds
+const tcpKeepIntvlLx = #if #os == .macos {0x101i32} #else {5i32};    // TCP_KEEPINTVL, seconds
+const tcpKeepCntLx = #if #os == .macos {0x102i32} #else {6i32};      // TCP_KEEPCNT
+const tcpUserTimeoutLx = #if #os == .macos {0x80i32} #else {18i32};  // TCP_USER_TIMEOUT, milliseconds; macOS: TCP_RXT_CONNDROPTIME, seconds
+const userTimeoutMs = #if #os == .macos {1000i64} #else {1i64};      // what one of its units is
+const msgNoSignal = #if #os == .macos {0i32} #else {0x4000i32};      // macOS: the socket's own SO_NOSIGPIPE does it
 const msgPeek = 2i32;
 const msgDontwait = 0x40i32;                        // this call never blocks (recvmmsg's flags)
 const msgTrunc = 0x20i32;                          // recvfrom answers the datagram's whole length, even when it was cut
 const shutWr = 1i32;
-const inprogress = 115i32;
+const inprogress = #if #os == .macos {36i32} #else {115i32};
+
+// The size of one event as a wait takes it into the loop's block: macOS's
+// arrive as its own struct, the larger
+fn eventSize() usize {
+  #if #os == .macos {mem.sizeof[KEvent]()} #else {mem.sizeof[EpollEvent]()}
+}
 
 // Files
 const oRdonly = 0i32;
 const oRdwr = 2i32;
-const oCreat = 0x40i32;
-const oTrunc = 0x200i32;
-const fDupfdCloexec = 1030i32;
+const oCreat = #if #os == .macos {0x200i32} #else {0x40i32};
+const oTrunc = #if #os == .macos {0x400i32} #else {0x200i32};
+const oCloexec = #if #os == .macos {0x1000000i32} #else {0x80000i32};
+const oNonblock = #if #os == .macos {4i32} #else {0x800i32};
+const fDupfdCloexec = #if #os == .macos {67i32} #else {1030i32};
 const pPidfd = 3i32;                                // P_PIDFD
 const wExited = 4i32;                               // WEXITED
 const wNoHang = 1i32;                               // WNOHANG
@@ -231,9 +254,9 @@ const sIfdir = 0x4000u32;
 
 // errno values the loop tells apart
 const eintr = 4i32;
-const eagain = 11i32;
-const econnaborted = 103i32;
-const enotconn = 107i32;
+const eagain = #if #os == .macos {35i32} #else {11i32};
+const econnaborted = #if #os == .macos {53i32} #else {103i32};
+const enotconn = #if #os == .macos {57i32} #else {107i32};
 
 // The errno of the call that has just failed
 fn lastErrno() i32 {trust *libc.errno()}
@@ -258,7 +281,7 @@ fn lxSystemText(code: u32) String {
   out
 }
 
-const eaiSystem = 0i32 - 11i32;                     // EAI_SYSTEM: the errno says why
+const eaiSystem = #if #os == .macos {11i32} #else {-11i32};     // EAI_SYSTEM: the errno says why
 
 // A getaddrinfo failure as an IoError's number: its EAI_ number kept as a u32
 // (ioerror's gaiNumber, the numbers from its 'gaiFloor' up), or for
@@ -297,13 +320,16 @@ fn cstrCopy(s: &Array[u8]) *u8 {
 // The loop's descriptors
 // ---------------------------------------------------------------------------
 
-// A descriptor, as the loop's tables hold it
-fn fdOf(raw: usize) i32 {i32.from(raw)}
+// A descriptor, as the loop's tables hold it (macOS: a child's holds its process
+// id above it, darwin.cone)
+fn fdOf(raw: usize) i32 {
+  #if #os == .macos {i32.from(raw & 0x7FFFFFFFusize)} #else {i32.from(raw)}
+}
 
 // Add fd to the loop's epoll instance for the datum: edge triggered for
 // reading and writing both, and for the peer's close; a socket
 fn lxWatch(epfd: usize, fd: usize, entry: u32, gen: u32) u32 {
-  #if #os == .windows {errorInvalidParameter} #else {
+  #if #os == .windows {errorInvalidParameter} #elif #os == .macos {macWatch(fdOf(epfd), fd, entry, gen)} #else {
   var ev = EpollEvent(epollIn | epollOut | epollRdHup | epollEt, entry, gen);
   if trust epoll_ctl(fdOf(epfd), epollCtlAdd, fdOf(fd), &mut ev as *EpollEvent) != 0i32 {return u32.from(lastErrno());}
   0u32
@@ -312,16 +338,25 @@ fn lxWatch(epfd: usize, fd: usize, entry: u32, gen: u32) u32 {
 
 // fd taken out of epfd's watch. The result is ignored: ENOENT or EBADF mean it was not there, and the caller closes anyway
 fn lxUnwatch(epfd: usize, fd: usize) {
-  #if #os == .windows {return;} #else {
+  #if #os == .windows {return;} #elif #os == .macos {macUnwatch(fdOf(epfd), fd);} #else {
   trust epoll_ctl(fdOf(epfd), epollCtlDel, fdOf(fd), null);
   }
 }
 
 // A level-triggered watch on a descriptor of the loop's own
 fn lxWatchOwn(epfd: usize, fd: usize, datum: u32) bool {
-  #if #os == .windows {false} #else {
+  #if #os != .linux {false} #else {
   var ev = EpollEvent(epollIn, datum, 0u32);
   trust epoll_ctl(fdOf(epfd), epollCtlAdd, fdOf(fd), &mut ev as *EpollEvent) == 0i32
+  }
+}
+
+// The wait on a loop's port ended, or its next one: any thread. 'wake' is the
+// eventfd (Linux) or the loop's kqueue (macOS)
+fn lxRing(wake: usize) {
+  #if #os == .windows {return;} #elif #os == .macos {macRing(fdOf(wake));} #else {
+  var one = 1u64;
+  trust sysWrite(fdOf(wake), &mut one as *u8, 8usize);
   }
 }
 
@@ -329,7 +364,7 @@ fn lxWatchOwn(epfd: usize, fd: usize, datum: u32) bool {
 // the kernel; zeros if the system cannot say (threadTimes). getrusage's
 // RUSAGE_THREAD: a struct rusage of 18 words, its first two timevals these
 fn lxThreadTimes() u64, u64 {
-  #if #os == .windows {0u64, 0u64} #else {
+  #if #os == .windows {0u64, 0u64} #elif #os == .macos {macThreadTimes()} #else {
   let ru = trust libc.calloc(18usize, 8usize) as *u64;
   if ru as usize == 0usize {return 0u64, 0u64;}
   var user = 0u64;
@@ -346,8 +381,12 @@ fn lxThreadTimes() u64, u64 {
 // The epoll instance, an eventfd to wake it by and a timerfd to end its wait
 // on time, the last two watched: 0 and the three descriptors, or the error
 // number that stopped them and zeros. (Each is closed by whoever fails here.)
+// macOS: one kqueue is the first two, and there is no third
 fn lxOpen() u32, usize, usize, usize {
-  #if #os == .windows {errorInvalidParameter, 0usize, 0usize, 0usize} #else {
+  #if #os == .windows {errorInvalidParameter, 0usize, 0usize, 0usize} #elif #os == .macos {
+  let code, kq = macOpen();
+  code, kq, kq, 0usize
+  } #else {
   let ep = epoll_create1(epollCloexec);
   if ep < 0i32 {return u32.from(lastErrno()), 0usize, 0usize, 0usize;}
   let ev = eventfd(0u32, nonBlock | epollCloexec);
@@ -392,11 +431,94 @@ fn socketKind(k: u32) bool {
 }
 
 // A pidfd for process pid (pidfd_open, syscall 434; Linux 5.3 and later,
-// close-on-exec): the descriptor, or -1 with errno set
+// close-on-exec): the descriptor, or -1 with errno set. macOS: what stands for
+// one (darwin.cone, A CHILD)
 fn sysPidfdOpen(pid: i64) i64 {
-  #if #os == .windows {-1i64} #else {
+  #if #os == .windows {-1i64} #elif #os == .macos {macChildOpen(pid)} #else {
   trust sysSyscall(434i64, pid, 0i64)
   }
+}
+
+// What waiting for a child came to
+const reapNot = 0u32;                               // it has not ended
+const reapDone = 1u32;                              // it had, and is waited for: its exit code, or 0 and the signal
+const reapFailed = 2u32;                            // the error number, in the signal's place
+
+// The child of a handle's raw value waited for, without blocking: the pidfd is
+// readable when the process has ended, and waitid reaps it and says how. A
+// siginfo_t is 128 bytes: si_code at 8, si_pid at 16, si_status at 24; si_pid
+// stays 0 when nothing has ended yet
+fn reapChild(raw: usize) u32, usize, u32 {
+  #if #os == .windows {reapFailed, 0usize, errorInvalidParameter} #elif #os == .macos {macReapChild(raw)} #else {
+  let fd = u32.from(fdOf(raw));
+  var si = Array[i32, 32]() <- fill 0i32;
+  var rc = trust sysWaitid(pPidfd, fd, &mut si as *u8, wExited | wNoHang);
+  while rc < 0i32 && lastErrno() == eintr {rc = trust sysWaitid(pPidfd, fd, &mut si as *u8, wExited | wNoHang);}
+  if rc < 0i32 {return reapFailed, 0usize, u32.from(lastErrno());}
+  if si[4] == 0i32 {return reapNot, 0usize, 0u32;}
+  if si[2] == cldExited {return reapDone, usize.from(si[6]), 0u32;}
+  // Killed by a signal (dumped or not): no exit code
+  reapDone, 0usize, u32.from(si[6])
+  }
+}
+
+// A socket of the family and kind, non-blocking and close-on-exec: the
+// descriptor, or below 0 with errno set
+fn newSocket(family: i32, kind: i32) i32 {
+  #if #os == .windows {-1i32} #elif #os == .macos {macSocket(family, kind)} #else {
+  sysSocket(family, kind | nonBlock | epollCloexec, 0i32)
+  }
+}
+
+// A connection taken from the listener fd, its socket as newSocket makes one: or
+// below 0 with errno set, EAGAIN when none waits. One that its peer ended while
+// it waited is passed over
+fn acceptOne(fd: i32) i32 {
+  #if #os == .windows {-1i32} #else {
+  while true {
+    let s = #if #os == .macos {cone_accept(fd)} #else {trust sysAccept4(fd, null, null, nonBlock | epollCloexec)};
+    if s >= 0i32 {return s;}
+    let e = lastErrno();
+    if e != eintr && e != econnaborted {return s;}
+  }
+  -1i32
+  }
+}
+
+// One datagram from fd into the room at buf, its sender into addr: its whole
+// length, more than the room if it was cut
+fn recvDatagram(fd: i32, buf: *u8, room: usize, addr: *SocketAddr) i64 {
+  #if #os == .windows {-1i64} #else {
+  var n = 0i64;
+  while true {
+    trust (*addr).size = 28i32;
+    let len = trust (&mut (*addr).size as *u32);
+    n = #if #os == .macos {macRecvfrom(fd, buf, room, addr as *u8, len)} #else {trust sysRecvfrom(fd, buf, room, msgTrunc, addr as *u8, len)};
+    if n >= 0i64 || lastErrno() != eintr {break;}
+  }
+  n
+  }
+}
+
+// The segments of a gather, cnt at spans, sent on fd: how many bytes the socket
+// took, or below 0 with errno set
+fn sendSpans(fd: i32, spans: *Span, cnt: usize) i64 {
+  #if #os == .windows {-1i64} #elif #os == .macos {macSendSpans(fd, spans, cnt)} #else {
+  var msg = MsgHdrLx(null, 0u32, 0u32, spans, cnt, null, 0usize, 0i32, 0i32);
+  trust sysSendmsg(fd, &mut msg as *MsgHdrLx, msgNoSignal)
+  }
+}
+
+// A file opened, close-on-exec: the descriptor, or below 0 with errno set
+fn openRaw(path: *u8, flags: i32, mode: u32) i32 {
+  #if #os == .macos {trust cone_open(cstr.fromPtr(path), flags | oCloexec, mode)} #else {trust sysOpen(path, flags | oCloexec, mode)}
+}
+
+// The descriptor made non-blocking: 0, or the error number
+fn makeNonBlocking(fd: i32) u32 {
+  let fl = sysFcntl(fd, fGetfl, 0i32);
+  if fl < 0i32 || sysFcntl(fd, fSetfl, fl | oNonblock) < 0i32 {return u32.from(lastErrno());}
+  0u32
 }
 
 
@@ -457,7 +579,26 @@ fn lxAdopt(lp: &uni Loop, fd: usize, kind: u32, family: u16, worker: usize = 0us
 // told from one that fitted exactly. The count taken (at least 1); 0 when no
 // buffer has room; or -1 with errno set (EAGAIN when none is waiting)
 fn lxRecvMany(fd: i32, r: &mut OpCore) i64 {
-  #if #os == .windows {-1i64} #else {
+  #if #os == .windows {-1i64} #elif #os == .macos {
+  // No recvmmsg: a call for each
+  var spans = Array[Span, 64]() <- fill Span(null, 0usize);
+  let sp = &mut spans as *Span;
+  let cnt = r.batchSpans(sp, recvBatch);
+  var k = 0usize;
+  while k < cnt {
+    let room = trust (*(sp + k)).len;
+    var from = SocketAddr(Array[u8, 28]() <- fill 0u8, 0i32);
+    let n = trust recvDatagram(fd, (*(sp + k)).base, room, &mut from as *SocketAddr);
+    if n < 0i64 {
+      if k == 0usize {return -1i64;}
+      break;
+    }
+    let cut = usize.from(n) > room;
+    r.batchPut(k, if cut {room} else {usize.from(n)}, cut, from);
+    k = k + 1usize;
+  }
+  i64.from(k)
+  } #else {
   var spans = Array[Span, 64]() <- fill Span(null, 0usize);
   var names = Array[SocketAddr, 64]() <- fill SocketAddr(Array[u8, 28]() <- fill 0u8, 0i32);
   var msgs = Array[MmsgHdrLx, 64]() <- fill MmsgHdrLx(MsgHdrLx(null, 0u32, 0u32, null, 0usize, null, 0usize, 0i32, 0i32), 0u32, 0u32);
@@ -524,28 +665,11 @@ fn lxTry(lp: &uni Loop, p: *OpCore, at: Instant) u32 {
     return triedDone;
   }
   if k == diag.kindWaitChild {
-    // The pidfd is readable when the process has ended: waitid reaps it and
-    // says how. A siginfo_t is 128 bytes: si_code at 8, si_pid at 16, si_status
-    // at 24; si_pid stays 0 when nothing has ended yet
-    var si = Array[i32, 32]() <- fill 0i32;
-    var rc = trust sysWaitid(pPidfd, u32.from(fd), &mut si as *u8, wExited | wNoHang);
-    while rc < 0i32 && lastErrno() == eintr {rc = trust sysWaitid(pPidfd, u32.from(fd), &mut si as *u8, wExited | wNoHang);}
-    if rc < 0i32 {
-      let e = lastErrno();
-      r.dequeued = at;
-      lp.unlinkSide(p);
-      lp.decide(p, diag.outcomeFailed, 0usize, u32.from(e));
-      return triedDone;
-    }
-    if si[4] == 0i32 {return triedWait;}
+    let how, n, code = reapChild((lp.handles.borrowAt(ei).unwrap()).raw);
+    if how == reapNot {return triedWait;}
     r.dequeued = at;
     lp.unlinkSide(p);
-    if si[2] == cldExited {
-      lp.decide(p, diag.outcomeDone, usize.from(si[6]), 0u32);
-    } else {
-      // Killed by a signal (dumped or not): no exit code, the signal in 'code'
-      lp.decide(p, diag.outcomeDone, 0usize, u32.from(si[6]));
-    }
+    lp.decide(p, if how == reapDone {diag.outcomeDone} else {diag.outcomeFailed}, n, code);
     return triedDone;
   }
 
@@ -616,8 +740,7 @@ fn lxTry(lp: &uni Loop, p: *OpCore, at: Instant) u32 {
     var failed = 0i32;
     while r.done < len && failed == 0i32 {
       let cnt = r.gatherSpans(r.done, &mut spans as *Span, gatherBatch);
-      var msg = MsgHdrLx(null, 0u32, 0u32, &mut spans as *Span, cnt, null, 0usize, 0i32, 0i32);
-      let n = trust sysSendmsg(fd, &mut msg as *MsgHdrLx, msgNoSignal);
+      let n = sendSpans(fd, &mut spans as *Span, cnt);
       if n >= 0i64 {
         r.done = r.done + usize.from(n);
       } else {
@@ -660,15 +783,9 @@ fn lxTry(lp: &uni Loop, p: *OpCore, at: Instant) u32 {
     return triedDone;
   }
   if k == diag.kindRecvFrom {
-    // One datagram. MSG_TRUNC makes the answer its whole length, so a cut one
-    // is told from one that fitted exactly
+    // One datagram
     let room = r.bufRoom();
-    trust (*r.sockAddr()).size = 28i32;
-    var n = trust sysRecvfrom(fd, r.bufBase() + r.bufLen(), room, msgTrunc, r.sockAddr() as *u8, &mut (*r.sockAddr()).size as *u32);
-    while n < 0i64 && lastErrno() == eintr {
-      trust (*r.sockAddr()).size = 28i32;
-      n = trust sysRecvfrom(fd, r.bufBase() + r.bufLen(), room, msgTrunc, r.sockAddr() as *u8, &mut (*r.sockAddr()).size as *u32);
-    }
+    let n = recvDatagram(fd, r.bufBase() + r.bufLen(), room, r.sockAddr());
     if n >= 0i64 {
       r.dequeued = at;
       lp.unlinkSide(p);
@@ -723,10 +840,7 @@ fn lxTry(lp: &uni Loop, p: *OpCore, at: Instant) u32 {
     return triedDone;
   }
   if k == diag.kindAccept {
-    var s = trust sysAccept4(fd, null, null, nonBlock | epollCloexec);
-    while s < 0i32 && (lastErrno() == eintr || lastErrno() == econnaborted) {
-      s = trust sysAccept4(fd, null, null, nonBlock | epollCloexec);
-    }
+    let s = acceptOne(fd);
     if s >= 0i32 {
       r.dequeued = at;
       lp.unlinkSide(p);
@@ -1050,8 +1164,10 @@ fn lxArm(lp: &uni Loop, wakeAt: Instant, now: Instant) u32 {
   let left = (wakeAt - now).nanos();
   if !lp.associated || lp.armedFor != wakeAt {
     let ns = if left < 1i64 {1i64} else {left};
+    #if #os == .macos {macArm(fdOf(lp.portHandle), ns);} #else {
     var spec = ItimerSpec(0i64, 0i64, ns / 1000000000i64, ns % 1000000000i64);
     trust timerfd_settime(fdOf(lp.timer), 0i32, &mut spec as *ItimerSpec, null);
+    }
     lp.armedFor = wakeAt;
     lp.associated = true;
   }
@@ -1064,8 +1180,11 @@ fn lxArm(lp: &uni Loop, wakeAt: Instant, now: Instant) u32 {
 // queue emptied, each packet handled. How many answers went to out
 fn lxDrain(lp: &uni Loop, at: Instant, out: &uni List[Completion]) usize {
   #if #os == .windows {0usize} #else {
-  var counter = 0u64;
-  trust sysRead(fdOf(lp.port.handle), &mut counter as *u8, 8usize);
+  // (macOS: the event taken has reset it already, EV_CLEAR)
+  #if #os == .linux {
+    var counter = 0u64;
+    trust sysRead(fdOf(lp.port.handle), &mut counter as *u8, 8usize);
+  }
   // Cleared before the queue is taken: a poster after this writes again, and
   // one before it has its packet in the queue taken below
   lp.port.pending.store(0u32);
@@ -1106,7 +1225,7 @@ fn lxDrain(lp: &uni Loop, at: Instant, out: &uni List[Completion]) usize {
 fn lxDequeue(lp: &uni Loop, ms: u32, out: &uni List[Completion]) usize {
   #if #os == .windows {0usize} #else {
   let timeout = if ms == infinite {0i32 - 1i32} else if ms > 0x7FFFFFFFu32 {0x7FFFFFFFi32} else {i32.from(ms)};
-  let got = trust epoll_wait(fdOf(lp.portHandle), lp.events, i32.from(batch), timeout);
+  let got = #if #os == .macos {macWait(fdOf(lp.portHandle), lp.events, i32.from(batch), timeout)} #else {trust epoll_wait(fdOf(lp.portHandle), lp.events, i32.from(batch), timeout)};
   lp.stats.passes = lp.stats.passes + 1u64;
   if ms != 0u32 {lp.stats.waits = lp.stats.waits + 1u64;}
   if got <= 0i32 {
@@ -1127,8 +1246,10 @@ fn lxDequeue(lp: &uni Loop, ms: u32, out: &uni List[Completion]) usize {
       if entry == datumWake {
         n = n + lxDrain(lp, at, out);
       } else if entry == datumTimer {
-        var expirations = 0u64;
-        trust sysRead(fdOf(lp.timer), &mut expirations as *u8, 8usize);
+        #if #os == .linux {
+          var expirations = 0u64;
+          trust sysRead(fdOf(lp.timer), &mut expirations as *u8, 8usize);
+        }
         lp.associated = false;
         lp.stats.timerExpiries = lp.stats.timerExpiries + 1u64;
       }
@@ -1297,15 +1418,16 @@ fn lxStat(arg: u64, buf: &uni IoBuf) Outcome {
   let name = cstrIn(buf.view(), &mut narrow as *u8, 4096usize);
   if name as usize == 0usize {return Outcome.Failed(noMemory());}
   // struct stat on x86-64 is 144 bytes: st_mode at 24, st_size at 48 and
-  // st_mtim at 88
+  // st_mtim at 88. macOS's too, on arm64: st_mode, 16 bits, at 4, st_size at 96
+  // and st_mtimespec at 48
   var st = Array[u64, 18]() <- fill 0u64;
   let rc = trust sysStat(cstr.fromPtr(name), &mut st as *u8);
   uncopy(name, &mut narrow as *u8);
   if rc != 0i32 {return Outcome.Failed(u32.from(lastErrno()));}
-  let mode = u32.from(st[3usize] & 0xFFFFFFFFu64);
-  let size = st[6usize];
-  let sec = i64.from(st[11usize]);
-  let nsec = i64.from(st[12usize]);
+  let mode = #if #os == .macos {u32.from((st[0usize] >> 32u64) & 0xFFFFu64)} #else {u32.from(st[3usize] & 0xFFFFFFFFu64)};
+  let size = st[#if #os == .macos {12usize} #else {6usize}];
+  let sec = i64.from(st[#if #os == .macos {6usize} #else {11usize}]);
+  let nsec = i64.from(st[#if #os == .macos {7usize} #else {12usize}]);
   var attributes = if (mode & sIfmt) == sIfdir {0x10u32} else {0x80u32};
   if (mode & 0x92u32) == 0u32 {attributes = attributes | 1u32;}
   // A FILETIME counts 100 ns from 1601
@@ -1328,7 +1450,7 @@ fn lxReadFile(arg: u64, buf: &uni IoBuf) Outcome {
   var narrow = Array[u8, 4096]() <- fill 0u8;
   let path = cstrIn(buf.view(), &mut narrow as *u8, 4096usize);
   if path as usize == 0usize {return Outcome.Failed(noMemory());}
-  let fd = trust sysOpen(path, oRdonly | epollCloexec, 0u32);
+  let fd = openRaw(path, oRdonly, 0u32);
   uncopy(path, &mut narrow as *u8);
   if fd < 0i32 {return Outcome.Failed(u32.from(lastErrno()));}
   buf.clear();

@@ -104,7 +104,7 @@ pub fn callerOpenFile(sh: &Shared, port: usize, text: &Array[u8], access: u32) R
     var flags = oRdonly;
     if access == 1u32 {flags = oRdwr | oCreat | oTrunc;}
     if access == 2u32 {flags = oRdwr | oCreat;}
-    let fd = trust sysOpen(p, flags | epollCloexec, 438u32);      // 0666, less the umask
+    let fd = openRaw(p, flags, 438u32);      // 0666, less the umask
     trust libc.free(p);
     if fd < 0i32 {return Err[Handle, IoError](IoError(u32.from(lastErrno())));}
     let wh = registerMade(sh, usize.from(fd), hFile, 0u16);
@@ -143,11 +143,10 @@ pub fn callerAdoptPipe(sh: &Shared, port: usize, raw: usize) Result[Handle, IoEr
   #if #os != .windows {
     lxIgnoreSigpipe();
     let fd = fdOf(raw);
-    let fl = sysFcntl(fd, fGetfl, 0i32);
-    if fl < 0i32 || sysFcntl(fd, fSetfl, fl | nonBlock) < 0i32 {
-      let code = u32.from(lastErrno());
+    let refused = makeNonBlocking(fd);
+    if refused != 0u32 {
       sysClose(fd);
-      return Err[Handle, IoError](IoError(code));
+      return Err[Handle, IoError](IoError(refused));
     }
   }
   let h = registerMade(sh, raw, hPipe, 0u16);

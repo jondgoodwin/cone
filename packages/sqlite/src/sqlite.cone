@@ -144,7 +144,7 @@ pub enum SqliteErrorKind {
 }
 
 /// A failed call: SQLite's primary and extended result codes, its message, and the `kind()` that sorts them.
-pub struct SqliteError is Sendable {
+pub struct SqliteError is Error, Sendable {
   /// SQLite's primary result code (0 when the error is not SQLite's own).
   pub primary: i32;
   /// SQLite's extended result code (0 when the error is not SQLite's own).
@@ -155,6 +155,20 @@ pub struct SqliteError is Sendable {
 
   /// Returns the kind of the failure.
   pub fn kind(self: &) SqliteErrorKind { k }
+
+  /// The message, then SQLite's primary and extended codes when they are set, as one line for a person.
+  pub fn toText(self: &, out: &uni TextOut) {
+    out <- message.view();
+    if primary != 0i32 {
+      out <- " (code ";
+      out.putI64(i64.from(primary));
+      if extended != 0i32 && extended != primary {
+        out <- ", extended ";
+        out.putI64(i64.from(extended));
+      }
+      out <- ")";
+    }
+  }
 }
 
 fn kindOfCode(primary: i32) SqliteErrorKind {
@@ -561,14 +575,15 @@ struct Job[T: Sendable] {
   id: u64;
   abandoned: Atomic[u32];
   refs: Atomic[usize];
+  txn: bool;                     // run between BEGIN IMMEDIATE and COMMIT (`transact`), rolled back on an Err
 }
 
-fn jobMake[T: Sendable](core: *Core, work: Work[T]) *Job[T] trust {
+fn jobMake[T: Sendable](core: *Core, work: Work[T], txn: bool) *Job[T] trust {
   let p = libc.malloc(mem.sizeof[Job[T]]()) as *Job[T];
   if p as usize == 0usize { panic("sqlite: out of memory"); }
   coreHold(core);
   let id = (*core).nextId.add(1u64) + 1u64;
-  mem.writeRaw[Job[T]](p, Job[T](Some[Work[T]](work), None[Result[T, SqliteError]], core, id, Atomic[u32].of(0u32), Atomic[usize].of(2usize)));
+  mem.writeRaw[Job[T]](p, Job[T](Some[Work[T]](work), None[Result[T, SqliteError]], core, id, Atomic[u32].of(0u32), Atomic[usize].of(2usize), txn));
   p
 }
 
@@ -588,6 +603,22 @@ struct JobGuard[T: Sendable] is trust Sendable {
 
 fn giveJob[T: Sendable](g: &JobGuard[T], b: IoBuf) {}
 
+// 'f' run between BEGIN IMMEDIATE and COMMIT; an Err from it (or from the commit) is rolled back. The job calls it, not a closure
+// that holds 'f': a closure body calling a function it captured is a call the checker cannot prove replaces nothing (row 1714)
+fn inTransaction[T: Sendable](f: Work[T], c: &Conn) Result[T, SqliteError] {
+  c.exec("begin immediate")?;
+  let r = f(c);
+  match r {
+    case let Ok(v) {
+      match c.exec("commit") {
+        case let Ok(z) { Ok[T, SqliteError](v) }
+        case let Err(e) { _ = c.execForce("rollback"); Err[T, SqliteError](e) }
+      }
+    }
+    case let Err(e) { _ = c.execForce("rollback"); Err[T, SqliteError](e) }
+  }
+}
+
 // The work of the pool's thread: it runs on the database's lane, and only there is the connection touched
 fn runJob[T: Sendable](arg: u64, buf: &uni IoBuf) Outcome trust {
   let j = usize.from(arg) as *Job[T];
@@ -605,7 +636,7 @@ fn runJob[T: Sendable](arg: u64, buf: &uni IoBuf) Outcome trust {
     match w {
       case let Some(f) {
         let conn = Conn(core);
-        out = f(&conn);
+        if (*j).txn { out = inTransaction[T](f, &conn); } else { out = f(&conn); }
       }
       case is None[Work[T]] { out = Err[T, SqliteError](plainError("call: no work", SqliteErrorKind.Other)); }
     }
@@ -778,7 +809,11 @@ actor CallDriver[T: Sendable] {
 }
 
 fn submit[T: Sendable](core: *Core, lane: Lane, work: Work[T], lim: IoLimits) actors.Awaitable[Result[T, SqliteError]] {
-  let j = jobMake[T](core, work);
+  submitJob[T](core, lane, work, lim, false)
+}
+
+fn submitJob[T: Sendable](core: *Core, lane: Lane, work: Work[T], lim: IoLimits, txn: bool) actors.Awaitable[Result[T, SqliteError]] {
+  let j = jobMake[T](core, work, txn);
   let drv = CallDriver[T](addrOf[Job[T]](j), lane, lim);
   actors.Awaitable[Result[T, SqliteError]].make(fn(rp: actors.ReplyOf[Result[T, SqliteError]]) [drv] { drv.go(rp); })
 }
@@ -815,20 +850,7 @@ pub struct Database is trust Move, Sendable, Shareable {
 
   /// `transact` with a deadline or a cancel group.
   pub fn transactIn[T: Sendable](self: &, work: Work[T], lim: IoLimits) actors.Awaitable[Result[T, SqliteError]] {
-    let wrapped = Work[T](fn(c: &Conn) [var w = work] Result[T, SqliteError] {
-      c.exec("begin immediate")?;
-      let r = w(c);
-      match r {
-        case let Ok(v) {
-          match c.exec("commit") {
-            case let Ok(z) { Ok[T, SqliteError](v) }
-            case let Err(e) { c.execForce("rollback"); Err[T, SqliteError](e) }
-          }
-        }
-        case let Err(e) { c.execForce("rollback"); Err[T, SqliteError](e) }
-      }
-    });
-    submit[T](core, lane, wrapped, lim)
+    submitJob[T](core, lane, work, lim, true)
   }
 
   /// Runs one statement with 'params' bound and answers all its rows.
@@ -863,14 +885,14 @@ pub struct Database is trust Move, Sendable, Shareable {
 
 fn addrOf[X](p: *X) u64 { u64.from(p as usize) }
 
-fn closeWork() Work[bool] {
-  Work[bool](fn(c: &Conn) Result[bool, SqliteError] { c.closeAt(); Ok[bool, SqliteError](true) })
+fn closeWork() Work[void] {
+  Work[void](fn(c: &Conn) Result[void, SqliteError] { c.closeAt(); Ok[void, SqliteError](nil) })
 }
 
-fn openWork(path: String, flags: i32) Work[bool] {
-  Work[bool](fn(c: &Conn) [path, flags] Result[bool, SqliteError] {
+fn openWork(path: String, flags: i32) Work[void] {
+  Work[void](fn(c: &Conn) [path, flags] Result[void, SqliteError] {
     c.openAt(path.view(), flags)?;
-    Ok[bool, SqliteError](true)
+    Ok[void, SqliteError](nil)
   })
 }
 
@@ -897,12 +919,12 @@ actor Opener {
     let lane = Lane(laneId);
     let p = String.from(path.view());
     let f = flags;
-    let r = await submit[bool](core, lane, openWork(p, f), IoLimits.none());
+    let r = await submit[void](core, lane, openWork(p, f), IoLimits.none());
     match r {
       case let Ok(z) { rp.answer(Ok[Database, SqliteError](Database(core, lane))); }
       case let Err(e) {
         // a failed open ends the connection it may have made and gives the lane and the state back
-        let c2 = await submit[bool](core, lane, closeWork(), IoLimits.none());
+        let c2 = await submit[void](core, lane, closeWork(), IoLimits.none());
         giveLaneBack(lane);
         trust coreRelease(core);
         rp.answer(Err[Database, SqliteError](e));
@@ -923,7 +945,7 @@ actor Closer {
   pub async fn go(self, rp: actors.ReplyOf[Result[void, SqliteError]]) {
     let core = trust usize.from(coreAt) as *Core;
     let lane = Lane(laneId);
-    let r = await submit[bool](core, lane, closeWork(), IoLimits.none());
+    let r = await submit[void](core, lane, closeWork(), IoLimits.none());
     giveLaneBack(lane);
     trust coreRelease(core);
     match r {
@@ -936,7 +958,7 @@ actor Closer {
   pub async fn dropped(self) {
     let core = trust usize.from(coreAt) as *Core;
     let lane = Lane(laneId);
-    let r = await submit[bool](core, lane, closeWork(), IoLimits.none());
+    let r = await submit[void](core, lane, closeWork(), IoLimits.none());
     giveLaneBack(lane);
     trust coreRelease(core);
   }

@@ -16,25 +16,25 @@ pub struct Words {
   slice: bool;                  // bound as a slice, as the kernel's SPIR-V says
 
   /// The words as `u32`s.
-  pub fn u32s(self) &Array[u32] { mem.sliceFromParts[u32](ptr, len) }
+  pub fn u32s(self) &Array[u32] { trust mem.sliceFromParts[u32](ptr, len) }
   /// The words as writable `u32`s.
-  pub fn u32sMut(self) &mut Array[u32] { mem.sliceFromPartsMut[u32](ptr, len) }
+  pub fn u32sMut(self) &mut Array[u32] { trust mem.sliceFromPartsMut[u32](ptr, len) }
   /// The words as `i32`s.
-  pub fn i32s(self) &Array[i32] { mem.sliceFromParts[i32](ptr as *i32, len) }
+  pub fn i32s(self) &Array[i32] { trust mem.sliceFromParts[i32](ptr as *i32, len) }
   /// The words as writable `i32`s.
-  pub fn i32sMut(self) &mut Array[i32] { mem.sliceFromPartsMut[i32](ptr as *i32, len) }
+  pub fn i32sMut(self) &mut Array[i32] { trust mem.sliceFromPartsMut[i32](ptr as *i32, len) }
   /// The words as `f32`s.
-  pub fn f32s(self) &Array[f32] { mem.sliceFromParts[f32](ptr as *f32, len) }
+  pub fn f32s(self) &Array[f32] { trust mem.sliceFromParts[f32](ptr as *f32, len) }
   /// The words as writable `f32`s.
-  pub fn f32sMut(self) &mut Array[f32] { mem.sliceFromPartsMut[f32](ptr as *f32, len) }
+  pub fn f32sMut(self) &mut Array[f32] { trust mem.sliceFromPartsMut[f32](ptr as *f32, len) }
   /// As `&mut Array[Atomic[u32]]` or `&mut Array[Atomic[i32]]`, what a kernel declares
   /// for a counter or slots its invocations claim (`count[0usize].add(1u32)`).
-  pub fn atomicU32s(self) &mut Array[Atomic[u32]] { mem.sliceFromPartsMut[Atomic[u32]](ptr as *Atomic[u32], len) }
+  pub fn atomicU32s(self) &mut Array[Atomic[u32]] { trust mem.sliceFromPartsMut[Atomic[u32]](ptr as *Atomic[u32], len) }
   /// The words as atomic `i32`s; see `atomicU32s`.
-  pub fn atomicI32s(self) &mut Array[Atomic[i32]] { mem.sliceFromPartsMut[Atomic[i32]](ptr as *Atomic[i32], len) }
+  pub fn atomicI32s(self) &mut Array[Atomic[i32]] { trust mem.sliceFromPartsMut[Atomic[i32]](ptr as *Atomic[i32], len) }
 
   /// Its first words as a T (a by-value struct parameter).
-  pub fn value[T](self) T { mem.readRaw[T](ptr as *T) }
+  pub fn value[T](self) T { trust mem.readRaw[T](ptr as *T) }
 }
 
 /// The most invocations a workgroup whose twin runs them together may have,
@@ -195,14 +195,14 @@ struct Together {
 // memory alike, before every read after it)
 fn togetherWait(ctx: *u8, kind: u32) {
   let t = ctx as *Together;
-  let gen = (*t).generation.load();
-  if (*t).arrived.add(1u32) == (*t).size - 1u32 {
-    (*t).arrived.store(0u32);
-    (*t).generation.store(gen + 1u32);
-    sync.futexWakeAll(&(*t).generation);
+  let gen = trust (*t).generation.load();
+  if trust (*t).arrived.add(1u32) == trust (*t).size - 1u32 {
+    trust (*t).arrived.store(0u32);
+    trust (*t).generation.store(gen + 1u32);
+    sync.futexWakeAll(trust &(*t).generation);
   } else {
-    while (*t).generation.load() == gen {
-      sync.futexWait(&(*t).generation, gen);
+    while trust (*t).generation.load() == gen {
+      sync.futexWait(trust &(*t).generation, gen);
     }
   }
 }
@@ -210,7 +210,7 @@ fn togetherWait(ctx: *u8, kind: u32) {
 // What a thread is given: its dispatch, and its invocation's place in each
 // workgroup (its flat local index). Its pointer is to the Together that
 // 'runTogether' keeps alive until every thread is joined.
-struct Lane is Sendable {
+struct Lane is trust Sendable {
   together: *Together;
   index: u32;
 }
@@ -221,16 +221,16 @@ struct Lane is Sendable {
 // its '@workgroup' globals, while another still reads this one's
 fn runLane(lane: Lane) {
   let t = lane.together;
-  let k = (*t).kernel;
+  let k = trust (*t).kernel;
   let ctx = t as *u8;
-  setBarrierHook(&togetherWait, ctx);
-  let view = mem.sliceFromParts[Words]((*t).words, (*t).count);
-  let wx = (*k).workgroup[0usize];
-  let wy = (*k).workgroup[1usize];
-  let wz = (*k).workgroup[2usize];
-  let x = (*t).groups[0usize];
-  let y = (*t).groups[1usize];
-  let z = (*t).groups[2usize];
+  trust setBarrierHook(&togetherWait, ctx);
+  let view = trust mem.sliceFromParts[Words](trust (*t).words, trust (*t).count);
+  let wx = trust (*k).workgroup[0usize];
+  let wy = trust (*k).workgroup[1usize];
+  let wz = trust (*k).workgroup[2usize];
+  let x = trust (*t).groups[0usize];
+  let y = trust (*t).groups[1usize];
+  let z = trust (*t).groups[2usize];
   let l = lane.index;
   let lx = l % wx;
   let ly = (l / wx) % wy;
@@ -243,7 +243,7 @@ fn runLane(lane: Lane) {
       while gx < x {
         let inv = Invocation([gx * wx + lx, gy * wy + ly, gz * wz + lz], [lx, ly, lz], [gx, gy, gz], l,
           [x, y, z]);
-        (*k).twin(inv, view);
+        trust (*k).twin(inv, view);
         togetherWait(ctx, 0u32);
         gx = gx + 1u32;
       }
@@ -251,7 +251,7 @@ fn runLane(lane: Lane) {
     }
     gz = gz + 1u32;
   }
-  clearBarrierHook();
+  trust clearBarrierHook();
 }
 
 // Run a kernel with barriers over 'view', in 'x' by 'y' by 'z' workgroups:
@@ -272,8 +272,8 @@ fn runTogether(kernel: &Kernel, view: &Array[Words], x: u32, y: u32, z: u32) {
   var t = Together(Atomic[u32].of(0u32), Atomic[u32].of(0u32), size, kernel as *Kernel,
     if view.len > 0usize { &view[0usize] as *Words } else { null as *Words }, view.len, [x, y, z]);
   let pt = &uni t as *Together;
-  let pool = &mut (*(kernel as *Kernel)).lanes as *LanePool;
-  (&mut *pool).run(pt, size);
+  let pool = trust &mut (*(kernel as *Kernel)).lanes as *LanePool;
+  trust (&mut *pool).run(pt, size);
 }
 
 // A kernel's lanes between its dispatches: one thread for each invocation of
@@ -289,7 +289,7 @@ struct LaneShared {
 }
 
 // What a pooled thread is given: the shared state, and its invocation's place
-struct PoolWorker is Sendable {
+struct PoolWorker is trust Sendable {
   shared: *LaneShared;
   index: u32;
 }
@@ -300,16 +300,16 @@ fn poolLane(w: PoolWorker) {
   let s = w.shared;
   var seen = 0u32;
   while true {
-    var job = (*s).job.load();
+    var job = trust (*s).job.load();
     while job == seen {
-      sync.futexWait(&(*s).job, seen);
-      job = (*s).job.load();
+      sync.futexWait(trust &(*s).job, seen);
+      job = trust (*s).job.load();
     }
     seen = job;
-    if (*s).stop.load() != 0u32 { return; }
-    runLane(Lane((*s).together, w.index));
-    if (*s).done.add(1u32) == (*s).size - 1u32 {
-      sync.futexWakeAll(&(*s).done);
+    if trust (*s).stop.load() != 0u32 { return; }
+    runLane(Lane(trust (*s).together, w.index));
+    if trust (*s).done.add(1u32) == trust (*s).size - 1u32 {
+      sync.futexWakeAll(trust &(*s).done);
     }
   }
 }
@@ -326,7 +326,7 @@ struct LanePool {
     if shared as usize == 0usize {
       let s = libc.malloc(mem.sizeof[LaneShared]()) as *LaneShared;
       if s as usize == 0usize { fail("runTwin: out of memory"); return; }
-      mem.writeRaw[LaneShared](s, LaneShared(Atomic[u32].of(0u32), Atomic[u32].of(0u32), Atomic[u32].of(0u32),
+      trust mem.writeRaw[LaneShared](s, LaneShared(Atomic[u32].of(0u32), Atomic[u32].of(0u32), Atomic[u32].of(0u32),
         together, size));
       shared = s;
       var l = 0u32;
@@ -336,25 +336,25 @@ struct LanePool {
       }
     }
     let s = shared;
-    (*s).together = together;
-    (*s).done.store(0u32);
-    (*s).job.add(1u32);
-    sync.futexWakeAll(&(*s).job);
-    var d = (*s).done.load();
+    trust (*s).together = together;
+    trust (*s).done.store(0u32);
+    trust (*s).job.add(1u32);
+    sync.futexWakeAll(trust &(*s).job);
+    var d = trust (*s).done.load();
     while d < size {
-      sync.futexWait(&(*s).done, d);
-      d = (*s).done.load();
+      sync.futexWait(trust &(*s).done, d);
+      d = trust (*s).done.load();
     }
   }
 
   // The kernel is dropped: the lanes end, and are joined
   fn final(self: &uni) {
     if shared as usize != 0usize {
-      (*shared).stop.store(1u32);
-      (*shared).job.add(1u32);
-      sync.futexWakeAll(&(*shared).job);
+      trust (*shared).stop.store(1u32);
+      trust (*shared).job.add(1u32);
+      sync.futexWakeAll(trust &(*shared).job);
       threads.clear();
-      libc.free(shared as *u8);
+      trust libc.free(shared as *u8);
     }
   }
 }

@@ -85,6 +85,10 @@ enum ReshapeReach {
 // of what can be written: a read-only reference (`&`, `&imm`) is followed only to what
 // it holds that can still be written (writable borrows, shared 'mut' owners).
 unsigned reshapeReach(INode *type, INode *cont, int writable);
+// A read-only virtual reference that is a call's receiver: reshapeReach asks it as a closure is (row 968)
+extern INode *rcRecvRO;
+// Is a virtual call's receiver, lent as an owner's own, asked as any argument is (row 968)? On (a mutant sets it to 0 to show the tests need it)
+extern int reshapeAskVirtualRecv;
 
 // Does a value of 'type' hand over code that may write by a shared 'mut' owner it holds, which no
 // call's body names: an erased closure ('&<fn()', 'Box[fn()]') not marked '+ ShapeKeeping' or '+ Sendable' (whose captures hold no shared 'mut' owner), held
@@ -263,8 +267,8 @@ typedef struct {
 // call is then taken to be able to write that global, but for the intrinsics, an init and a call
 // through a virtual reference marked '+ ShapeKeeping'.
 // 'skiprecv' says the borrow the loan is of is the receiver's own, an owner lent as the 'self' of
-// the method called, and the owner is out of the receiver's reach (reshapeOwnerAbove) or the call is
-// virtual (not asked yet): only the other arguments are then asked.
+// the method called, and the owner is out of the receiver's reach (reshapeOwnerAbove, or held in a
+// local's own storage: loanShapeOwnStorage): only the other arguments are then asked.
 // 'recvowner' is the struct the call's receiver is a field of, where the receiver is written as a field
 // access ('ui.input.clipboard.append(..)': Input), else NULL. A receiver that is a 'cont' held as a field
 // of a struct other than the borrow's 'owner' is another value than the one the borrow is into, and is

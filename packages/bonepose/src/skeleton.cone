@@ -101,12 +101,18 @@ pub struct Skeleton is Default {
   /// Forward kinematics: `pose` composed down the tree, each bone's
   /// transform in model space (parent's times its own), into `out`
   pub fn modelTransforms(self: &, pose: &Pose, out: &uni List[Transform3]) {
-    out.clear();
+    let n = bones.len();
+    // a list already n long (the last frame's) is overwritten as it is; any other is made n long first
+    if out.len() != n { out.clear(); out.resize(n, Transform3.identity()); }
     var i = 0usize;
-    while i < bones.len() {
+    while i < n {
       let p = (*bones[i]).parent;
       let lt = *pose.locals[i];
-      if p < 0i32 { out.push(lt); } else { out.push((*out[usize.from(p)]) * lt); }
+      if p < 0i32 { out.set(i, lt); } else {
+        // parent * local written out (Transform3's `*`): parent placed over local
+        let par = *out[usize.from(p)];
+        out.set(i, Transform3(par.transformPoint(lt.translation), par.rotation * lt.rotation, par.scale * lt.scale));
+      }
       i = i + 1usize;
     }
   }
@@ -119,7 +125,10 @@ pub struct Skeleton is Default {
     while i < bones.len() {
       let p = (*bones[i]).parent;
       let lt = *pose.locals[i];
-      if p < 0i32 { out.set(i, lt); } else { out.set(i, (*out[usize.from(p)]) * lt); }
+      if p < 0i32 { out.set(i, lt); } else {
+        let par = *out[usize.from(p)];
+        out.set(i, Transform3(par.transformPoint(lt.translation), par.rotation * lt.rotation, par.scale * lt.scale));
+      }
       i = i + 1usize;
     }
   }

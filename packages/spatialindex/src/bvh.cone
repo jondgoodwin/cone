@@ -31,12 +31,19 @@ pub struct Bvh[T: Copy] {
   pairs: PairBook;
   moved: List[u32];
   pendingRemoved: List[Pair[T]];
+  // A four-wide copy of 'tree' for the queries, made by 'rebuild' and 'refit' and
+  // valid while 'wideOk'; any other change to the tree drops it (see widetree.cone)
+  wide: WideTree;
+  wideOk: bool;
+  // 'wide' was made from the tree's present shape: only boxes changed since
+  // (insert, remove and move clear it; setBox and moveRefit do not)
+  wideShape: bool;
 
   /// An empty tree whose leaf boxes are fat by `margin` on every side
   /// (0 makes them exact).
   pub fn create(margin: f32) Bvh[T] {
     Bvh[T](Items[T].create(), BvhTree.create(), margin, PairBook.create(),
-      List[u32](), List[Pair[T]]())
+      List[u32](), List[Pair[T]](), WideTree.create(), false, false)
   }
 
   /// How many items are in the tree.
@@ -44,13 +51,13 @@ pub struct Bvh[T: Copy] {
   /// Whether the proxy still names an item in the tree.
   pub fn contains(self: &, p: Proxy) bool {items.alive(p)}
   /// The handle of the item the proxy names, which must be in the tree.
-  pub fn handle(self: &, p: Proxy) T {(*items.cell(usize.from(p.slot))).handle}
+  pub fn handle(self: &, p: Proxy) T {(trust *items.cell(usize.from(p.slot))).handle}
   /// The tight box of the item the proxy names, which must be in the tree.
-  pub fn box(self: &, p: Proxy) Aabb3 {(*items.cell(usize.from(p.slot))).box}
+  pub fn box(self: &, p: Proxy) Aabb3 {(trust *items.cell(usize.from(p.slot))).box}
 
   /// The box the tree holds for the item: its box grown by the margin.
   pub fn fatBox(self: &, p: Proxy) Aabb3 {
-    tree.nodes[usize.from((*items.cell(usize.from(p.slot))).x)].box
+    tree.nodes[usize.from((trust *items.cell(usize.from(p.slot))).x)].box
   }
 
   /// The box pairs are judged by (the fat box); the same name on every index.
@@ -65,17 +72,19 @@ pub struct Bvh[T: Copy] {
   pub fn sahCost(self: &) f32 {tree.sahCost()}
 
   fn flagMoved(self: &uni, slot: u32) {
-    if !(*items.cell(usize.from(slot))).moved {
-      (*items.cell(usize.from(slot))).moved = true;
+    if !(trust *items.cell(usize.from(slot))).moved {
+      (trust *items.cell(usize.from(slot))).moved = true;
       moved.push(slot);
     }
   }
 
   /// Puts an item in and gives the [`Proxy`] that names it.
   pub fn insert(self: &uni, box: Aabb3, handle: T) Proxy {
+    wideOk = false;
+    wideShape = false;
     let p = items.add(box, handle);
     let leaf = tree.newLeaf(p.slot, box.expand(margin));
-    (*items.cell(usize.from(p.slot))).x = leaf;
+    (trust *items.cell(usize.from(p.slot))).x = leaf;
     tree.insertLeaf(leaf);
     flagMoved(p.slot);
     p
@@ -84,22 +93,24 @@ pub struct Bvh[T: Copy] {
   /// Removes the item; false if the proxy was already gone.
   pub fn remove(self: &uni, p: Proxy) bool {
     if !items.alive(p) {return false;}
+    wideOk = false;
+    wideShape = false;
     let si = usize.from(p.slot);
-    let leaf = (*items.cell(si)).x;
+    let leaf = (trust *items.cell(si)).x;
     tree.removeLeaf(leaf);
     tree.release(leaf);
     // pairs it was in end now; report them at the next update
     var ended = List[u32]();
     pairs.forget(p.slot, &uni ended);
-    let h = (*items.cell(si)).handle;
+    let h = (trust *items.cell(si)).handle;
     var i = 0usize;
     while i < ended.len() {
       let o = *ended[i];
       let oi = usize.from(o);
-      pendingRemoved.push(pairOf(p.slot, h, o, (*items.cell(oi)).handle));
+      pendingRemoved.push(pairOf(p.slot, h, o, (trust *items.cell(oi)).handle));
       i = i + 1usize;
     }
-    (*items.cell(si)).moved = false;
+    (trust *items.cell(si)).moved = false;
     items.release(p.slot);
     true
   }
@@ -122,8 +133,8 @@ pub struct Bvh[T: Copy] {
   pub fn move(self: &uni, p: Proxy, box: Aabb3, displacement: Vec3) bool {
     if !items.alive(p) {return false;}
     let si = usize.from(p.slot);
-    (*items.cell(si)).box = box;
-    let leaf = (*items.cell(si)).x;
+    (trust *items.cell(si)).box = box;
+    let leaf = (trust *items.cell(si)).x;
     let fat = tree.nodes[usize.from(leaf)].box;
     if containsBox(fat, box) {
       // not too huge: not more than 4 margins larger than needed
@@ -137,6 +148,8 @@ pub struct Bvh[T: Copy] {
       Vec3(if d.x > 0. {nb.max.x + d.x} else {nb.max.x},
         if d.y > 0. {nb.max.y + d.y} else {nb.max.y},
         if d.z > 0. {nb.max.z + d.z} else {nb.max.z}));
+    wideOk = false;
+    wideShape = false;
     tree.removeLeaf(leaf);
     tree.nodes[usize.from(leaf)].box = nb;
     tree.insertLeaf(leaf);
@@ -152,8 +165,9 @@ pub struct Bvh[T: Copy] {
   pub fn moveRefit(self: &uni, p: Proxy, box: Aabb3) bool {
     if !items.alive(p) {return false;}
     let si = usize.from(p.slot);
-    (*items.cell(si)).box = box;
-    let leaf = (*items.cell(si)).x;
+    wideOk = false;
+    (trust *items.cell(si)).box = box;
+    let leaf = (trust *items.cell(si)).x;
     tree.nodes[usize.from(leaf)].box = box.expand(margin);
     tree.refitUp(tree.nodes[usize.from(leaf)].parent);
     flagMoved(p.slot);
@@ -165,30 +179,50 @@ pub struct Bvh[T: Copy] {
   pub fn setBox(self: &uni, p: Proxy, box: Aabb3) bool {
     if !items.alive(p) {return false;}
     let si = usize.from(p.slot);
-    (*items.cell(si)).box = box;
-    tree.nodes[usize.from((*items.cell(si)).x)].box = box.expand(margin);
+    wideOk = false;
+    (trust *items.cell(si)).box = box;
+    tree.nodes[usize.from((trust *items.cell(si)).x)].box = box.expand(margin);
     flagMoved(p.slot);
     true
   }
 
   /// Recomputes every internal box from the leaves (after `setBox`).
-  pub fn refit(self: &uni) {tree.refitAll();}
+  pub fn refit(self: &uni) {
+    tree.refitAll(wideShape);
+    if wideShape {
+      // the shape is the one the wide copy was made from: copy the boxes again
+      wide.refit(&tree);
+      wideOk = 3i32 * wide.depth + 4i32 <= 64i32;
+    }
+    else {makeWide();}
+  }
+
+  // Copies the binary tree into 'wide'. The four-wide walks need a stack of about
+  // three entries a level; a tree too deep for it keeps the binary walk.
+  fn makeWide(self: &uni) {
+    wide.collapse(&tree);
+    wideShape = true;
+    wideOk = 3i32 * wide.depth + 4i32 <= 64i32;
+  }
 
   /// Rebuilds the whole tree by binned SAH from the items' present boxes.
   pub fn rebuild(self: &uni) {
     var work = List[BuildItem].withCapacity(items.count + 1usize);
     tree.clear();
+    // a bulk tree has two nodes an item: no growth on the way
+    tree.nodes.reserve(2usize * items.count);
     var i = 0usize;
     while i < items.bound() {
       if items.isLive(i) {
-        let fat = (*items.cell(i)).box.expand(margin);
+        let fat = (trust *items.cell(i)).box.expand(margin);
         let leaf = tree.newLeaf(u32.from(i), fat);
-        (*items.cell(i)).x = leaf;
+        (trust *items.cell(i)).x = leaf;
         work.push(BuildItem(leaf, fat.center(), fat));
       }
       i = i + 1usize;
     }
     tree.buildFrom(&uni work);
+    makeWide();
   }
 
   /// Puts many items in at once and builds the tree by binned SAH (an empty
@@ -198,7 +232,7 @@ pub struct Bvh[T: Copy] {
     var i = 0usize;
     while i < boxes.len {
       let p = items.add(boxes[i], handles[i]);
-      (*items.cell(usize.from(p.slot))).moved = true;
+      (trust *items.cell(usize.from(p.slot))).moved = true;
       moved.push(p.slot);
       out.push(p);
       i = i + 1usize;
@@ -213,25 +247,68 @@ pub struct Bvh[T: Copy] {
 
   /// Every item whose box touches `box`.
   pub fn overlapAabb[F: fn(h: T, p: Proxy) bool](self: &, box: Aabb3, visit: &uni F) {
+    if wideOk {
+      overlapWide(box, visit);
+      return;
+    }
     if tree.root == NONE {return;}
     var stack = Array[u32, 192]() <- fill 0u32;
     var sp = 1usize;
     stack[0usize] = tree.root;
     while sp > 0usize {
       sp = sp - 1usize;
-      let n = usize.from(stack[sp]);
-      if !tree.nodes[n].box.overlaps(box) {continue;}
-      if tree.nodes[n].b == NONE {
-        let slot = tree.nodes[n].a;
-        let it = (*items.cell(usize.from(slot)));
+      // one read of the node: its fields are used up to four times below
+      let nd = tree.nodes[usize.from(stack[sp])];
+      if !nd.box.overlaps(box) {continue;}
+      if nd.b == NONE {
+        let slot = nd.a;
+        let it = (trust *items.cell(usize.from(slot)));
         if it.box.overlaps(box) {
           if !visit(it.handle, items.proxyOf(slot)) {return;}
         }
       }
       else {
-        stack[sp] = tree.nodes[n].a;
-        stack[sp + 1usize] = tree.nodes[n].b;
+        stack[sp] = nd.a;
+        stack[sp + 1usize] = nd.b;
         sp = sp + 2usize;
+      }
+    }
+  }
+
+  // 'overlapAabb' over the four-wide copy: a node's four boxes against the query
+  // box with six comparisons; an item lane is tested against the item's own box
+  fn overlapWide[F: fn(h: T, p: Proxy) bool](self: &, box: Aabb3, visit: &uni F) {
+    if wide.root == NONE {return;}
+    let qlx = V4() <- fill box.min.x;
+    let qly = V4() <- fill box.min.y;
+    let qlz = V4() <- fill box.min.z;
+    let qhx = V4() <- fill box.max.x;
+    let qhy = V4() <- fill box.max.y;
+    let qhz = V4() <- fill box.max.z;
+    var stack = Array[u32, 64]() <- fill 0u32;
+    var sp = 1usize;
+    stack[0usize] = wide.root;
+    while sp > 0usize {
+      sp = sp - 1usize;
+      let nd = wide.nodes[usize.from(stack[sp])];
+      let m = (nd.lox <= qhx) & (nd.hix >= qlx) & (nd.loy <= qhy) & (nd.hiy >= qly)
+        & (nd.loz <= qhz) & (nd.hiz >= qlz);
+      var bits = m.bits();
+      while bits != 0u64 {
+        let lane = usize.from(bits.trailingZeros());
+        bits = bits & (bits - 1u64);
+        let c = nd.child[lane];
+        if (c & LEAF) != 0u32 {
+          let slot = c & SLOT;
+          let it = (trust *items.cell(usize.from(slot)));
+          if it.box.overlaps(box) {
+            if !visit(it.handle, items.proxyOf(slot)) {return;}
+          }
+        }
+        else {
+          stack[sp] = c;
+          sp = sp + 1usize;
+        }
       }
     }
   }
@@ -248,7 +325,7 @@ pub struct Bvh[T: Copy] {
       if !s.overlapsAabb(tree.nodes[n].box) {continue;}
       if tree.nodes[n].b == NONE {
         let slot = tree.nodes[n].a;
-        let it = (*items.cell(usize.from(slot)));
+        let it = (trust *items.cell(usize.from(slot)));
         if s.overlapsAabb(it.box) {
           if !visit(it.handle, items.proxyOf(slot)) {return;}
         }
@@ -278,7 +355,7 @@ pub struct Bvh[T: Copy] {
       if m == NONE {continue;}
       if tree.nodes[n].b == NONE {
         let slot = tree.nodes[n].a;
-        let it = (*items.cell(usize.from(slot)));
+        let it = (trust *items.cell(usize.from(slot)));
         if m == 0u32 || cullMask(f, &it.box, m) != NONE {
           if !visit(it.handle, items.proxyOf(slot)) {return;}
         }
@@ -300,20 +377,24 @@ pub struct Bvh[T: Copy] {
   /// reported) to look only for nearer hits; answer anything beyond the reach in force (say FAR) to
   /// go on through every hit; answer a negative number to stop. The reach starts at `maxT`.
   pub fn rayCast[F: fn(h: T, p: Proxy, t: f32) f32](self: &, ray: Ray3, maxT: f32, visit: &uni F) {
+    if wideOk {
+      rayCastWide(ray, maxT, visit);
+      return;
+    }
     if tree.root == NONE {return;}
-    let r = RayQ.from(ray);
+    let r = RayP.from(ray);
     var limit = maxT;
     var stack = Array[u32, 192]() <- fill 0u32;
     var sp = 1usize;
     stack[0usize] = tree.root;
-    if rayBox(&r, &tree.nodes[usize.from(tree.root)].box, limit) < 0. {return;}
+    if rayBoxP(&r, &tree.nodes[usize.from(tree.root)].box, limit) < 0. {return;}
     while sp > 0usize {
       sp = sp - 1usize;
       let n = usize.from(stack[sp]);
       if tree.nodes[n].b == NONE {
         let slot = tree.nodes[n].a;
-        let it = (*items.cell(usize.from(slot)));
-        let t = rayBox(&r, &it.box, limit);
+        let it = (trust *items.cell(usize.from(slot)));
+        let t = rayBoxP(&r, &it.box, limit);
         if t >= 0. {
           let res = visit(it.handle, items.proxyOf(slot), t);
           if res < 0. {return;}
@@ -323,8 +404,8 @@ pub struct Bvh[T: Copy] {
       else {
         let c1 = tree.nodes[n].a;
         let c2 = tree.nodes[n].b;
-        let t1 = rayBox(&r, &tree.nodes[usize.from(c1)].box, limit);
-        let t2 = rayBox(&r, &tree.nodes[usize.from(c2)].box, limit);
+        let t1 = rayBoxP(&r, &tree.nodes[usize.from(c1)].box, limit);
+        let t2 = rayBoxP(&r, &tree.nodes[usize.from(c2)].box, limit);
         // the nearer on top of the stack
         if t1 >= 0. && t2 >= 0. {
           if t1 <= t2 {
@@ -363,10 +444,108 @@ pub struct Bvh[T: Copy] {
   /// Every item the ray meets within `maxT`, in no particular order, each
   /// given to `visit` with its entry distance; false from it stops.
   pub fn rayAll[F: fn(h: T, p: Proxy, t: f32) bool](self: &, ray: Ray3, maxT: f32, visit: &uni F) {
+    if wideOk {
+      rayAllWide(ray, maxT, visit);
+      return;
+    }
     var wrap = fn(h: T, p: Proxy, t: f32) f32 {
       if visit(h, p, t) {FAR} else {-1.}
     };
     rayCast(ray, maxT, &uni wrap);
+  }
+
+  // 'rayCast' over the four-wide copy. A node's hit lanes go on the stack farthest
+  // first, each with its entry distance, so the nearest comes off first; one that
+  // the reach has since shrunk past is dropped when it comes off. An item lane is
+  // tested then, against the reach in force.
+  fn rayCastWide[F: fn(h: T, p: Proxy, t: f32) f32](self: &, ray: Ray3, maxT: f32, visit: &uni F) {
+    if wide.root == NONE {return;}
+    let r = RayP.from(ray);
+    let rv = RayV.from(&r);
+    var limit = maxT;
+    var stack = Array[u32, 64]() <- fill 0u32;
+    var dist = Array[f32, 64]() <- fill 0.f;
+    var sp = 1usize;
+    stack[0usize] = wide.root;
+    while sp > 0usize {
+      sp = sp - 1usize;
+      if dist[sp] > limit {continue;}
+      let c = stack[sp];
+      if (c & LEAF) != 0u32 {
+        let slot = c & SLOT;
+        let it = (trust *items.cell(usize.from(slot)));
+        let t = rayBoxP(&r, &it.box, limit);
+        if t >= 0. {
+          let res = visit(it.handle, items.proxyOf(slot), t);
+          if res < 0. {return;}
+          if res < limit {limit = res;}
+        }
+      }
+      else {
+        let nd = wide.nodes[usize.from(c)];
+        let h = rayLanes(&rv, &nd, limit);
+        // the hit lanes, farthest first
+        var ids = Array[u32, 4]() <- fill 0u32;
+        var ts = Array[f32, 4]() <- fill 0.f;
+        var n = 0usize;
+        var bits = h.bits;
+        while bits != 0u64 {
+          let lane = usize.from(bits.trailingZeros());
+          bits = bits & (bits - 1u64);
+          let t = h.near[lane];
+          var k = n;
+          while k > 0usize && ts[k - 1usize] < t {
+            ids[k] = ids[k - 1usize];
+            ts[k] = ts[k - 1usize];
+            k = k - 1usize;
+          }
+          ids[k] = nd.child[lane];
+          ts[k] = t;
+          n = n + 1usize;
+        }
+        var i = 0usize;
+        while i < n {
+          stack[sp] = ids[i];
+          dist[sp] = ts[i];
+          sp = sp + 1usize;
+          i = i + 1usize;
+        }
+      }
+    }
+  }
+
+  // 'rayAll' over the four-wide copy: no order to keep, so a node's hit lanes go
+  // on the stack as they come, and an item lane is tested at once
+  fn rayAllWide[F: fn(h: T, p: Proxy, t: f32) bool](self: &, ray: Ray3, maxT: f32, visit: &uni F) {
+    if wide.root == NONE {return;}
+    let r = RayP.from(ray);
+    let rv = RayV.from(&r);
+    var stack = Array[u32, 64]() <- fill 0u32;
+    var sp = 1usize;
+    stack[0usize] = wide.root;
+    while sp > 0usize {
+      sp = sp - 1usize;
+      let nd = wide.nodes[usize.from(stack[sp])];
+      let h = rayLanes(&rv, &nd, maxT);
+      var bits = h.bits;
+      while bits != 0u64 {
+        let lane = usize.from(bits.trailingZeros());
+        bits = bits & (bits - 1u64);
+        let c = nd.child[lane];
+        if (c & LEAF) != 0u32 {
+          let slot = c & SLOT;
+          let it = (trust *items.cell(usize.from(slot)));
+          let t = rayBoxP(&r, &it.box, maxT);
+          if t >= 0. {
+            if !visit(it.handle, items.proxyOf(slot), t) {return;}
+          }
+        }
+        else {
+          stack[sp] = c;
+          sp = sp + 1usize;
+        }
+      }
+    }
   }
 
   /// The `k` items nearest the point by the distance to their boxes (0 for a
@@ -380,14 +559,14 @@ pub struct Bvh[T: Copy] {
     while heap.len() > 0usize && out.len() < k {
       let e = heap.pop();
       if e.isItem {
-        let it = (*items.cell(usize.from(e.id)));
+        let it = (trust *items.cell(usize.from(e.id)));
         out.push(Neighbor[T](it.handle, items.proxyOf(e.id), e.key));
       }
       else {
         let n = usize.from(e.id);
         if tree.nodes[n].b == NONE {
           let slot = tree.nodes[n].a;
-          heap.push(HeapEntry(distSqPointBox(point, (*items.cell(usize.from(slot))).box), slot, true,
+          heap.push(HeapEntry(distSqPointBox(point, (trust *items.cell(usize.from(slot))).box), slot, true,
             Vec3(0., 0., 0.), 0.));
         }
         else {
@@ -438,12 +617,12 @@ pub struct Bvh[T: Copy] {
     while i < items.bound() {
       if items.isLive(i) {
         found.clear();
-        queryFat(tree.nodes[usize.from((*items.cell(i)).x)].box, &uni found);
+        queryFat(tree.nodes[usize.from((trust *items.cell(i)).x)].box, &uni found);
         var j = 0usize;
         while j < found.len() {
           let o = *found[j];
           if usize.from(o) > i {
-            out.push(pairOf(u32.from(i), (*items.cell(i)).handle, o, (*items.cell(usize.from(o))).handle));
+            out.push(pairOf(u32.from(i), (trust *items.cell(i)).handle, o, (trust *items.cell(usize.from(o))).handle));
           }
           j = j + 1usize;
         }
@@ -473,23 +652,23 @@ pub struct Bvh[T: Copy] {
       let m = *moved[i];
       let mi = usize.from(m);
       i = i + 1usize;
-      if !items.isLive(mi) || !(*items.cell(mi)).moved {continue;}
-      (*items.cell(mi)).moved = false;
+      if !items.isLive(mi) || !(trust *items.cell(mi)).moved {continue;}
+      (trust *items.cell(mi)).moved = false;
       found.clear();
       added.clear();
       ended.clear();
-      queryFat(tree.nodes[usize.from((*items.cell(mi)).x)].box, &uni found);
+      queryFat(tree.nodes[usize.from((trust *items.cell(mi)).x)].box, &uni found);
       pairs.sync(m, &found, &uni added, &uni ended);
       var j = 0usize;
       while j < added.len() {
         let o = *added[j];
-        events.added.push(pairOf(m, (*items.cell(mi)).handle, o, (*items.cell(usize.from(o))).handle));
+        events.added.push(pairOf(m, (trust *items.cell(mi)).handle, o, (trust *items.cell(usize.from(o))).handle));
         j = j + 1usize;
       }
       j = 0usize;
       while j < ended.len() {
         let o = *ended[j];
-        events.removed.push(pairOf(m, (*items.cell(mi)).handle, o, (*items.cell(usize.from(o))).handle));
+        events.removed.push(pairOf(m, (trust *items.cell(mi)).handle, o, (trust *items.cell(usize.from(o))).handle));
         j = j + 1usize;
       }
     }

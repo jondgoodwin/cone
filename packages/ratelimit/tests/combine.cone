@@ -1,0 +1,95 @@
+// The combinators: `all` takes nothing when one part refuses, and PauseUntil holds everything back until its time.
+
+mod combine;
+
+import testing use *;
+import time use Duration, Instant, Clock;
+import ratelimit use Grant, Limiter, TokenBucket, SlidingWindow, all, PauseUntil, Shared;
+
+fn ns(g: Grant) i64 {
+  match g {
+    case is Granted {0i64}
+    case let After(d) {d.nanos()}
+    case is Never {-1i64}
+  }
+}
+
+fn at(n: i64) Instant {Instant.fromNanos(n)}
+
+fn main() i32 {
+  let sec = 1000000000i64;
+  // all: a bucket that never refills (2 permits in all) and 1 a second. The window refuses the second request; if the
+  // bucket had been charged for it, the third would find it empty.
+  var a = all(TokenBucket.perSecond(0u32, 2u32), SlidingWindow.per(1u32, Duration.fromSeconds(1i64)));
+  expectInt(i64.from(a.available(at(0i64))), 1i64, "all: available is the smaller part");
+  expectInt(ns(a.check(at(0i64), 1u32)), 0i64, "all: first");
+  expectInt(ns(a.check(at(0i64), 1u32)), sec, "all: the window refuses, saying how long");
+  expectInt(ns(a.check(at(0i64), 1u32)), sec, "all: and again, the bucket takes nothing for it");
+  expectInt(ns(a.check(at(sec), 1u32)), 0i64, "all: a window later the bucket still had its second permit");
+  expectInt(ns(a.check(at(2i64 * sec), 1u32)), -1i64, "all: now the bucket is empty for good: never");
+  expectInt(ns(a.check(at(2i64 * sec), 3u32)), -1i64, "all: above either part is never");
+
+  // all's wait is the longer of the parts
+  var b = all(TokenBucket.perSecond(10u32, 1u32), SlidingWindow.per(1u32, Duration.fromSeconds(1i64)));
+  expectInt(ns(b.check(at(0i64), 1u32)), 0i64, "longer: first");
+  expectInt(ns(b.check(at(0i64), 1u32)), sec, "longer: the window's second beats the bucket's 100 ms");
+  expectInt(ns(b.check(at(sec - 1i64), 1u32)), 1i64, "longer: a nanosecond to go");
+  // 10 a second and 1,000 an hour, nested for three
+  var n = all(TokenBucket.perSecond(10u32, 10u32), all(SlidingWindow.per(1000u32, Duration.fromHours(1i64)), SlidingWindow.per(100u32, Duration.fromMinutes(1i64))));
+  var got = 0i64;
+  var i = 0i64;
+  while i < 200i64 {
+    if ns(n.check(at(0i64), 1u32)) == 0i64 {got = got + 1i64;}
+    i = i + 1i64;
+  }
+  expectInt(got, 10i64, "nested: the 10-a-second burst is the tightest at once");
+  // reserve on all queues behind the slower part and refuses nothing it can grant later
+  var q = all(TokenBucket.perSecond(10u32, 1u32), SlidingWindow.per(1u32, Duration.fromSeconds(1i64)));
+  expectInt(ns(q.reserve(at(0i64), 1u32)), 0i64, "all reserve: first");
+  expectInt(ns(q.reserve(at(0i64), 1u32)), sec, "all reserve: second after the window");
+  expectInt(ns(q.reserve(at(0i64), 2u32)), -1i64, "all reserve: above a part is never, and takes nothing");
+  expectInt(ns(q.reserve(at(0i64), 1u32)), 2i64 * sec, "all reserve: third after two windows");
+
+  // a part that can never grant takes nothing from the other, on reserve too: window limit 2 refuses 3, the bucket (burst 3) is untouched
+  var w = all(TokenBucket.perSecond(1u32, 3u32), SlidingWindow.per(2u32, Duration.fromSeconds(1i64)));
+  expectInt(ns(w.reserve(at(0i64), 3u32)), -1i64, "all reserve: the window refuses 3 for good");
+  expectInt(ns(w.reserve(at(0i64), 2u32)), 0i64, "all reserve: the bucket was not charged for the refused 3");
+
+  // the trait's own acquire, on a bare bucket: more than the burst is refused at once, whatever the time (the waiting case runs in the acquire test)
+  var z = TokenBucket.perSecond(10u32, 2u32);
+  match z.acquire(at(0i64), 3u32) {
+    case is Ok {expect(false, "trait acquire: 3 permits from a burst of 2 is refused, not awaited");}
+    case let Err(e) {expectUInt(u64.from(e.n), 3u64, "trait acquire: 3 permits from a burst of 2 is refused, not awaited");}
+  }
+
+  // PauseUntil: nothing before the time, then the limiter inside
+  var p = PauseUntil.around(TokenBucket.perSecond(10u32, 2u32));
+  expectInt(ns(p.check(at(0i64), 1u32)), 0i64, "pause: no pause yet");
+  p.pauseUntil(at(5i64 * sec));
+  expectInt(ns(p.check(at(sec), 1u32)), 4i64 * sec, "pause: told nothing before 5 s");
+  expectInt(i64.from(p.available(at(sec))), 0i64, "pause: nothing available meanwhile");
+  expectInt(ns(p.check(at(5i64 * sec - 1i64), 1u32)), 1i64, "pause: a nanosecond before");
+  expectInt(ns(p.check(at(5i64 * sec), 2u32)), 0i64, "pause: at 5 s the bucket inside has refilled to its burst");
+  p.pauseUntil(at(3i64 * sec));
+  expectInt(ns(p.check(at(5i64 * sec), 1u32)), 100000000i64, "pause: a shorter word does not cut a pause short");
+  p.pauseFor(at(5i64 * sec), Duration.fromSeconds(10i64));
+  expectInt(p.pausedUntil().nanos(), 15i64 * sec, "pause: pauseFor counts from now");
+  expectInt(ns(p.reserve(at(6i64 * sec), 1u32)), 9i64 * sec, "pause: reserve waits for the pause");
+  expectInt(ns(p.reserve(at(6i64 * sec), 3u32)), -1i64, "pause: above the burst is never even when paused");
+  expectInt(ns(p.reserve(at(6i64 * sec), 1u32)), 9i64 * sec, "pause: two in the burst after the pause");
+  expectInt(ns(p.reserve(at(6i64 * sec), 1u32)), 9i64 * sec + 100000000i64, "pause: then the rate");
+
+  // Shared on a synthetic clock, with a pause
+  var sh = Shared.withClock(PauseUntil.around(TokenBucket.perSecond(10u32, 1u32)), Clock.synth());
+  expectInt(ns(sh.check(1u32)), 0i64, "shared: first");
+  expectInt(ns(sh.check(1u32)), 100000000i64, "shared: second waits");
+  sh.advance(Duration.fromMillis(100i64));
+  sh.pauseFor(Duration.fromSeconds(2i64));
+  expectInt(ns(sh.check(1u32)), 2i64 * sec, "shared: paused for 2 s from now");
+  sh.advance(Duration.fromSeconds(2i64));
+  expectInt(ns(sh.check(1u32)), 0i64, "shared: the pause over");
+  let other = sh.share();
+  expectInt(ns(other.check(1u32)), 100000000i64, "shared: a copy is the same limiter");
+  expectInt(i64.from(sh.available()), 0i64, "shared: available");
+  done()
+}

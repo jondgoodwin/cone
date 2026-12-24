@@ -43,8 +43,20 @@ struct Ev {
   hi: u32;
 }
 
+// macOS's struct kevent
+struct Kev {
+  pub ident: usize;
+  pub filter: i16;
+  pub flags: u16;
+  pub fflags: u32;
+  pub data: i64;
+  pub udata: usize;
+}
+
 extern {
   fn @c epoll_create1(flags: i32) i32;
+  fn @c kqueue() i32;
+  fn @c kevent(kq: i32, changes: *Kev, nchanges: i32, events: *Kev, nevents: i32, limit: *i64) i32;
   fn @c epoll_wait(epfd: i32, events: *Ev, max: i32, timeout: i32) i32;
   fn @c close(fd: i32) i32;
   fn @c(system) CreateIoCompletionPort(h: usize, port: usize, key: usize, threads: u32) usize;
@@ -52,16 +64,18 @@ extern {
   fn @c(system) CloseHandle(h: usize) i32;
 }
 
-// The test's port: Linux's epoll instance, Windows' completion port
-fn openPort() usize {
+// The test's port: Linux's epoll instance, macOS's kqueue, Windows' completion port
+fn openPort() usize trust {
   #if #os == .windows {
     CreateIoCompletionPort(0xFFFFFFFFFFFFFFFFusize, 0usize, 0usize, 1u32)
+  } #elif #os == .macos {
+    usize.from(kqueue())
   } #else {
     usize.from(epoll_create1(0i32))
   }
 }
 
-fn closePort(port: usize) {
+fn closePort(port: usize) trust {
   #if #os == .windows {
     CloseHandle(port);
   } #else {
@@ -76,9 +90,15 @@ fn pollPort(port: usize, sh: &Shared, ms: u32, out: &uni List[*OpCore]) bool {
     var bytes = 0u32;
     var key = 0usize;
     var ovp = 0usize;
-    GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
+    trust GetQueuedCompletionStatus(port, &mut bytes as *u32, &mut key as *usize, &mut ovp as *usize, ms);
     if ovp == 0usize {return false;}
     sh.udpCompleted(ovp as *OpCore, bytes, out);
+    true
+  } #elif #os == .macos {
+    var ev = Kev(0usize, 0i16, 0u16, 0u32, 0i64, 0usize);
+    var limit: Array[i64, 2] = [i64.from(ms / 1000u32), i64.from(ms % 1000u32) * 1000000i64];
+    if kevent(i32.from(port), null, 0i32, &mut ev as *Kev, 1i32, &mut limit as *i64) < 1i32 {return false;}
+    sh.udpReady(u32.from(ev.udata & 0xFFFFFFFFusize), u32.from(ev.udata >> 32usize), eventBits(&mut ev as usize), out);
     true
   } #else {
     var ev = Ev(0u32, 0u32, 0u32);
@@ -121,21 +141,21 @@ fn holds(l: &List[*OpCore], p: *OpCore) bool {
   false
 }
 
-fn acceptOn(pool: &OpPool[Ask], l: Handle) *OpCore {
+fn acceptOn(pool: &OpPool[Ask], l: Handle) *OpCore trust {
   let r = pool.take(Ask(1u64));
   (*r).core.kind = diag.kindAccept;
   (*r).core.handle = l;
   r as *OpCore
 }
 
-fn connectOn(pool: &OpPool[Ask], to: SocketAddr) *OpCore {
+fn connectOn(pool: &OpPool[Ask], to: SocketAddr) *OpCore trust {
   let r = pool.take(Ask(2u64));
   (*r).core.kind = diag.kindConnect;
   (*r).core.setPeer(to);
   r as *OpCore
 }
 
-fn recvOn(pool: &OpPool[Ask], h: Handle) *OpCore {
+fn recvOn(pool: &OpPool[Ask], h: Handle) *OpCore trust {
   let r = pool.take(Ask(3u64));
   let c = &mut (*r).core as *OpCore as &uni OpCore;
   c.kind = diag.kindRecv;
@@ -158,12 +178,12 @@ fn gone(pool: &OpPool[Ask], p: *OpCore) {
   let rec = pool.dissolve(p as *OpRec[Ask]);
 }
 
-fn statusOf(p: *OpCore) u64 {u64.from((p as &OpCore).status)}
-fn kindOf(p: *OpCore) IoErrorKind {
+fn statusOf(p: *OpCore) u64 trust {u64.from((p as &OpCore).status)}
+fn kindOf(p: *OpCore) IoErrorKind trust {
   let r = p as &OpCore;
   answerError(r.kind, r.status, r.code).kind()
 }
-fn madeBy(p: *OpCore) Handle {(p as &OpCore).newHandle}
+fn madeBy(p: *OpCore) Handle trust {(p as &OpCore).newHandle}
 
 fn portOf(lp: &uni Loop, h: Handle) u16 {
   match lp.localAddr(h) {
@@ -205,7 +225,7 @@ fn connected(lp: &uni Loop, port: usize, sh: &Shared, p: *OpCore) bool {
   holds(&out, p)
 }
 
-fn main() i32 {
+fn main() i32 trust {
   initAll();
   let port = openPort();
   var lp = Loop.mustMake();

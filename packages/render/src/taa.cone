@@ -166,6 +166,15 @@ const VELOCITY_LIT_CUT = 3u32;
 const VELOCITY_LIT_CUT_SKINNED = 4u32;
 const VELOCITY_PBR_CUT = 5u32;
 const VELOCITY_PBR_CUT_SKINNED = 6u32;
+// The same four for a two-sided PBR material (PbrMaterial.twoSided): the kind
+// of its one-sided twin plus VELOCITY_TWO, drawn with nothing culled so that
+// its back face has velocity too. VELOCITY_TWO must equal the largest one-sided
+// kind (VELOCITY_PBR_CUT_SKINNED): a kind above it is a twin (see velocityKindOf)
+const VELOCITY_TWO = VELOCITY_PBR_CUT_SKINNED;
+const VELOCITY_OPAQUE_TWO = 7u32;
+const VELOCITY_OPAQUE_SKINNED_TWO = 8u32;
+const VELOCITY_PBR_CUT_TWO = 11u32;
+const VELOCITY_PBR_CUT_SKINNED_TWO = 12u32;
 
 /// The pass: pipelines, the textures of a size and the bind groups over them.
 pub struct TaaPass {
@@ -207,6 +216,13 @@ pub struct TaaPass {
   pub pbrCut: RenderPipeline;
   /// The pipeline that draws the velocity of skinned PBR materials that are cut out.
   pub pbrCutSkinned: RenderPipeline;
+  /// The four above that PBR materials use, with nothing culled, for a
+  /// two-sided material (`PbrMaterial.twoSided`): opaque, opaque skinned, cut
+  /// out, cut out skinned.
+  pub opaqueTwo: RenderPipeline;
+  pub opaqueSkinnedTwo: RenderPipeline;
+  pub pbrCutTwo: RenderPipeline;
+  pub pbrCutSkinnedTwo: RenderPipeline;
   /// The textures (the size of the frame): the history twice, the velocity,
   /// the sharpened picture.
   pub history0: Texture;
@@ -295,13 +311,23 @@ pub struct TaaPass {
     let cutBuffers = [position, uv];
     let cutSkinnedBuffers = [position, uv, VertexBufferLayout(arrayStride: 4u64, attributes: &jointsAt2),
       VertexBufferLayout(arrayStride: 4u64, attributes: &weightsAt3)];
-    var opaque = velocityPipeline(device, &layoutOpaque, &shaderVelocity, "vertexOpaque", "fragmentOpaque", &opaqueBuffers);
+    var opaque = velocityPipeline(device, &layoutOpaque, &shaderVelocity, "vertexOpaque", "fragmentOpaque", &opaqueBuffers,
+      CULL_MODE_BACK);
     var opaqueSkinned = velocityPipeline(device, &layoutOpaque, &shaderVelocity, "vertexOpaqueSkinned", "fragmentOpaque",
-      &opaqueSkinnedBuffers);
-    var litCut = velocityPipeline(device, &layoutLit, &shaderLit, "vertexCut", "fragmentCut", &cutBuffers);
-    var litCutSkinned = velocityPipeline(device, &layoutLit, &shaderLit, "vertexCutSkinned", "fragmentCut", &cutSkinnedBuffers);
-    var pbrCut = velocityPipeline(device, &layoutPbr, &shaderPbr, "vertexCut", "fragmentCut", &cutBuffers);
-    var pbrCutSkinned = velocityPipeline(device, &layoutPbr, &shaderPbr, "vertexCutSkinned", "fragmentCut", &cutSkinnedBuffers);
+      &opaqueSkinnedBuffers, CULL_MODE_BACK);
+    var litCut = velocityPipeline(device, &layoutLit, &shaderLit, "vertexCut", "fragmentCut", &cutBuffers, CULL_MODE_BACK);
+    var litCutSkinned = velocityPipeline(device, &layoutLit, &shaderLit, "vertexCutSkinned", "fragmentCut", &cutSkinnedBuffers,
+      CULL_MODE_BACK);
+    var pbrCut = velocityPipeline(device, &layoutPbr, &shaderPbr, "vertexCut", "fragmentCut", &cutBuffers, CULL_MODE_BACK);
+    var pbrCutSkinned = velocityPipeline(device, &layoutPbr, &shaderPbr, "vertexCutSkinned", "fragmentCut", &cutSkinnedBuffers,
+      CULL_MODE_BACK);
+    var opaqueTwo = velocityPipeline(device, &layoutOpaque, &shaderVelocity, "vertexOpaque", "fragmentOpaque", &opaqueBuffers,
+      CULL_MODE_NONE);
+    var opaqueSkinnedTwo = velocityPipeline(device, &layoutOpaque, &shaderVelocity, "vertexOpaqueSkinned", "fragmentOpaque",
+      &opaqueSkinnedBuffers, CULL_MODE_NONE);
+    var pbrCutTwo = velocityPipeline(device, &layoutPbr, &shaderPbr, "vertexCut", "fragmentCut", &cutBuffers, CULL_MODE_NONE);
+    var pbrCutSkinnedTwo = velocityPipeline(device, &layoutPbr, &shaderPbr, "vertexCutSkinned", "fragmentCut", &cutSkinnedBuffers,
+      CULL_MODE_NONE);
 
     var previousModels = device.createBuffer(u64.from(FIRST_INSTANCES) * 64u64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
     var previousBones = device.createBuffer(u64.from(FIRST_BONES) * BONE_BYTES, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
@@ -313,7 +339,8 @@ pub struct TaaPass {
       TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_TEXTURE_BINDING);
     TaaPass(shader, layout, pipelineLayout, resolve, sharpen, sampler, shaderVelocity, shaderLit, shaderPbr,
       velocityLayout, layoutOpaque, layoutLit, layoutPbr, opaque, opaqueSkinned, litCut, litCutSkinned, pbrCut,
-      pbrCutSkinned, device.createTexture(&tiny), device.createTexture(&tiny), device.createTexture(&tiny),
+      pbrCutSkinned, opaqueTwo, opaqueSkinnedTwo, pbrCutTwo, pbrCutSkinnedTwo, device.createTexture(&tiny),
+      device.createTexture(&tiny), device.createTexture(&tiny),
       device.createTexture(&tiny), List[BindGroup](), List[BindGroup](), previousModels, previousBones,
       previousBoneBases, FIRST_INSTANCES, FIRST_BONES, velocityGroup, List[f32](), List[u32](),
       List[u32](), 0u32, 0u32, false)
@@ -322,7 +349,8 @@ pub struct TaaPass {
   /// Whether the pass's GPU objects were all made.
   pub fn isValid(self: &) bool {
     resolve.isValid() && sharpen.isValid() && opaque.isValid() && opaqueSkinned.isValid() && litCut.isValid()
-      && litCutSkinned.isValid() && pbrCut.isValid() && pbrCutSkinned.isValid() && velocityGroup.isValid()
+      && litCutSkinned.isValid() && pbrCut.isValid() && pbrCutSkinned.isValid() && opaqueTwo.isValid()
+      && opaqueSkinnedTwo.isValid() && pbrCutTwo.isValid() && pbrCutSkinnedTwo.isValid() && velocityGroup.isValid()
       && sampler.isValid()
   }
 
@@ -493,29 +521,36 @@ pub struct TaaPass {
       let m = r.meshes[item.mesh.slot].current();
       let kind = velocityKindOf(r, item, m);
       if kind == VELOCITY_NONE { continue; }
+      // `shape` is the kind a two-sided material's twin is the twin of: what
+      // it binds and draws is the same
+      let shape = if kind > VELOCITY_TWO { kind - VELOCITY_TWO } else { kind };
       if bound != kind {
         if kind == VELOCITY_OPAQUE { pass.setPipeline(&opaque); }
         else if kind == VELOCITY_OPAQUE_SKINNED { pass.setPipeline(&opaqueSkinned); }
         else if kind == VELOCITY_LIT_CUT { pass.setPipeline(&litCut); }
         else if kind == VELOCITY_LIT_CUT_SKINNED { pass.setPipeline(&litCutSkinned); }
         else if kind == VELOCITY_PBR_CUT { pass.setPipeline(&pbrCut); }
-        else { pass.setPipeline(&pbrCutSkinned); }
+        else if kind == VELOCITY_PBR_CUT_SKINNED { pass.setPipeline(&pbrCutSkinned); }
+        else if kind == VELOCITY_OPAQUE_TWO { pass.setPipeline(&opaqueTwo); }
+        else if kind == VELOCITY_OPAQUE_SKINNED_TWO { pass.setPipeline(&opaqueSkinnedTwo); }
+        else if kind == VELOCITY_PBR_CUT_TWO { pass.setPipeline(&pbrCutTwo); }
+        else { pass.setPipeline(&pbrCutSkinnedTwo); }
         pass.setBindGroup(0u32, &r.frameGroup);
         pass.setBindGroup(2u32, &velocityGroup);
         bound = kind;
         boundMaterial = Ref[MaterialSlot].none();
       }
-      if kind != VELOCITY_OPAQUE && kind != VELOCITY_OPAQUE_SKINNED && !(boundMaterial == item.material.slot) {
+      if shape != VELOCITY_OPAQUE && shape != VELOCITY_OPAQUE_SKINNED && !(boundMaterial == item.material.slot) {
         pass.setBindGroup(1u32, &r.materials[item.material.slot].group);
         boundMaterial = item.material.slot;
       }
       pass.setVertexBuffer(0u32, &m.positions, 0u64);
-      if kind == VELOCITY_OPAQUE_SKINNED {
+      if shape == VELOCITY_OPAQUE_SKINNED {
         pass.setVertexBuffer(1u32, &m.joints, 0u64);
         pass.setVertexBuffer(2u32, &m.weights, 0u64);
-      } else if kind == VELOCITY_LIT_CUT || kind == VELOCITY_PBR_CUT {
+      } else if shape == VELOCITY_LIT_CUT || shape == VELOCITY_PBR_CUT {
         pass.setVertexBuffer(1u32, &m.uvs, 0u64);
-      } else if kind == VELOCITY_LIT_CUT_SKINNED || kind == VELOCITY_PBR_CUT_SKINNED {
+      } else if shape == VELOCITY_LIT_CUT_SKINNED || shape == VELOCITY_PBR_CUT_SKINNED {
         pass.setVertexBuffer(1u32, &m.uvs, 0u64);
         pass.setVertexBuffer(2u32, &m.joints, 0u64);
         pass.setVertexBuffer(3u32, &m.weights, 0u64);
@@ -560,8 +595,11 @@ fn velocityKindOf(r: &Renderer, item: &DrawItem, m: &GpuMesh) u32 {
   if ms.kind == MATERIAL_CUSTOM { return VELOCITY_NONE; }
   if ms.kind == MATERIAL_PBR {
     if ms.pbr.alphaMode == ALPHA_BLEND { return VELOCITY_NONE; }
-    if ms.pbr.alphaMode == ALPHA_MASK { return if skinned { VELOCITY_PBR_CUT_SKINNED } else { VELOCITY_PBR_CUT }; }
-    return if skinned { VELOCITY_OPAQUE_SKINNED } else { VELOCITY_OPAQUE };
+    let two = if ms.pbr.twoSided { VELOCITY_TWO } else { 0u32 };
+    if ms.pbr.alphaMode == ALPHA_MASK {
+      return if skinned { VELOCITY_PBR_CUT_SKINNED + two } else { VELOCITY_PBR_CUT + two };
+    }
+    return if skinned { VELOCITY_OPAQUE_SKINNED + two } else { VELOCITY_OPAQUE + two };
   }
   if ms.params.alphaMode == ALPHA_BLEND { return VELOCITY_NONE; }
   if ms.params.alphaMode == ALPHA_MASK { return if skinned { VELOCITY_LIT_CUT_SKINNED } else { VELOCITY_LIT_CUT }; }
@@ -582,10 +620,10 @@ fn resolveGroup(device: &uni Device, layout: &BindGroupLayout, frameBuffer: &Buf
 // bias is towards the camera) and not written; the velocity texture
 // (rgba16float) written
 fn velocityPipeline(device: &uni Device, layout: &PipelineLayout, shader: &ShaderModule, vertex: &str, fragment: &str,
-    buffers: &Array[VertexBufferLayout]) RenderPipeline {
+    buffers: &Array[VertexBufferLayout], cull: u32) RenderPipeline {
   let desc = RenderPipelineDescriptor(layout: layout, vertexModule: shader, vertexEntryPoint: vertex, buffers: buffers,
     fragmentModule: shader, fragmentEntryPoint: fragment, colorFormat: TEXTURE_FORMAT_RGBA16_FLOAT,
-    cullMode: CULL_MODE_BACK, depthFormat: TEXTURE_FORMAT_DEPTH32_FLOAT, depthWriteEnabled: false,
+    cullMode: cull, depthFormat: TEXTURE_FORMAT_DEPTH32_FLOAT, depthWriteEnabled: false,
     depthCompare: COMPARE_FUNCTION_LESS_EQUAL, depthBiasConstant: -4., depthBiasSlopeScale: -1.);
   device.createRenderPipeline(&desc)
 }

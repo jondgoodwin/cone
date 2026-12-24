@@ -121,11 +121,11 @@ pub trait ConnFacts {
   /// Open and free: a request put on it starts at once (HTTP/2: the peer allows another stream)
   pub fn isIdle(self: &, c: ConnRef) bool;
   /// Still takes new requests, now or once it is free (not closing, going away or failed)
-  pub fn takes(self: &, c: ConnRef) bool;
+  pub fn takes(self: &uni, c: ConnRef) bool;
   /// The protocol its handshake chose, once it has.
   pub fn protocol(self: &, c: ConnRef) Option[Version];
   /// A request made now on this HTTP/3 connection goes out at once.
-  pub fn h3Room(self: &, c: ConnRef) bool;
+  pub fn h3Room(self: &uni, c: ConnRef) bool;
 }
 
 /// What the pool asks its host to do.
@@ -922,7 +922,7 @@ pub struct ClientCore {
   /// The next command: a queued one, else the scheduler's next decision. None when there is none: a pass
   /// that has ended is begun again only when an event has asked for it (wantSchedule), so the host runs its
   /// own events between passes.
-  pub fn next[F: ConnFacts](self: &uni, f: &F) Option[Command] {
+  pub fn next[F: ConnFacts](self: &uni, f: &uni F) Option[Command] {
     while true {
       match out.popFront() {
         case let Some(c) {return Some[Command](c);}
@@ -952,13 +952,13 @@ pub struct ClientCore {
   }
 
   /// An event taken in. The time it carries (e.now) is the time of everything the core stamps while taking it.
-  pub fn on[F: ConnFacts](self: &uni, e: &PoolEvent, f: &F) {
+  pub fn on[F: ConnFacts](self: &uni, e: &PoolEvent, f: &uni F) {
     clock = e.now;
     self.onEvent(e, f);
     clock = Instant();
   }
 
-  fn onEvent[F: ConnFacts](self: &uni, e: &PoolEvent, f: &F) {
+  fn onEvent[F: ConnFacts](self: &uni, e: &PoolEvent, f: &uni F) {
     let k = e.kind;
     if k == PoolEventKind.Connected {
       self.connected(e.pc, f);
@@ -1278,7 +1278,7 @@ pub struct ClientCore {
 
   // Fetch fi's exchange ended well: its connection is free again (or carries on), and the fetch is
   // Done, or follows its redirect
-  fn requestDone[F: ConnFacts](self: &uni, fi: u32, f: &F) {
+  fn requestDone[F: ConnFacts](self: &uni, fi: u32, f: &uni F) {
     let ft = match fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     let pc = ft.conn;
     // Its connection is gone if its Closed came first (the driver sends a
@@ -1298,7 +1298,7 @@ pub struct ClientCore {
 
   // Fetch fi's exchange failed with fl: retried when that is safe, else Failed. Each fetch is answered
   // or queued again, never both
-  fn requestFailed[F: ConnFacts](self: &uni, fi: u32, fl: Failure, f: &F) {
+  fn requestFailed[F: ConnFacts](self: &uni, fi: u32, fl: Failure, f: &uni F) {
     let ft = match fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     // Its connection is gone if its Closed came first (see requestDone)
     let alive = fetchConnLiveIn(&pconns, ft);
@@ -1327,7 +1327,7 @@ pub struct ClientCore {
   }
 
   // Fetch fi's exchange was cancelled, or timed out (the driver's own timeout)
-  fn requestStopped[F: ConnFacts](self: &uni, fi: u32, timedOut: bool, f: &F) {
+  fn requestStopped[F: ConnFacts](self: &uni, fi: u32, timedOut: bool, f: &uni F) {
     let ft = match fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     let alive = fetchConnLiveIn(&pconns, ft);
     let fconn = ft.conn;
@@ -1455,7 +1455,7 @@ pub struct ClientCore {
   }
 
   /// Pooled connection pc is connected.
-  pub fn connected[F: ConnFacts](self: &uni, pc: u32, f: &F) {
+  pub fn connected[F: ConnFacts](self: &uni, pc: u32, f: &uni F) {
     let p = match pconns.borrowUniAt(pc) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     let og = match origins.borrowUniAt(u32.from(p.origin)) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if p.quic {
@@ -1576,7 +1576,7 @@ pub struct ClientCore {
   // An exchange on connection pc has ended well: it is idle in its pool if
   // it can carry another, else it closes
   // 'keep' false (the request said noReuse): an HTTP/1.1 connection is closed politely instead of going idle
-  fn connDone[F: ConnFacts](self: &uni, pc: u32, f: &F, keep: bool) {
+  fn connDone[F: ConnFacts](self: &uni, pc: u32, f: &uni F, keep: bool) {
     self.learn(pc, f);
     let rf = self.refOf(pc);
     let past = self.pastLifetime(pc);
@@ -1609,7 +1609,7 @@ pub struct ClientCore {
   // never started on it (cancelled while the driver still held it), when it
   // is free again. On HTTP/2 it was one stream's end (a reset, a cancel):
   // the connection carries on, unless it is going away
-  fn connEnded[F: ConnFacts](self: &uni, pc: u32, f: &F) {
+  fn connEnded[F: ConnFacts](self: &uni, pc: u32, f: &uni F) {
     self.learn(pc, f);
     let p = match pconns.borrowUniAt(pc) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     if p.state == pShared {
@@ -1628,7 +1628,7 @@ pub struct ClientCore {
   // not been open its whole lifetime: one going away (a GOAWAY, its idle
   // timeout) leaves the pool, and one past its lifetime is closed politely,
   // the streams on it ending first
-  fn keepShared[F: ConnFacts](self: &uni, pc: u32, f: &F) {
+  fn keepShared[F: ConnFacts](self: &uni, pc: u32, f: &uni F) {
     let p = pconns.borrowAt(pc).unwrap();
     if p.state != pShared {return;}
     if !f.takes(self.refOf(pc)) {
@@ -1689,7 +1689,7 @@ pub struct ClientCore {
   // the idle list (or its one fetch's busy state) to be shared, and its
   // origin is known to speak it; one that speaks HTTP/1.1 tells its origin
   // the opposite (see the package's header, HTTP/2)
-  fn learn[F: ConnFacts](self: &uni, pc: u32, f: &F) {
+  fn learn[F: ConnFacts](self: &uni, pc: u32, f: &uni F) {
     let r = self.refOf(pc);
     if !self.learnable(pc) {return;}
     var h2 = false;
@@ -1752,7 +1752,7 @@ pub struct ClientCore {
   }
 
   /// Every connection whose protocol is awaited, asked again.
-  pub fn learnAll[F: ConnFacts](self: &uni, f: &F) {
+  pub fn learnAll[F: ConnFacts](self: &uni, f: &uni F) {
     var k = undecided.len();
     while k > 0usize {
       k = k - 1usize;
@@ -1836,7 +1836,7 @@ pub struct ClientCore {
   // the last visit (with HTTP/3 on, in every origin: its choice of protocol follows the clock); then
   // connections opened where fetches wait, the origin whose first fetch is first getting them first. True when
   // it decided something (the commands it queued, if any, are in 'out'); false when the pass is over
-  fn stepPass[F: ConnFacts](self: &uni, f: &F) bool {
+  fn stepPass[F: ConnFacts](self: &uni, f: &uni F) bool {
     if !inPass {
       if !wantSchedule {return false;}
       wantSchedule = false;
@@ -1889,7 +1889,7 @@ pub struct ClientCore {
 
   // One decision for origin o: true when one was made (and o is to be looked at again), false when o has
   // nothing more to be done
-  fn originStep[F: ConnFacts](self: &uni, o: u32, f: &F) bool {
+  fn originStep[F: ConnFacts](self: &uni, o: u32, f: &uni F) bool {
     // HTTP/3 first: an origin whose fetches go on it takes no TCP connection
     let via = self.stepH3(o, f);
     if via == h3Step {return true;}
@@ -1986,7 +1986,7 @@ pub struct ClientCore {
   // way; while one is being made, or one is open and takes requests, the
   // origin's fetches go on it alone, as many as it has room for. h3No when
   // the origin's fetches are TCP's; h3Step when it gave a command (ask again); else h3Held
-  fn stepH3[F: ConnFacts](self: &uni, oi: u32, f: &F) u32 {
+  fn stepH3[F: ConnFacts](self: &uni, oi: u32, f: &uni F) u32 {
     let qc = (origins.borrowAt(u32.from(oi)).unwrap()).h3c;
     if qc != noEntry {
       let p = pconns.borrowAt(qc).unwrap();
@@ -2108,13 +2108,13 @@ pub struct ClientCore {
   }
 
   // Whether origin oi has fetches waiting that no connection being made is for, and room for another connection
-  fn mayOpenFor[F: ConnFacts](self: &, oi: u32, f: &F) bool {
+  fn mayOpenFor[F: ConnFacts](self: &, oi: u32, f: &uni F) bool {
     let og = origins.borrowAt(oi).unwrap();
     og.wlive > og.connecting && og.open < cfg.maxPerOrigin && self.mayOpen(oi, f)
   }
 
   // Origin oi's place in the queue of origins that may open a connection, after it was visited or changed
-  fn refreshOrigin[F: ConnFacts](self: &uni, oi: u32, f: &F) {
+  fn refreshOrigin[F: ConnFacts](self: &uni, oi: u32, f: &uni F) {
     let yes = self.mayOpenFor(oi, f);
     self.setEligible(oi, yes);
   }
@@ -2124,7 +2124,7 @@ pub struct ClientCore {
   // below maxStreams (it takes the fetch as a stream), nor, for an origin known to
   // speak HTTP/2, while one is being made or its protocol is still to be
   // chosen (it will most likely be shared)
-  fn mayOpen[F: ConnFacts](self: &, oi: u32, f: &F) bool {
+  fn mayOpen[F: ConnFacts](self: &, oi: u32, f: &uni F) bool {
     let og = origins.borrowAt(u32.from(oi)).unwrap();
     // HTTP/3 being tried, or open, or to be tried: no TCP connection
     if og.h3c != noEntry || self.wantsH3(oi) {return false;}

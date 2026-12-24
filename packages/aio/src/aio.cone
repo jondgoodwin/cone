@@ -651,7 +651,7 @@
 //!   'openFile' and read with 'readAt' does what it does, with the buffer the
 //!   caller chooses.
 //!
-//! On Windows and Linux, as iocore is; TCP sockets, UDP sockets and files (a
+//! On Windows, Linux and macOS, as iocore is (what is said of Linux here holds on macOS); TCP sockets, UDP sockets and files (a
 //! socket does one operation at a time per direction, as iocore's do; a file
 //! many at once, at any offsets), names, file metadata and child processes. Not
 //! here: `fileio`, the file service with classes and a queue-depth governor (a
@@ -668,7 +668,7 @@ import collections use List, String;
 import iobuf use IoBuf, Chain;
 import time use Instant, Duration;
 import ioerror use IoErrorKind;
-import iocore use connectRefuseFast, Op, OpCore, OpRec, OpPool, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, recordsFullCode, maxCeiling, refusedCode, Cause, startDirect, takeBackDirect, markAskedDirect, takeAskedDirect, answerEarlyDirect, setDirectHook, startDirectFile, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, callerAdoptPipe, madeHandle, onWriteSide, watchSide, watchRecord;
+import iocore use connectRefuseFast, eventBits, Op, OpCore, OpRec, OpPool, Handle, SocketAddr, KeepAlive, IoError, CancelGroup, Access, Outcome, Lane, WorkFn, FileStat, forever, resolveOp, resolveWork, addressesIn, statOp, fileStatIn, answerError, Shared, issueDone, issuePending, issueStarted, issueNot, DatagramBatch, OpId, holdsOp, noSuchHandleCode, noMemoryCode, recordsFullCode, maxCeiling, refusedCode, Cause, startDirect, takeBackDirect, markAskedDirect, takeAskedDirect, answerEarlyDirect, setDirectHook, startDirectFile, directDone, directLate, directEarly, callerListen, callerBindUdp, callerOpenFile, callerAdoptChild, callerAdoptPipe, madeHandle, onWriteSide, watchSide, watchRecord;
 import path use Path;
 import process;
 import actors;
@@ -743,6 +743,7 @@ const opPipeWrite = 17u32;    // a pipe's write: Result[IoBuf, IoError]
 const opWaitChild = 18u32;    // a child's end: Result[ChildExit, IoError]
 const opAcceptFrom = 21u32;   // accept with the peer's address: Result[Accepted, IoError]
 const opRecvMany = 20u32;     // recvMany: Result[Uni[DatagramBatch], RecvFailed]
+const opDirChanges = 23u32;   // a watched directory's changes (Windows): Result[IoBuf, IoError]
 const opOpen = 22u32;       // a file opened on the blocking pool (Windows, worker port on): Result[File, IoError]
 
 // What aio keeps in a record with the operation, after iocore's OpCore: the
@@ -849,7 +850,7 @@ fn dissolveAt(p: *u8) OpRec[Ask] {
 // The record as an Awaitable[R]: nothing is allocated; its context word is
 // the record
 fn recAwaitable[R](p: *OpRec[Ask]) actors.Awaitable[R] {
-  actors.Awaitable[R].of(p as *u8, &startRec, &dropRec)
+  trust actors.Awaitable[R].of(p as *u8, &startRec, &dropRec)
 }
 
 // The seam starts the operation: the reply goes into the record, and it is started
@@ -1266,11 +1267,11 @@ fn roomDue(r: &mut OpCore) u32 {
   var dl = r.deadline;
   var cancelled = false;
   var timed = false;
-  match r.group {
-    case let Some(g) {
+  match &r.group {
+    case let &Some(g) {
       if g.deadline() < dl {dl = g.deadline();}
       if g.isCancelled() {
-        if groupTimedOut(&g) {timed = true;} else {cancelled = true;}
+        if groupTimedOut(g) {timed = true;} else {cancelled = true;}
       }
     }
     else {}
@@ -1984,7 +1985,7 @@ fn directAnswerRun(p: *OpCore, how: u32) {
 
 // The port's entry for a UDP socket, taken by the worker that waited in it (actors' workerEvents; under
 // the runtime's inHook): Linux, the epoll event (a = its bits, b = the entry and generation of the
-// socket); Windows, a completion (b = its OVERLAPPED, the record, n = the bytes). What it answers goes
+// socket); macOS, the same but a = the kevent's address; Windows, a completion (b = its OVERLAPPED, the record, n = the bytes). What it answers goes
 // to the awaiting actors. True when it answered anything
 //
 // THE HOOK IS COUNTED. A worker in this hook is in no actor's activation, so the runtime's stop does not see
@@ -2015,7 +2016,8 @@ fn portEventsRun(a: usize, b: usize, n: u32) bool {
     sh.udpCompleted(b as *OpCore, n, &uni out);
   } #else {
     let datum = u64.from(b);
-    sh.udpReady(u32.from(datum & 0xFFFFFFFFu64), u32.from(datum >> 32u64), u32.from(u64.from(a)), &uni out);
+    let bits = #if #os == .macos {eventBits(a)} #else {u32.from(u64.from(a))};
+    sh.udpReady(u32.from(datum & 0xFFFFFFFFu64), u32.from(datum >> 32u64), bits, &uni out);
   }
   let answered = udpAnswered(&uni out);
   out.clear();
@@ -2514,30 +2516,30 @@ fn answerRec(rp: *OpRec[Ask]) {
   }
   let w = trust (*rp).ask.what;
   let back = trust &mut (*rp).ask.reply as *actors.Reply as &uni actors.Reply;
-  if w == opRecv || w == opRecvAny || w == opReadAt || w == opWriteAt || w == opPipeRead || w == opPipeWrite {
-    actors.answerLentIn[Result[IoBuf, IoError]](back, rp as *Result[IoBuf, IoError], &takeRead);
+  if w == opRecv || w == opRecvAny || w == opReadAt || w == opWriteAt || w == opPipeRead || w == opPipeWrite || w == opDirChanges {
+    trust actors.answerLentIn[Result[IoBuf, IoError]](back, rp as *Result[IoBuf, IoError], &takeRead);
   } else if w == opWaitChild {
-    actors.answerLentIn[Result[ChildExit, IoError]](back, rp as *Result[ChildExit, IoError], &takeExit);
+    trust actors.answerLentIn[Result[ChildExit, IoError]](back, rp as *Result[ChildExit, IoError], &takeExit);
   } else if w == opAccept || w == opConnect {
-    actors.answerLentIn[Result[Socket, IoError]](back, rp as *Result[Socket, IoError], &takeSocket);
+    trust actors.answerLentIn[Result[Socket, IoError]](back, rp as *Result[Socket, IoError], &takeSocket);
   } else if w == opAcceptFrom {
-    actors.answerLentIn[Result[Accepted, IoError]](back, rp as *Result[Accepted, IoError], &takeAccepted);
+    trust actors.answerLentIn[Result[Accepted, IoError]](back, rp as *Result[Accepted, IoError], &takeAccepted);
   } else if w == opCall {
-    actors.answerLentIn[Result[CallDone, IoError]](back, rp as *Result[CallDone, IoError], &takeCall);
+    trust actors.answerLentIn[Result[CallDone, IoError]](back, rp as *Result[CallDone, IoError], &takeCall);
   } else if w == opRecvFrom {
-    actors.answerLentIn[Result[Datagram, IoError]](back, rp as *Result[Datagram, IoError], &takeDatagram);
+    trust actors.answerLentIn[Result[Datagram, IoError]](back, rp as *Result[Datagram, IoError], &takeDatagram);
   } else if w == opRecvMany {
-    actors.answerLentIn[Result[Uni[DatagramBatch], RecvFailed]](back, rp as *Result[Uni[DatagramBatch], RecvFailed], &takeDatagrams);
+    trust actors.answerLentIn[Result[Uni[DatagramBatch], RecvFailed]](back, rp as *Result[Uni[DatagramBatch], RecvFailed], &takeDatagrams);
   } else if w == opSleep {
-    actors.answerLentIn[Result[void, IoError]](back, rp as *Result[void, IoError], &takeSleep);
+    trust actors.answerLentIn[Result[void, IoError]](back, rp as *Result[void, IoError], &takeSleep);
   } else if w == opResolve {
-    actors.answerLentIn[Result[List[SocketAddr], IoError]](back, rp as *Result[List[SocketAddr], IoError], &takeResolve);
+    trust actors.answerLentIn[Result[List[SocketAddr], IoError]](back, rp as *Result[List[SocketAddr], IoError], &takeResolve);
   } else if w == opStat {
-    actors.answerLentIn[Result[FileStat, IoError]](back, rp as *Result[FileStat, IoError], &takeStat);
+    trust actors.answerLentIn[Result[FileStat, IoError]](back, rp as *Result[FileStat, IoError], &takeStat);
   } else if w == opOpen {
-    actors.answerLentIn[Result[File, IoError]](back, rp as *Result[File, IoError], &takeOpen);
+    trust actors.answerLentIn[Result[File, IoError]](back, rp as *Result[File, IoError], &takeOpen);
   } else {
-    actors.answerLentIn[Result[usize, IoError]](back, rp as *Result[usize, IoError], &takeCount);
+    trust actors.answerLentIn[Result[usize, IoError]](back, rp as *Result[usize, IoError], &takeCount);
   }
   // Pushed (the awaiting actor is scheduled, or its worker will take the lent record): the count ends
   udpHome(waited);
@@ -2554,31 +2556,31 @@ fn answerTimedOut(rp: *OpRec[Ask]) {
     case let Some(g) {g.lapse();}
     else {}
   }
-  if w == opRecv || w == opRecvAny || w == opReadAt || w == opWriteAt || w == opPipeRead || w == opPipeWrite {
-    actors.answerNowIn[Result[IoBuf, IoError]](back, Err[IoBuf, IoError](e));
+  if w == opRecv || w == opRecvAny || w == opReadAt || w == opWriteAt || w == opPipeRead || w == opPipeWrite || w == opDirChanges {
+    trust actors.answerNowIn[Result[IoBuf, IoError]](back, Err[IoBuf, IoError](e));
   } else if w == opWaitChild {
-    actors.answerNowIn[Result[ChildExit, IoError]](back, Err[ChildExit, IoError](e));
+    trust actors.answerNowIn[Result[ChildExit, IoError]](back, Err[ChildExit, IoError](e));
   } else if w == opAccept || w == opConnect {
-    actors.answerNowIn[Result[Socket, IoError]](back, Err[Socket, IoError](e));
+    trust actors.answerNowIn[Result[Socket, IoError]](back, Err[Socket, IoError](e));
   } else if w == opAcceptFrom {
-    actors.answerNowIn[Result[Accepted, IoError]](back, Err[Accepted, IoError](e));
+    trust actors.answerNowIn[Result[Accepted, IoError]](back, Err[Accepted, IoError](e));
   } else if w == opCall {
-    actors.answerNowIn[Result[CallDone, IoError]](back, Err[CallDone, IoError](e));
+    trust actors.answerNowIn[Result[CallDone, IoError]](back, Err[CallDone, IoError](e));
   } else if w == opRecvFrom {
-    actors.answerNowIn[Result[Datagram, IoError]](back, Err[Datagram, IoError](e));
+    trust actors.answerNowIn[Result[Datagram, IoError]](back, Err[Datagram, IoError](e));
   } else if w == opRecvMany {
     // The kernel still holds the batch: it cannot come back with this answer
-    actors.answerNowIn[Result[Uni[DatagramBatch], RecvFailed]](back, Err[Uni[DatagramBatch], RecvFailed](RecvFailed(e, None, 0xFFFFFFFFu32)));
+    trust actors.answerNowIn[Result[Uni[DatagramBatch], RecvFailed]](back, Err[Uni[DatagramBatch], RecvFailed](RecvFailed(e, None, 0xFFFFFFFFu32)));
   } else if w == opSleep {
-    actors.answerNowIn[Result[void, IoError]](back, Err[void, IoError](e));
+    trust actors.answerNowIn[Result[void, IoError]](back, Err[void, IoError](e));
   } else if w == opResolve {
-    actors.answerNowIn[Result[List[SocketAddr], IoError]](back, Err[List[SocketAddr], IoError](e));
+    trust actors.answerNowIn[Result[List[SocketAddr], IoError]](back, Err[List[SocketAddr], IoError](e));
   } else if w == opStat {
-    actors.answerNowIn[Result[FileStat, IoError]](back, Err[FileStat, IoError](e));
+    trust actors.answerNowIn[Result[FileStat, IoError]](back, Err[FileStat, IoError](e));
   } else if w == opOpen {
-    actors.answerNowIn[Result[File, IoError]](back, Err[File, IoError](e));
+    trust actors.answerNowIn[Result[File, IoError]](back, Err[File, IoError](e));
   } else {
-    actors.answerNowIn[Result[usize, IoError]](back, Err[usize, IoError](e));
+    trust actors.answerNowIn[Result[usize, IoError]](back, Err[usize, IoError](e));
   }
 }
 
@@ -2893,8 +2895,8 @@ struct ListenJob {
 
   fn here(self: &uni, sh: &Shared) {
     match callerListen(sh, actors.workerPort(), addr, backlog) {
-      case let Ok(ok) {actors.answerNowIn[Result[Socket, IoError]](&uni reply, Ok[Socket, IoError](newSocket(ok)));}
-      case let Err(e) {actors.answerNowIn[Result[Socket, IoError]](&uni reply, Err[Socket, IoError](e));}
+      case let Ok(ok) {trust actors.answerNowIn[Result[Socket, IoError]](&uni reply, Ok[Socket, IoError](newSocket(ok)));}
+      case let Err(e) {trust actors.answerNowIn[Result[Socket, IoError]](&uni reply, Err[Socket, IoError](e));}
     }
   }
 }
@@ -2908,8 +2910,8 @@ struct BindUdpJob {
 
   fn here(self: &uni, sh: &Shared) {
     match callerBindUdp(sh, actors.workerPort(), addr) {
-      case let Ok(ok) {actors.answerNowIn[Result[UdpSocket, IoError]](&uni reply, Ok[UdpSocket, IoError](newUdp(ok)));}
-      case let Err(e) {actors.answerNowIn[Result[UdpSocket, IoError]](&uni reply, Err[UdpSocket, IoError](e));}
+      case let Ok(ok) {trust actors.answerNowIn[Result[UdpSocket, IoError]](&uni reply, Ok[UdpSocket, IoError](newUdp(ok)));}
+      case let Err(e) {trust actors.answerNowIn[Result[UdpSocket, IoError]](&uni reply, Err[UdpSocket, IoError](e));}
     }
   }
 }
@@ -2924,8 +2926,8 @@ struct AdoptPipeJob {
 
   fn here(self: &uni, sh: &Shared) {
     match callerAdoptPipe(sh, actors.workerPort(), raw) {
-      case let Ok(ok) {actors.answerNowIn[Result[Pipe, IoError]](&uni reply, Ok[Pipe, IoError](Pipe(ok)));}
-      case let Err(e) {actors.answerNowIn[Result[Pipe, IoError]](&uni reply, Err[Pipe, IoError](e));}
+      case let Ok(ok) {trust actors.answerNowIn[Result[Pipe, IoError]](&uni reply, Ok[Pipe, IoError](Pipe(ok)));}
+      case let Err(e) {trust actors.answerNowIn[Result[Pipe, IoError]](&uni reply, Err[Pipe, IoError](e));}
     }
   }
 }
@@ -2943,9 +2945,9 @@ struct AdoptChildJob {
     match callerAdoptChild(sh, actors.workerPort(), proc.raw()) {
       case let Ok(ok) {
         proc.release();
-        actors.answerNowIn[Result[Child, IoError]](&uni reply, Ok[Child, IoError](Child(ok)));
+        trust actors.answerNowIn[Result[Child, IoError]](&uni reply, Ok[Child, IoError](Child(ok)));
       }
-      case let Err(e) {actors.answerNowIn[Result[Child, IoError]](&uni reply, Err[Child, IoError](e));}
+      case let Err(e) {trust actors.answerNowIn[Result[Child, IoError]](&uni reply, Err[Child, IoError](e));}
     }
   }
 }
@@ -2959,12 +2961,12 @@ struct LocalAddrJob {
 
   fn here(self: &uni, sh: &Shared) {
     if !sh.lock(h) {
-      actors.answerNowIn[Result[SocketAddr, IoError]](&uni reply, Err[SocketAddr, IoError](IoError(noSuchHandleCode())));
+      trust actors.answerNowIn[Result[SocketAddr, IoError]](&uni reply, Err[SocketAddr, IoError](IoError(noSuchHandleCode())));
       return;
     }
     let r = sh.localAddr(h);
     sh.unlock(h);
-    actors.answerNowIn[Result[SocketAddr, IoError]](&uni reply, r);
+    trust actors.answerNowIn[Result[SocketAddr, IoError]](&uni reply, r);
   }
 }
 
@@ -2984,12 +2986,12 @@ struct ShutdownJob {
 
   fn here(self: &uni, sh: &Shared) {
     if !sh.lock(h) {
-      actors.answerNowIn[Result[void, IoError]](&uni reply, Err[void, IoError](IoError(noSuchHandleCode())));
+      trust actors.answerNowIn[Result[void, IoError]](&uni reply, Err[void, IoError](IoError(noSuchHandleCode())));
       return;
     }
     let code = sh.shutdownSend(h);
     sh.unlock(h);
-    actors.answerNowIn[Result[void, IoError]](&uni reply, unitResult(code));
+    trust actors.answerNowIn[Result[void, IoError]](&uni reply, unitResult(code));
   }
 }
 
@@ -3002,12 +3004,12 @@ struct PeerAddrJob {
 
   fn here(self: &uni, sh: &Shared) {
     if !sh.lock(h) {
-      actors.answerNowIn[Result[SocketAddr, IoError]](&uni reply, Err[SocketAddr, IoError](IoError(noSuchHandleCode())));
+      trust actors.answerNowIn[Result[SocketAddr, IoError]](&uni reply, Err[SocketAddr, IoError](IoError(noSuchHandleCode())));
       return;
     }
     let r = sh.peerAddr(h);
     sh.unlock(h);
-    actors.answerNowIn[Result[SocketAddr, IoError]](&uni reply, r);
+    trust actors.answerNowIn[Result[SocketAddr, IoError]](&uni reply, r);
   }
 }
 
@@ -3022,12 +3024,12 @@ struct SetKeepAliveJob {
 
   fn here(self: &uni, sh: &Shared) {
     if !sh.lock(h) {
-      actors.answerNowIn[Result[void, IoError]](&uni reply, Err[void, IoError](IoError(noSuchHandleCode())));
+      trust actors.answerNowIn[Result[void, IoError]](&uni reply, Err[void, IoError](IoError(noSuchHandleCode())));
       return;
     }
     let code = sh.setKeepAlive(h, ka);
     sh.unlock(h);
-    actors.answerNowIn[Result[void, IoError]](&uni reply, unitResult(code));
+    trust actors.answerNowIn[Result[void, IoError]](&uni reply, unitResult(code));
   }
 }
 
@@ -3040,12 +3042,12 @@ struct KeepAliveJob {
 
   fn here(self: &uni, sh: &Shared) {
     if !sh.lock(h) {
-      actors.answerNowIn[Result[KeepAlive, IoError]](&uni reply, Err[KeepAlive, IoError](IoError(noSuchHandleCode())));
+      trust actors.answerNowIn[Result[KeepAlive, IoError]](&uni reply, Err[KeepAlive, IoError](IoError(noSuchHandleCode())));
       return;
     }
     let r = sh.keepAlive(h);
     sh.unlock(h);
-    actors.answerNowIn[Result[KeepAlive, IoError]](&uni reply, r);
+    trust actors.answerNowIn[Result[KeepAlive, IoError]](&uni reply, r);
   }
 }
 
@@ -3069,7 +3071,7 @@ fn startControl[J](ctx: *u8, rp: actors.Reply) {
 
 // A control awaited: as 'awaitable', its start tries the worker first
 fn controlAwaitable[J, R](body: J) actors.Awaitable[R] {
-  actors.Awaitable[R].of(newJob[J](body), &startControl[J], &dropJobAt)
+  trust actors.Awaitable[R].of(newJob[J](body), &startControl[J], &dropJobAt)
 }
 
 // The values the module's handles are made into
@@ -3617,6 +3619,24 @@ pub struct Pipe is Move, Sendable {
     recAwaitable[Result[IoBuf, IoError]](p)
   }
 
+  /// The changes made in the directory this Pipe holds (a handle `adoptRaw` was given, opened with
+  /// FILE_LIST_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS and FILE_FLAG_OVERLAPPED), appended to buf as the system's
+  /// FILE_NOTIFY_INFORMATION records; with `subtree`, those of its whole subtree. An answer whose buffer gained nothing
+  /// means the system's own buffer overflowed and changes were lost. Windows alone: elsewhere it is `read`, which an
+  /// inotify descriptor answers, and `subtree` means nothing.
+  pub fn changes(self: &, buf: IoBuf, subtree: bool) actors.Awaitable[Result[IoBuf, IoError]] {
+    self.changesIn(buf, subtree, IoLimits.none())
+  }
+
+  /// A wait for changes ended if lim says so; then the buffer goes home to its pool.
+  pub fn changesIn(self: &, buf: IoBuf, subtree: bool, lim: IoLimits) actors.Awaitable[Result[IoBuf, IoError]] {
+    // Only Windows has the operation: elsewhere it is the pipe read, which an inotify descriptor answers
+    let p = takeRec(opDirChanges, #if #os == .windows {diag.kindDirChanges} #else {diag.kindPipeRead}, h, lim);
+    setBuf(p as *OpCore, Some[IoBuf](buf));
+    trust (*p).core.at = if subtree {1u64} else {0u64};
+    recAwaitable[Result[IoBuf, IoError]](p)
+  }
+
   /// All of buf, which is moved in; buf comes back in the answer once written. A failed write's buffer goes home.
   pub fn write(self: &, buf: IoBuf) actors.Awaitable[Result[IoBuf, IoError]] {
     self.writeIn(buf, IoLimits.none())
@@ -3701,6 +3721,14 @@ pub fn adoptStderr(end: process.ChildStderr) actors.Awaitable[Result[Pipe, IoErr
 /// Adopt stdin.
 pub fn adoptStdin(end: process.ChildStdin) actors.Awaitable[Result[Pipe, IoError]] {
   controlAwaitable[AdoptPipeJob, Result[Pipe, IoError]](AdoptPipeJob(end.intoRaw(), actors.Reply()))
+}
+
+/// An operating-system handle (Windows) or descriptor (Linux) that behaves as a pipe end for reading, given to aio's
+/// table, which owns it from then on, even when the adopt fails: a directory handle opened for `Pipe.changes`
+/// (Windows), or an inotify descriptor read with `Pipe.read` (Linux). The caller must have given the number away
+/// (never close it afterwards). Its reads are the worker threads', and it closes when the Pipe dies.
+pub fn adoptRaw(raw: usize) actors.Awaitable[Result[Pipe, IoError]] {
+  controlAwaitable[AdoptPipeJob, Result[Pipe, IoError]](AdoptPipeJob(raw, actors.Reply()))
 }
 
 /// A child process (`process.Child.takeProcess`) given to aio's table (Windows' HANDLE is the table's from then
@@ -3941,10 +3969,10 @@ pub fn sleepIn(d: Duration, lim: IoLimits) actors.Awaitable[Result[void, IoError
 // value the record would have given for the same outcome
 fn answerSleepCell(rp: &uni actors.Reply, outcome: u32) {
   if outcome == 0u32 {
-    actors.answerNowIn[Result[void, IoError]](rp, Ok[void, IoError](nil));
+    trust actors.answerNowIn[Result[void, IoError]](rp, Ok[void, IoError](nil));
   } else {
     let status = if outcome == 1u32 {diag.outcomeCancelled} else {diag.outcomeTimedOut};
-    actors.answerNowIn[Result[void, IoError]](rp, Err[void, IoError](errorOf(diag.kindTimer, status, 0u32)));
+    trust actors.answerNowIn[Result[void, IoError]](rp, Err[void, IoError](errorOf(diag.kindTimer, status, 0u32)));
   }
 }
 

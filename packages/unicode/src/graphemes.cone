@@ -43,7 +43,16 @@ fn graphemeProps(x: u32) u8 {
     if x < 32u32 || x == 127u32 { return gcbControl; }
     return gcbOther;
   }
-  graphemeVals[runOf(&graphemeStarts, x)]
+  // the runs of x's 256-code-point page are graphemePage[p] to graphemePage[p + 1]: a page is
+  // most often one run (CJK, Cyrillic) or a few, so the search is short
+  let p = usize.from(x >> 8u32);
+  var lo = usize.from(graphemePage[p]);
+  var hi = usize.from(graphemePage[p + 1usize]) + 1usize;
+  while hi - lo > 1usize {
+    let mid = lo + (hi - lo) / 2usize;
+    if graphemeStarts[mid] <= x { lo = mid; } else { hi = mid; }
+  }
+  graphemeVals[lo]
 }
 
 fn utf8Width(b: u8) usize inline {
@@ -91,6 +100,15 @@ pub fn nextGraphemeBoundary(s: &str, at: usize) usize {
   let b: &Array[u8] = s;
   let n = b.len;
   if at >= n { return n; }
+  // An ASCII byte then another ASCII byte: the pair breaks by GB3 to GB5 and GB999 alone (an
+  // ASCII char is Other, a control, CR or LF, with no pictograph, linker or regional indicator
+  // property), unless it is CR LF
+  let a0 = b[at];
+  if a0 < 0x80u8 {
+    if at + 1usize >= n { return n; }
+    let a1 = b[at + 1usize];
+    if a1 < 0x80u8 && !(a0 == 13u8 && a1 == 10u8) { return at + 1usize; }
+  }
   var w = utf8Width(b[at]);
   if at + w > n { w = n - at; }
   let p0 = graphemeProps(codeAt(b, at, w));
@@ -150,7 +168,7 @@ pub struct Graphemes['a] is Iterator[&str] {
     if pos >= b.len { return None; }
     let start = pos;
     pos = nextGraphemeBoundary(text, start);
-    Some[&str](&b[start..<pos] as &str)
+    Some[&str](trust &b[start..<pos] as &str)
   }
 }
 
@@ -164,8 +182,16 @@ pub fn graphemeCount(s: &str) usize {
   var n = 0usize;
   var pos = 0usize;
   let len = s.len();
+  let b: &Array[u8] = s;
   while pos < len {
-    pos = nextGraphemeBoundary(s, pos);
+    // In a run of ASCII text every byte is a cluster, but CR LF
+    let a0 = b[pos];
+    if a0 < 0x80u8 && pos + 1usize < len && b[pos + 1usize] < 0x80u8 && !(a0 == 13u8 && b[pos + 1usize] == 10u8) {
+      pos += 1usize;
+    }
+    else {
+      pos = nextGraphemeBoundary(s, pos);
+    }
     n += 1usize;
   }
   n

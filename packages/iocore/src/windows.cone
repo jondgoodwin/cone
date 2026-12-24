@@ -80,6 +80,7 @@ extern {
       flags: u32, template: usize) usize;
   fn @c(system) ReadFile(h: usize, buf: *u8, n: u32, done: *u32, ov: *u8) i32;
   fn @c(system) WriteFile(h: usize, buf: *u8, n: u32, done: *u32, ov: *u8) i32;
+  fn @c(system) ReadDirectoryChangesW(h: usize, buf: *u8, n: u32, subtree: i32, filter: u32, done: *u32, ov: *u8, routine: *u8) i32;
   fn @c(system) CreateWaitableTimerExW(attrs: *u8, name: *u16, flags: u32, access: u32) usize;
   fn @c(system) SetWaitableTimer(h: usize, due: &i64, period: i32, apc: *u8, arg: *u8, resume: i32) i32;
   fn @c(system) CancelWaitableTimer(h: usize) i32 trust;
@@ -166,6 +167,10 @@ const keyUdp = 8usize;         // a worker-side UDP socket's completion, on the 
 const invalidHandle = 0xFFFFFFFFFFFFFFFFusize;     // INVALID_HANDLE_VALUE, INVALID_SOCKET
 const infinite = 0xFFFFFFFFu32;                     // INFINITE
 
+// ReadDirectoryChangesW's filter: every FILE_NOTIFY_CHANGE_* flag (file and directory names, attributes, size, last write,
+// last access, creation, security)
+const dirChangeFilter = 0x1FFu32;
+
 // NTSTATUS values an operation ends with
 const statusSuccess = 0usize;
 const statusCancelled = 0xC0000120usize;            // STATUS_CANCELLED
@@ -173,6 +178,7 @@ const statusEndOfFile = 0xC0000011usize;            // STATUS_END_OF_FILE
 const statusPipeBroken = 0xC000014Busize;           // STATUS_PIPE_BROKEN: a pipe's other end is closed
 const statusInvalidBufferSize = 0xC0000206usize;    // STATUS_INVALID_BUFFER_SIZE: a datagram too large to send
 const statusBufferOverflow = 0x80000005usize;       // STATUS_BUFFER_OVERFLOW: a datagram longer than the buffer
+const statusNotifyEnumDir = 0x0000010Cusize;         // STATUS_NOTIFY_ENUM_DIR: a directory watch's buffer overflowed (changes lost)
 
 /// Windows' error numbers iocore gives or reads.
 pub const errorFileNotFound = 2u32;                 // ERROR_FILE_NOT_FOUND
@@ -357,7 +363,7 @@ fn tcpSocket(family: u16) usize {
   #if #os == .windows {
     trust WSASocketW(i32.from(family), sockStream, ipprotoTcp, null, 0u32, wsaFlagOverlapped | wsaFlagNoHandleInherit)
   } #else {
-    let s = sysSocket(i32.from(family), sockStreamLx | nonBlock | epollCloexec, 0i32);
+    let s = newSocket(i32.from(family), sockStreamLx);
     if s < 0i32 {invalidHandle} else {usize.from(s)}
   }
 }
@@ -367,7 +373,7 @@ fn udpSocket(family: u16) usize {
   #if #os == .windows {
     trust WSASocketW(i32.from(family), sockDgram, ipprotoUdp, null, 0u32, wsaFlagOverlapped | wsaFlagNoHandleInherit)
   } #else {
-    let s = sysSocket(i32.from(family), sockDgram | nonBlock | epollCloexec, 0i32);
+    let s = newSocket(i32.from(family), sockDgram);
     if s < 0i32 {invalidHandle} else {usize.from(s)}
   }
 }

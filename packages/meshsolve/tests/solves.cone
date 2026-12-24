@@ -29,6 +29,10 @@
 //   each triangle's 0.5, and 0.5/3 + 0.5/3 on the diagonal's two ends, 0.5/3 on the
 //   others: 1/3, 1/6, 1/3, 1/6).
 // - Determinism: the Laplacian of the grid built twice gives the same bits.
+// - fromTriplets on 700 shuffled entries with duplicates (and some outside 0..n) against a
+//   dense table summed in the order given, to the bit; a star (one row and one column of
+//   400 entries); an empty matrix; arrays of unequal length; times with a short x; a
+//   mesh with a vertex no face uses (its row holds a stored 0 on the diagonal).
 
 mod solves;
 
@@ -96,6 +100,7 @@ fn main() i32 {
   solver();
   weights();
   grid();
+  assembly();
   done()
 }
 
@@ -270,4 +275,132 @@ fn grid() {
     i = i + 1usize;
   }
   expectBool(same, true, "deterministic");
+}
+
+fn nextRand(s: u64) u64 { (s * 1103515245u64 + 12345u64) % 2147483648u64 }
+
+fn assembly() {
+  // 700 entries on a 40 x 40 matrix, rows and columns up to 45 so some fall outside;
+  // values that do not add exactly, so the order of the sums shows in the bits
+  let n = 40usize;
+  var r = List[u32](); var c = List[u32](); var v = List[f64]();
+  var dense = List[f64](); var seen = List[bool]();
+  var q = 0usize;
+  while q < n * n { dense.push(0.0); seen.push(false); q = q + 1usize; }
+  var s = 7u64;
+  var k = 0usize;
+  while k < 700usize {
+    s = nextRand(s); let rr = u32.from((s / 8u64) % 46u64);
+    s = nextRand(s); let cc = u32.from((s / 8u64) % 46u64);
+    s = nextRand(s); let vv = f64.from(s % 1000u64) * 0.0137 - 6.1;
+    r.push(rr); c.push(cc); v.push(vv);
+    if usize.from(rr) < n && usize.from(cc) < n {
+      let cell = usize.from(rr) * n + usize.from(cc);
+      if *seen[cell] { dense.set(cell, *dense[cell] + vv); } else { dense.set(cell, vv); seen.set(cell, true); }
+    }
+    k = k + 1usize;
+  }
+  let a = SparseMatrix.fromTriplets(n, r.view(), c.view(), v.view());
+  var stored = 0usize;
+  q = 0usize;
+  while q < n * n { if *seen[q] { stored = stored + 1usize; } q = q + 1usize; }
+  expectInt(i64.from(a.col.len()), i64.from(stored), "stored cells");
+  expectInt(i64.from(a.val.len()), i64.from(stored), "stored values");
+  expectInt(i64.from(a.rowStart.len()), 41, "rowStart n + 1");
+  var same = true;
+  var ascending = true;
+  var row = 0usize;
+  while row < n {
+    var e = usize.from(*a.rowStart[row]);
+    let end = usize.from(*a.rowStart[row + 1usize]);
+    while e < end {
+      let cell = row * n + usize.from(*a.col[e]);
+      if !*seen[cell] || *a.val[e] != *dense[cell] { same = false; }
+      if e > usize.from(*a.rowStart[row]) && *a.col[e] <= *a.col[e - 1usize] { ascending = false; }
+      e = e + 1usize;
+    }
+    row = row + 1usize;
+  }
+  expectBool(same, true, "cells equal the ordered sums, to the bit");
+  expectBool(ascending, true, "columns ascend in each row");
+  // times against the dense table, then with a short x
+  var x = List[f64]();
+  q = 0usize;
+  while q < n { x.push(f64.from(q) * 0.25 - 3.0); q = q + 1usize; }
+  var y = a.times(&x);
+  var ok = true;
+  row = 0usize;
+  while row < n {
+    var sum = 0.0;
+    var col = 0usize;
+    while col < n { if *seen[row * n + col] { sum = sum + *dense[row * n + col] * *x[col]; } col = col + 1usize; }
+    if (*y[row] - sum).abs() > 0.000000001 { ok = false; }
+    row = row + 1usize;
+  }
+  expectBool(ok, true, "times matches the dense product");
+  var xs = List[f64]();
+  q = 0usize;
+  while q < 25usize { xs.push(*x[q]); q = q + 1usize; }
+  y = a.times(&xs);
+  ok = true;
+  row = 0usize;
+  while row < n {
+    var sum = 0.0;
+    var col = 0usize;
+    while col < 25usize { if *seen[row * n + col] { sum = sum + *dense[row * n + col] * *x[col]; } col = col + 1usize; }
+    if (*y[row] - sum).abs() > 0.000000001 { ok = false; }
+    row = row + 1usize;
+  }
+  expectBool(ok, true, "a short x counts as zero past its end");
+  expectInt(i64.from(y.len()), 40, "times gives n values");
+  let none = List[f64]();
+  y = a.times(&none);
+  expectFloat(*y[7], 0.0, 0.0, "an empty x gives zeros");
+
+  // a star: row 0 holds a cell for every column, given high to low; column 0 for every row
+  let m = 400usize;
+  var sr = List[u32](); var sc = List[u32](); var sv = List[f64]();
+  var j = m;
+  while j > 0usize {
+    j = j - 1usize;
+    sr.push(0u32); sc.push(u32.from(j)); sv.push(1.0);
+    sr.push(u32.from(j)); sc.push(0u32); sv.push(2.0);
+  }
+  let st = SparseMatrix.fromTriplets(m, sr.view(), sc.view(), sv.view());
+  expectInt(i64.from(st.col.len()), 799, "star cells");
+  expectInt(i64.from(*st.rowStart[1]), 400, "star row 0 length");
+  expectFloat(st.at(0u32, 0u32), 3.0, 0.0, "star centre sums both");
+  expectFloat(st.at(0u32, 399u32), 1.0, 0.0, "star row end");
+  expectFloat(st.at(399u32, 0u32), 2.0, 0.0, "star column end");
+  expectInt(i64.from(*st.col[3]), 3, "star ascending");
+
+  // an empty matrix, and arrays of unequal length (read to the shortest)
+  let z = SparseMatrix.fromTriplets(0usize, r.view(), c.view(), v.view());
+  expectInt(i64.from(z.rowStart.len()), 1, "empty matrix rowStart");
+  expectInt(i64.from(z.col.len()), 0, "empty matrix has no cells");
+  expectInt(i64.from(z.times(&none).len()), 0, "empty product");
+  var lr = List[u32](); var lc = List[u32](); var lv = List[f64]();
+  lr.push(0u32); lr.push(1u32); lr.push(1u32);
+  lc.push(0u32); lc.push(1u32);
+  lv.push(5.0); lv.push(6.0); lv.push(7.0);
+  let u = SparseMatrix.fromTriplets(2usize, lr.view(), lc.view(), lv.view());
+  expectInt(i64.from(u.col.len()), 2, "read to the shortest array");
+  expectFloat(u.at(1u32, 1u32), 6.0, 0.0, "shortest array's cell");
+
+  // a mesh with a vertex no face uses: one triangle on vertices 0, 1, 2 and a fourth
+  // point; its row stays, holding a stored 0 on the diagonal
+  var pts = List[Vec3]();
+  pts.push(Vec3(0., 0., 0.)); pts.push(Vec3(1., 0., 0.));
+  pts.push(Vec3(0., 1., 0.)); pts.push(Vec3(5., 5., 5.));
+  var counts = List[u32](); counts.push(3u32);
+  var idx = List[u32](); idx.push(0u32); idx.push(1u32); idx.push(2u32);
+  var problems = List[String]();
+  let tm = PolyMesh.fromPolygons(pts.view(), counts.view(), idx.view(), &uni problems);
+  let tl = cotangentLaplacian(&tm);
+  expectInt(i64.from(tl.size()), 4, "unused vertex keeps its row");
+  expectInt(i64.from(tl.col.len()), 10, "triangle's 9 cells and the unused diagonal");
+  expectFloat(tl.at(3u32, 3u32), 0.0, 0.0, "unused diagonal is 0");
+  let ta = vertexAreas(&tm);
+  expectFloat(*ta[3], 0.0, 0.0, "unused vertex area");
+  expectFloat(*ta[0], 1.0 / 6.0, 0.000001, "corner area");
 }

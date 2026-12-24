@@ -74,17 +74,17 @@ struct Mortal is Move {
   fn final(self: &uni) {mortals.add(self.n);}
 }
 
-fn takeBig(p: *u8, to: *u8) {
+fn takeBig(p: *u8, to: *u8) trust {
   mem.writeRaw[Big](to as *Big, mem.readRaw[Big](p as *Big));
   taken.add(1u64);
 }
 
-fn takeU(p: *u8, to: *u8) {
+fn takeU(p: *u8, to: *u8) trust {
   mem.writeRaw[u64](to as *u64, mem.readRaw[u64](p as *u64));
   taken.add(1u64);
 }
 
-fn takeMortal(p: *u8, to: *u8) {
+fn takeMortal(p: *u8, to: *u8) trust {
   mem.writeRaw[Mortal](to as *Mortal, mem.readRaw[Mortal](p as *Mortal));
   taken.add(1u64);
 }
@@ -93,26 +93,26 @@ fn noBig() Big {Big(0u64, 0u64, 0u64, 0u64, 0u64)}
 
 // The operations: 'ctx' is the operation's record. Each puts the Reply in it,
 // and then answers there
-fn runNow(ctx: *u8, rp: actors.Reply) {
+fn runNow(ctx: *u8, rp: actors.Reply) trust {
   let r = ctx as *Rec;
   mem.writeRaw[Rec](r, Rec(rp, noBig(), 0u64));
   actors.answerNowIn[u64](&mut (*r).reply as *actors.Reply as &uni actors.Reply, 41u64);
 }
 
-fn runBig(ctx: *u8, rp: actors.Reply) {
+fn runBig(ctx: *u8, rp: actors.Reply) trust {
   let r = ctx as *Rec;
   mem.writeRaw[Rec](r, Rec(rp, Big(7u64, 14u64, 21u64, 28u64, 35u64), 0u64));
   actors.answerLentIn[Big](&mut (*r).reply as *actors.Reply as &uni actors.Reply, &mut (*r).big as *Big, &takeBig);
 }
 
-fn runSmall(ctx: *u8, rp: actors.Reply) {
+fn runSmall(ctx: *u8, rp: actors.Reply) trust {
   let r = ctx as *Rec;
   mem.writeRaw[Rec](r, Rec(rp, noBig(), 77u64));
   actors.answerLentIn[u64](&mut (*r).reply as *actors.Reply as &uni actors.Reply, &mut (*r).small as *u64, &takeU);
 }
 
 // Never answers: the Reply waits in its record until the record is let go
-fn runNever(ctx: *u8, rp: actors.Reply) {
+fn runNever(ctx: *u8, rp: actors.Reply) trust {
   let r = ctx as *Rec;
   mem.writeRaw[Rec](r, Rec(rp, noBig(), 0u64));
   gate.add(1u64);
@@ -120,10 +120,10 @@ fn runNever(ctx: *u8, rp: actors.Reply) {
 
 fn dropIt(ctx: *u8) {}
 
-fn nowOp(r: *Rec) actors.Awaitable[u64] {actors.Awaitable[u64].of(r as *u8, &runNow, &dropIt)}
-fn bigOp(r: *Rec) actors.Awaitable[Big] {actors.Awaitable[Big].of(r as *u8, &runBig, &dropIt)}
-fn smallOp(r: *Rec) actors.Awaitable[u64] {actors.Awaitable[u64].of(r as *u8, &runSmall, &dropIt)}
-fn neverOp(r: *Rec) actors.Awaitable[u64] {actors.Awaitable[u64].of(r as *u8, &runNever, &dropIt)}
+fn nowOp(r: *Rec) actors.Awaitable[u64] trust {actors.Awaitable[u64].of(r as *u8, &runNow, &dropIt)}
+fn bigOp(r: *Rec) actors.Awaitable[Big] trust {actors.Awaitable[Big].of(r as *u8, &runBig, &dropIt)}
+fn smallOp(r: *Rec) actors.Awaitable[u64] trust {actors.Awaitable[u64].of(r as *u8, &runSmall, &dropIt)}
+fn neverOp(r: *Rec) actors.Awaitable[u64] trust {actors.Awaitable[u64].of(r as *u8, &runNever, &dropIt)}
 
 actor Prober {
   pub async fn go(self, recs: usize) {
@@ -157,7 +157,7 @@ struct DropArg is Sendable {
   pub want: u64;
 }
 
-fn dropper(a: DropArg) u32 {
+fn dropper(a: DropArg) u32 trust {
   while gate.load() < a.want {
     thread.yieldNow();
   }
@@ -171,7 +171,7 @@ fn dropper(a: DropArg) u32 {
   0u32
 }
 
-fn main() i32 {
+fn main() i32 trust {
   initAll();
   let recs = libc.malloc(mem.sizeof[Rec]() * 4usize);
   {

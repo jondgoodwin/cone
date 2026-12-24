@@ -73,6 +73,18 @@ Octave i is gradient noise at `lacunarity^i` times the frequency, seeded by
 not exact on a GPU): with gain g it lies within 1 / (1 - g) of one octave's
 range.
 
+**Batch forms** (`batch.cone`): `gradient3Batch(points, seed, value, d) bool` and
+`fbm3Batch(points, seed, octaves, lacunarity, gain, value, d) bool` take an
+`Array[Vec3]` and fill `value[i]` (and `d[i]`) with what `gradient3(points[i], seed)`
+or `fbm3(points[i], ...)` gives, bit for bit, four points at a time in a
+`Vector[f32, 4]`. Pass an empty `d` to compute the value alone, which skips the
+derivative's work. A `value` (or non-empty `d`) of the wrong length gives false and
+writes nothing. The compiler's default target is SSE2, where a four-lane 32-bit
+multiply and a vector floor are many instructions; the batch loops therefore also exist
+compiled for SSE4.1 (`@target`), and the call picks one with `mem.cpuHas("sse4.1")`: same
+bits either way. On the bench VM (AMD EPYC, SSE4.1 path) the batch with the derivative took about 0.27x the time of the point calls. The periodic forms and the other
+fractals have no batch form.
+
 **Domain warp**: `warp2(p, seed, octaves, strength) f32` and `warp3`,
 Quilez's two-level warp f(p + s r), r = f(p + s q + c), q = f(p + c'), f an
 fBm (lacunarity 2, gain 0.5). The offsets c are exact in binary. Value only.

@@ -1,0 +1,147 @@
+// perclient: a service that protects itself with a limit per client. An `http` server on this machine answers each client
+// (named by its `X-Client` header; a real service keys on its API key or the peer's address) at most 1 request a second, with a
+// burst of 3, and answers 429 with a `Retry-After` for the rest. The program then plays the clients itself, on the loopback:
+//
+//   alice, alice, alice   200 200 200   (her burst)
+//   alice                 429, Retry-After: 1
+//   bob                   200           (his own bucket, untouched by alice)
+//   alice, a second later 200           (she waited as told)
+//
+// and exits 0 when every answer is as listed, 1 otherwise. Run it with
+//
+//   congo run --example perclient
+//
+// It uses the loopback only, ends by itself in about a second, and is built (not run) by 'congo test'; the test `exampleperclient` is a copy of it that runs under 'congo test'
+// (its output and exit status are what is checked), so keep the two the same but for the 'mod' line.
+
+mod perclient;
+
+import stdio use *;
+import sync use Oneshot, OneshotSender, OneshotReceiver;
+import collections use String;
+import time use Duration;
+import iocore use SocketAddr;
+import http use *;
+import httpclient use Request;
+import actors;
+import aio;
+import actorhttp use Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, HttpClient;
+import ratelimit use Keyed, TokenBucket, Grant;
+
+// Answers each request, or 429 when its client is over the limit
+actor Answerer is HttpHandler {
+  limits: Keyed[String, TokenBucket];
+
+  pub async fn handle(self, var req: HttpRequest) HttpResponse {
+    let key = String.from(trust req.header("X-Client") as &str);
+    match limits.check(&key, 1u32) {
+      case is Granted {HttpResponse.bytes(200u16, String.from("ok\n"))}
+      case let After(wait) {
+        // whole seconds, rounded up, so the client does not come back a moment too soon
+        let secs = (wait.nanos() + 999999999i64) / 1000000000i64;
+        var head = ResponseHead.make(429u16);
+        var text = String();
+        text.appendUInt(u64.from(secs));
+        head.headers.add("Retry-After", text.view());
+        HttpResponse.of(head, String.from("slow down\n"))
+      }
+      case is Never {HttpResponse.bytes(429u16, String.from("no room for you\n"))}
+    }
+  }
+}
+
+// One limiter for the whole server, made when the program starts: the factory below takes no arguments, so what the handlers
+// share is a global
+let limits: Keyed[String, TokenBucket];
+
+fn @initpure init() {
+  limits = Keyed[String, TokenBucket].real(TokenBucket.per(1u32, Duration.fromSeconds(1i64), 3u32));
+}
+
+fn makeAnswerer() HttpHandler {
+  let a = Answerer(limits.share());
+  let r: HttpHandler = a;
+  r
+}
+
+actor Driver {
+  client: HttpClient;
+  server: Server;
+
+  fn show(self, who: &str, status: u16, retry: &str) {
+    printStr(who);
+    printStr(": ");
+    printUInt(u64.from(status));
+    if retry.len() > 0usize {
+      printStr(", Retry-After: ");
+      printStr(retry);
+    }
+    printStr("\n");
+  }
+
+  pub async fn run(self, done: OneshotSender[i32]) {
+    let routes = HttpRoutes.make().respond("", "/", &makeAnswerer);
+    let r = await actorhttp.listen(SocketAddr.localhost(0u16), ServerConfig.make().routes(routes));
+    var res = r;
+    match &uni res {
+      case var &uni Ok(ok) {server <-> *ok;}
+      case let &uni Err(e) {
+        var d = done;
+        d.send(1i32);
+        return;
+      }
+    }
+    var url = String.from("http://127.0.0.1:");
+    url.appendUInt(u64.from(server.port()));
+    url.append("/");
+    var good = true;
+    var step = 0u32;
+    while step < 6u32 {
+      if step == 5u32 {
+        let z = await aio.sleep(Duration.fromSeconds(1i64));
+      }
+      let who = if step == 4u32 {"bob"} else {"alice"};
+      var req = Request.get(url.view());
+      req.headers.add("X-Client", who);
+      let f = await client.send(req);
+      var status = 0u16;
+      var retry = String();
+      match f {
+        case let Ok(resp) {
+          status = resp.status;
+          match resp.headers.get("Retry-After") {
+            case let Some(v) {retry = String.from(trust v as &str);}
+            else {}
+          }
+        }
+        else {}
+      }
+      show(who, status, retry.view());
+      let want = if step == 3u32 {429u16} else {200u16};
+      if status != want {good = false;}
+      if step == 3u32 && retry.view() != "1" {good = false;}
+      step = step + 1u32;
+    }
+    server.close();
+    var d = done;
+    d.send(if good {0i32} else {1i32});
+  }
+}
+
+fn main() i32 {
+  initAll();
+  var tx: OneshotSender[i32];
+  var rx: OneshotReceiver[i32];
+  tx, rx = Oneshot[i32].make();
+  {
+    let d = Driver(HttpClient.standard(), Server.none());
+    d.run(tx);
+  }
+  var code = 1i32;
+  match rx.recv() {
+    case let Some(c) {code = c;}
+    case is None[i32] {}
+  }
+  finalAll();
+  code
+}

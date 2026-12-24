@@ -186,6 +186,11 @@ fn textOf(b: &Array[u8], from: usize, to: usize) String {
 
 // A name, lower-cased when 'lower'
 fn nameOf(b: &Array[u8], from: usize, to: usize, lower: bool) String {
+  // A name with no upper-case letter to change (the usual one) is one copy of the run
+  var change = false;
+  var k = from;
+  while lower && k < to && !change { if lowerByte(b[k]) != b[k] { change = true; } k = k + 1usize; }
+  if !change { return textOf(b, from, to); }
   var s = String();
   var i = from;
   while i < to {
@@ -207,7 +212,7 @@ fn addNode(r: &uni Rd, node: MarkupNode) {
   }
 }
 
-fn addTextAt(r: &uni Rd, s: &str) {
+fn addTextAt(r: &uni Rd, s: &Array[u8]) {
   if r.stack.len() > 0usize {
     let top = r.stack.len() - 1usize;
     addTextTo(&uni r.stack.viewUni()[top].children, s);
@@ -346,6 +351,15 @@ fn readContent(b: &Array[u8], r: &uni Rd) {
 
 // Text up to 'limit', and, if stopAtLt, up to the next '<'; entities decoded
 fn readText(b: &Array[u8], r: &uni Rd, limit: usize, stopAtLt: bool) {
+  // The usual text has no entity: its run goes from the input into the tree in one copy
+  let s0 = r.pos;
+  var e0 = s0;
+  while e0 < limit && b[e0] != '&' && !(stopAtLt && b[e0] == '<') { e0 = e0 + 1usize; }
+  if e0 >= limit || b[e0] != '&' {
+    r.pos = e0;
+    addTextAt(r, &b[s0..<e0]);
+    return;
+  }
   var buf = String();
   while r.pos < limit && !r.failed && !(stopAtLt && b[r.pos] == '<') {
     if b[r.pos] == '&' {
