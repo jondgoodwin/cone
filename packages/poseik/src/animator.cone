@@ -1,6 +1,5 @@
 // A small animation state machine: states that play a clip or a blend
-// space, transitions between them with conditions on named parameters, and
-// timed cross-fades.
+// space, and transitions between them with conditions on named parameters.
 //
 // - PARAMETERS are floats the game sets by number ('speed', 'grounded' as 0
 //   or 1, a 'jump' trigger).
@@ -11,13 +10,12 @@
 // - A TRANSITION leaves one state (or any, from = -1) for another when all
 //   its conditions hold and, if it has an exit time, the state has played
 //   that far (0 to 1). The first transition in the list that fires wins, so
-//   the list is a priority order. It cross-fades over 'duration' seconds with
-//   a smoothstep weight: the old state keeps playing during the fade. A
-//   trigger condition is consumed (the parameter set back to 0) when its
-//   transition fires.
-// - A transition that fires during a fade freezes the pose being shown as
-//   the new fade's source (the way Unity's interruption does) instead of
-//   keeping three motions alive.
+//   the list is a priority order. A trigger condition is consumed (the
+//   parameter set back to 0) when its transition fires.
+// - THE CHANGE is an Inertializer's (inertial.cone): the new state plays at
+//   once, offset from the pose being shown, and the offset dies away over
+//   'duration' seconds, keeping the joints' speeds. A transition that fires
+//   while an earlier change is settling needs nothing special.
 // This is the design of Unity's Mecanim and Unreal's state machines cut
 // to what a character needs; there is no layering beyond 'blendMasked' and
 // 'addPose', which the caller can apply to the output.
@@ -60,7 +58,7 @@ pub struct Condition {
   pub value: f32;
 }
 
-/// A move from one state to another when its conditions hold, cross-fading between them.
+/// A move from one state to another when its conditions hold, smoothed by an [`Inertializer`].
 pub struct Transition {
   /// The state it leaves, or -1 for any.
   pub from: i32;
@@ -68,15 +66,15 @@ pub struct Transition {
   pub to: usize;
   /// The conditions, all of which must hold.
   pub conditions: List[Condition];
-  /// The cross-fade in seconds, with a smoothstep weight.
+  /// How long the change takes, in seconds: the halflife of its inertialization is a quarter of it, so about 2.5% of the change is left after it. 0 changes at once.
   pub duration: f32;
   /// The phase (0 to 1) the source state must have reached, or -1 for none.
   pub exitTime: f32;
 }
 
-/// A small animation state machine: states that play a clip or a blend space, transitions between them with conditions on named parameters, and timed cross-fades.
+/// A small animation state machine: states that play a clip or a blend space, and transitions between them with conditions on named parameters.
 ///
-/// Add clips, spaces, parameters, states and transitions, set the parameters by number as the game runs, and call [`Animator.update`] each frame for the pose to show. Parameters are floats: `grounded` as 0 or 1, a `jump` trigger. The first transition in the list that fires wins, so the list is a priority order. A transition that fires during a fade freezes the pose being shown as the new fade's source. There is no layering beyond [`blendMasked`] and [`addPose`], which the caller can apply to the output.
+/// Add clips, spaces, parameters, states and transitions, set the parameters by number as the game runs, and call [`Animator.update`] each frame for the pose to show. Parameters are floats: `grounded` as 0 or 1, a `jump` trigger. The first transition in the list that fires wins, so the list is a priority order. A change of state is inertialized (see [`Inertializer`]): the pose carries on from where it is, at the speed it has, into the new state, also when the last change is still settling. There is no layering beyond [`blendMasked`] and [`addPose`], which the caller can apply to the output.
 pub struct Animator {
   /// The clips the states can play.
   pub clips: List[Clip];
@@ -92,25 +90,15 @@ pub struct Animator {
   pub current: usize;
   /// How far through the current state, 0 to 1.
   pub phase: f32;
-  /// Whether a cross-fade is under way.
-  pub fading: bool;
-  /// How long the fade has run, in seconds.
-  pub fadeTime: f32;
-  /// How long the fade lasts, in seconds.
-  pub fadeDuration: f32;
-  /// The state fading out, or -1 when the source is the frozen pose.
-  pub fromState: i32;
-  /// How far through the fading-out state.
-  pub fromPhase: f32;
-  /// The pose frozen as the source of a fade that interrupted another.
-  pub frozen: Pose;
   /// The blank pose the animator was made with.
   pub rest: Pose;
+  // What is shown, and how a change of state blends into it
+  inertia: Inertializer;
 
-  /// An animator whose frozen and blank pose is `rest`.
+  /// An animator whose blank pose is `rest`.
   pub fn make(rest: &Pose) Animator {
     Animator(List[Clip](), List[BlendSpace1D](), List[AnimState](), List[Transition](),
-      List[f32](), 0usize, 0., false, 0., 0., -1i32, 0., rest.clone(), rest.clone())
+      List[f32](), 0usize, 0., rest.clone(), Inertializer.make(rest))
   }
 
   /// Adds a clip and returns its index.
@@ -136,7 +124,7 @@ pub struct Animator {
     states.len() - 1usize
   }
 
-  /// Adds a transition from state `from` (-1 for any) to state `to`, cross-fading over `duration` seconds once the source has played to phase `exitTime` (-1 for no wait), and returns its index.
+  /// Adds a transition from state `from` (-1 for any) to state `to`, the change taking `duration` seconds (0: at once), once the source has played to phase `exitTime` (-1 for no wait), and returns its index.
   ///
   /// Add its conditions with [`Animator.addCondition`] on the index returned.
   pub fn addTransition(self: &uni, from: i32, to: usize, duration: f32, exitTime: f32) usize {
@@ -179,24 +167,15 @@ pub struct Animator {
     v <= 0.5
   }
 
-  /// The pose being shown now: the current state, or the fade from the old one to it.
+  /// The pose being shown now: what the last [`Animator.update`] returned, or before the first one the current state's pose.
   pub fn output(self: &) Pose {
-    let now = self.evaluate(current, phase);
-    if !fading { return now; }
-    let u = smoothstep(0., 1., fadeTime / fadeDuration);
-    if fromState < 0i32 { return blendPoses(&frozen, &now, u); }
-    let old = self.evaluate(usize.from(fromState), fromPhase);
-    blendPoses(&old, &now, u)
+    if !inertia.primed { return self.evaluate(current, phase); }
+    inertia.last.clone()
   }
 
-  /// Advances the animator by `dt` seconds: the clocks first, then the transitions. Returns the pose to show.
+  /// Advances the animator by `dt` seconds: the clock first, then the transitions. Returns the pose to show.
   pub fn update(self: &uni, dt: f32) Pose {
     phase = self.advance(current, phase, dt);
-    if fading {
-      fadeTime = fadeTime + dt;
-      if fromState >= 0i32 { fromPhase = self.advance(usize.from(fromState), fromPhase, dt); }
-      if fadeTime >= fadeDuration { fading = false; }
-    }
     var i = 0usize;
     while i < transitions.len() {
       let t = &transitions[i];
@@ -215,23 +194,23 @@ pub struct Animator {
             if c.cmp == CMP_TRIGGER { params.set(c.param, 0.); }
             k = k + 1usize;
           }
-          if fading {
-            frozen = self.output();
-            fromState = -1i32;
-          } else {
-            fromState = i32.from(current);
-            fromPhase = phase;
+          let halflife = t.duration / 4.;
+          let to = t.to;
+          // A change on the very first frame is from the state it starts in
+          if !inertia.primed {
+            let start = self.evaluate(current, phase);
+            inertia.update(&start, 0.);
           }
-          current = t.to;
+          current = to;
           phase = 0.;
-          fading = t.duration > 0.;
-          fadeTime = 0.;
-          fadeDuration = t.duration;
-          break;
+          let now = self.evaluate(current, phase);
+          let next = self.evaluate(current, self.advance(current, phase, dt));
+          return inertia.switchTo(&now, &next, halflife, dt);
         }
       }
       i = i + 1usize;
     }
-    self.output()
+    let now = self.evaluate(current, phase);
+    inertia.update(&now, dt)
   }
 }
