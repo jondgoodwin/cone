@@ -850,6 +850,39 @@ StructNode *closureFnHolder(TypeCheckState *pstate, FnSigNode *sig, INode *refty
     return st;
 }
 
+// Does this field's lifetime 'name' outlast anything its own field does not
+// say: the result, a parameter's borrow or another field's? Only then may what
+// it lends come out of the closure by a call
+static int closureNameGiven(ClosurePlan *plan, uint32_t field, Name *name) {
+    for (uint32_t i = 0; i < plan->norders; ++i) {
+        ClosureOrder *order = &plan->orders[i];
+        // (NULL is the unnamed lifetime, the written parameters' and result's)
+        if (order->on && order->longer == name && (order->shorter == NULL
+                || (order->shorter != plan->outer[field] && order->shorter != plan->inner[field])))
+            return 1;
+    }
+    return 0;
+}
+
+// Mark each field nothing of which the '()' gives out (flowloan.h, LoanBlind):
+// its signature says so, and its body is held to it
+static void closureCapsBlind(StructNode *st, ClosurePlan *plan) {
+    ClosureInfo *info = closureOfStruct((INode*)st);
+    for (uint32_t k = 0; k < info->ncaps; ++k) {
+        if (plan->outer[k] == NULL)
+            continue;
+        uint8_t given = closureNameGiven(plan, k, plan->outer[k]);
+        uint8_t innergiven = plan->inner[k] && closureNameGiven(plan, k, plan->inner[k]);
+        // What the captured variable holds comes out with a borrow of it
+        uint8_t blind = 0;
+        if (!given)
+            blind |= CapBlindNear;
+        if (!given && !innergiven)
+            blind |= CapBlindFar;
+        info->caps[k].field->capblind = blind;
+    }
+}
+
 // Does the closure, under this guess, check? Tried on a copy of the literal,
 // its diagnostics unprinted and uncounted.
 static int closureTrialMentions(INode *type, int depth);
@@ -1260,6 +1293,8 @@ void closureTypeCheck(TypeCheckState *pstate, ClosureNode **nodep, INode *expect
 
     int errorsBefore = errors;
     StructNode *st = closureBuild(pstate, clo, &plan, statetypes, exsig, 1);
+    if (plan.elide)
+        closureCapsBlind(st, &plan);
     // A closure whose body is refused has no value: what uses it is not judged
     if (errors != errorsBefore) {
         *nodep = (ClosureNode*)newErrorNode((INode*)clo);

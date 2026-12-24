@@ -48,6 +48,9 @@ typedef struct FieldDclNode {
     uint16_t vtblidx;          // field's index within the type's vtable
     uint32_t lifeslots;        // The slots of its struct's declared lifetimes it holds (lifeFieldSlots)
     uint8_t lifeknown;         // 'lifeslots' is settled
+    uint8_t capblind;          // A closure's field: CapBlindNear/Far where its '()' signature gives nothing of what it lends
+#define CapBlindNear 1         // the borrow the field is
+#define CapBlindFar 2          // what the captured variable itself holds
     Name *via2;                // On a type body's 'use' node: a second lender ('use Array[T] via view, viewMut, viewUni'); which permission each lends is read from its return type
     Name *via3;                // ... and a third
     struct GenName *gen;       // Written in a '#each #f in #fields(T)' in a generic struct's braces, under a name made of the described field's (meta/fields.h): the instance has one of this per field of T. NULL on any other field
