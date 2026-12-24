@@ -719,6 +719,11 @@ are linked once: the higher `version` wins, and its section is used.
   this system. Otherwise the build stops with a message naming the library,
   the version wanted, the version found and the package that usually has it
   (the `install` text).
+- **A system no section names** (and no plain `libraries`) links nothing for
+  that library, so a program built there fails to link with undefined symbols,
+  which is a failure and not a skip. So name every system a program using the
+  package is built on, whether or not the package's `os` lists it: `sdl` names
+  Linux, though its `os` leaves Linux out.
 
 **A fetch is pinned and verified.** Each file (or the archive) is downloaded
 into the cache once, to a `.part` file, and its SHA-256 is checked before it is

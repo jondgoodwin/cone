@@ -3594,6 +3594,36 @@ class Testing(unittest.TestCase):
         run = self.congo("build", cwd=pkg, ok=False)
         self.assertIn("[package] reaches must be a list of package names", run.stderr)
 
+    @unittest.skipIf(CONGO_EXE, "the Cone Congo has no [native] tables yet")
+    def test_a_program_whose_native_library_is_missing_is_skipped(self):
+        # A native library the machine lacks skips the programs that need it,
+        # though [package] os of the package naming it leaves this system out;
+        # a symbol nothing defines is still a failure (row 1740)
+        packages = self.root / "cpkgs"
+        other = "linux" if congo.HOST_OS != "linux" else "windows"
+        head = '[package]\nname = "{}"\nversion = "0.1.0"\noutput = "library"\n'
+        write(packages / "wrap" / "congo.toml", head.format("wrap") + f'os = ["{other}"]\n'
+              '[native.nat]\nversion = "1.0"\nlicence = "MIT"\npkgconfig = ""\n'
+              f'[native.nat.{congo.HOST_OS}]\nlibraries = ["nosuchnative"]\n')
+        write(packages / "wrap" / "src" / "wrap.cone", "mod @c wrap;\n\npub extern fn nosuch() i32;\n")
+        write(packages / "hole" / "congo.toml", head.format("hole"))
+        write(packages / "hole" / "src" / "hole.cone",
+              "mod @c hole;\n\npub extern fn nothingDefinesThis() i32;\n")
+        write(self.root / "home" / "config.toml",
+              f'[registry]\nfolders = ["{packages.as_posix()}"]\n')
+        pkg = packages / "user"
+        write(pkg / "congo.toml", head.format("user"))
+        write(pkg / "src" / "user.cone", "mod user;\n\npub fn one() i32 { 1i32 }\n")
+        for name, lib, call in (("needs", "wrap", "nosuch"), ("broken", "hole", "nothingDefinesThis")):
+            write(pkg / "tests" / f"{name}.cone",
+                  f"mod {name};\n\nimport {lib};\n\nfn main() i32 {{\n  {lib}.{call}()\n}}\n")
+            write(pkg / "tests" / f"{name}.out", "")
+        run = self.congo("test", cwd=pkg, ok=False)
+        self.assertRegex(run.stdout, r"test needs \.\.\. skipped \(needs nat 1\.0: nosuchnative not found")
+        self.assertIn("test broken ... FAILED", run.stdout)
+        self.assertIn("nothingDefinesThis", run.stdout + run.stderr)
+        self.assertIn("user: 2 tests: 0 passed, 1 failed, 1 skipped (needs nat 1.0", run.stdout)
+
     @unittest.skipIf(CONGO_EXE, "congo.py's own function")
     def test_each_linker_names_a_missing_library(self):
         packages = [congo.Package(name, None, "library", Path("."), Path("."), libraries=libs)
@@ -4052,6 +4082,19 @@ class NativeLibraries(unittest.TestCase):
         [one] = self.natives('\n[native.z]\nversion = "1"\nlicence = "X"\nlibraries = ["a"]\n'
                              'pkgconfig = ""\n[native.z.linux]\nlibraries = ["b"]\n', "linux")
         self.assertEqual((one.libraries, one.pkgconfig), (["a", "b"], ""))
+
+    def test_every_native_library_of_the_library_is_named_on_linux(self):
+        # The nightly builds on Linux the programs of packages that import one
+        # whose [package] os leaves Linux out (sdl). With no library named there
+        # nothing is linked and every symbol is undefined: a failure, where a
+        # named library is linked, or is missing and its programs are skipped
+        import tomllib
+        unnamed = []
+        for path in sorted(congo.REPO_PACKAGES.glob(f"*/{congo.MANIFEST}")):
+            table = tomllib.loads(path.read_text(encoding="utf-8")).get("native", {})
+            unnamed += [f"{path.parent.name}: [native.{n.name}]"
+                        for n in congo.read_natives(path, table, "linux") if not n.libraries]
+        self.assertEqual(unnamed, [])
 
     def test_a_native_table_that_is_wrong_is_refused_whatever_the_system(self):
         good = '\n[native.z]\nversion = "1.0"\nlicence = "MIT"\n'
