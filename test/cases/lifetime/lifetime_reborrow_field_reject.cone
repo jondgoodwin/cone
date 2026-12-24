@@ -1,0 +1,32 @@
+// A borrow made of what a reference field points at, reached through a reference
+// to the struct, borrows what the field's own lifetime does. A result of another
+// lifetime may not be it: before row 1736 these were accepted, and a caller was
+// handed a borrow of a local that had died.
+
+mod lifetime_reborrow_field_reject;
+
+import collections use String, List;
+
+struct P { pub n: i64; }
+struct M['c] { pub big: &'c P; pub many: &'c mut List[i64]; }
+
+// Accepted: the result names the field's lifetime, or one it outlasts
+fn named(s: &M['c]) &'c i64 { &(*s.big).n }
+fn ordered(s: &M['c], x: &'a i64) &'a i64 where 'c >= 'a { &s.big.n }
+
+// The reborrow, written out, and a field of what is reached
+fn deref(s: &M['c], x: &'a P) &'a P { &*s.big }                 //~ ErrorEscape
+fn member(s: &M['c], x: &'a i64) &'a i64 { &s.big.n }           //~ ErrorEscape
+
+// An element reached through a method's receiver
+fn element(s: &M['c], x: &'a i64) &'a i64 { &s.many[0usize] }   //~ ErrorEscape
+
+// What a caller was handed: a borrow of a local of 'get's caller
+fn get(s: &M, x: &'a i64) &'a i64 { &s.big.n }                  //~ ErrorEscape
+
+fn dangles(a: &i64) &i64 {
+  var z = P(5i64);
+  var l = List[i64]();
+  let m = M(&z, &mut l);
+  get(&m, a)
+}

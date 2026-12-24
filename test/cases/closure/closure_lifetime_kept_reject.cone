@@ -1,0 +1,47 @@
+// What a closure's body may return is what its signature can say. A borrow of the
+// closure's own kept value is not: the '()' would need a lifetime for 'self', which
+// a closure has no way to write, so it is written as a struct. A captured list
+// that a call pushes to cannot be pushed to again while a borrow into it is live.
+// closure_lifetime_run is what is accepted.
+
+mod closure_lifetime_kept_reject;
+
+import collections use String, List;
+
+struct P { pub n: i64; pub m: i64; }
+
+fn kept() {
+  var g = fn(x: &P) [var held = 5i64] &i64 { &held };   //~ ErrorEscape "write the closure as a struct"
+}
+
+fn pushedTwice(a: &i64, b: &i64) i64 {
+  var l = List[i64]();
+  var f = fn(x: &i64) &i64 { l.push(*x); &l[0usize] };
+  let r = f(a);
+  let s = f(b);                                         //~ ErrorShapeReshape
+  *r + *s
+}
+
+fn pushedByMap(src: &List[i64]) i64 {
+  var l = List[i64]();
+  let v = List.from(src.iter().map(fn(x: &i64) &i64 { l.push(*x); &l[0usize] }));   //~ ErrorShapeReshape
+  **v[0usize]
+}
+
+// A closure that stores its argument asks more of a caller than 'fn(x: &P)'
+// promises, so a reference to it is not one of that type
+fn storedThroughRef() {
+  var seen = List[&P]();
+  var f = fn(x: &P) &i64 { seen.push(x); &x.n };
+  var g: &<mut fn(x: &P) &i64 = &mut f;                 //~ ErrorInvType
+}
+
+// A generic cannot read a closure's captures out from under its signature
+fn peek[F](f: F) {
+  let k = f.k;                                  //~ ErrorNoMbr
+}
+
+fn peeked() {
+  var k = 3i64;
+  peek(fn(x: &i64) &i64 { if k > 0i64 { x } else { x } });
+}

@@ -193,6 +193,9 @@ enum PathRemake {
     RemakePointees,     // what a reference's argument points at holds: a far loan, with no tag or
                         // a tag among 'mask''s slots, made near; a near one, the place the
                         // reference points at itself, left out
+    RemakeBlind,        // made blind (LoanBlind): a near one where 'mask' has CapBlindNear, a far
+                        // one where it has CapBlindFar
+    RemakeSighted,      // the blind ones left out
 };
 
 static uint32_t pathRemakeEntry(uint32_t e, int how, uint32_t tag, uint32_t mask) {
@@ -207,6 +210,10 @@ static uint32_t pathRemakeEntry(uint32_t e, int how, uint32_t tag, uint32_t mask
         return (e & ~LoanTagMask) | (tag << LoanTagShift);
     case RemakeSlots:
         return loanTag(e) == 0 || (mask & (1u << (loanTag(e) - 1))) ? e : PathDrop;
+    case RemakeBlind:
+        return mask & ((e & LoanFar) ? CapBlindFar : CapBlindNear) ? e | LoanBlind : e;
+    case RemakeSighted:
+        return e & LoanBlind ? PathDrop : e;
     default:    // RemakePointees
         if (!(e & LoanFar) || (loanTag(e) && !(mask & (1u << (loanTag(e) - 1)))))
             return PathDrop;
@@ -764,6 +771,7 @@ static PathSet *pwNarrowCarried(uint32_t stand) {
     return carried;
 }
 static PathSet *pwPlaceSlots(Place *pl, PathSet *holds);
+static PathSet *pwLentSlots(Place *pl, PathSet *holds);
 static int pwIsGuard(VarDclNode *var);
 static void pwLockPoint(BlockNode *blk, INode *site, int kind);
 static void pwHiddenLeaves(INode *node, PathSet *set, INode *valtype, int how);
@@ -996,7 +1004,7 @@ static PathSet *pwPlaceRests(INode *site, Place *pl) {
         held = pathVars[pl->var].holds;
         if (pl->far)
             held = pl->shared ? pathSetThrough(held) : pathSetUnsure(held);
-        held = pwPlaceSlots(pl, held);
+        held = pwLentSlots(pl, held);
     }
     if (pl->ownertype) {
         uint32_t id = loanMake(site, pl, (INode *)mutPerm);
@@ -1106,6 +1114,16 @@ static void pwSlotStep(Place *pl, NameUseNode *fielduse) {
 static PathSet *pwPlaceSlots(Place *pl, PathSet *holds) {
     if (pl->slotted)
         holds = pathSetSlots(holds, lifeSlotsReach(pl->slotted, pl->slots));
+    return pl->nsteps > 0 || pl->far ? pathSetUntagged(holds) : holds;
+}
+
+// What a borrow of a place carries of the loans its root holds. Past a reference
+// read from a field of a struct declaring lifetimes, the borrow points into what
+// that reference does, so it keeps the reference's own lifetime as well as what
+// the pointee holds ('&*s.big' of 'big: &'c i64' borrows what 'c does)
+static PathSet *pwLentSlots(Place *pl, PathSet *holds) {
+    if (pl->slotted)
+        holds = pathSetSlots(holds, lifeSlotsReach(pl->slotted, pl->far ? pl->slots | pl->ownslots : pl->slots));
     return pl->nsteps > 0 || pl->far ? pathSetUntagged(holds) : holds;
 }
 
@@ -1436,6 +1454,7 @@ static void pwRefTarget(Place *pl, Place *refpl, INode *reftype) {
     // A reference read from a field of a struct declaring lifetimes
     // reaches only what that field's slots hold
     pl->slotted = refpl->slotted;
+    pl->ownslots = refpl->slots;
     pl->slots = refpl->slotted && refpl->nsteps == 1 && !refpl->far
         ? lifeTargetSlots(refpl->slotted, refpl->slots, reftype) : refpl->slots;
     // What a narrowed name's own reference points at is the variant; what a
@@ -1931,7 +1950,7 @@ static PathSet *pwLend(INode *site, Place *pl, INode *perm, int access, uint32_t
         held = pathSetLoansAs(held, 1);
     else if (pl->far)
         held = pl->shared ? pathSetThrough(held) : pathSetUnsure(held);
-    PathSet *lentset = pathSetAdd(pwPlaceSlots(pl, held), id);
+    PathSet *lentset = pathSetAdd(pwLentSlots(pl, held), id);
     // A borrow into the variant a name is narrowed to is a reference into it too
     if (pl->narrow)
         lentset = pathSetUnion(lentset, pwNarrowCarried(pl->narrow));
@@ -2716,6 +2735,64 @@ static FnSigNode *pwNamedSig(FnCallNode *call) {
     return sig->tag == FnSigTag && sig->lifenamed ? sig : NULL;
 }
 
+// May a value of this type hold a closure, and so call it? Asked to drop what a
+// blind loan is held for: a type it cannot see into (a trait object, a type
+// parameter, an open trait, one too deep) may
+static int pwHoldsClosure(INode *type, int depth) {
+    type = type ? itypeGetTypeDcl(type) : NULL;
+    if (type == NULL || depth > 6)
+        return 1;
+    INode **nodesp;
+    uint32_t cnt;
+    switch (type->tag) {
+    case IntNbrTag:
+    case UintNbrTag:
+    case FloatNbrTag:
+    case VoidTag:
+    case FnSigTag:
+        return 0;
+    case RefTag:
+    case ArrayRefTag:
+        return pwHoldsClosure(((RefNode *)type)->vtexp, depth + 1);
+    case PtrTag:
+        return pwHoldsClosure(((StarNode *)type)->vtexp, depth + 1);
+    case ArrayTag:
+        return pwHoldsClosure(arrayElemType(type), depth + 1);
+    case TTupleTag:
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
+            if (pwHoldsClosure(*nodesp, depth + 1))
+                return 1;
+        }
+        return 0;
+    case StructTag: {
+        StructNode *strnode = (StructNode *)type;
+        if (closureOfStruct(type) || ((strnode->flags & TraitType) && !strnode->derived))
+            return 1;
+        for (nodelistFor(&strnode->fields, cnt, nodesp)) {
+            if (pwHoldsClosure(((IExpNode *)*nodesp)->vtype, depth + 1))
+                return 1;
+        }
+        if (strnode->derived) {
+            for (nodesFor(strnode->derived, cnt, nodesp)) {
+                if (pwHoldsClosure(*nodesp, depth + 1))
+                    return 1;
+            }
+        }
+        // A collection holds its elements behind raw pointers, which its type
+        // arguments name
+        if (strnode->instargs) {
+            for (nodesFor(strnode->instargs, cnt, nodesp)) {
+                if (isTypeNode(*nodesp) && pwHoldsClosure(*nodesp, depth + 1))
+                    return 1;
+            }
+        }
+        return 0;
+    }
+    default:
+        return 1;
+    }
+}
+
 // What a value of the type 'wanted' -- a call's result, or what a writable
 // argument points at -- may carry of 'carried', what the argument at 'i'
 // carries (lifeCarry): all of it, where its parameter's own lifetime flows to
@@ -2727,6 +2804,12 @@ static FnSigNode *pwNamedSig(FnCallNode *call) {
 // only what is read through it; and of a struct declaring lifetimes, only
 // what the slots whose lifetimes flow there hold, and what has no tag.
 static PathSet *pwArgCarries(FnSigNode *sig, uint32_t i, INode *wanted, PathSet *carried) {
+    // A blind loan (LoanBlind) is given out only by calling its closure, which
+    // says it lends nothing of it: a value holding none cannot have it. Where
+    // none is carried the type is not asked about, which walks its fields
+    if (carried && wanted && pathSetRemake(carried, RemakeSighted, 0, 0) != carried
+            && !pwHoldsClosure(wanted, 0))
+        carried = pathSetRemake(carried, RemakeSighted, 0, 0);
     if (carried == NULL || sig == NULL || i >= sig->parms->used)
         return carried;
     INode *parmtype = ((IExpNode *)nodesGet(sig->parms, i))->vtype;
@@ -9050,6 +9133,12 @@ static PathSet *pwValue(INode **nodep, int move) {
             else if (slotted && fieldi < slotted->fields.used)
                 tag = lifeFieldTag(slotted, (FieldDclNode *)nodelistGet(&slotted->fields, fieldi));
             carried = tag ? pathSetRemake(carried, RemakeTagged, tag, 0) : pathSetUntagged(carried);
+            // A closure's capture its '()' lends nothing of
+            if (litstruct && fieldi < litstruct->fields.used) {
+                uint8_t blind = ((FieldDclNode *)nodelistGet(&litstruct->fields, fieldi))->capblind;
+                if (blind)
+                    carried = pathSetRemake(carried, RemakeBlind, 0, blind);
+            }
             holds = pathSetUnion(holds, carried);
         }
         // What a part was given by a store a later one made (pwLentGains)

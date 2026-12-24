@@ -1312,6 +1312,20 @@ static void lifeImplied(INode *type, LifeOrder **order) {
     }
 }
 
+int lifeSigElides(FnSigNode *sig, INode *rettype) {
+    if (sig->lifenamed || rettype == unknownType)
+        return 0;
+    LifeSet parms, ret;
+    lifeSetInit(&parms);
+    lifeSetInit(&ret);
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodesFor(sig->parms, cnt, nodesp))
+        lifeGather(((IExpNode *)*nodesp)->vtype, 0, &parms);
+    lifeGather(rettype, 0, &ret);
+    return !parms.cnt && !ret.cnt && parms.unnamed && ret.unnamed;
+}
+
 static int lifeSigNamesBrand(FnSigNode *sig, Name *name);
 static void lifeSigBrandsCheck(FnSigNode *sig);
 
@@ -1837,7 +1851,7 @@ static int lifeArgLends(INode *arg, StructNode *trait) {
         INode *selftype = ((IExpNode *)self)->vtype;
         if (selftype == NULL || (selftype->tag != RefTag && selftype->tag != ArrayRefTag))
             continue;
-        if (lifePartFlows(msig, self, LifePartOwn, msig->rettype))
+        if (lifePartFlows(msig, selftype, LifePartOwn, msig->rettype))
             return 1;
     }
     return 0;
@@ -1856,7 +1870,11 @@ static int lifeCallableLends(INode *arg, uint32_t wanted) {
     FnSigNode *msig = (FnSigNode *)itypeGetTypeDcl(meth->vtype);
     if (msig == NULL || msig->tag != FnSigTag || msig->parms == NULL || msig->parms->used == 0)
         return 1;
-    return lifePartFlows(msig, nodesGet(msig->parms, 0), LifePartOwn, msig->rettype);
+    // What the callable's own reference lends. Asked of 'self''s type, whose
+    // lifetime a signature may name apart from the parameters', as a closure's
+    // does: the declaration's type is what says it
+    INode *selftype = ((IExpNode *)nodesGet(msig->parms, 0))->vtype;
+    return lifePartFlows(msig, selftype, LifePartOwn, msig->rettype);
 }
 
 static void lifeLendWhere(GenericInfo *info, Nodes *where, Nodes *args, LifeOrder **order) {

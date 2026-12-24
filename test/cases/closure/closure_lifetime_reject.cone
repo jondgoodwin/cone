@@ -1,0 +1,69 @@
+// What a closure's signature ties is held at every caller: a result, or a stored
+// parameter, that would outlive what it borrows, or be changed under, is refused.
+// closure_lifetime_run is what is accepted.
+
+mod closure_lifetime_reject;
+
+import collections use String, List;
+
+struct P { pub n: i64; pub m: i64; }
+
+fn items() List[P] {
+  var l = List[P]();
+  l.push(P(1i64, 10i64));
+  l
+}
+
+// The result can come from a local 'big', so it cannot leave with it
+fn localBig(l: &List[P]) List[&i64] {
+  let big = P(100i64, 0i64);
+  List.from(l.iter().map(fn(x: &P) &i64 { if x.n > 3i64 { &x.n } else { &big.n } }))   //~ ErrorEscape
+}
+
+// 'big' changed while a result is still used
+fn bigChanged(l: &List[P]) i64 {
+  var big = P(100i64, 0i64);
+  let v = List.from(l.iter().map(fn(x: &P) &i64 { if x.n > 3i64 { &x.n } else { &big.n } }));
+  big = P(7i64, 0i64);                          //~ ErrorFrozen
+  **v[0usize]
+}
+
+// The list the items came from changed while a result is still used
+fn listChanged() i64 {
+  var l = items();
+  let v = List.from(l.iter().map(fn(x: &P) &i64 { &x.n }));
+  l = List[P]();                                //~ ErrorFrozen
+  **v[0usize]
+}
+
+// The list the items came from is gone while a result is still used
+fn listGone() i64 {
+  var v = List[&i64]();
+  if true {
+    let l = items();                            //~ ErrorFrozen
+    v = List.from(l.iter().map(fn(x: &P) &i64 { &x.n }));
+  }
+  **v[0usize]
+}
+
+// A parameter stored into a captured list holds what it came from
+fn storedListChanged() i64 {
+  var seen = List[&P]();
+  var l = items();
+  var keeps = fn(x: &P) &i64 { seen.push(x); &x.n };
+  keeps(&l[0usize]);
+  l = List[P]();                                //~ ErrorFrozen
+  seen[0usize].n
+}
+
+// The same, stored into a captured variable
+fn storedVarGone() i64 {
+  let z = P(0i64, 0i64);
+  var last: &P = &z;
+  var takes = fn(x: &P) &i64 { last = x; &x.n };
+  if true {
+    let a = P(1i64, 2i64);                      //~ ErrorFrozen
+    takes(&a);
+  }
+  last.n
+}

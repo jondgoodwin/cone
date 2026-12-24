@@ -43,6 +43,10 @@ void loanWalkBegin();
 // exactly (a struct literal's field, a store into a field, a parameter's
 // caller loans), and dropped wherever a value leaves the struct.
 #define LoanFar 0x80000000u
+// A blind loan is one a closure holds for a capture that its '()' signature
+// gives out to nothing (FieldDclNode.capblind): the closure keeps it frozen, and
+// a value that cannot hold a closure, so could not call it, does not get it
+#define LoanBlind 0x20000000u
 #define LoanTagShift 24
 #define LoanTagMask (0x1Fu << LoanTagShift)
 #define LoanIdMask 0x00FFFFFFu

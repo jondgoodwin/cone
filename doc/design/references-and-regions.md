@@ -597,6 +597,38 @@ represented; this section is what they must add up to.
   A callee that wants the store flexible, with the lifetimes not forced equal,
   names them apart and writes the where clause. Nothing about elision forbids a
   store.
+- **A closure's lifetimes** are the ones its author wrote, plus one each for what the
+  compiler adds (row 1736; Jon 24 Dec, never stricter than Rust on safety). The
+  one-name elision above is for the borrows the author wrote. A closure's hidden
+  `self` and its captures are the compiler's, so each has a lifetime of its own, and
+  the closure's `()` is an ordinary signature that names them: callers, generics and
+  trait references read what the result borrows from there, and there is no second
+  rule for closures. This applies where a written parameter and the result both hold
+  a borrow and nothing is named; a closure given no borrow, or returning none, is
+  elided as before, `self` and all (a closure may then lend what it keeps, or
+  needs its caller held for a store into a parameter's twin). Which captures the
+  result can come from, and which captures a parameter or another capture is stored
+  into, are found by trying the body under candidate `where` orders, as the
+  captures' permissions are. So `map(fn(x: &P) &i64 { &x.n })` keeps its results,
+  a captured number only read ties nothing, and a result that can be part of a
+  captured value is held to it. A borrow of what the closure *keeps* (its state
+  list) is not one the signature can say: it is refused in the body, and is written
+  by hand as a struct whose `()` names the lifetime, as Rust also requires:
+
+  ```
+  struct Kept {
+    held: i64;
+    fn `()`(self: &, x: &P) &i64 { if x.n > 3i64 { &x.n } else { &self.held } }
+  }
+  ```
+
+  Rust refuses to return a borrow of a variable captured `&mut`; Cone's `mut` is
+  shared by design, so a plain value so captured may be lent, and what can change
+  shape stays refused (a `push` while a borrow into the list is live). **Not yet:**
+  a closure that stores its argument into a capture cannot go through an iterator
+  adapter such as `map`: the adapter's body is refused (1085), as it is for a
+  hand-written callable that does the same, since a trait's default method does not
+  take `Self` as bounded by its trait.
 - **Raw pointers** carry no lifetime. A reference made from one is outside both
   checks, and `trust` vouches for it. A *store* through one is checked, by the
   place's type, as Rust does (Jon, 18 Nov 2026): the holder is what the pointer
@@ -630,8 +662,8 @@ not happen today):
   does). Row 1409 (R2) closes the generic half: every type parameter's borrows
   take one name of their own in an instance (`'+T`, `T + 'a` ordering it), a trait
   bound ties it to the trait's arguments, and whether an item borrows its cursor is
-  asked once per instance. Still open: a closure's result borrowing from the
-  closure itself (Questions 61), and an instance is one per type argument, never
+  asked once per instance. A closure's result borrows what its signature says
+  (row 1736, "A closure's lifetimes" above), and an instance is one per type argument, never
   per lifetime. Row 1410 (R3) makes a generic struct's or enum's type parameters
   implicit slots of its loans (literals, field stores, reads, `case let Err(e)`);
   a type mixing a declared lifetime with a type parameter (`Cursor['a, T]`) is still

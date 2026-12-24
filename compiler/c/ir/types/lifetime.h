@@ -245,6 +245,12 @@ void lifeUseInstance(struct NameUseNode *instuse, INode *genuse, Nodes *typeargs
 // structs they use order, and that what a borrow points at outlasts it
 void lifeSigCheck(struct FnSigNode *sig);
 
+// Do the parameters, and 'rettype', each hold a borrow, with no lifetime named
+// on any of them? Asked of a closure's '()' as its author wrote it, before the
+// compiler's 'self' is added: there elision ties the result to the parameters,
+// and 'self' and the captures have lifetimes of their own (closure.c)
+int lifeSigElides(struct FnSigNode *sig, INode *rettype);
+
 // Do two signatures promise the same about lifetimes? Each part of each
 // parameter must flow to the result in both or in neither, a parameter be
 // ''static' in both or in neither, and each part flow to what each writable

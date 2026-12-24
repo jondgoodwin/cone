@@ -29,6 +29,7 @@ FieldDclNode *newFieldDclNode(Name *namesym, INode *perm) {
     fldnode->index = 0;
     fldnode->lifeslots = 0;
     fldnode->lifeknown = 0;
+    fldnode->capblind = 0;
     return fldnode;
 }
 
