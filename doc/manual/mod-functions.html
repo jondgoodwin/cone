@@ -255,6 +255,40 @@ its values would arrive wrong, and neither converts to the other. Make the funct
 		lend that variable <span class="pre">&amp;uni</span> (<span class="pre">bump(&amp;uni total)</span> is refused): a
 		shared reference does not see through to a unique one.</p>
 
+	<h3 id="closurelifetimes">What a closure's result borrows</h3>
+	<p>A closure's <a href="mem-lifetimes.html">lifetimes</a> are those you wrote, plus one of its own for each part the
+		compiler adds. You write the parameters and the result; the compiler adds <span class="pre">self</span> and the
+		captured variables, and gives each its own lifetime. So the usual rule, that a signature naming no lifetime
+		gives one lifetime to every borrow in it, applies to what you wrote: <span class="pre">fn(x: &amp;P) &amp;i64</span>
+		lends its result from <span class="pre">x</span>, not from the closure:</p>
+<pre class="frag">
+fn counts(l: &amp;List[P]) List[&amp;i64] {
+  List.from(l.iter().map(fn(x: &amp;P) &amp;i64 { &amp;x.n }))      // the items borrow from l
+}
+</pre>
+	<p>What the body returns or keeps decides the rest, and a caller is held to it. A captured variable the closure only
+		reads ties nothing, so <span class="pre">k</span> may be changed while the results are still used. A result that can
+		be part of a captured value (<span class="pre">if x.n &gt; 3 { &amp;x.n } else { &amp;big.n }</span>) is held to
+		<span class="pre">big</span> too. A closure that stores its parameter in a captured list
+		(<span class="pre">seen.push(x)</span>) holds what was passed for as long as the list does. A borrow of a variable
+		captured <span class="pre">&amp;mut</span> may be lent, since <span class="pre">&amp;mut</span> is shared, but what can
+		change shape (a <span class="pre">push</span> to a list) stays refused while the borrow is live.</p>
+	<p>This applies where a parameter and the result both hold a borrow. A closure that returns none, or takes none, is
+		treated as before: <span class="pre">fn(x: &amp;P) { out.push(x) }</span> holds its caller, and
+		<span class="pre">fn(x: i64) [var kept = 5] &amp;i64 { &amp;kept }</span> lends what it keeps.</p>
+	<p>One thing a closure cannot say: a borrow of its own kept value (its state list) when it is also given a borrow. No
+		signature can name <span class="pre">self</span>'s lifetime there, so the body is refused. Write it as a struct with
+		a <span class="pre">()</span> method, whose lifetimes are yours to name:</p>
+<pre class="frag">
+struct Kept {
+  held: i64;
+  fn `()`(self: &amp;, x: &amp;P) &amp;i64 { if x.n &gt; 3 { &amp;x.n } else { &amp;self.held } }
+}
+// result borrows from self or x, which the one unnamed lifetime says
+</pre>
+	<p>A closure that stores its argument cannot yet be passed to an iterator adapter such as
+		<span class="pre">map</span>: the adapter's body is refused (Error 1085). Call it in a loop instead.</p>
+
 	<h3 id="yieldclosure">A closure that hands out values: yields</h3>
 	<p>A closure written <span class="pre">fn() [state] yields T</span> is an inline generator: its body runs up to each
 		<span class="pre">yield</span> when asked for the next value, and the value of the literal is an

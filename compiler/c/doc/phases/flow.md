@@ -1235,6 +1235,25 @@ move it. A call's result is unsure (near and far), so `pathSetThrough` could not
 tell this loan from the receiver's. Only a deref of the call's own result is
 read so; the reference to the slot and a name holding it keep the loan.
 
+**Blind.** A closure's hidden struct holds a loan for each variable it captures,
+and its `()` signature says which of them a result, or a store through a parameter,
+can come from ([closure](../nodes/closure.md), "Lifetimes"). The loans of a
+capture it gives out to nothing are marked `LoanBlind` where the literal
+constructs the struct (`FieldDclNode.capblind`, set by `closureCapsBlind`; a near
+loan and a far one separately). The closure keeps them, so what they borrow stays
+frozen while it can be called; `pwArgCarries` drops them from what a call hands to
+a result or a place whose type cannot hold a closure (`pwHoldsClosure`: no closure
+reachable through references, arrays, tuples, fields, variants or type arguments,
+and nothing it cannot see into, such as a trait object). Nothing else could give
+the borrow back: capture fields are private, and calling the closure returns only
+what the signature says. This is how `map` of a closure that only reads a captured
+`k` leaves `k` free while the results live.
+
+**Past a reference field.** A borrow taken through a reference read from a field of
+a struct declaring lifetimes (`&s.big.n`, `&*s.big`, `&self.list[0]`) keeps that
+reference's own lifetime as well as what its pointee holds (`Place.ownslots`,
+`pwLentSlots`), so a signature cannot return it under a lifetime it does not last.
+
 **Slots.** A struct declaring lifetimes keeps its loans by lifetime, each
 lifetime a *slot*: an entry of a loan set may carry a slot's tag (bits beside
 `LoanFar`, `flowloan.h`), relative to the struct the holder's own type is, or,

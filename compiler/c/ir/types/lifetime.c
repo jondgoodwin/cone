@@ -1870,8 +1870,9 @@ static int lifeCallableLends(INode *arg, uint32_t wanted) {
     FnSigNode *msig = (FnSigNode *)itypeGetTypeDcl(meth->vtype);
     if (msig == NULL || msig->tag != FnSigTag || msig->parms == NULL || msig->parms->used == 0)
         return 1;
-    // What the callable's own reference lends, or what it holds: the borrows a
-    // closure captured, where its signature says the result comes from one
+    // What the callable's own reference lends. Asked of 'self''s type, whose
+    // lifetime a signature may name apart from the parameters', as a closure's
+    // does: the declaration's type is what says it
     INode *selftype = ((IExpNode *)nodesGet(msig->parms, 0))->vtype;
     return lifePartFlows(msig, selftype, LifePartOwn, msig->rettype);
 }
