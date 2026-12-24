@@ -79,6 +79,8 @@ typedef struct {
     StructNode *slotted; // A struct declaring lifetimes whose field the path's first step is, where
                         // the root variable's loans are tagged by its slots (flowloan.h); else NULL
     uint32_t slots;     // then, the slots of that field (lifeFieldSlots)
+    uint32_t ownslots;  // past a reference read from such a field ('far'): the reference's own slots, which a
+                        // borrow of what it points at keeps beside 'slots', what the pointee holds
     uint32_t narrow;    // reached by a member of the variant named on a narrowed name: its stand-in (pwNarrowName), else 0
     PathSet *kept;      // the loans of each writing borrow dereferenced where it is written on the way here
                         // ('*&uni x', '*&mut x'), which a view of the place holds too (pwDeref); else NULL

@@ -764,6 +764,7 @@ static PathSet *pwNarrowCarried(uint32_t stand) {
     return carried;
 }
 static PathSet *pwPlaceSlots(Place *pl, PathSet *holds);
+static PathSet *pwLentSlots(Place *pl, PathSet *holds);
 static int pwIsGuard(VarDclNode *var);
 static void pwLockPoint(BlockNode *blk, INode *site, int kind);
 static void pwHiddenLeaves(INode *node, PathSet *set, INode *valtype, int how);
@@ -996,7 +997,7 @@ static PathSet *pwPlaceRests(INode *site, Place *pl) {
         held = pathVars[pl->var].holds;
         if (pl->far)
             held = pl->shared ? pathSetThrough(held) : pathSetUnsure(held);
-        held = pwPlaceSlots(pl, held);
+        held = pwLentSlots(pl, held);
     }
     if (pl->ownertype) {
         uint32_t id = loanMake(site, pl, (INode *)mutPerm);
@@ -1106,6 +1107,16 @@ static void pwSlotStep(Place *pl, NameUseNode *fielduse) {
 static PathSet *pwPlaceSlots(Place *pl, PathSet *holds) {
     if (pl->slotted)
         holds = pathSetSlots(holds, lifeSlotsReach(pl->slotted, pl->slots));
+    return pl->nsteps > 0 || pl->far ? pathSetUntagged(holds) : holds;
+}
+
+// What a borrow of a place carries of the loans its root holds. Past a reference
+// read from a field of a struct declaring lifetimes, the borrow points into what
+// that reference does, so it keeps the reference's own lifetime as well as what
+// the pointee holds ('&*s.big' of 'big: &'c i64' borrows what 'c does)
+static PathSet *pwLentSlots(Place *pl, PathSet *holds) {
+    if (pl->slotted)
+        holds = pathSetSlots(holds, lifeSlotsReach(pl->slotted, pl->far ? pl->slots | pl->ownslots : pl->slots));
     return pl->nsteps > 0 || pl->far ? pathSetUntagged(holds) : holds;
 }
 
@@ -1436,6 +1447,7 @@ static void pwRefTarget(Place *pl, Place *refpl, INode *reftype) {
     // A reference read from a field of a struct declaring lifetimes
     // reaches only what that field's slots hold
     pl->slotted = refpl->slotted;
+    pl->ownslots = refpl->slots;
     pl->slots = refpl->slotted && refpl->nsteps == 1 && !refpl->far
         ? lifeTargetSlots(refpl->slotted, refpl->slots, reftype) : refpl->slots;
     // What a narrowed name's own reference points at is the variant; what a
@@ -1931,7 +1943,7 @@ static PathSet *pwLend(INode *site, Place *pl, INode *perm, int access, uint32_t
         held = pathSetLoansAs(held, 1);
     else if (pl->far)
         held = pl->shared ? pathSetThrough(held) : pathSetUnsure(held);
-    PathSet *lentset = pathSetAdd(pwPlaceSlots(pl, held), id);
+    PathSet *lentset = pathSetAdd(pwLentSlots(pl, held), id);
     // A borrow into the variant a name is narrowed to is a reference into it too
     if (pl->narrow)
         lentset = pathSetUnion(lentset, pwNarrowCarried(pl->narrow));
