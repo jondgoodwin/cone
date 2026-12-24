@@ -3227,6 +3227,34 @@ static PathSet *pwSelfStored(FnSigNode *callsig, FnSigNode *sig, uint32_t at, IN
     return near && near->cnt ? near : NULL;
 }
 
+// The concrete type a virtual reference's object has, where this function shows it: the
+// expression converts a concrete reference to it, or names a local bound to one that is
+// never assigned. NULL where it is not in view (a parameter, a field, a call's result, a
+// variable that may be assigned): the object may be of any type that implements the trait
+static int pwIsParm(VarDclNode *var);
+
+static INode *pwBehind(INode *val) {
+    for (int steps = 0; steps < 16; ++steps) {
+        if (val->tag == CastTag) {
+            val = ((CastNode *)val)->exp;
+            INode *from = iexpGetTypeDcl(val);
+            if (from->tag == RefTag)
+                return itypeGetTypeDcl(((RefNode *)from)->vtexp);
+            continue;
+        }
+        if (val->tag == BorrowTag && ((RefNode *)val)->vtexp->tag == DerefTag) {
+            val = ((StarNode *)((RefNode *)val)->vtexp)->vtexp;
+            continue;
+        }
+        VarDclNode *var = pwNamedVar(val);
+        if (var == NULL || var->value == NULL || var->scope == 0 || pwIsParm(var)
+                || (var->perm && (permGetFlags(var->perm) & MayWrite)))
+            return NULL;
+        val = var->value;
+    }
+    return NULL;
+}
+
 // The question a call asks of its arguments (pwCallStores), asked of any parts
 // that are made one value or that one value holds: 'parts' are the
 // expressions, 'argsets' what each carries. A part that is a writable way to
@@ -3250,6 +3278,11 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
         INode *argtype = iexpGetTypeDcl(arg);
         int isref = pwIsBorrowed(argtype);
         INode *storedin = isref ? ((RefNode *)argtype)->vtexp : argtype;
+        // A virtual reference whose object's concrete type is in view is asked as
+        // a reference to that type is
+        INode *behind = argtype->tag == VirtRefTag && isref ? pwBehind(arg) : NULL;
+        if (behind)
+            storedin = behind;
         // An arena ('NoLoanMut') holds borrows through raw memory its type does
         // not show, so a writable borrow of one is a place a borrow is stored
         // in, whatever its fields (Bug 51). This is the one condition that
@@ -3265,6 +3298,18 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
         // against it
         INode *parmtype = sig && at < sig->parms->used ? ((IExpNode *)nodesGet(sig->parms, at))->vtype : NULL;
         int depth = pwStoreDepth(arg, parmtype);
+        if (behind)
+            depth = (permGetFlags(((RefNode *)argtype)->perm) & MayWrite) && itypeCarriesBorrow(behind)
+                ? 1 + itypeWritableBorrowDepth(behind, 2) : 0;
+        if (getenv("TRACE1600")) fprintf(stderr, "T6104a %u at=%u depth=%d ref=%d vref=%d borrowed=%d carries=%d wcarry=%d behind=%p\n", node->linenbr, at, depth, argtype->tag==RefTag, argtype->tag==VirtRefTag, isref, isref ? itypeCarriesBorrow(storedin) : -1, isref ? itypeWritableBorrowDepth(storedin, 2) : -1, (void*)behind);
+        { // MEASURE6104 (temporary)
+            const char *skip = getenv("CONE_SKIPTRAIT");
+            if (skip && argtype->tag == VirtRefTag) {
+                INode *t = itypeGetTypeDcl(((RefNode *)argtype)->vtexp);
+                if (t && t->tag == StructTag && strstr(skip, &((StructNode *)t)->namesym->namestr))
+                    depth = 0;
+            }
+        }
         int arenaparm = !arenameth && parmtype && parmtype->tag == RefTag && ((RefNode *)parmtype)->lifename != NULL
             && isref && argtype->tag == RefTag && (permGetFlags(((RefNode *)argtype)->perm) & MayWrite)
             && pwIsNoLoanMut(storedin) && !lifeSlotted(storedin);
@@ -3369,6 +3414,7 @@ static PathSet *pwPartsStore(INode *node, INode **parts, PathSet **argsets, uint
                 given = pwNarrowSet(given, given, narrows);
             others = pathSetUnion(others, given);
         }
+        if (getenv("TRACE1600")) fprintf(stderr, "T6104 %s:%u at=%u depth=%d global=%d others=%d\n", node->lexer && node->lexer->url ? strrchr(node->lexer->url, '/') ? strrchr(node->lexer->url, '/') + 1 : node->lexer->url : "?", node->linenbr, at, depth, globalonly, others ? (int)others->cnt : -1);
         if (others == NULL && reached == NULL && self == NULL && selfnarrow == NULL)
             continue;
         // The callee may store what it reads through an argument, so which

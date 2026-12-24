@@ -134,8 +134,8 @@ static int itypeCarriesAt(INode *type, int ending) {
             // (a closure's capture of a variable is the one read-only borrow a
             // store goes through: the body writes through a '&mut' the variable holds)
             if (ending == CarriesWritableBorrow)
-                return type->tag != VirtRefTag && ((permGetFlags(ref->perm) & MayWrite)
-                    || (ref->capture && itypeCarriesAt(ref->vtexp, ending)));
+                return (permGetFlags(ref->perm) & MayWrite)
+                    || (ref->capture && itypeCarriesAt(ref->vtexp, ending));
             if (ending && ref->lifename == staticLifeName)
                 return itypeCarriesAt(ref->vtexp, ending);
             return !lifeIsInvariant(ref->lifename)
@@ -191,8 +191,14 @@ int itypeIsArena(INode *type) {
 // signature's own check (loanStoredApart), elided or named alike. A type that
 // shows no borrow takes none; an arena always does, it holds them through raw
 // memory its type does not show.
+int itypeIsOpenObject(INode *type) {
+    INode *dcl = type ? itypeGetTypeDcl(type) : NULL;
+    return dcl && (dcl->tag == FnSigTag
+        || (dcl->tag == StructTag && (dcl->flags & TraitType) && !(dcl->flags & EnumType)));
+}
+
 int itypeMayHoldStoredBorrow(INode *type) {
-    return itypeIsArena(type) || itypeCarriesBorrow(type);
+    return itypeIsArena(type) || itypeIsOpenObject(type) || itypeCarriesBorrow(type);
 }
 
 // Is it certain that no value of this type can hold a borrowed reference, of
@@ -865,7 +871,9 @@ int itypeWritableBorrowDepth(INode *type, int most) {
         RefNode *ref = (RefNode *)type;
         if (itypeGetTypeDcl(ref->region) != borrowRef)
             return itypeWritableBorrowDepth(ref->vtexp, most);
-        if (type->tag == VirtRefTag || !isTypeNode(ref->vtexp) || !itypeCarriesBorrow(ref->vtexp))
+        if (type->tag == VirtRefTag)
+            return (permGetFlags(ref->perm) & MayWrite) ? 2 : 0;
+        if (!isTypeNode(ref->vtexp) || !itypeCarriesBorrow(ref->vtexp))
             return 0;
         // A closure's capture of a variable (RefNode.capture) is read-only
         // when the body only reads the variable, yet it writes through a
