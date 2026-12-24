@@ -1544,7 +1544,11 @@ the captures take the name of the reference that reaches them. What a callable
 bound's result holds (`U` in `F: fn(x: T) U`) is asked of the argument's own
 signature, once per instance (`lifeLendWhere`): `'+T >= '+U` where it lets that
 input flow to its result (`pick`'s does, a function returning a global does not),
-and `unnamed >= '+U` where its `()` lends by its own reference. A
+and `unnamed >= '+U` where its `()` lends by its own reference, or, for a
+callable handed to the call itself (a function's or method's own parameter), by
+what it holds: a captured borrow, or one in a field. A callable kept in a value of a
+generic type (a cursor adapter's `f`) is reached through that value's reference, whose
+lifetime is the unnamed one too, so only its own reference is asked of it. A
 signature that cannot be read is taken to do both. So a type worked out from a
 callable's result (`Option.map`, `andThen`, `List`'s cursor, a free generic)
 carries what that result borrows. The bound's own signature carries `'+T >= '+U`

@@ -20,6 +20,10 @@ struct NamedOpt {
   pub z: i64;
   pub fn `()`(self: &, x: &'a P) Option[&'a i64] { Some[&i64](&x.m) }
 }
+struct Kept['c] {
+  pub r: &'c i64;
+  pub fn `()`(self: &, x: &P) &'c i64 { self.r }
+}
 
 fn optClosureChanged() i64 {
   var a = P(1i64, 2i64);
@@ -155,6 +159,60 @@ fn freeFnChanged() i64 {
   let r = fmap(&a, pick);
   a = P(3i64, 4i64);                                    //~ ErrorFrozen
   *r
+}
+
+fn resStructChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Ok[&P, i32](&a).map(Named(1i64));
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  let z = 0i64;
+  *(r || &z)
+}
+
+fn resStructGone() Result[&i64, i32] {
+  let a = P(1i64, 2i64);
+  Ok[&P, i32](&a).map(Named(1i64))                      //~ ErrorEscape
+}
+
+// What the callable holds is held as long as the result is
+fn capNamedChanged() i64 {
+  var a = P(1i64, 2i64);
+  var k = 9i64;
+  let r = Some[&P](&a).map(fn(x: &P) &i64 { &k });
+  k = 3i64;                                             //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn capListedChanged() i64 {
+  var a = P(1i64, 2i64);
+  var k = 9i64;
+  let c = &k;
+  let r = Some[&P](&a).map(fn(x: &P) [c] &i64 { c });
+  k = 3i64;                                             //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn capStructChanged() i64 {
+  var a = P(1i64, 2i64);
+  var k = 9i64;
+  let r = Some[&P](&a).map(Kept(&k));
+  k = 3i64;                                             //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn capFreeChanged() i64 {
+  var a = P(1i64, 2i64);
+  var k = 9i64;
+  let c = &k;
+  let r = fmap(&a, fn(x: &P) [c] &i64 { c });
+  k = 3i64;                                             //~ ErrorFrozen
+  *r
+}
+
+fn capGone(p: Option[&P]) Option[&i64] {
+  let k = 9i64;
+  let c = &k;
+  p.map(fn(x: &P) [c] &i64 { c })                       //~ ErrorEscape
 }
 
 fn main() {}
