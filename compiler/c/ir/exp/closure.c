@@ -283,13 +283,27 @@ void closureNoteUse(NameResState *pstate, NameUseNode *name) {
 // ---------------------------------------------------------------------------
 // The hidden struct
 
+// One order a '()' might have to promise: 'longer' outlasts 'shorter'
+typedef struct ClosureOrder {
+    Name *longer;
+    Name *shorter;
+    uint8_t group;          // 0: a parameter is stored into a field; 1: one field's borrow into another; 2: the result comes from a field
+    uint8_t on;             // Is it in the guess?
+} ClosureOrder;
+
 // What a guess at the permissions is: whether '()' takes 'self: &mut', and
-// whether each variable the body names is borrowed '&mut'
+// whether each variable the body names is borrowed '&mut'. And, where '()' is
+// elided as written, a guess at what it orders
 typedef struct ClosurePlan {
     uint8_t selfmut;
     uint8_t *capmut;
     Name *method;           // The name of the one method: '()', or the trait's method a literal fills
     StructNode *trait;      // The trait a literal fills, whose default methods the struct inherits; or NULL
+    uint8_t elide;          // '()' is elided as written, and each field has lifetimes of its own
+    Name **outer;           // Per field (state, then captures): the lifetime of its borrow, or NULL
+    Name **inner;           // Per field: the lifetime of what a captured variable holds, or NULL
+    ClosureOrder *orders;   // The orders '()' may promise
+    uint32_t norders;
 } ClosurePlan;
 
 static uint32_t closureSerial = 0;
@@ -458,15 +472,97 @@ int closureGpuVirtRefused(INode *from, INode *totypedcl) {
 // Iterator, whose defaults ('map', 'count', ...) a capture of that name would
 // collide with, as 'next' and 'final' would: its fields are named apart, by a
 // Name no source spells that reads as the author's
+// A field is the compiler's: no source can name it, so what a closure holds is
+// read only through its '()', whose signature says what comes out of it
 static Name *closureFieldName(ClosureNode *clo, StructNode *st, Name *name) {
-    if (clo->gen)
-        return nametblPrivate(&name->namestr, name->namesz);
-    if (namespaceFind(&st->namespace, name)) {
-        char dup[300];
-        snprintf(dup, sizeof(dup), "%s'", &name->namestr);
-        return nametblFind(dup, strlen(dup));
+    return nametblPrivate(&name->namestr, name->namesz);
+}
+
+// Give each field that holds a borrow lifetimes of its own, and name the orders
+// '()' may have to promise among them and the unnamed one its author wrote. A
+// closure holding more of them than a struct may declare is left as it was.
+static void closureLifeNames(ClosureNode *clo, INode **statetypes, ClosurePlan *plan) {
+    uint32_t nstate = clo->state->used;
+    uint32_t nfield = nstate + clo->captures->used;
+    plan->outer = memAllocBlk((nfield ? nfield : 1) * sizeof(Name*));
+    plan->inner = memAllocBlk((nfield ? nfield : 1) * sizeof(Name*));
+    Name *names[2 * LifeMaxSlots];
+    uint32_t field[2 * LifeMaxSlots];
+    uint32_t nnames = 0;
+    for (uint32_t k = 0; k < nfield; ++k) {
+        plan->outer[k] = plan->inner[k] = NULL;
+        INode *type = k < nstate ? statetypes[k] : ((VarDclNode*)nodesGet(clo->captures, k - nstate))->vtype;
+        int holds = itypeCarriesEndingBorrow(type);
+        if (k < nstate && !holds)
+            continue;
+        if (nnames + 2 > LifeMaxSlots) {
+            plan->elide = 0;
+            return;
+        }
+        char buf[24];
+        snprintf(buf, sizeof(buf), "'c%u", (unsigned)k);
+        plan->outer[k] = names[nnames] = nametblFind(buf, strlen(buf));
+        field[nnames++] = k;
+        if (k >= nstate && holds) {
+            snprintf(buf, sizeof(buf), "'c%ui", (unsigned)k);
+            plan->inner[k] = names[nnames] = nametblFind(buf, strlen(buf));
+            field[nnames++] = k;
+        }
     }
-    return name;
+    plan->orders = memAllocBlk((nnames * nnames + 2 * nnames + 1) * sizeof(ClosureOrder));
+    for (uint32_t i = 0; i < nnames; ++i) {
+        // NULL is the unnamed lifetime: what elision gives the parameters and
+        // the result as they are written
+        ClosureOrder *order = &plan->orders[plan->norders++];
+        order->longer = NULL;
+        order->shorter = names[i];
+        order->group = 0;
+        order = &plan->orders[plan->norders++];
+        order->longer = names[i];
+        order->shorter = NULL;
+        order->group = 2;
+        for (uint32_t j = 0; j < nnames; ++j) {
+            if (field[i] == field[j])
+                continue;
+            order = &plan->orders[plan->norders++];
+            order->longer = names[i];
+            order->shorter = names[j];
+            order->group = 1;
+        }
+    }
+}
+
+static void closureOrdersSet(ClosurePlan *plan, uint8_t on) {
+    for (uint32_t i = 0; i < plan->norders; ++i)
+        plan->orders[i].on = on;
+}
+
+// The hidden struct's lifetimes, one for each borrow its fields hold, and the
+// field types written with them
+static void closureLifeDeclare(ClosureNode *clo, StructNode *st, ClosurePlan *plan, ClosureInfo *info) {
+    LifeParms *parms = newLifeParms();
+    parms->order = newLifeOrder();
+    for (uint32_t k = 0; k < info->ncaps; ++k) {
+        if (plan->outer[k] == NULL)
+            continue;
+        FieldDclNode *fld = info->caps[k].field;
+        lifeParmsDeclare(parms, plan->outer[k], (INode*)clo);
+        if (info->caps[k].state) {
+            fld->vtype = lifeRenamed(fld->vtype, plan->outer[k]);
+            continue;
+        }
+        RefNode *ref = (RefNode*)fld->vtype;
+        ref->lifename = plan->outer[k];
+        if (plan->inner[k]) {
+            lifeParmsDeclare(parms, plan->inner[k], (INode*)clo);
+            lifeOrderAdd(parms->order, plan->inner[k], plan->outer[k], (INode*)clo);
+            ref->vtexp = lifeRenamed(ref->vtexp, plan->inner[k]);
+        }
+    }
+    if (parms->count == 0)
+        return;
+    st->lifeparms = parms;
+    lifeStructDeclare(st);
 }
 
 // What a generator's struct has beside a closure's fields and its 'next', as a
@@ -607,16 +703,38 @@ static StructNode *closureBuild(TypeCheckState *pstate, ClosureNode *clo, Closur
             info->retinfer = 1;
         }
     }
+    if (plan->elide)
+        closureLifeDeclare(clo, st, plan, info);
     VarDclNode *self = newVarDclNode(selfName, VarDclTag, (INode*)immPerm);
     inodeLexCopy((INode*)self, (INode*)clo);
+    NameUseNode *selftype = (NameUseNode*)newNameUseFromDclNode((INode*)st, (INode*)clo);
+    if (st->lifeparms) {
+        LifeUse *lifeuse = memAllocBlk(sizeof(LifeUse));
+        memset(lifeuse, 0, sizeof(LifeUse));
+        lifeuse->names = st->lifeparms->names;
+        lifeuse->count = st->lifeparms->count;
+        lifeuse->at = (INode*)clo;
+        selftype->lifeuse = lifeuse;
+    }
     self->vtype = (INode*)newRefNodeFull(RefTag, (INode*)clo, borrowRef,
-        (INode*)newPermUseNode(plan->selfmut ? mutPerm : roPerm), newNameUseFromDclNode((INode*)st, (INode*)clo));
+        (INode*)newPermUseNode(plan->selfmut ? mutPerm : roPerm), (INode*)selftype);
+    // The author's signature is elided as they wrote it, and 'self', which they
+    // did not write, has a lifetime of its own
+    if (plan->elide)
+        ((RefNode*)self->vtype)->lifename = nametblFind("'closure", 8);
     self->scope = 1;
     self->index = 0;
     self->flowtempflags |= VarInitialized;
     info->selfparm = self;
     nodesInsert(&sig->parms, (INode*)self, 0);
-    sig->selfelide = !clo->gen;
+    if (plan->elide) {
+        sig->lifenamed = 1;
+        sig->lifeorder = newLifeOrder();
+        for (uint32_t i = 0; i < plan->norders; ++i) {
+            if (plan->orders[i].on)
+                lifeOrderAdd(sig->lifeorder, plan->orders[i].longer, plan->orders[i].shorter, (INode*)clo);
+        }
+    }
     uint16_t parmnbr = 0;
     for (nodesFor(sig->parms, cnt, nodesp))
         ((VarDclNode*)*nodesp)->index = parmnbr++;
@@ -734,8 +852,12 @@ StructNode *closureFnHolder(TypeCheckState *pstate, FnSigNode *sig, INode *refty
 
 // Does the closure, under this guess, check? Tried on a copy of the literal,
 // its diagnostics unprinted and uncounted.
+static int closureTrialMentions(INode *type, int depth);
+
+// 'rettype', where given, is set to the result type the trial's body gave, if it
+// is one that outlives the trial
 static int closureTry(TypeCheckState *pstate, ClosureNode *tmpl, ClosurePlan *plan, INode **statetypes,
-        FnSigNode *exsig) {
+        FnSigNode *exsig, INode **rettype) {
     ErrorTrial trial;
     errorTrialBegin(&trial, closureSerial);
     CloneState cstate;
@@ -745,9 +867,49 @@ static int closureTry(TypeCheckState *pstate, ClosureNode *tmpl, ClosurePlan *pl
     clonePopState();
     cloneDclPop(dclpos);
     closureBuild(pstate, copy, plan, statetypes, exsig, 0);
+    if (rettype && !closureTrialMentions(copy->sig->rettype, 0))
+        *rettype = copy->sig->rettype;
     int ok = errorTrialEnd(&trial);
     genericTrialPurge();
     return ok;
+}
+
+// What the elided '()' has to order, as few orders as its body checks with:
+// none if that will do, else all of them less each the body does without,
+// a group at a time and then one at a time. Where the body fails with all of
+// them the failure is its own, and the real build reports it
+static void closureOrderFind(TypeCheckState *pstate, ClosureNode *tmpl, ClosurePlan *plan,
+        INode **statetypes, FnSigNode *exsig) {
+    closureOrdersSet(plan, 0);
+    if (closureTry(pstate, tmpl, plan, statetypes, exsig, NULL))
+        return;
+    closureOrdersSet(plan, 1);
+    if (!closureTry(pstate, tmpl, plan, statetypes, exsig, NULL))
+        return;
+    for (uint8_t group = 0; group < 3; ++group) {
+        uint32_t i, n = 0;
+        for (i = 0; i < plan->norders; ++i) {
+            if (plan->orders[i].group == group) {
+                plan->orders[i].on = 0;
+                ++n;
+            }
+        }
+        if (n && !closureTry(pstate, tmpl, plan, statetypes, exsig, NULL)) {
+            for (i = 0; i < plan->norders; ++i) {
+                if (plan->orders[i].group == group)
+                    plan->orders[i].on = 1;
+            }
+        }
+    }
+    for (uint8_t group = 0; group < 3; ++group) {
+        for (uint32_t i = 0; i < plan->norders; ++i) {
+            if (plan->orders[i].group != group || !plan->orders[i].on)
+                continue;
+            plan->orders[i].on = 0;
+            if (!closureTry(pstate, tmpl, plan, statetypes, exsig, NULL))
+                plan->orders[i].on = 1;
+        }
+    }
 }
 
 // Does this type name a closure's hidden struct made since the trial began, or
@@ -1031,19 +1193,56 @@ void closureTypeCheck(TypeCheckState *pstate, ClosureNode **nodep, INode *expect
     plan.selfmut = clo->gen != NULL;
     plan.capmut = memAllocBlk((ncap ? ncap : 1) * sizeof(uint8_t));
     memset(plan.capmut, 0, ncap ? ncap : 1);
-    if (!closureTry(pstate, tmpl, &plan, statetypes, exsig)) {
+    plan.elide = 0;
+    plan.outer = plan.inner = NULL;
+    plan.orders = NULL;
+    plan.norders = 0;
+
+    // Whether '()' is elided as written is asked of its signature, so a result
+    // type read off the body is found first, by a trial that borrows all it may
+    FnSigNode *sig = clo->sig;
+    INode *rettype = sig->rettype != unknownType ? sig->rettype
+        : exsig && exsig->rettype != unknownType ? exsig->rettype : unknownType;
+    if (!clo->gen && rettype == unknownType) {
+        int borrows = 0;
+        for (nodesFor(sig->parms, cnt, nodesp))
+            borrows |= itypeCarriesEndingBorrow(((IExpNode*)*nodesp)->vtype);
+        if (borrows) {
+            plan.selfmut = 1;
+            uint32_t i = 0;
+            for (nodesFor(clo->captures, cnt, nodesp))
+                plan.capmut[i++] = (uint8_t)closureVarMut((VarDclNode*)*nodesp);
+            INode *found = unknownType;
+            closureTry(pstate, tmpl, &plan, statetypes, exsig, &found);
+            if (lifeSigElides(sig, found)) {
+                rettype = lifeErased(found);
+                sig->rettype = tmpl->sig->rettype = rettype;
+            }
+            plan.selfmut = 0;
+            memset(plan.capmut, 0, ncap ? ncap : 1);
+        }
+    }
+    plan.elide = !clo->gen && lifeSigElides(sig, rettype);
+    if (plan.elide) {
+        closureLifeNames(clo, statetypes, &plan);
+        // The permissions are tried with every order, so that no lifetime is
+        // refused and taken for a permission's refusal
+        closureOrdersSet(&plan, 1);
+    }
+
+    if (!closureTry(pstate, tmpl, &plan, statetypes, exsig, NULL)) {
         // The most any borrow allows; if the body fails with it, the failure is its own
         plan.selfmut = 1;
         uint32_t i = 0;
         for (nodesFor(clo->captures, cnt, nodesp))
             plan.capmut[i++] = (uint8_t)closureVarMut((VarDclNode*)*nodesp);
-        if (closureTry(pstate, tmpl, &plan, statetypes, exsig)) {
+        if (closureTry(pstate, tmpl, &plan, statetypes, exsig, NULL)) {
             // Take back each borrow the body does not need
             for (i = 0; i < ncap; ++i) {
                 if (!plan.capmut[i])
                     continue;
                 plan.capmut[i] = 0;
-                if (!closureTry(pstate, tmpl, &plan, statetypes, exsig))
+                if (!closureTry(pstate, tmpl, &plan, statetypes, exsig, NULL))
                     plan.capmut[i] = 1;
             }
             int anymut = 0;
@@ -1051,11 +1250,13 @@ void closureTypeCheck(TypeCheckState *pstate, ClosureNode **nodep, INode *expect
                 anymut |= plan.capmut[i];
             if (!anymut && !clo->gen) {
                 plan.selfmut = 0;
-                if (!closureTry(pstate, tmpl, &plan, statetypes, exsig))
+                if (!closureTry(pstate, tmpl, &plan, statetypes, exsig, NULL))
                     plan.selfmut = 1;
             }
         }
     }
+    if (plan.elide)
+        closureOrderFind(pstate, tmpl, &plan, statetypes, exsig);
 
     int errorsBefore = errors;
     StructNode *st = closureBuild(pstate, clo, &plan, statetypes, exsig, 1);

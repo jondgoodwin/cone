@@ -21,7 +21,6 @@ FnSigNode *newFnSigNode() {
     sig->lifeorder = NULL;
     sig->lifechecked = 0;
     sig->lifestatic = 0;
-    sig->selfelide = 0;
     sig->spelled = NULL;
     sig->retwritten = 0;
     sig->ccall = 0;

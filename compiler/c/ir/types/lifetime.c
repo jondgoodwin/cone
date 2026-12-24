@@ -1312,133 +1312,27 @@ static void lifeImplied(INode *type, LifeOrder **order) {
     }
 }
 
-static int lifeSigNamesBrand(FnSigNode *sig, Name *name);
-static void lifeSigBrandsCheck(FnSigNode *sig);
-
-// The type with 'name' written on each borrow that names none; 'type' itself where
-// it has none to name. Types are shared, so what changes is copied.
-static INode *lifeNamedCopy(INode *type, Name *name) {
-    if (type == NULL)
-        return type;
-    switch (type->tag) {
-    case RefTag:
-    case ArrayRefTag:
-    case VirtRefTag:
-    {
-        RefNode *ref = (RefNode *)type;
-        int borrow = itypeGetTypeDcl(ref->region) == borrowRef;
-        if (borrow && lifeIsFnBorrow(ref))
-            return type;
-        INode *vtexp = lifeNamedCopy(ref->vtexp, name);
-        int here = borrow && ref->lifename == NULL;
-        if (!here && vtexp == ref->vtexp)
-            return type;
-        RefNode *copy = memAllocBlk(sizeof(RefNode));
-        memcpy(copy, ref, sizeof(RefNode));
-        if (here)
-            copy->lifename = name;
-        copy->vtexp = vtexp;
-        return (INode *)copy;
-    }
-    case TTupleTag:
-    {
-        TupleNode *tuple = (TupleNode *)type;
-        INode **nodesp;
-        uint32_t cnt;
-        int changed = 0;
-        for (nodesFor(tuple->elems, cnt, nodesp))
-            changed |= lifeNamedCopy(*nodesp, name) != *nodesp;
-        if (!changed)
-            return type;
-        TupleNode *copy = memAllocBlk(sizeof(TupleNode));
-        memcpy(copy, tuple, sizeof(TupleNode));
-        copy->elems = newNodes(tuple->elems->used);
-        for (nodesFor(tuple->elems, cnt, nodesp))
-            nodesAdd(&copy->elems, lifeNamedCopy(*nodesp, name));
-        return (INode *)copy;
-    }
-    case NameUseTag:
-    {
-        if (!isTypeNode(type))
-            return type;
-        LifeUse *lifeuse = ((NameUseNode *)type)->lifeuse;
-        StructNode *strnode = lifeSlotted(type);
-        int slots = strnode && strnode->lifeparms->count && !(lifeuse && lifeuse->names)
-            && itypeCarriesEndingBorrow(type);
-        Nodes *typeargs = NULL;
-        if (lifeuse && lifeuse->typeargs) {
-            INode **nodesp;
-            uint32_t cnt;
-            int changed = 0;
-            for (nodesFor(lifeuse->typeargs, cnt, nodesp))
-                changed |= isTypeNode(*nodesp) && lifeNamedCopy(*nodesp, name) != *nodesp;
-            if (changed) {
-                typeargs = newNodes(lifeuse->typeargs->used);
-                for (nodesFor(lifeuse->typeargs, cnt, nodesp))
-                    nodesAdd(&typeargs, isTypeNode(*nodesp) ? lifeNamedCopy(*nodesp, name) : *nodesp);
-            }
-        }
-        if (!slots && !typeargs)
-            return type;
-        NameUseNode *copy = memAllocBlk(sizeof(NameUseNode));
-        memcpy(copy, type, sizeof(NameUseNode));
-        LifeUse *named = memAllocBlk(sizeof(LifeUse));
-        memset(named, 0, sizeof(LifeUse));
-        if (lifeuse)
-            memcpy(named, lifeuse, sizeof(LifeUse));
-        if (typeargs)
-            named->typeargs = typeargs;
-        if (slots) {
-            named->count = strnode->lifeparms->count;
-            named->names = memAllocBlk(named->count * sizeof(Name *));
-            for (uint32_t k = 0; k < named->count; ++k)
-                named->names[k] = name;
-        }
-        copy->lifeuse = named;
-        return (INode *)copy;
-    }
-    default:
-        return type;
-    }
-}
-
-// A closure's '()' whose author named no lifetime, taking a borrow and giving one:
-// elision is applied to the signature as written, so the parameters and the result
-// share one name and 'self' is left out of it
-static void lifeSigSelfElide(FnSigNode *sig) {
-    if (sig->lifenamed || sig->parms->used < 2)
-        return;
+int lifeSigElides(FnSigNode *sig, INode *rettype) {
+    if (sig->lifenamed || rettype == unknownType)
+        return 0;
     LifeSet parms, ret;
     lifeSetInit(&parms);
     lifeSetInit(&ret);
-    for (uint32_t i = 1; i < sig->parms->used; ++i)
-        lifeGather(((IExpNode *)nodesGet(sig->parms, i))->vtype, 0, &parms);
-    lifeGather(sig->rettype, 0, &ret);
-    if (parms.cnt || ret.cnt || !parms.unnamed || !ret.unnamed)
-        return;
-    Name *name = nametblFind("'elided", 7);
-    INode *rettype = lifeNamedCopy(sig->rettype, name);
-    int anyparm = 0;
-    for (uint32_t i = 1; i < sig->parms->used; ++i) {
-        INode *vtype = ((IExpNode *)nodesGet(sig->parms, i))->vtype;
-        anyparm |= lifeNamedCopy(vtype, name) != vtype;
-    }
-    if (rettype == sig->rettype || !anyparm)
-        return;
-    for (uint32_t i = 1; i < sig->parms->used; ++i) {
-        IExpNode *parm = (IExpNode *)nodesGet(sig->parms, i);
-        parm->vtype = lifeNamedCopy(parm->vtype, name);
-    }
-    sig->rettype = rettype;
-    sig->lifenamed = 1;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodesFor(sig->parms, cnt, nodesp))
+        lifeGather(((IExpNode *)*nodesp)->vtype, 0, &parms);
+    lifeGather(rettype, 0, &ret);
+    return !parms.cnt && !ret.cnt && parms.unnamed && ret.unnamed;
 }
+
+static int lifeSigNamesBrand(FnSigNode *sig, Name *name);
+static void lifeSigBrandsCheck(FnSigNode *sig);
 
 void lifeSigCheck(FnSigNode *sig) {
     if (sig->lifechecked)
         return;
     sig->lifechecked = 1;
-    if (sig->selfelide)
-        lifeSigSelfElide(sig);
     lifeSigBrandsCheck(sig);
     INode **nodesp;
     uint32_t cnt;
@@ -1957,7 +1851,7 @@ static int lifeArgLends(INode *arg, StructNode *trait) {
         INode *selftype = ((IExpNode *)self)->vtype;
         if (selftype == NULL || (selftype->tag != RefTag && selftype->tag != ArrayRefTag))
             continue;
-        if (lifePartFlows(msig, self, LifePartOwn, msig->rettype))
+        if (lifePartFlows(msig, selftype, LifePartOwn, msig->rettype))
             return 1;
     }
     return 0;
@@ -1976,7 +1870,10 @@ static int lifeCallableLends(INode *arg, uint32_t wanted) {
     FnSigNode *msig = (FnSigNode *)itypeGetTypeDcl(meth->vtype);
     if (msig == NULL || msig->tag != FnSigTag || msig->parms == NULL || msig->parms->used == 0)
         return 1;
-    return lifePartFlows(msig, nodesGet(msig->parms, 0), LifePartOwn, msig->rettype);
+    // What the callable's own reference lends, or what it holds: the borrows a
+    // closure captured, where its signature says the result comes from one
+    INode *selftype = ((IExpNode *)nodesGet(msig->parms, 0))->vtype;
+    return lifePartFlows(msig, selftype, LifePartOwn, msig->rettype);
 }
 
 static void lifeLendWhere(GenericInfo *info, Nodes *where, Nodes *args, LifeOrder **order) {
