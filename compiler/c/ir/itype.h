@@ -97,9 +97,10 @@ int itypeHoldsNoBorrow(INode *type);
 // in though its type carries none (Bug 51).
 int itypeIsArena(INode *type);
 
-// Can a place of this type hold a borrow stored into it: it is an arena, or its
-// type carries a borrow? Both the call-side filter (lifeCarry) and the check of
-// a signature's own stores (loanStoredApart) ask this, elided or named.
+// Can a place of this type hold a borrow stored into it: it is an arena, an
+// object of a type not seen (a trait, a function type), or its type carries a
+// borrow? Both the call-side filter (lifeCarry) and the check of a signature's
+// own stores (loanStoredApart) ask this, elided or named.
 int itypeMayHoldStoredBorrow(INode *type);
 
 // How many writable borrows deep can a store into a value of this type reach,
@@ -107,6 +108,11 @@ int itypeMayHoldStoredBorrow(INode *type);
 // holding a '&mut &R', may store through both: 2. 0 when it holds no writable
 // borrow whose referent can hold a borrow.
 int itypeWritableBorrowDepth(INode *type, int most);
+
+// The same for the borrowed reference type 'reftype' taken to point at a
+// 'pointee': its own referent, or the type of the object behind a virtual
+// reference
+int itypeBorrowStoreDepth(INode *reftype, INode *pointee, int most);
 
 // Does a value of this type hand over a writable borrow of a referent that may
 // hold a borrow of itself? 'link(&mut c)' may store the '&mut c' in 'c' only

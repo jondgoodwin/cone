@@ -2336,12 +2336,12 @@ void flowGateCallAsk(FlowState *fstate, Nodes *args) {
     INode *storer = NULL;
     for (nodesFor(args, cnt, argsp)) {
         INode *type = ((IExpNode *)*argsp)->vtype;
-        if (type->tag != RefTag && type->tag != NameUseTag && type->tag != AliasDclTag)
+        if (type->tag != RefTag && type->tag != VirtRefTag && type->tag != NameUseTag && type->tag != AliasDclTag)
             continue;
         RefNode *argtype = (RefNode *)flowGateTypeDcl(type);
-        if (argtype->tag == RefTag && itypeGetTypeDcl(argtype->region) == borrowRef
+        if ((argtype->tag == RefTag || argtype->tag == VirtRefTag) && itypeGetTypeDcl(argtype->region) == borrowRef
             && (permGetFlags(argtype->perm) & MayWrite)
-            && (itypeCarriesBorrow(argtype->vtexp) || itypeIsArena(argtype->vtexp))) {
+            && itypeMayHoldStoredBorrow(argtype->vtexp)) {
             storer = *argsp;
             break;
         }

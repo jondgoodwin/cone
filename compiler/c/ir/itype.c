@@ -186,17 +186,19 @@ int itypeIsArena(INode *type) {
     return dcl && dcl->tag == StructTag && ((StructNode *)dcl)->lends == LendsNoLoanMut;
 }
 
-// Can a place of this type hold a borrow stored into it? The one question
-// behind both ways a store is checked: the call-side filter (lifeCarry) and a
-// signature's own check (loanStoredApart), elided or named alike. A type that
-// shows no borrow takes none; an arena always does, it holds them through raw
-// memory its type does not show.
-int itypeIsOpenObject(INode *type) {
+// Is this the object behind a virtual reference: a trait or a function type,
+// which a value of any implementing type may be?
+static int itypeIsOpenObject(INode *type) {
     INode *dcl = type ? itypeGetTypeDcl(type) : NULL;
     return dcl && (dcl->tag == FnSigTag
         || (dcl->tag == StructTag && (dcl->flags & TraitType) && !(dcl->flags & EnumType)));
 }
 
+// Can a place of this type hold a borrow stored into it? The one question
+// behind both ways a store is checked: the call-side filter (lifeCarry) and a
+// signature's own check (loanStoredApart), elided or named alike. A type that
+// shows no borrow takes none; an arena always does, it holds them through raw
+// memory its type does not show, and an object of a type not seen is assumed to.
 int itypeMayHoldStoredBorrow(INode *type) {
     return itypeIsArena(type) || itypeIsOpenObject(type) || itypeCarriesBorrow(type);
 }
@@ -614,6 +616,11 @@ static int insideHolds(InsideSet *set, INode *type) {
     case EnumTag:
         return 0;
     case VirtRefTag:
+        // A writable borrowed one is a way to store into the object behind it,
+        // whose type is not seen: any field of it may hold a borrow of 'x'
+        if (itypeGetTypeDcl(((RefNode *)type)->region) == borrowRef
+            && (permGetFlags(((RefNode *)type)->perm) & MayWrite))
+            return 1;
         // Asked of a whole 'x', a borrowed one holds a borrow of it only
         // where 'x' may be viewed as its trait
         if (set->whole && itypeGetTypeDcl(((RefNode *)type)->region) == borrowRef) {
@@ -856,6 +863,78 @@ static INode *writableAsking[WritableAskingMax];
 static int writableAskingMost[WritableAskingMax];
 static int writableAskingCnt = 0;
 
+// Does a value of this type hold a writable borrowed virtual reference, in
+// itself or in what it reaches, at most 'most' steps away?
+static int itypeHoldsWritableObject(INode *type, int most) {
+    if (type == NULL || most <= 0)
+        return 0;
+    switch (type->tag) {
+    case NameUseTag:
+        return isTypeNode(type) && itypeHoldsWritableObject(itypeGetTypeDcl(type), most);
+    case AliasDclTag:
+        return itypeHoldsWritableObject(((AliasDclNode *)type)->target, most);
+    case VirtRefTag:
+        if (itypeGetTypeDcl(((RefNode *)type)->region) == borrowRef)
+            return (permGetFlags(((RefNode *)type)->perm) & MayWrite) != 0;
+        return itypeHoldsWritableObject(((RefNode *)type)->vtexp, most - 1);
+    case RefTag:
+    case ArrayRefTag:
+        return isTypeNode(((RefNode *)type)->vtexp) && itypeHoldsWritableObject(((RefNode *)type)->vtexp, most - 1);
+    case PtrTag:
+        return itypeHoldsWritableObject(((StarNode *)type)->vtexp, most - 1);
+    case ArrayTag:
+        return itypeHoldsWritableObject(arrayElemType(type), most - 1);
+    case TTupleTag: {
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodesFor(((TupleNode *)type)->elems, cnt, nodesp)) {
+            if (itypeHoldsWritableObject(*nodesp, most - 1))
+                return 1;
+        }
+        return 0;
+    }
+    case StructTag: {
+        StructNode *strnode = (StructNode *)type;
+        INode **nodesp;
+        uint32_t cnt;
+        for (nodelistFor(&strnode->fields, cnt, nodesp)) {
+            if (itypeHoldsWritableObject(((IExpNode *)*nodesp)->vtype, most - 1))
+                return 1;
+        }
+        if (strnode->derived) {
+            for (nodesFor(strnode->derived, cnt, nodesp)) {
+                if (itypeHoldsWritableObject(*nodesp, most - 1))
+                    return 1;
+            }
+        }
+        return 0;
+    }
+    default:
+        return 0;
+    }
+}
+
+// itypeWritableBorrowDepth of the borrow 'reftype', taken to point at a
+// 'pointee': its own referent, or the type of the object behind a virtual
+// reference
+int itypeBorrowStoreDepth(INode *reftype, INode *pointee, int most) {
+    RefNode *ref = (RefNode *)reftype;
+    if (!isTypeNode(pointee) || !itypeCarriesBorrow(pointee))
+        return 0;
+    // A closure's capture of a variable (RefNode.capture) is read-only
+    // when the body only reads the variable, yet it writes through a
+    // '&mut' the variable holds: the way through is one borrow past the
+    // variable, to what the variable's type reaches, and none where it
+    // reaches no writable borrow. So is a writable virtual reference a
+    // read-only view holds: the type check lends it with the permission it has
+    if (!(permGetFlags(ref->perm) & MayWrite)) {
+        int inner = ref->capture || itypeHoldsWritableObject(pointee, 8)
+            ? itypeWritableBorrowDepth(pointee, most - 1) : 0;
+        return inner ? 1 + inner : 0;
+    }
+    return 1 + itypeWritableBorrowDepth(pointee, most - 1);
+}
+
 int itypeWritableBorrowDepth(INode *type, int most) {
     if (type == NULL || most <= 0)
         return 0;
@@ -871,20 +950,11 @@ int itypeWritableBorrowDepth(INode *type, int most) {
         RefNode *ref = (RefNode *)type;
         if (itypeGetTypeDcl(ref->region) != borrowRef)
             return itypeWritableBorrowDepth(ref->vtexp, most);
+        // The object behind a virtual reference is of a type not seen: where it
+        // can be written, it is assumed to hold a writable borrow of its own
         if (type->tag == VirtRefTag)
-            return (permGetFlags(ref->perm) & MayWrite) ? 2 : 0;
-        if (!isTypeNode(ref->vtexp) || !itypeCarriesBorrow(ref->vtexp))
-            return 0;
-        // A closure's capture of a variable (RefNode.capture) is read-only
-        // when the body only reads the variable, yet it writes through a
-        // '&mut' the variable holds: the way through is one borrow past the
-        // variable, to what the variable's type reaches, and none where it
-        // reaches no writable borrow
-        if (!(permGetFlags(ref->perm) & MayWrite)) {
-            int inner = ref->capture ? itypeWritableBorrowDepth(ref->vtexp, most - 1) : 0;
-            return inner ? 1 + inner : 0;
-        }
-        return 1 + itypeWritableBorrowDepth(ref->vtexp, most - 1);
+            return (permGetFlags(ref->perm) & MayWrite) ? (most < 2 ? most : 2) : 0;
+        return itypeBorrowStoreDepth(type, ref->vtexp, most);
     }
     case PtrTag:
         return itypeWritableBorrowDepth(((StarNode *)type)->vtexp, most);
