@@ -205,7 +205,15 @@ trial first, since the elision asks whether it holds a borrow.
 **What the signature cannot say.** A borrow of what the closure keeps (`&held` of a
 state entry, when the closure is also given a borrow) is a borrow of `self`, whose
 lifetime the result does not name: the body is refused (`loanApart`), saying to write
-the closure as a struct whose `()` names the lifetime.
+the closure as a struct whose `()` names the lifetime, as here, where the one unnamed
+lifetime is `self`'s, `x`'s and the result's:
+
+```
+struct Kept {
+  held: i64;
+  fn `()`(self: &, x: &P) &i64 { if x.n > 3i64 { &x.n } else { &self.held } }
+}
+```
 
 **What callers hold.** A capture the signature gives out to nothing is *blind*
 ([flow](../phases/flow.md), "Blind"): the closure keeps it frozen, and a result that
@@ -500,6 +508,8 @@ says so, and the object defines the hidden struct's methods, internally
 | `parser/parseexpr.c` | `parseClosureFn`, `parseClosureArrow`, `parseClosureArrowBody` | both forms; `parseAssignFrom` reads a body that changes something |
 | `ir/exp/closure.c` | `closureNameRes`, `closureNoteUse` | resolve a literal; note a variable its body names |
 | | `closureTypeCheck`, `closureTry`, `closureBuild` | the lowering; a guess under which the body is tried; the hidden struct |
+| | `closureLifeNames`, `closureLifeDeclare`, `closureOrderFind`, `closureCapsBlind` | each capture's lifetimes; the `where` orders found by trial; the captures nothing comes out of |
+| `ir/types/lifetime.c` | `lifeSigElides` | whether `()` is elided as written, before `self` is added |
 | | `closureUse`, `closureSelfParm` | a name that is a field; the `self` a member is reached through |
 | | `closureImplicitReturn`, `closureReturnTypeCheck` | the return type read off the paths |
 | | `cloneClosureNode` | a copy of a literal, for a generic's instance and for the attempts |
