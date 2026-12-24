@@ -616,6 +616,7 @@ static StructNode *closureBuild(TypeCheckState *pstate, ClosureNode *clo, Closur
     self->flowtempflags |= VarInitialized;
     info->selfparm = self;
     nodesInsert(&sig->parms, (INode*)self, 0);
+    sig->selfelide = !clo->gen;
     uint16_t parmnbr = 0;
     for (nodesFor(sig->parms, cnt, nodesp))
         ((VarDclNode*)*nodesp)->index = parmnbr++;
