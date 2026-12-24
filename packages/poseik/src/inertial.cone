@@ -10,7 +10,8 @@
 // - SPRING. Each offset x, with velocity v, dies away as a critically damped
 //   spring (Holden, "Spring-It-On"): y = 2 ln 2 / halflife, j = v + x y,
 //   e = exp(-y dt), x' = e (x + j dt), v' = e (v - j y dt). It is exact for
-//   any dt, so a long frame never overshoots.
+//   any dt, so a long frame never overshoots. Twenty halflives after a switch
+//   the offsets are dropped, before they reach the denormals.
 // - SWITCH. The offset is what the last output differs by from the new motion
 //   one frame ago, because the last output is one frame old; its velocity is
 //   the output's less the new motion's. So a switch during a switch is nothing
@@ -65,8 +66,10 @@ pub struct Inertializer {
   bones: BoneMotions;
   // The last pose returned
   last: Pose;
-  // The halflife of the last switch, in seconds; 0 before one and after an instant one
+  // The halflife of the last switch, in seconds; 0 when no offset is left
   decayHalflife: f32;
+  // How long the offsets have been dying away
+  sinceSwitch: f32;
   // Whether a pose has been returned, so that the next one's step from 'last' is motion
   primed: bool;
 
@@ -81,7 +84,7 @@ pub struct Inertializer {
       bones.push(BoneMotion(Offset(zero, zero), Offset(zero, zero), zero, zero));
       i = i + 1usize;
     }
-    Inertializer(bones, rest.clone(), 0., false)
+    Inertializer(bones, rest.clone(), 0., 0., false)
   }
 
   /// The pose to show on an ordinary frame, `dt` seconds after the last, when the motion asks for `target`.
@@ -97,6 +100,7 @@ pub struct Inertializer {
   /// The change settles at the `halflife`, in seconds: about 2.5% of it is left after four halflives, and a halflife of 0 changes at once. A caller with no next pose passes `target` twice, which takes the new motion as still. With a `dt` of 0 or less the new motion is taken as still and nothing moves on.
   pub fn switchTo(self: &uni, target: &Pose, targetNext: &Pose, halflife: f32, dt: f32) Pose {
     decayHalflife = halflife;
+    sinceSwitch = 0.;
     let perSecond = if dt > 0. { 1. / dt } else { 0. };
     var i = 0usize;
     while i < bones.len() {
@@ -117,22 +121,38 @@ pub struct Inertializer {
         b.turn = Offset(rotationVector(shown.rotation * was.rotation.conjugate()),
           b.outTurnVelocity - rotationVector(turned) * perSecond);
       } else {
-        // At once: no offset, and the jump is not motion, so the output's
-        // velocity comes out as the new motion's
-        let zero = Vec3(0., 0., 0.);
-        b.shift = Offset(zero, zero);
-        b.turn = Offset(zero, zero);
+        // At once: the jump is not motion, so the output's velocity is to
+        // come out as the new motion's
         last.locals.set(i, was);
       }
       i = i + 1usize;
     }
+    if halflife <= 0. { self.settle(); }
     self.decay(dt);
     self.show(target, dt)
+  }
+
+  // No offset left: the output is the target until the next switch
+  fn settle(self: &uni) {
+    let zero = Vec3(0., 0., 0.);
+    var i = 0usize;
+    while i < bones.len() {
+      let b = &uni bones[i];
+      b.shift = Offset(zero, zero);
+      b.turn = Offset(zero, zero);
+      i = i + 1usize;
+    }
+    decayHalflife = 0.;
   }
 
   // Every offset moved on by dt
   fn decay(self: &uni, dt: f32) {
     if dt <= 0. || decayHalflife <= 0. { return; }
+    // Twenty halflives on, under 1e-10 of an offset is left, nothing at f32's
+    // precision. Decayed further it would stick among the denormals, where an
+    // update takes several times as long, so it is dropped.
+    sinceSwitch = sinceSwitch + dt;
+    if sinceSwitch >= 20. * decayHalflife { self.settle(); return; }
     let y = 1.38629436 / decayHalflife;   // 2 ln 2 / halflife
     let e = (-y * dt).exp();
     var i = 0usize;
