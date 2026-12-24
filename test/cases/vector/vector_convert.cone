@@ -88,7 +88,100 @@ fn showM(label: &str, m: Vector[bool, 4]) {
   showU(label, Vector[u8, 4].from(m));
 }
 
+// C's rand is never negative, so its top bit is 0: XORing that bit into a float
+// changes nothing, but the optimizer cannot know, so the values below reach the
+// convert instructions at run time rather than being folded.
+extern fn @c("rand") cRand() i32;
+
+// The lanes of 'Vector[I, 4].from' that differ from 'I.from' of the same value
+fn diff4[I](vals: &Array[f32]) u32 {
+  var bad = 0u32;
+  each b in 0usize ..< 4usize {
+    let v = Vector[f32, 4].load(vals, b * 4usize);
+    let w = Vector[I, 4].from(v);
+    each i in 0usize ..< 4usize {
+      if w[i] != I.from(v[i]) { bad += 1u32; }
+    }
+  }
+  bad
+}
+
+// The same at two f64 lanes
+fn diff2[I](vals: &Array[f64]) u32 {
+  var bad = 0u32;
+  each b in 0usize ..< 8usize {
+    let v = Vector[f64, 2].load(vals, b * 2usize);
+    let w = Vector[I, 2].from(v);
+    each i in 0usize ..< 2usize {
+      if w[i] != I.from(v[i]) { bad += 1u32; }
+    }
+  }
+  bad
+}
+
+// f32 to i32 at other lane counts: three (padded to four in a register), and eight
+fn diffOtherCounts(vals: &Array[f32]) u32 {
+  var bad = 0u32;
+  each b in 0usize ..< 5usize {
+    let v = Vector[f32, 3].load(vals, b * 3usize);
+    let w = Vector[i32, 3].from(v);
+    each i in 0usize ..< 3usize {
+      if w[i] != i32.from(v[i]) { bad += 1u32; }
+    }
+  }
+  each b in 0usize ..< 2usize {
+    let v = Vector[f32, 8].load(vals, b * 8usize);
+    let w = Vector[i32, 8].from(v);
+    each i in 0usize ..< 8usize {
+      if w[i] != i32.from(v[i]) { bad += 1u32; }
+    }
+  }
+  bad
+}
+
+fn report(label: &str, bad: u32) {
+  printStr(label);
+  printStr(" lanes differing from the scalar 'from' = ");
+  printUInt(u64.from(bad));
+  printStr("\n");
+}
+
+// Every float-to-integer pairing against the scalar convert, over the values that
+// are hard to get right
+fn edges() {
+  var singles = [f32.nan, f32.inf, -f32.inf, 2147483648.0f, 2147483520.0f, -2147483648.0f,
+    -2147483904.0f, -0.0f, 0.5f, -0.5f, 1.0e10f, -1.0e10f, 3.7f, -3.7f, 1.0f, -1.0f];
+  var doubles = [f64.nan, f64.inf, -f64.inf, 2147483648.0, 2147483520.0, -2147483648.0,
+    -2147483904.0, -0.0, 0.5, -0.5, 1.0e10, -1.0e10, 3.7, -3.7, 1.0, -1.0];
+  each i in 0usize ..< 16usize {
+    singles[i] = f32.fromBits(singles[i].bits() ^ (u32.from(cRand()) >> 31u32));
+    doubles[i] = f64.fromBits(doubles[i].bits() ^ u64.from(u32.from(cRand()) >> 31u32));
+  }
+  each b in 0usize ..< 4usize {
+    showN("edges f32 to i32", Vector[i32, 4].from(Vector[f32, 4].load(&singles, b * 4usize)));
+  }
+  report("f32 to i32", diff4[i32](&singles));
+  report("f32 to i8", diff4[i8](&singles));
+  report("f32 to i16", diff4[i16](&singles));
+  report("f32 to i64", diff4[i64](&singles));
+  report("f32 to u8", diff4[u8](&singles));
+  report("f32 to u16", diff4[u16](&singles));
+  report("f32 to u32", diff4[u32](&singles));
+  report("f32 to u64", diff4[u64](&singles));
+  report("f64 to i32", diff2[i32](&doubles));
+  report("f64 to i8", diff2[i8](&doubles));
+  report("f64 to i16", diff2[i16](&doubles));
+  report("f64 to i64", diff2[i64](&doubles));
+  report("f64 to u8", diff2[u8](&doubles));
+  report("f64 to u16", diff2[u16](&doubles));
+  report("f64 to u32", diff2[u32](&doubles));
+  report("f64 to u64", diff2[u64](&doubles));
+  report("f32 to i32, 3 and 8 at a time:", diffOtherCounts(&singles));
+}
+
 fn main() {
+  edges();
+
   // -------- an array and a vector --------
   let arr = [1.0f, 2.0f, 3.0f, 4.0f];
   let v = Vector[f32, 4].from(arr);
