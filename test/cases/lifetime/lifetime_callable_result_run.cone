@@ -1,0 +1,88 @@
+// A type worked out from a callable's result ('U' of 'map') keeps what the
+// callable's own signature says the result borrows from: a closure, a plain
+// function or a hand-written '()' given to 'map' or 'andThen' of an Option or a
+// Result, to a list's cursor or to a generic function, returns borrows as in
+// Rust. A function whose result is global ties nothing. Every value is worked
+// out by hand and written at its line. lifetime_callable_result_refused holds
+// the refusals.
+
+mod lifetime_callable_result_run;
+
+import stdio use *;
+import collections use String, List;
+
+struct P { pub n: i64; pub m: i64; }
+
+let gnum: i64 = 99i64;
+
+fn pick(x: &P) &i64 { &x.n }
+fn optPick(x: &P) Option[&i64] { Some[&i64](&x.n) }
+fn resPick(x: &P) Result[&i64, i32] { Ok[&i64, i32](&x.m) }
+fn global(x: &P) &'static i64 { &gnum }
+
+struct Named {
+  pub z: i64;
+  pub fn `()`(self: &, x: &'a P) &'a i64 { &x.n }
+}
+struct NamedOpt {
+  pub z: i64;
+  pub fn `()`(self: &, x: &'a P) Option[&'a i64] { Some[&i64](&x.m) }
+}
+
+fn optClosure(p: Option[&P]) Option[&i64] { p.map(fn(x: &P) &i64 { &x.n }) }
+fn optArrow(p: Option[&P]) Option[&i64] { p.map(x => &x.m) }
+fn optFn(p: Option[&P]) Option[&i64] { p.map(pick) }
+fn optRef(p: Option[&P]) Option[&i64] { p.map(&pick) }
+fn optStruct(p: Option[&P]) Option[&i64] { p.map(Named(1i64)) }
+
+fn resClosure(r: Result[&P, i32]) Result[&i64, i32] { r.map(fn(x: &P) &i64 { &x.m }) }
+fn resFn(r: Result[&P, i32]) Result[&i64, i32] { r.map(pick) }
+
+fn thenClosure(p: Option[&P]) Option[&i64] { p.andThen(fn(x: &P) Option[&i64] { Some[&i64](&x.m) }) }
+fn thenFn(p: Option[&P]) Option[&i64] { p.andThen(optPick) }
+fn thenStruct(p: Option[&P]) Option[&i64] { p.andThen(NamedOpt(1i64)) }
+fn resThenClosure(r: Result[&P, i32]) Result[&i64, i32] { r.andThen(fn(x: &P) Result[&i64, i32] { Ok[&i64, i32](&x.n) }) }
+fn resThenFn(r: Result[&P, i32]) Result[&i64, i32] { r.andThen(resPick) }
+
+fn listFn(l: &List[P]) List[&i64] { List.from(l.iter().map(pick)) }
+fn listRef(l: &List[P]) List[&i64] { List.from(l.iter().map(&pick)) }
+
+fn fmap[T, U, F: fn(x: T) U](o: T, f: F) U { f(o) }
+fn freeFn(p: &P) &i64 { fmap(p, pick) }
+fn freeThen(p: &P) Option[&i64] { fmap(p, fn(x: &P) Option[&i64] { Some[&i64](&x.n) }) }
+
+// A result that comes from a capture is tied to it, whatever the parameter is
+fn captured(p: Option[&P], c: &i64) Option[&i64] {
+  p.map(fn(x: &P) &i64 { if x.n > 0i64 { c } else { c } })
+}
+
+fn main() {
+  let a = P(3i64, 4i64);
+  print <- *optClosure(Some[&P](&a)).unwrap(), " ", *optArrow(Some[&P](&a)).unwrap(), "\n";   // 3 4
+  print <- *optFn(Some[&P](&a)).unwrap(), " ", *optRef(Some[&P](&a)).unwrap(), "\n";          // 3 3
+  print <- *optStruct(Some[&P](&a)).unwrap(), "\n";                                            // 3
+  print <- *(resClosure(Ok[&P, i32](&a)) || &gnum), " ", *(resFn(Ok[&P, i32](&a)) || &gnum), "\n";  // 4 3
+  print <- *thenClosure(Some[&P](&a)).unwrap(), " ", *thenFn(Some[&P](&a)).unwrap(), " ",
+    *thenStruct(Some[&P](&a)).unwrap(), "\n";                                                  // 4 3 4
+  print <- *(resThenClosure(Ok[&P, i32](&a)) || &gnum), " ", *(resThenFn(Ok[&P, i32](&a)) || &gnum), "\n";  // 3 4
+
+  var l = List[P]();
+  l.push(P(5i64, 6i64));
+  l.push(P(7i64, 8i64));
+  let v = listFn(&l);
+  let w = listRef(&l);
+  print <- **v[0usize], " ", **v[1usize], " ", **w[1usize], "\n";                             // 5 7 7
+  print <- *freeFn(&a), " ", *freeThen(&a).unwrap(), "\n";                                     // 3 3
+  let c = 11i64;
+  print <- *captured(Some[&P](&a), &c).unwrap(), "\n";                                         // 11
+
+  // A global result borrows nothing of what was mapped, which may change
+  var q = P(1i64, 2i64);
+  let g = Some[&P](&q).map(global);
+  q = P(8i64, 9i64);
+  print <- *g.unwrap() + q.n, "\n";                                                            // 107
+  var r = P(1i64, 2i64);
+  let h = fmap(&r, global);
+  r = P(20i64, 0i64);
+  print <- *h + r.n, "\n";                                                                     // 119
+}

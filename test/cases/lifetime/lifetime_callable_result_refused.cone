@@ -1,0 +1,94 @@
+// What a type worked out from a callable's result borrows from is held at every
+// caller: with what it points into changed, or gone, while the result is still
+// used, each form lifetime_callable_result_run accepts is refused.
+
+mod lifetime_callable_result_refused;
+
+struct P { pub n: i64; pub m: i64; }
+
+fn pick(x: &P) &i64 { &x.n }
+fn optPick(x: &P) Option[&i64] { Some[&i64](&x.n) }
+
+struct Named {
+  pub z: i64;
+  pub fn `()`(self: &, x: &'a P) &'a i64 { &x.n }
+}
+
+fn optClosureChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Some[&P](&a).map(fn(x: &P) &i64 { &x.n });
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn optFnChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Some[&P](&a).map(pick);
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn optStructChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Some[&P](&a).map(Named(1i64));
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn resFnChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Ok[&P, i32](&a).map(pick);
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  let z = 0i64;
+  *(r || &z)
+}
+
+fn thenClosureChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Some[&P](&a).andThen(fn(x: &P) Option[&i64] { Some[&i64](&x.m) });
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn thenFnChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Some[&P](&a).andThen(optPick);
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  *r.unwrap()
+}
+
+// The result would outlive the local it borrows from
+fn optFnGone() Option[&i64] {
+  let a = P(1i64, 2i64);
+  Some[&P](&a).map(pick)                                //~ ErrorEscape
+}
+
+fn thenClosureGone() Option[&i64] {
+  let a = P(1i64, 2i64);
+  Some[&P](&a).andThen(fn(x: &P) Option[&i64] { Some[&i64](&x.n) })   //~ ErrorEscape
+}
+
+fn resFnGone() Result[&i64, i32] {
+  let a = P(1i64, 2i64);
+  Ok[&P, i32](&a).map(pick)                             //~ ErrorEscape
+}
+
+// The captured borrow changes while the result that comes from it is used
+fn capturedChanged() i64 {
+  let a = P(1i64, 2i64);
+  var c = 5i64;
+  let r = Some[&P](&a).map(fn(x: &P) &i64 { if x.n > 0i64 { &c } else { &c } });
+  c = 6i64;                                             //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn fmap[T, U, F: fn(x: T) U](o: T, f: F) U { f(o) }
+
+fn freeFnChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = fmap(&a, pick);
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  *r
+}
+
+fn main() {}

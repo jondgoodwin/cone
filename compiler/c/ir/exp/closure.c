@@ -1232,6 +1232,12 @@ void closureTypeCheck(TypeCheckState *pstate, ClosureNode **nodep, INode *expect
     // Whether '()' is elided as written is asked of its signature, so a result
     // type read off the body is found first, by a trial that borrows all it may
     FnSigNode *sig = clo->sig;
+    // What a written type borrows is read only once it is made: a generic
+    // instance's, 'Option[&i64]', is a call until it is checked
+    for (nodesFor(sig->parms, cnt, nodesp))
+        itypeTypeCheck(pstate, &((VarDclNode*)*nodesp)->vtype);
+    if (sig->rettype != unknownType)
+        itypeTypeCheck(pstate, &sig->rettype);
     INode *rettype = sig->rettype != unknownType ? sig->rettype
         : exsig && exsig->rettype != unknownType ? exsig->rettype : unknownType;
     if (!clo->gen && rettype == unknownType) {

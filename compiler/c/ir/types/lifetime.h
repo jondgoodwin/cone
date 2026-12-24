@@ -272,6 +272,10 @@ int lifeSigsAgree(struct FnSigNode *a, struct FnSigNode *b, int recv);
 // lifeSigsAgree, a parameter lending different parts in each is compared whole.
 int lifeSigMeets(struct FnSigNode *impl, struct FnSigNode *req, int recv);
 
+// Why 'impl' does not: the first parameter (1 on) whose lending its result may
+// hold and 'req''s may not, or 0 where it is something else
+uint32_t lifeSigMeetsWhy(struct FnSigNode *impl, struct FnSigNode *req);
+
 // Spell what a signature promises about lifetimes into a type's symbol name
 // (nameType), where it differs from what the signature promises unannotated:
 // 'G' (where v0 puts a signature's lifetimes), a digit per promise, '_'. Two
@@ -296,17 +300,20 @@ char *lifeSigSpell(char *bufp, struct FnSigNode *sig);
 // parameter holds no caller loan there, and a call is handed only a global
 // borrow for it. An instance is still one per type argument, never per
 // lifetime: the renaming is the parameter's, not the use's. Every type
-// parameter of a function or struct is renamed so (a trait's own, a parameter
-// bounded by a function signature, and a closure's argument excepted: those stay
-// erased, a closure's captures taking the name of the reference that reaches
-// them). A trait bound 'I: Iterator[T]' adds ''+I >= x' for each lifetime x the
-// trait's arguments hold and ''+T >= ''+I' for each parameter in them
-// (lifeBoundsRelate); a callable bound 'F: fn(x: T) U' adds ''+T >= ''+U' and
-// ''+T >= unnamed' for the inputs. Whether a result also borrows the argument
-// itself is a fact of the argument's type, asked once per instance
-// (lifeInstanceLend: the method meeting each requirement, or the closure's '()',
-// lends by its own reference to its result, or cannot be read): it adds
-// 'unnamed >= ''+X'.
+// parameter of a function, struct or enum is renamed so (a trait's own, a
+// parameter bounded by a function signature, and a closure's argument excepted:
+// those stay erased, a closure's captures taking the name of the reference that
+// reaches them). A trait bound 'I: Iterator[T]' adds ''+I >= x' for each
+// lifetime x the trait's arguments hold and ''+T >= ''+I' for each parameter in
+// them (lifeBoundsRelate); a callable bound 'F: fn(x: T) U' adds
+// ''+T >= unnamed' for the inputs, and, on the bound's own signature,
+// ''+T >= ''+U', so that a function meeting it may hand back what an input
+// lends. What a result really borrows is a fact of the argument's type, asked
+// once per instance (lifeInstanceLend): the method meeting each requirement
+// lends by its own reference to its result, adding 'unnamed >= ''+X'; a
+// callable's own signature hands back what an input lends, adding
+// ''+T >= ''+U' for that input, or lends by what its 'self' reaches, adding
+// 'unnamed >= ''+U'. A signature that cannot be read is taken to do both.
 //
 // On a virtual reference, '&<Trait + 'a' (RefNode.bound), it says what the
 // referenced value's borrows outlive: the type holds ''a' as well as its own

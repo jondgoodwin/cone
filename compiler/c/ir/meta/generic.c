@@ -560,7 +560,6 @@ static int genericInferType(FnCallNode *inferredgencall, Nodes *genparms, INode 
 // that receiver where the call has one written (NULL for a method named bare in
 // its type's braces), and is matched against 'self' first.
 static void genericInferFromBounds(Nodes *genparms, Nodes *where, FnCallNode *inferredgencall);
-static FnSigNode *genericFnTypeSig(INode *type);
 
 // An unsuffixed number literal passed for a parameter that is a bare type
 // parameter, 'v T': it is whichever number type is wanted, and only defaults to
@@ -2517,7 +2516,7 @@ static FnDclNode *genericParensMethod(StructNode *strnode, FnSigNode *sig) {
 // plain function referenced as '&byName' is the argument as ('&F' reaching
 // the function type) or, taken by value, the reference itself. NULL for any
 // other type.
-static FnSigNode *genericFnTypeSig(INode *type) {
+FnSigNode *genericFnTypeSig(INode *type) {
     INode *dcl = itypeGetTypeDcl(type);
     if (dcl->tag == RefTag) {
         INode *target = ((RefNode*)dcl)->vtexp;
@@ -2583,6 +2582,27 @@ static int genericSigMeetWhy(char *buf, size_t size, INode *type, FnSigNode *sig
             snprintf(buf, size, " A function must meet %s; this one is %s, and %s Write a wrapper function that converts, and use that.",
                 wanted, have, layout);
             return 1;
+        }
+        // Do the types alone meet? Then it is what the result borrows that does not
+        FnSigNode plain = *fnsig, plainreq = *sig;
+        plain.lifenamed = plainreq.lifenamed = 0;
+        if (fnSigMeets(&plain, &plainreq)) {
+            char lends[200] = "this one promises less of what it borrows than the bound asks";
+            uint32_t n = lifeSigMeetsWhy(fnsig, sig);
+            if (n) {
+                VarDclNode *parm = (VarDclNode*)nodesGet(fnsig->parms, n - 1);
+                INode *ptype = itypeGetTypeDcl(parm->vtype);
+                Name *life = ptype->tag == RefTag || ptype->tag == ArrayRefTag ? ((RefNode*)ptype)->lifename : NULL;
+                int named = parm->namesym && parm->namesym != anonName;
+                snprintf(lends, sizeof(lends), "its result may borrow what its parameter %u%s%s lends%s%s%s",
+                    n, named ? ", " : "", named ? &parm->namesym->namestr : "",
+                    life ? " (the lifetime " : "", life ? &life->namestr : "", life ? ")" : "");
+            }
+            snprintf(buf, size, " The types meet, and the lifetimes do not: %s, which the bound %s does not let the result hold. "
+                "A result type worked out from a callable holds what the bound's type parameters hold, as in 'fn(x: T) U', "
+                "so write that parameter as one, or give a function whose result does not borrow from it.",
+                lends, wanted);
+            return 0;
         }
         snprintf(buf, size, " A function must meet %s (its types, or a recast's difference from them); this one is %s.", wanted, have);
         return 0;
@@ -4485,7 +4505,9 @@ static INode *genericInstanceArg(INode *generic, GenericInfo *info, uint32_t i, 
         // (loanSameOwnName)
         if (lifeParmBounded(generic, tparm))
             return lifeRenamed(arg, lifeBoundName(tparm));
-        int trait = generic->tag == StructTag && (generic->flags & TraitType);
+        // An enum is closed, met by no type of another's writing, so its
+        // parameters are a struct's
+        int trait = generic->tag == StructTag && (generic->flags & TraitType) && !(generic->flags & EnumType);
         if (!trait && !lifeParmFnBound(generic, tparm) && closureOfStruct(itypeGetTypeDcl(arg)) == NULL)
             return lifeRenamed(arg, lifeBoundName(tparm));
     }
