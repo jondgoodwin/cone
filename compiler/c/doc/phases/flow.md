@@ -1548,7 +1548,10 @@ and `unnamed >= '+U` where its `()` lends by its own reference. A
 signature that cannot be read is taken to do both. So a type worked out from a
 callable's result (`Option.map`, `andThen`, `List`'s cursor, a free generic)
 carries what that result borrows. The bound's own signature carries `'+T >= '+U`
-only so that a function meeting it may hand back what an input lends; a function
+only so that a function meeting it may hand back what an input lends; a `T` that
+is a trait's own is erased to an unnamed borrow in the instance, so the meet is
+checked against a copy that names that parameter again (`lifeBoundSigNamed`), where a
+parameter the bound writes as `&P` stays unnamed and may not flow. A function
 given by name is borrowed, `&pick`, before it is bound (`genericBorrowFnName`).
 A struct that
 writes a reference with no name in a field (`v: &T`, or `info: Info` where `Info`
