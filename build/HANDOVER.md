@@ -62,3 +62,13 @@ can't be closed without changing a lifetime rule, stop and report the program th
 - "Concrete type in view" is syntactic (a conversion at the argument, or an immutable local), not read from the loans,
   because a loan's site need not be the object the reference points at.
 - A read-only `&<Trait` is left as `&Concrete` is (no store through it).
+
+## From the quality check of d534e616a (C:\src\zz-lanes\6104\asks.json): fix before a PR
+- One home: flowpath.c (~3301) computes the depth for `behind` with its own formula beside pwStoreDepth. Fold it into
+  pwStoreDepth / itypeWritableBorrowDepth.
+- Remove the TRACE1600 prints and the CONE_SKIPTRAIT block (flowpath.c ~3304-3312, ~3417).
+- Comments stale or displaced: itype.c ~133 and ~194-199, flowpath.c ~3234 (that forward declaration is also redundant).
+- itypeIsOpenObject needs its declaration (or make it static). itypeWritableBorrowDepth's VirtRefTag answer of 2 can
+  exceed `most`.
+- Still wanted by the brief and not started: the `&uni` / `&<uni` variant of each probe.
+- build/HANDOVER.md is force-added: `git rm --cached` it before the PR.
