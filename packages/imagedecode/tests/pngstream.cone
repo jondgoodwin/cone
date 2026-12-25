@@ -1,0 +1,222 @@
+// A PNG that is not interlaced is decoded as its data comes out of the
+// compression, a buffer of 64 KiB at a time, a row at a time. This pins what
+// that must not change: the pixels of pictures with long runs, however the
+// data is split into IDAT chunks (down to a byte each, with empty ones), with
+// rows longer than the buffer; and the errors of damaged data, with which one
+// wins where a file has two faults (the compression's before the size's before
+// the filter's).
+
+mod pngstream;
+
+import testing use *;
+import collections use *;
+import deflate as flate use Crc32;
+import imagedecode use *;
+import stdio use *;
+
+var @threadlocal seed: u64 = 7u64;
+fn rnd() u64 {
+  seed = (seed * 1103515245u64 + 12345u64) & 0x7FFFFFFFu64;
+  seed >> 8u64
+}
+
+// A picture of runs and repeats (what compresses into matches at many distances), 8 or 16 bits
+fn picture(w: i32, h: i32, depth: i32, alpha: bool) Raster {
+  var r = Raster();
+  r.width = w;
+  r.height = h;
+  r.depth = depth;
+  r.hasAlpha = alpha;
+  let n = usize.from(w) * usize.from(h) * 4usize;
+  var v = 0u64;
+  var left = 0u64;
+  var i = 0usize;
+  while i < n {
+    if left == 0u64 { left = 1u64 + rnd() % 40u64; v = rnd(); }
+    left -= 1u64;
+    let flat = if i % 4usize == 3usize && !alpha {65535u64} else {v & 65535u64};
+    if depth == 16 { r.pixels16.push(u16.from(flat)); } else { r.pixels8.push(u8.from(flat & 255u64)); }
+    i += 1usize;
+  }
+  r
+}
+
+fn samePicture(a: &Raster, b: &Raster) bool {
+  if a.width != b.width || a.height != b.height || a.depth != b.depth || a.hasAlpha != b.hasAlpha { return false; }
+  if a.pixels8.len() != b.pixels8.len() || a.pixels16.len() != b.pixels16.len() { return false; }
+  var i = 0usize;
+  while i < a.pixels8.len() { if *a.pixels8[i] != *b.pixels8[i] { return false; } i += 1usize; }
+  i = 0usize;
+  while i < a.pixels16.len() { if *a.pixels16[i] != *b.pixels16[i] { return false; } i += 1usize; }
+  true
+}
+
+fn be32(d: &Array[u8], at: usize) u32 {
+  (u32.from(d[at]) << 24u32) | (u32.from(d[at + 1usize]) << 16u32) | (u32.from(d[at + 2usize]) << 8u32) | u32.from(d[at + 3usize])
+}
+
+fn putBe32(out: &uni List[u8], v: u32) {
+  out.push(u8.from(v >> 24u32));
+  out.push(u8.from((v >> 16u32) & 255u32));
+  out.push(u8.from((v >> 8u32) & 255u32));
+  out.push(u8.from(v & 255u32));
+}
+
+fn putChunk(out: &uni List[u8], crc: &Crc32, tag: u32, body: &Array[u8]) {
+  putBe32(out, u32.from(body.len));
+  let at = out.len();
+  putBe32(out, tag);
+  out.appendSlice(body);
+  let c = crc.update(0u32, out.view(), at, out.len());
+  putBe32(out, c);
+}
+
+// The IDAT chunks' bodies, joined
+fn idatOf(png: &Array[u8]) List[u8] {
+  var z = List[u8]();
+  var pos = 8usize;
+  while pos + 12usize <= png.len {
+    let n = usize.from(be32(png, pos));
+    if be32(png, pos + 4usize) == 0x49444154u32 { z.appendSlice(&png[pos + 8usize ..< pos + 8usize + n]); }
+    pos = pos + 12usize + n;
+  }
+  z
+}
+
+// The file's header chunk with IDAT chunks holding 'z', 'piece' bytes each, an empty one first and one after
+// every piece when 'empties'
+fn rebuild(png: &Array[u8], z: &Array[u8], piece: usize, empties: bool, height: u32) List[u8] {
+  let crc = Crc32.make();
+  var out = List[u8]();
+  out.appendSlice(&png[0usize ..< 8usize]);
+  var ihdr = List[u8]();
+  ihdr.appendSlice(&png[16usize ..< 29usize]);
+  if height != 0u32 {
+    var h = List[u8]();
+    putBe32(&uni h, height);
+    var k = 0usize;
+    while k < 4usize { ihdr[4usize + k] = *h[k]; k += 1usize; }
+  }
+  putChunk(&uni out, &crc, 0x49484452u32, ihdr.view());
+  let none = List[u8]();
+  if empties { putChunk(&uni out, &crc, 0x49444154u32, none.view()); }
+  var at = 0usize;
+  while at < z.len {
+    let n = if z.len - at < piece {z.len - at} else {piece};
+    putChunk(&uni out, &crc, 0x49444154u32, &z[at ..< at + n]);
+    if empties { putChunk(&uni out, &crc, 0x49444154u32, none.view()); }
+    at += n;
+  }
+  putChunk(&uni out, &crc, 0x49454E44u32, none.view());
+  out
+}
+
+fn result(png: &Array[u8]) String {
+  match decodePng(png) {
+    case is Ok { String.from("decoded") }
+    case let Err(e) { e.reason.clone() }
+  }
+}
+
+fn say(label: &str, png: &Array[u8]) {
+  printStr(label);
+  printStr(": ");
+  printStr(result(png).view());
+  printStr("\n");
+}
+
+fn main() i32 {
+  var pictures = 0usize;
+  var bad = 0usize;
+  // width, height, depth, alpha; the 40000-wide ones have rows of 120000 and 320000 bytes
+  let ws: Array[i32, 7] = [1, 3, 300, 1000, 40000, 40000, 700];
+  let hs: Array[i32, 7] = [1, 500, 400, 700, 3, 3, 500];
+  let ds: Array[i32, 7] = [8, 8, 8, 8, 8, 16, 16];
+  let alphas: Array[bool, 7] = [false, true, false, true, false, true, false];
+  var k = 0usize;
+  while k < 7usize {
+    let r = picture(ws[k], hs[k], ds[k], alphas[k]);
+    var level = 1;
+    while level <= 6 {
+      let png = encodePng(&r, level);
+      let z = idatOf(png.view());
+      let pieces: Array[usize, 4] = [1usize, 7usize, 65537usize, 100000000usize];
+      var p = 0usize;
+      while p < 4usize {
+        // A byte a chunk only for the small files
+        if p > 0usize || z.len() < 20000usize {
+          let split = rebuild(png.view(), z.view(), pieces[p], p == 0usize || p == 1usize, 0u32);
+          pictures += 1usize;
+          match decodePng(split.view()) {
+            case let Ok(got) { if !samePicture(&got, &r) { bad += 1usize; } }
+            case is Err { bad += 1usize; }
+          }
+        }
+        p += 1usize;
+      }
+      level += 5;
+    }
+    k += 1usize;
+  }
+  printStr("pictures decoded "); printInt(i64.from(pictures)); printStr(", wrong "); printInt(i64.from(bad)); printStr("\n");
+  expectInt(i64.from(bad), 0i64, "every picture comes back as it went in");
+
+  // Damage, on a picture whose filtered data is 3 * 300 + 1 bytes a row
+  let r = picture(300, 400, 8, false);
+  let png = encodePng(&r, 6);
+  let z = idatOf(png.view());
+  let n = z.len();
+  let cuts: Array[usize, 5] = [1usize, 2usize, 4usize, 5usize, 100usize];
+  var c = 0usize;
+  while c < 5usize {
+    say("cut at the end", rebuild(png.view(), &z.view()[0usize ..< n - cuts[c]], 4096usize, false, 0u32).view());
+    c += 1usize;
+  }
+  // Every length of the compressed data short of the whole is refused
+  var refused = 0usize;
+  var len = 1usize;
+  while len < n {
+    match decodePng(rebuild(png.view(), &z.view()[0usize ..< len], 4096usize, false, 0u32).view()) {
+      case is Ok {}
+      case is Err { refused += 1usize; }
+    }
+    len += 911usize;
+  }
+  printStr("cut everywhere, refused "); printInt(i64.from(refused)); printStr(" of "); printInt(i64.from((n - 2usize) / 911usize + 1usize)); printStr("\n");
+  say("cut to five bytes", rebuild(png.view(), &z.view()[0usize ..< 5usize], 2usize, false, 0u32).view());
+  say("no bytes of data", rebuild(png.view(), &z.view()[0usize ..< 0usize], 4096usize, true, 0u32).view());
+  say("one row more in the header", rebuild(png.view(), z.view(), 4096usize, false, 401u32).view());
+  say("one row less in the header", rebuild(png.view(), z.view(), 4096usize, false, 399u32).view());
+
+  var badSum = List[u8]();
+  badSum.appendSlice(z.view());
+  badSum[n - 1usize] = *badSum[n - 1usize] ^ 1u8;
+  say("checksum changed", rebuild(png.view(), badSum.view(), 4096usize, false, 0u32).view());
+  var badData = List[u8]();
+  badData.appendSlice(z.view());
+  badData[n / 2usize] = *badData[n / 2usize] ^ 0x5Au8;
+  say("a byte changed in the middle refused", rebuild(png.view(), badData.view(), 4096usize, false, 0u32).view());
+
+  match zlibDecompress(z.view(), 0usize) {
+    case var Ok(raw) {
+      // A filter type there is none of, in row 300
+      raw[300usize * 901usize] = 9u8;
+      let zf = zlibCompress(raw.view(), 6);
+      say("bad filter", rebuild(png.view(), zf.view(), 4096usize, false, 0u32).view());
+      var both = List[u8]();
+      both.appendSlice(zf.view());
+      both[zf.len() - 1usize] = *both[zf.len() - 1usize] ^ 1u8;
+      say("bad filter and checksum", rebuild(png.view(), both.view(), 4096usize, false, 0u32).view());
+      say("bad filter and cut", rebuild(png.view(), &zf.view()[0usize ..< zf.len() - 3usize], 4096usize, false, 0u32).view());
+      say("bad filter and a row too few", rebuild(png.view(), zf.view(), 4096usize, false, 401u32).view());
+    }
+    case is Err { expect(false, "the picture's data inflates"); }
+  }
+  // Bytes after the checksum are not looked at
+  var more = List[u8]();
+  more.appendSlice(z.view());
+  more.push(0u8);
+  more.push(1u8);
+  say("bytes after the checksum", rebuild(png.view(), more.view(), 4096usize, false, 0u32).view());
+  done()
+}
