@@ -1,0 +1,187 @@
+// Inertialization: taking the jump out of a stream of poses, such as the one a
+// change of motion makes. Instead of blending the old motion into the new, the
+// new motion is shown at once with an offset on it, and the offset dies away.
+//
+// - OFFSET. Per bone, what the output differs from the target by: translation
+//   'target + offset', rotation 'exp(offset) * target', the rotation's offset
+//   held as a scaled angle-axis vector (its axis times its angle), put into
+//   the hemisphere of the identity so it turns the short way. Scale is not
+//   inertialized: the output takes the target's.
+// - SPRING. Each offset x, with velocity v, dies away as a critically damped
+//   spring (Holden, "Spring-It-On"): y = 2 ln 2 / halflife, j = v + x y,
+//   e = exp(-y dt), x' = e (x + j dt), v' = e (v - j y dt). It is exact for
+//   any dt, so a long frame never overshoots. Twenty halflives after a switch
+//   the offsets are dropped, before they reach the denormals.
+// - SWITCH. The offset is what the last output differs by from the new motion
+//   one frame ago, because the last output is one frame old; its velocity is
+//   the output's less the new motion's. So a switch during a switch is nothing
+//   special: it starts from the last output and its velocity. The angular
+//   velocities are subtracted as vectors, which is exact when the offset and
+//   the new motion turn about one axis and an approximation otherwise.
+
+// An offset from the target and its velocity, held as a critically damped spring
+struct Offset {
+  x: Vec3;
+  v: Vec3;
+
+  // The offset one step of dt on, 'e' being exp(-y dt)
+  fn after(self, y: f32, e: f32, dt: f32) Offset {
+    let j = v + x * y;
+    Offset((x + j * dt) * e, (v - j * (y * dt)) * e)
+  }
+}
+
+// What is held of one bone: its offsets from the target (translation, and the
+// rotation's as a scaled angle-axis vector) and the velocity of the output
+struct BoneMotion {
+  shift: Offset;
+  turn: Offset;
+  outVelocity: Vec3;
+  outTurnVelocity: Vec3;
+}
+
+alias BoneMotions = List[BoneMotion];
+
+// The rotation q (a unit quaternion) as a vector, its axis times its angle in
+// radians, the short way round
+fn rotationVector(q: Quat) Vec3 {
+  let sign = if q.w < 0. { -1.f } else { 1. };
+  let v = Vec3(q.x, q.y, q.z) * sign;
+  let s = v.length();
+  if s < 0.00001 { return v * 2.; }
+  v * (2. * atan2(s, q.w * sign) / s)
+}
+
+// The rotation that the vector v stands for
+fn rotationFrom(v: Vec3) Quat {
+  let angle = v.length();
+  if angle < 0.00001 { return Quat(v.x * 0.5, v.y * 0.5, v.z * 0.5, 1.); }
+  Quat.angleAxis(angle, v * (1. / angle))
+}
+
+/// Carries a skeleton from the pose it is in, and the way each bone is moving, into a new motion with no jump in position or speed.
+///
+/// Give it the pose the motion asks for on every frame: [`Inertializer.update`] on an ordinary frame, [`Inertializer.switchTo`] on the frame the motion changes (a new state, a landing, an IK target that moves suddenly). Show what they return. A switch keeps the pose and speed on screen and settles into the new motion over the halflife given, also when the last change is still settling. Where the new motion turns a bone about another axis than the offset from it, the speed of that turn is carried over only roughly.
+pub struct Inertializer {
+  bones: BoneMotions;
+  // The last pose returned
+  last: Pose;
+  // The halflife of the last switch, in seconds; 0 when no offset is left
+  decayHalflife: f32;
+  // How long the offsets have been dying away
+  sinceSwitch: f32;
+  // Whether a pose has been returned, so that the next one's step from 'last' is motion
+  primed: bool;
+
+  /// An inertializer for poses with the bones of `rest`, which stands as the last output until the first frame.
+  ///
+  /// The step from `rest` to the first frame's pose is not taken as motion.
+  pub fn make(rest: &Pose) Inertializer {
+    var bones = BoneMotions.withCapacity(rest.count());
+    let zero = Vec3(0., 0., 0.);
+    var i = 0usize;
+    while i < rest.count() {
+      bones.push(BoneMotion(Offset(zero, zero), Offset(zero, zero), zero, zero));
+      i = i + 1usize;
+    }
+    Inertializer(bones, rest.clone(), 0., 0., false)
+  }
+
+  /// The pose to show on an ordinary frame, `dt` seconds after the last, when the motion asks for `target`.
+  ///
+  /// With no switch under way it is `target`. A `dt` of 0 or less moves nothing on.
+  pub fn update(self: &uni, target: &Pose, dt: f32) Pose {
+    self.decay(dt);
+    self.show(target, dt)
+  }
+
+  /// The pose to show on the frame the motion changes: `target` is the new motion's pose now and `targetNext` its pose `dt` seconds later.
+  ///
+  /// The change settles at the `halflife`, in seconds: about 2.5% of it is left after four halflives, and a halflife of 0 changes at once. A caller with no next pose passes `target` twice, which takes the new motion as still. With a `dt` of 0 or less the new motion is taken as still and nothing moves on.
+  pub fn switchTo(self: &uni, target: &Pose, targetNext: &Pose, halflife: f32, dt: f32) Pose {
+    decayHalflife = halflife;
+    sinceSwitch = 0.;
+    let perSecond = if dt > 0. { 1. / dt } else { 0. };
+    var i = 0usize;
+    while i < bones.len() {
+      let now = *target.locals[i];
+      var step = Vec3(0., 0., 0.);
+      var turned = Quat.identity();
+      if dt > 0. {
+        let next = *targetNext.locals[i];
+        step = next.translation - now.translation;
+        turned = next.rotation * now.rotation.conjugate();
+      }
+      // The new motion one frame ago
+      let was = Transform3(now.translation - step, turned.conjugate() * now.rotation, now.scale);
+      let b = &uni bones[i];
+      if halflife > 0. {
+        let shown = *last.locals[i];
+        b.shift = Offset(shown.translation - was.translation, b.outVelocity - step * perSecond);
+        b.turn = Offset(rotationVector(shown.rotation * was.rotation.conjugate()),
+          b.outTurnVelocity - rotationVector(turned) * perSecond);
+      } else {
+        // At once: the jump is not motion, so the output's velocity is to
+        // come out as the new motion's
+        last.locals.set(i, was);
+      }
+      i = i + 1usize;
+    }
+    if halflife <= 0. { self.settle(); }
+    self.decay(dt);
+    self.show(target, dt)
+  }
+
+  // No offset left: the output is the target until the next switch
+  fn settle(self: &uni) {
+    let zero = Vec3(0., 0., 0.);
+    var i = 0usize;
+    while i < bones.len() {
+      let b = &uni bones[i];
+      b.shift = Offset(zero, zero);
+      b.turn = Offset(zero, zero);
+      i = i + 1usize;
+    }
+    decayHalflife = 0.;
+  }
+
+  // Every offset moved on by dt
+  fn decay(self: &uni, dt: f32) {
+    if dt <= 0. || decayHalflife <= 0. { return; }
+    // Twenty halflives on, under 1e-10 of an offset is left, nothing at f32's
+    // precision. Decayed further it would stick among the denormals, where an
+    // update takes several times as long, so it is dropped.
+    sinceSwitch = sinceSwitch + dt;
+    if sinceSwitch >= 20. * decayHalflife { self.settle(); return; }
+    let y = 1.38629436 / decayHalflife;   // 2 ln 2 / halflife
+    let e = (-y * dt).exp();
+    var i = 0usize;
+    while i < bones.len() {
+      let b = &uni bones[i];
+      b.shift = b.shift.after(y, e, dt);
+      b.turn = b.turn.after(y, e, dt);
+      i = i + 1usize;
+    }
+  }
+
+  // 'target' with the offsets on it, recorded with its velocity as the last output
+  fn show(self: &uni, target: &Pose, dt: f32) Pose {
+    var out = Pose(List[Transform3].withCapacity(bones.len()));
+    var i = 0usize;
+    while i < bones.len() {
+      let t = *target.locals[i];
+      let b = &uni bones[i];
+      let shown = Transform3(t.translation + b.shift.x, (rotationFrom(b.turn.x) * t.rotation).normalize(), t.scale);
+      if primed && dt > 0. {
+        let was = *last.locals[i];
+        b.outVelocity = (shown.translation - was.translation) * (1. / dt);
+        b.outTurnVelocity = rotationVector(shown.rotation * was.rotation.conjugate()) * (1. / dt);
+      }
+      last.locals.set(i, shown);
+      out.locals.push(shown);
+      i = i + 1usize;
+    }
+    primed = true;
+    out
+  }
+}

@@ -23,10 +23,23 @@
 //   (0, 0.5, 0.5) ((2.7 - 1.4) / 2.6) and 0.85 s; outside it holds the ends.
 // - The state machine: idle (rest) and walk (B) as one-key clips. Setting
 //   'speed' to 1 starts the idle-to-walk transition (condition speed > 0.1,
-//   fade 0.2 s) on the next update. At the frame it fires the output is still
-//   rest; 0.1 s later it is half way (smoothstep(0.5) = 0.5): pelvis 1.4275;
-//   after 0.2 s total, B. Setting speed to 0.05 during the fade starts the
-//   walk-to-idle transition from the frozen blend (continuous: no jump).
+//   duration 0.2 s) on the next update. The change is inertialized with a
+//   halflife of 0.05 s (y = 2 ln 2 / 0.05 = 27.73): the pelvis is off walk by
+//   x, which dies away as e^-yt (x + (v + x y) t), and the frame it fires
+//   counts. Still to still (x = -1, v = 0) that is -(1 + y t) e^-yt:
+//   -0.5966 after the 0.05 s frame it fires on (1.3309), -0.0806 after 0.1 s
+//   more (1.8469). Setting speed to 0.05 then starts walk-to-idle from there:
+//   x = 0.9194 (from rest), v = the last frame's (1.8469 - 1.3309) / 0.1 =
+//   5.160 m/s, so 0.02 s later x = 0.8801 (1.8076), and 0.1 s after that
+//   0.1650 (1.0925).
+// - The same interrupt at 0.1 ms steps: at the second transition the change in
+//   the pelvis and the spine's angle from frame to frame carries on (within
+//   5% of the frame before; the spring moves it by about 1.3%).
+// - A switch from a clip that rises 1 m/s to one that sinks 1 m/s: the change
+//   on the switch frame and on the one after carries on too. That needs the
+//   new state's pose one dt on: without it the frame after is 100% off.
+// - A transition on the very first update changes from the state it starts
+//   in; a duration of 0 shows the new state at once.
 
 mod blend;
 
@@ -212,26 +225,27 @@ fn testAnimator() {
   let down = an.addTransition(i32.from(walk), idle, 0.2, -1.);
   an.addCondition(down, speed, CMP_LESS, 0.1);
   near(pelvisY(&an.update(0.05)), 0.9275, 0.0001, "idle: rest");
-  expectBool(an.fading, false, "no fade");
   an.setParam(speed, 1.);
   let p0 = an.update(0.05);
-  expectBool(an.fading, true, "speed 1: the transition fired");
-  expectInt(i64.from(an.current), 1, "now in the walk state");
-  near(pelvisY(&p0), 0.9275, 0.0001, "the frame it fires, still rest");
+  expectInt(i64.from(an.current), 1, "speed 1: now in the walk state");
+  near(pelvisY(&p0), 1.3309, 0.0001, "the frame it fires, the change has begun");
   let p1 = an.update(0.1);
-  near(pelvisY(&p1), 1.4275, 0.0001, "0.1 s into the 0.2 s fade: half way (smoothstep 0.5)");
-  // Interrupt: speed drops while fading
+  near(pelvisY(&p1), 1.8469, 0.0001, "0.1 s on: most of the way");
+  near(pelvisY(&an.output()), 1.8469, 0.0001, "output is what update returned");
+  // Interrupt: speed drops while the change is settling
   an.setParam(speed, 0.05);
-  let before = an.update(0.02);
-  expectInt(i64.from(an.current), 0, "walk to idle fired during the fade");
-  // fade time was 0.12: smoothstep(0.6) = 0.648
-  near(pelvisY(&before), 0.9275 + 0.648, 0.0005, "the new fade starts from the frozen blend: no jump");
+  let second = an.update(0.02);
+  expectInt(i64.from(an.current), 0, "walk to idle fired during the change");
+  near(pelvisY(&second), 1.8076, 0.0001, "it goes on from where it was, still rising a moment ago");
   let after = an.update(0.1);
-  // 0.1 s into a 0.2 s fade from the frozen 1.5755 to rest 0.9275: half way
-  near(pelvisY(&after), (1.5755 + 0.9275) / 2., 0.001, "and fades to rest from there");
+  near(pelvisY(&after), 1.0925, 0.0001, "and settles towards rest");
   an.update(0.2);
-  near(pelvisY(&an.update(0.01)), 0.9275, 0.0001, "settled in idle");
-  expectBool(an.fading, false, "fade over");
+  an.update(0.01);
+  near(pelvisY(&an.update(0.5)), 0.9275, 0.0001, "settled in idle");
+
+  testInterrupt(&rest, &b);
+  testMoving(&rest, &b);
+  testFirstFrame(&rest, &b);
 
   // Triggers and exit time: a one-shot clip that returns to idle after half its length
   var an2 = Animator.make(&rest);
@@ -253,8 +267,101 @@ fn testAnimator() {
   near(an2.param(jump), 0., 0.00001, "and the trigger was consumed");
   an2.update(0.3);
   expectInt(i64.from(an2.current), 1, "at 0.3 of the clip the exit time (0.5) has not come");
-  an2.update(0.25);
+  let back = an2.update(0.25);
   expectInt(i64.from(an2.current), 0, "past 0.5 it returns to idle");
+  near(pelvisY(&back), 0.9275, 0.00001, "and a duration of 0 shows it at once");
+}
+
+// The spine's turn about x
+fn spine(p: &Pose) f32 {
+  let q = p.rotation(1usize);
+  2. * atan2(q.x, q.w)
+}
+
+// The frame that changed the motion, 'now', carries on from the two before it,
+// 'a' then 'b': its change in the pelvis and the spine is within 5% of theirs
+fn carriesOn(a: &Pose, b: &Pose, now: &Pose, label: &Array[u8]) {
+  let rose = pelvisY(b) - pelvisY(a);
+  let turned = spine(b) - spine(a);
+  expectBool((pelvisY(now) - pelvisY(b) - rose).abs() <= 0.05 * rose.abs(), true, label);
+  expectBool((spine(now) - spine(b) - turned).abs() <= 0.05 * turned.abs(), true, label);
+}
+
+// The interrupted change at 0.1 ms steps: no jump in angle or speed
+fn testInterrupt(rest: &Pose, b: &Pose) {
+  let dt: f32 = 0.0001;
+  var an = Animator.make(rest);
+  let idleClip = an.addClip(constClip(1., rest));
+  let walkClip = an.addClip(constClip(1., b));
+  let speed = an.addParam(0.);
+  let idle = an.addClipState(idleClip, 1.);
+  let walk = an.addClipState(walkClip, 1.);
+  let up = an.addTransition(i32.from(idle), walk, 0.2, -1.);
+  an.addCondition(up, speed, CMP_GREATER, 0.1);
+  let down = an.addTransition(i32.from(walk), idle, 0.2, -1.);
+  an.addCondition(down, speed, CMP_LESS, 0.1);
+  an.update(dt);
+  an.setParam(speed, 1.);
+  var x = rest.clone();
+  var y = rest.clone();
+  var k = 0usize;
+  while k < 1200usize {
+    x = y.clone();
+    y = an.update(dt);
+    k = k + 1usize;
+  }
+  expectInt(i64.from(an.current), 1, "walking, the change still settling");
+  an.setParam(speed, 0.05);
+  let now = an.update(dt);
+  expectInt(i64.from(an.current), 0, "walk to idle fired");
+  carriesOn(&x, &y, &now, "at the second transition the angle and its speed carry on");
+}
+
+// From a rising clip to a sinking one: the new state moves, so its speed is
+// read from its pose one dt on
+fn testMoving(rest: &Pose, b: &Pose) {
+  let dt: f32 = 0.001;
+  var rising = Clip.make(1., false);
+  rising.addKey(0., rest);
+  rising.addKey(1., b);
+  var sinking = Clip.make(1., false);
+  sinking.addKey(0., b);
+  sinking.addKey(1., rest);
+  var an = Animator.make(rest);
+  let ri = an.addClip(rising);
+  let si = an.addClip(sinking);
+  let go = an.addParam(0.);
+  let up = an.addClipState(ri, 1.);
+  let down = an.addClipState(si, 1.);
+  let t = an.addTransition(i32.from(up), down, 0.8, -1.);
+  an.addCondition(t, go, CMP_TRIGGER, 0.);
+  var x = rest.clone();
+  var y = rest.clone();
+  var k = 0usize;
+  while k < 200usize {
+    x = y.clone();
+    y = an.update(dt);
+    k = k + 1usize;
+  }
+  an.setParam(go, 1.);
+  let now = an.update(dt);
+  expectInt(i64.from(an.current), 1, "to the sinking clip");
+  carriesOn(&x, &y, &now, "into a moving state the speed carries on");
+  let next = an.update(dt);
+  carriesOn(&y, &now, &next, "and on the frame after, as the new state moves on");
+}
+
+fn testFirstFrame(rest: &Pose, b: &Pose) {
+  var an = Animator.make(rest);
+  let bc = an.addClip(constClip(1., b));
+  let rc = an.addClip(constClip(1., rest));
+  let go = an.addParam(1.);
+  let start = an.addClipState(bc, 1.);
+  let end = an.addClipState(rc, 1.);
+  let t = an.addTransition(i32.from(start), end, 0.8, -1.);
+  an.addCondition(t, go, CMP_TRUE, 0.);
+  near(pelvisY(&an.output()), 1.9275, 0.0001, "before the first update, the current state");
+  near(pelvisY(&an.update(0.001)), 1.9275, 0.001, "a change on the first update starts from that state");
 }
 
 fn main() i32 {
