@@ -115,6 +115,10 @@ fn segWeights(a0: Vec3, b0: Vec3) Array[f32, 2] {
 
 fn clampd(v: f64, lo: f64, hi: f64) f64 { if v < lo { lo } else if v > hi { hi } else { v } }
 
+fn dcross(a: DVec3, b: DVec3) DVec3 {
+  DVec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
 // The point of the simplex nearest the origin, with the simplex cut down to
 // the vertices that support it (weight zero vertices dropped)
 fn reduceSimplex(s: &uni Simplex) SimplexPoint {
@@ -140,11 +144,18 @@ fn reduceSimplex(s: &uni Simplex) SimplexPoint {
       let j = (f + 2usize) % 4usize;
       let k = (f + 3usize) % 4usize;
       let wi = s.w[i];
-      let nrm = (s.w[j] - wi).cross(s.w[k] - wi);
-      let so = nrm.dot(-wi);
-      let sl = nrm.dot(s.w[l] - wi);
-      // A nearly flat tetrahedron cannot hold the origin: every face is a candidate
-      let flat = sl.abs() <= 1.0e-5 * nrm.length() * (s.w[l] - wi).length();
+      // In 64 bits: with two or three vertices a hair apart, the sides come out as rounding noise in 32 bits and
+      // the origin, a centimetre outside, was called inside
+      let ei = DVec3.from(s.w[j]) - DVec3.from(wi);
+      let ek = DVec3.from(s.w[k]) - DVec3.from(wi);
+      let el = DVec3.from(s.w[l]) - DVec3.from(wi);
+      let nrm = dcross(ei, ek);
+      let so = nrm.dot(-DVec3.from(wi));
+      let sl = nrm.dot(el);
+      // A nearly flat tetrahedron cannot hold the origin: every face is a candidate. Flat is measured against the
+      // tetrahedron's size, not the edge to the opposite vertex, which may be one of the near-twins
+      let size = ei.dot(ei).max(ek.dot(ek)).max(el.dot(el));
+      let flat = sl * sl <= 1.0e-10f64 * nrm.dot(nrm) * size;
       if flat || (so * sl <= 0. && !(so == 0. && sl != 0.)) {
         let t = triWeights(wi, s.w[j], s.w[k]);
         let p = wi * t[0usize] + s.w[j] * t[1usize] + s.w[k] * t[2usize];
@@ -231,6 +242,9 @@ pub fn gjk(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, maxDist: f32) GjkResult {
     v = cl.v;
     lam = cl.lam;
     if cl.inside { hit = true; break; }
+    // In exact arithmetic the distance falls with every vertex: one that does not lower it is the rounding floor,
+    // and the search would add and drop the same vertex until it ran out of turns
+    if v.lengthSquared() >= v2 { break; }
   }
   // Stopped with the nearest point within the rounding of the difference's own size
   // (about 3e-5 of its largest vertex, the f32 floor of a long sliver simplex): it cannot
@@ -259,15 +273,42 @@ struct EFace {
   n: Vec3;
   dist: f32;
   alive: bool;
+  // No area to have a normal: never alive, so a hole in the polytope; dist is how far off the origin it is
+  flat: bool;
 }
 
 fn makeEFace(w: &List[Vec3], i: usize, j: usize, k: usize) EFace {
   let wi = *w[i];
-  let c = (*w[j] - wi).cross(*w[k] - wi);
+  let wj = *w[j];
+  let wk = *w[k];
+  let c = (wj - wi).cross(wk - wi);
   let l = c.length();
-  if l < 1.0e-12 { return EFace(i, j, k, Vec3(1., 0., 0.), 0., false); }
+  if l < 1.0e-12 {
+    // the face is a segment: its longest side
+    var p = wi;
+    var q = wj;
+    if (wk - wi).lengthSquared() > (q - p).lengthSquared() { q = wk; }
+    if (wk - wj).lengthSquared() > (q - p).lengthSquared() { p = wj; q = wk; }
+    let t = segWeights(p, q);
+    return EFace(i, j, k, Vec3(1., 0., 0.), (p * t[0usize] + q * t[1usize]).length(), false, true);
+  }
   let n = c * (1. / l);
-  EFace(i, j, k, n, n.dot(wi).max(0.), true)
+  EFace(i, j, k, n, n.dot(wi).max(0.), true, false)
+}
+
+// Whether a face made from `from` on has no area and lies nearer the origin than every face with one: the nearest
+// face is then a hole, and the nearest live one may be on the far side
+fn holeNearest(faces: &List[EFace], from: usize) bool {
+  var live = bigNumber;
+  var flat = bigNumber;
+  var i = 0usize;
+  while i < faces.len() {
+    let fc = faces[i];
+    if fc.alive { live = live.min(fc.dist); }
+    if fc.flat && i >= from { flat = flat.min(fc.dist); }
+    i = i + 1usize;
+  }
+  flat < live - 1.0e-4
 }
 
 /// What [`epa`] found: how the cores of two overlapping prims are best pushed apart.
@@ -342,6 +383,7 @@ pub fn epa(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, start: Simplex) EpaResult {
     faces.push(fc);
     f = f + 1usize;
   }
+  if holeNearest(&faces, 0usize) { return none; }
   var best = 0usize;
   var lastDist = 0.f;
   var chosen = *faces[0usize];
@@ -410,11 +452,14 @@ pub fn epa(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, start: Simplex) EpaResult {
       faces.set(idx, fc);
       k = k + 1usize;
     }
+    let made = faces.len();
     k = 0usize;
     while k < ha.len() {
       faces.push(makeEFace(&w, *ha[k], *hb[k], vi));
       k = k + 1usize;
     }
+    // no going on with a hole where the nearest face was: the last good face answers
+    if holeNearest(&faces, made) { break; }
   }
   let bf = chosen;
   // The origin's projection on the face, as weights of its three corners
@@ -480,7 +525,7 @@ pub fn convexPenetration(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, maxGap: f32) 
     // beyond that is EPA having lost its way on a thin or very large core (one box on a flat
     // triangle came out 2.7 m deep when the box is 0.87 m across)
     let wid = coreWidth(a, xa, e.normal) + coreWidth(b, xb, e.normal);
-    if e.depth <= wid + 1.0e-3 * wid + 1.0e-4 {
+    if e.depth <= wid + 1.0e-3 * wid + 1.0e-4 && !deeperThanLine(a, xa, b, xb, e, wid) {
       return Penetration(true, e.normal, e.depth + ra + rb, e.pa + e.normal * ra, e.pb - e.normal * rb);
     }
   }
@@ -495,6 +540,21 @@ pub fn convexPenetration(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, maxGap: f32) 
 // How far the core of p, placed by x, reaches along unit n, from its farthest point to its nearest
 fn coreWidth(p: &Prim, x: Rigid, n: Vec3) f32 {
   supportWorld(p, x, n).dot(n) + supportWorld(p, x, -n).dot(-n)
+}
+
+// How far the cores overlap along unit n from a to b: the far side of a past the near side of b
+fn overlapAlong(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, n: Vec3) f32 {
+  supportWorld(a, xa, n).dot(n) - supportWorld(b, xb, -n).dot(n)
+}
+
+// Whether EPA's answer is deeper than the cores can be. The overlap along any direction is never less than the true
+// depth, so neither EPA's depth nor the overlap along its normal (what the contact points are measured by) may pass
+// the overlap along the line between the two bodies. `wid` sets the slack
+fn deeperThanLine(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, e: EpaResult, wid: f32) bool {
+  let between = xb.pos - xa.pos;
+  if between.lengthSquared() <= 1.0e-10 { return false; }
+  let limit = overlapAlong(a, xa, b, xb, between.normalize()) + 1.0e-3 * wid + 1.0e-3;
+  e.depth > limit || overlapAlong(a, xa, b, xb, e.normal) > limit
 }
 
 // The fallback when EPA fails: the least overlap of the two cores along a few candidate axes

@@ -1,0 +1,283 @@
+// Two convex shapes that barely touch: the normal runs from the first to the second and the depth is no more than
+// the overlap. EPA once lost the face of its polytope nearest the origin (a face with almost no area, dropped, which
+// left a hole) and answered with the face on the far side: a backwards normal and a depth of about the two widths,
+// about 1 m for the small bodies of a heap.
+//
+// `testPairs` holds pairs taken from a heap of 1000 small bodies; `testSweep` places pairs of every convex kind,
+// turned and placed at random from a fixed seed, from 5 mm apart to 5 mm overlapped. Neither shares any code with
+// GJK or EPA to know the answer: the overlap of two convex shapes along a unit direction n is
+// support_a(n) . n + support_b(-n) . n, and the true depth is the least of it over every n.
+
+mod epanormal;
+
+import testing use *;
+import collections use List;
+import geomath use *;
+import noise;
+import stdio use *;
+import rigidcollide use *;
+
+fn near(got: f32, want: f32, within: f32, label: &Array[u8]) bool {
+  expectFloat(f64.from(got), f64.from(want), f64.from(within), label)
+}
+
+// ---- the overlap along a direction, and the least of it ----
+
+fn support(p: &Prim, x: Rigid, n: Vec3) Vec3 { x.apply(p.support(x.unrotate(n))) }
+
+fn overlapAlong(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, n: Vec3) f32 {
+  support(a, xa, n).dot(n) - support(b, xb, -n).dot(n)
+}
+
+// The least overlap: 4000 directions spread over the sphere, then steps round the best one, halved each round
+fn leastOverlap(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid) f32 {
+  var best = 1.0e30f;
+  var bestN = Vec3(1., 0., 0.);
+  var i = 0;
+  while i < 4000 {
+    let y = 1. - 2. * (f32.from(i) + 0.5) / 4000.;
+    let r = (1. - y * y).max(0.).sqrt();
+    let t = 2.3999632 * f32.from(i);
+    let n = Vec3(r * t.cos(), y, r * t.sin());
+    let d = overlapAlong(a, xa, b, xb, n);
+    if d < best { best = d; bestN = n; }
+    i = i + 1;
+  }
+  var step = 0.03f;
+  var round = 0;
+  while round < 24 {
+    let c = bestN;
+    let u = c.cross(if c.x.abs() < 0.6 { Vec3(1., 0., 0.) } else { Vec3(0., 1., 0.) }).normalize();
+    let v = c.cross(u);
+    var k = 0;
+    while k < 8 {
+      let t = 0.7853982 * f32.from(k);
+      let n = (c + u * (step * t.cos()) + v * (step * t.sin())).normalize();
+      let d = overlapAlong(a, xa, b, xb, n);
+      if d < best { best = d; bestN = n; }
+      k = k + 1;
+    }
+    step = step * 0.7;
+    round = round + 1;
+  }
+  best
+}
+
+// ---- the pairs from the heap ----
+
+// The deepest contact of a and b, and its normal
+struct Hit { hit: bool; depth: f32; normal: Vec3; }
+
+fn contact(a: &Shape, xa: Rigid, b: &Shape, xb: Rigid, margin: f32) Hit {
+  var out = List[Manifold]();
+  collide(a, xa, b, xb, margin, &uni out);
+  var h = Hit(false, -1.0e30, Vec3(0., 0., 0.));
+  var i = 0usize;
+  while i < out.len() {
+    let m = *out[i];
+    if m.count > 0usize && m.deepest() > h.depth { h = Hit(true, m.deepest(), m.normal); }
+    i = i + 1usize;
+  }
+  h
+}
+
+// One order of a pair: the contact's normal runs from a to b, and its depth is the least overlap (to within 1 cm)
+fn checkOrder(a: &Shape, xa: Rigid, b: &Shape, xb: Rigid, label: &Array[u8]) {
+  let truth = leastOverlap(&a.prim, xa, &b.prim, xb);
+  let h = contact(a, xa, b, xb, 0.02);
+  if !h.hit {
+    // nothing is right only for a pair apart by more than the margin
+    expectBool(truth < -0.019, true, label);
+    return;
+  }
+  expectBool(h.normal.dot(xb.pos - xa.pos) > 0., true, label);
+  near(h.depth, truth, 0.01, label);
+  expectBool(overlapAlong(&a.prim, xa, &b.prim, xb, h.normal) < truth + 0.01, true, label);
+}
+
+fn checkPair(a: &Shape, xa: Rigid, b: &Shape, xb: Rigid, label: &Array[u8]) {
+  checkOrder(a, xa, b, xb, label);
+  checkOrder(b, xb, a, xa, label);
+}
+
+// The bodies of the heap: a box and a cylinder. Positions and rotations are those the heap held, to the bit.
+fn testPairs() {
+  let box = Shape.single(Prim.box(Vec3(0.3, 0.2, 0.25)));
+  let cyl = Shape.single(Prim.cylinder(0.2, 0.2));
+  checkPair(&cyl, Rigid(Vec3(-4.6103444, 0.27878368, 1.1744986), Quat(0.40422052, -0.1524044, 0.21570809, -0.8756989)),
+    &box, Rigid(Vec3(-4.928165, 0.6409076, 1.4146069), Quat(0.66313046, -0.37158632, 0.64663935, -0.06355478)),
+    "cylinder, box (step 202)");
+  checkPair(&box, Rigid(Vec3(-5.1143703, 0.49381995, 1.0231571), Quat(0.7093053, -0.3648176, 0.59594536, -0.09296962)),
+    &cyl, Rigid(Vec3(-5.5927896, 0.4044136, 1.3971776), Quat(-0.09028391, 0.3443527, 0.46059176, -0.8130961)),
+    "box, cylinder (step 217)");
+  checkPair(&box, Rigid(Vec3(4.177306, 0.5989504, 4.43842), Quat(0.00043560442, 0.26886603, 0.0010990994, 0.9631769)),
+    &cyl, Rigid(Vec3(3.6119158, 0.24420063, 4.3689985), Quat(0.740009, -0.0073148883, 0.6589405, -0.13464962)),
+    "box, cylinder (step 245)");
+  checkPair(&cyl, Rigid(Vec3(-3.9923785, 0.48341185, 3.5696971), Quat(0.09181848, 0.7811462, -0.6174579, 0.011215345)),
+    &box, Rigid(Vec3(-4.0580125, 0.608868, 3.0065289), Quat(-0.6406684, 0.5473033, -0.095463514, 0.5299904)),
+    "cylinder, box (step 248)");
+  checkPair(&cyl, Rigid(Vec3(-4.4829044, 0.5333518, 0.90913546), Quat(0.4127701, 0.59852934, 0.55416954, -0.40531436)),
+    &box, Rigid(Vec3(-4.926217, 0.6345305, 1.4102575), Quat(0.65987676, -0.36779457, 0.65273905, -0.056759827)),
+    "cylinder, box (step 257)");
+  checkPair(&cyl, Rigid(Vec3(3.3639688, 0.19977678, 2.0601382), Quat(0.038755268, 0.67319703, -0.7062409, 0.21570289)),
+    &cyl, Rigid(Vec3(3.6319435, 0.50673103, 1.75513), Quat(0.3715604, 0.38365227, -0.12789795, 0.8357009)),
+    "cylinder, cylinder (step 278)");
+  checkPair(&cyl, Rigid(Vec3(-2.8615623, 0.19990218, 0.85220057), Quat(-0.754754, 0.00016616152, 0.6560079, -0.0000659298)),
+    &box, Rigid(Vec3(-2.7517161, 0.7047348, 0.40708748), Quat(0.5545761, -0.49633935, 0.23682214, 0.6245061)),
+    "cylinder, box (step 298)");
+  checkPair(&cyl, Rigid(Vec3(-4.5338154, 0.1998112, -0.00016097003), Quat(0.11134678, 0.6162226, -0.69768864, 0.34799755)),
+    &box, Rigid(Vec3(-4.105311, 0.33307564, 0.31165305), Quat(-0.83579373, 0.033117183, 0.49885955, 0.22691709)),
+    "cylinder, box (step 340)");
+  checkPair(&box, Rigid(Vec3(-5.400379, 0.7016371, -0.054268308), Quat(0.79080766, -0.054104745, -0.46667698, 0.39231193)),
+    &cyl, Rigid(Vec3(-4.7289267, 0.5163455, -0.10413762), Quat(0.6032676, 0.64967525, 0.10144158, -0.45133138)),
+    "box, cylinder (step 382)");
+}
+
+// ---- the sweep ----
+
+struct Rng { state: u32; }
+
+fn nextf(r: &uni Rng) f32 {
+  r.state = noise.pcg(r.state + 1u32);
+  noise.toUnit(r.state)
+}
+
+fn rand(r: &uni Rng, lo: f32, hi: f32) f32 { lo + (hi - lo) * nextf(r) }
+
+fn randomTurn(r: &uni Rng) Quat {
+  let axis = Vec3(rand(r, -1., 1.), rand(r, -1., 1.), rand(r, -1., 1.)).normalize();
+  Quat.angleAxis(rand(r, 0., 6.2831853), axis)
+}
+
+fn axisOf(k: u32) Vec3 {
+  let s = if k >= 3u32 { -1.f } else { 1.f };
+  if k % 3u32 == 0u32 { Vec3(s, 0., 0.) } else if k % 3u32 == 1u32 { Vec3(0., s, 0.) } else { Vec3(0., 0., s) }
+}
+
+// The turn that takes unit vector u to unit vector v
+fn turnOnto(u: Vec3, v: Vec3) Quat {
+  let c = u.cross(v);
+  let d = u.dot(v);
+  if c.length() < 0.0001 {
+    if d > 0. { return Quat.identity(); }
+    let p = u.cross(if u.x.abs() < 0.6 { Vec3(1., 0., 0.) } else { Vec3(0., 1., 0.) }).normalize();
+    return Quat.angleAxis(3.1415927, p);
+  }
+  Quat.angleAxis(c.length().atan2(d), c.normalize())
+}
+
+// The kinds: sphere, box, capsule, cylinder, hull, triangle. `centre` is a point inside the shape, in its own space.
+struct Made { shape: Shape; centre: Vec3; }
+
+fn makeShape(kind: u32, r: &uni Rng) Made {
+  var centre = Vec3(0., 0., 0.);
+  let size = rand(r, 0.1, 0.4);
+  if kind == 0u32 { return Made(Shape.single(Prim.sphere(size)), centre); }
+  if kind == 1u32 {
+    return Made(Shape.single(Prim.box(Vec3(size, rand(r, 0.05, 0.4), rand(r, 0.05, 0.4)))), centre);
+  }
+  if kind == 2u32 { return Made(Shape.single(Prim.capsule(size * 0.6, rand(r, 0.05, 0.4))), centre); }
+  if kind == 3u32 { return Made(Shape.single(Prim.cylinder(size, rand(r, 0.05, 0.4))), centre); }
+  if kind == 4u32 {
+    var pts = List[Vec3]();
+    var i = 0;
+    while i < 10 {
+      let p = Vec3(rand(r, -0.3, 0.3), rand(r, -0.3, 0.3), rand(r, -0.3, 0.3));
+      pts.push(p);
+      centre = centre + p * 0.1;
+      i = i + 1;
+    }
+    return Made(Shape.single(convexHull(pts.view())), centre);
+  }
+  let a = Vec3(rand(r, -0.4, -0.1), 0., rand(r, -0.4, -0.1));
+  let b = Vec3(rand(r, -0.2, 0.2), 0., rand(r, 0.1, 0.4));
+  let c = Vec3(rand(r, 0.1, 0.4), 0., rand(r, -0.4, -0.1));
+  Made(Shape.single(Prim.triangle(a, b, c)), (a + b + c) * (1. / 3.))
+}
+
+fn kindName(k: u32) &str {
+  if k == 0u32 { "sphere" } else if k == 1u32 { "box" } else if k == 2u32 { "capsule" }
+  else if k == 3u32 { "cylinder" } else if k == 4u32 { "hull" } else { "triangle" }
+}
+
+// Two shapes placed so their overlap along a direction n is `gap` (from 5 mm apart, negative, to 5 mm overlapped). Every
+// other pair lies face to face, as a resting body does, turned about n and often tilted by less than a hundredth of a
+// radian; the rest are turned at random. The support points of the two meet on n, so the true depth is at most `gap`.
+fn sweepKinds(ka: u32, kb: u32, trials: u32, r: &uni Rng) i64 {
+  var bad = 0i64;
+  var t = 0u32;
+  while t < trials {
+    t = t + 1u32;
+    let a = makeShape(ka, r);
+    let b = makeShape(kb, r);
+    let qa = randomTurn(r);
+    var n = Vec3(rand(r, -1., 1.), rand(r, -1., 1.), rand(r, -1., 1.)).normalize();
+    var qb = randomTurn(r);
+    if t % 2u32 == 0u32 {
+      let faceA = axisOf(u32.from(rand(r, 0., 5.999)));
+      let faceB = axisOf(u32.from(rand(r, 0., 5.999)));
+      n = qa * faceA;
+      let spin = Quat.angleAxis(rand(r, 0., 6.2831853), n);
+      let tilt = if t % 4u32 == 0u32 { Quat.identity() } else {
+        Quat.angleAxis(rand(r, 0., 0.01), Vec3(rand(r, -1., 1.), rand(r, -1., 1.), rand(r, -1., 1.)).normalize())
+      };
+      qb = (tilt * spin * turnOnto(faceB, -n)).normalize();
+    }
+    let gap = rand(r, -0.005, 0.005);
+    let xa = Rigid(Vec3(rand(r, -4., 4.), rand(r, -4., 4.), rand(r, -4., 4.)), qa);
+    let xb0 = Rigid(Vec3(0., 0., 0.), qb);
+    var move = support(&a.shape.prim, xa, n) - support(&b.shape.prim, xb0, -n) - n * gap;
+    // a face's support point is one of its corners: slide b over a's face, by up to 0.1 m
+    if t % 2u32 == 0u32 {
+      let side = n.cross(if n.x.abs() < 0.6 { Vec3(1., 0., 0.) } else { Vec3(0., 1., 0.) }).normalize();
+      let up = n.cross(side);
+      let mid = support(&a.shape.prim, xa, n) - xa.apply(a.centre);
+      let midB = support(&b.shape.prim, xb0, -n) - xb0.apply(b.centre);
+      move = move - side * (mid - midB).dot(side) - up * (mid - midB).dot(up)
+        + side * rand(r, -0.1, 0.1) + up * rand(r, -0.1, 0.1);
+    }
+    let xb = Rigid(move, qb);
+    var order = 0;
+    while order < 2 {
+      let h = if order == 0 { contact(&a.shape, xa, &b.shape, xb, 0.01) }
+        else { contact(&b.shape, xb, &a.shape, xa, 0.01) };
+      // the normal the caller was given, turned to run from a to b. It points the wrong way when the two overlap
+      // along it by more than along its opposite (the overlap along a right normal is the depth, along the other
+      // about the two widths)
+      let ab = if order == 0 { h.normal } else { -h.normal };
+      if h.hit && (h.depth > 0.02 || overlapAlong(&a.shape.prim, xa, &b.shape.prim, xb, ab) >
+          overlapAlong(&a.shape.prim, xa, &b.shape.prim, xb, -ab) + 0.01) {
+        bad = bad + 1i64;
+        if bad <= 2i64 {
+          print <- "  ", kindName(if order == 0 { ka } else { kb }), " against ",
+            kindName(if order == 0 { kb } else { ka }), " trial ", t, ": gap ", gap, " depth ", h.depth, "\n";
+        }
+      }
+      order = order + 1;
+    }
+  }
+  bad
+}
+
+fn testSweep() {
+  var r = Rng(20261225u32);
+  var bad = 0i64;
+  var ka = 0u32;
+  while ka < 6u32 {
+    var kb = ka;
+    while kb < 6u32 {
+      let n = sweepKinds(ka, kb, 4000u32, &uni r);
+      if n > 0i64 { print <- kindName(ka), " / ", kindName(kb), ": ", n, " of 8000 bad\n"; }
+      bad = bad + n;
+      kb = kb + 1u32;
+    }
+    ka = ka + 1u32;
+  }
+  expectInt(bad, 0, "contacts deeper than 2 cm or with a backwards normal, of 168000");
+}
+
+fn main() i32 {
+  testPairs();
+  testSweep();
+  done()
+}
