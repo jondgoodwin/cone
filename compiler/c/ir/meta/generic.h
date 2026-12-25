@@ -37,6 +37,8 @@ GenVarDclNode *genericValueParmOf(INode *node);
 // supported (ErrorGenValueArith), checked where the array type is lowered
 int genericMentionsValueParm(INode *node);
 
+// The signature of a function type or a function reference type, else NULL
+struct FnSigNode *genericFnTypeSig(INode *type);
 // The method of an argument type that meets a trait's method, or NULL (row 1409, lifeInstanceLend)
 struct FnDclNode *genericTraitMethodOf(INode *argtype, struct FnDclNode *traitmeth);
 struct FnDclNode *genericArityMethodOf(INode *binding, uint32_t wanted);

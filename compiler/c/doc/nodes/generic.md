@@ -612,6 +612,10 @@ false diagnostic. The cost is silent acceptance — see Hazards.
    name, to `genericInferStructLiterals`, which runs last), so `Some(5)` and
    `Pair[a: 1i64, b: 2]` agree on one type.
 
+   **A function's name given for a type parameter bounded by a signature**
+   (`p.map(pick)`) is borrowed before it is bound, as if `&pick` were written
+   (`genericBorrowFnName`): a function is not a value.
+
    **A type parameter nothing above filled is read off where the value goes**
    (`genericInferFromExpected`; one hook for every generic). `fnCallTypeCheck`
    hands `genericSubstitute` the `expectType` its caller passed `inodeTypeCheck`

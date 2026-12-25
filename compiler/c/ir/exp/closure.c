@@ -694,7 +694,7 @@ static StructNode *closureBuild(TypeCheckState *pstate, ClosureNode *clo, Closur
     FnSigNode *sig = clo->sig;
     if (sig->rettype == unknownType) {
         if (exsig && exsig->rettype != unknownType)
-            sig->rettype = exsig->rettype;
+            sig->rettype = lifeUnbounded(exsig->rettype);
         else {
             // Read off the paths when the body is checked (closureImplicitReturn)
             sig->rettype = (INode*)newVoidNode();
@@ -1113,7 +1113,7 @@ void closureTypeCheck(TypeCheckState *pstate, ClosureNode **nodep, INode *expect
         }
         if (parm->vtype == unknownType) {
             if (exsig)
-                parm->vtype = ((VarDclNode*)nodesGet(exsig->parms, pi))->vtype;
+                parm->vtype = lifeUnbounded(((VarDclNode*)nodesGet(exsig->parms, pi))->vtype);
             else {
                 errorMsgNode((INode*)parm, ErrorClosureParm,
                     "The type of %s is not written, and nothing here says what it is. Write it, as in 'fn (%s: i32) { ... }', or give the closure to a parameter whose signature does.",
@@ -1232,8 +1232,14 @@ void closureTypeCheck(TypeCheckState *pstate, ClosureNode **nodep, INode *expect
     // Whether '()' is elided as written is asked of its signature, so a result
     // type read off the body is found first, by a trial that borrows all it may
     FnSigNode *sig = clo->sig;
+    // What a written type borrows is read only once it is made: a generic
+    // instance's, 'Option[&i64]', is a call until it is checked
+    for (nodesFor(sig->parms, cnt, nodesp))
+        itypeTypeCheck(pstate, &((VarDclNode*)*nodesp)->vtype);
+    if (sig->rettype != unknownType)
+        itypeTypeCheck(pstate, &sig->rettype);
     INode *rettype = sig->rettype != unknownType ? sig->rettype
-        : exsig && exsig->rettype != unknownType ? exsig->rettype : unknownType;
+        : exsig && exsig->rettype != unknownType ? lifeUnbounded(exsig->rettype) : unknownType;
     if (!clo->gen && rettype == unknownType) {
         int borrows = 0;
         for (nodesFor(sig->parms, cnt, nodesp))
