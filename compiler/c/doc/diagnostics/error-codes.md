@@ -1267,5 +1267,6 @@ target's storage (`(b = Box(Uni(2))).refill()`). Read-only borrows of it stay. R
 `ErrorTargetAttr` is `@target` on a function it cannot be on (generic, `inline`, intrinsic, anonymous).
 `ErrorTargetFeature` is a CPU feature name outside the known list (sse4.1, ssse3, sse4.2, aes, pclmul, sha, fma, avx2)
 in `@target("...")`, or a `mem.cpuHas` argument that is no string literal naming one. `ErrorTargetNeeded` is a call of
-`mem.sha256rnds2`, `sha256msg1` or `sha256msg2` in a function whose `@target` lacks `sha` (`intrinsicTargetCheck`), or
-one compiled for a target that is not x86.
+`mem.sha256rnds2`, `sha256msg1` or `sha256msg2` in a function whose `@target` lacks `sha`, or of `mem.clmul` in one
+lacking `pclmul` (`intrinsicTargetCheck`), or one compiled for a target that is not x86. `ErrorClmulHalves` is a
+`mem.clmul` whose halves are no constant, or not 0x00, 0x01, 0x10 or 0x11 (`intrinsicCallCheck`).

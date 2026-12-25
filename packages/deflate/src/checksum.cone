@@ -184,6 +184,86 @@ pub struct Adler32 {
   pub fn value(self: &) u32 { (b << 16u32) | a }
 }
 
+// One step of the slicing-by-16 table CRC: the sixteen bytes held in w0 and w1
+// (little-endian words, w0 first) taken into the running value 'c'. 'tp' is the
+// data pointer of a table from 'Crc32.make', 4096 entries: every index below is
+// 256 * table number + a byte (at most 15 * 256 + 255 = 4095), so each load is
+// inside it.
+fn slice16(tp: *u32, w0: u64, w1: u64, c: u32) u32 inline {
+  let a = u32.from(w0 & 0xFFFFFFFFu64) ^ c;
+  let b = u32.from(w0 >> 32u64);
+  let d = u32.from(w1 & 0xFFFFFFFFu64);
+  let e = u32.from(w1 >> 32u64);
+  trust mem.readRaw[u32](tp + (3840usize + usize.from(a & 0xFFu32)))
+    ^ trust mem.readRaw[u32](tp + (3584usize + usize.from((a >> 8u32) & 0xFFu32)))
+    ^ trust mem.readRaw[u32](tp + (3328usize + usize.from((a >> 16u32) & 0xFFu32)))
+    ^ trust mem.readRaw[u32](tp + (3072usize + usize.from(a >> 24u32)))
+    ^ trust mem.readRaw[u32](tp + (2816usize + usize.from(b & 0xFFu32)))
+    ^ trust mem.readRaw[u32](tp + (2560usize + usize.from((b >> 8u32) & 0xFFu32)))
+    ^ trust mem.readRaw[u32](tp + (2304usize + usize.from((b >> 16u32) & 0xFFu32)))
+    ^ trust mem.readRaw[u32](tp + (2048usize + usize.from(b >> 24u32)))
+    ^ trust mem.readRaw[u32](tp + (1792usize + usize.from(d & 0xFFu32)))
+    ^ trust mem.readRaw[u32](tp + (1536usize + usize.from((d >> 8u32) & 0xFFu32)))
+    ^ trust mem.readRaw[u32](tp + (1280usize + usize.from((d >> 16u32) & 0xFFu32)))
+    ^ trust mem.readRaw[u32](tp + (1024usize + usize.from(d >> 24u32)))
+    ^ trust mem.readRaw[u32](tp + (768usize + usize.from(e & 0xFFu32)))
+    ^ trust mem.readRaw[u32](tp + (512usize + usize.from((e >> 8u32) & 0xFFu32)))
+    ^ trust mem.readRaw[u32](tp + (256usize + usize.from((e >> 16u32) & 0xFFu32)))
+    ^ trust mem.readRaw[u32](tp + usize.from(e >> 24u32))
+}
+
+#if #arch == .x64 {
+// The 16 bytes at dp + at, two little-endian words as one vector (LLVM makes
+// the two loads one 'movdqu'). The caller has checked that they are inside the data.
+fn load16(dp: *u8, at: usize) Vector[u64, 2] {
+  Vector[u64, 2]() <- loadU64(dp + at), loadU64(dp + (at + 8usize))
+}
+
+// 'a' folded forward and XORed with 'next': 'a' times the two powers of x in
+// 'k' (lane 0 for a's low half, lane 1 for its high half), which leaves the same
+// remainder modulo the CRC polynomial as 'a' shifted on by the distance the
+// powers stand for.
+fn @target("pclmul") foldOnto(a: Vector[u64, 2], next: Vector[u64, 2], k: Vector[u64, 2]) Vector[u64, 2] {
+  mem.clmul(a, k, 0x00u32) ^ mem.clmul(a, k, 0x11u32) ^ next
+}
+
+// Folds the 'blocks' (at least 4) 16-byte blocks from dp + at into one 16-byte
+// value that leaves the same CRC: 'c' is the running value before them, and the
+// result, fed to 'slice16' with a running value of 0, is the running value after.
+// Four blocks are folded side by side, 64 bytes a step, then the four into one.
+// The constants are x^n mod P, bit-reflected, for the distances 64 and 16 bytes
+// (Gopal and others, "Fast CRC computation for generic polynomials using
+// PCLMULQDQ", Intel, 2009). The loads are inside the data: the caller checked
+// that dp + at + 16 * blocks is.
+fn @target("pclmul") crcFold(dp: *u8, at: usize, blocks: usize, c: u32) Vector[u64, 2] {
+  let by64 = Vector[u64, 2]() <- 0x154442bd4u64, 0x1c6e41596u64;
+  let by16 = Vector[u64, 2]() <- 0x1751997d0u64, 0x0ccaa009eu64;
+  var x0 = load16(dp, at) ^ (Vector[u64, 2]() <- u64.from(c), 0u64);
+  var x1 = load16(dp, at + 16usize);
+  var x2 = load16(dp, at + 32usize);
+  var x3 = load16(dp, at + 48usize);
+  var p = at + 64usize;
+  var left = blocks - 4usize;
+  while left >= 4usize {
+    x0 = foldOnto(x0, load16(dp, p), by64);
+    x1 = foldOnto(x1, load16(dp, p + 16usize), by64);
+    x2 = foldOnto(x2, load16(dp, p + 32usize), by64);
+    x3 = foldOnto(x3, load16(dp, p + 48usize), by64);
+    p = p + 64usize;
+    left = left - 4usize;
+  }
+  var x = foldOnto(x0, x1, by16);
+  x = foldOnto(x, x2, by16);
+  x = foldOnto(x, x3, by16);
+  while left > 0usize {
+    x = foldOnto(x, load16(dp, p), by16);
+    p = p + 16usize;
+    left = left - 1usize;
+  }
+  x
+}
+}
+
 /// The CRC-32 of data alone (the check value of "123456789" is CBF43926). It
 /// makes the table each time: for many calls keep a `Crc32`.
 pub fn crc32(data: &Array[u8]) u32 {
@@ -228,44 +308,33 @@ pub struct Crc32 {
     Crc32(t)
   }
 
-  /// The CRC of data[from, to), continuing from `crc` (0 to start)
+  /// The CRC of data[from, to), continuing from `crc` (0 to start): 64 bytes
+  /// at a time by carry-less multiply where the processor has it (x86-64 with
+  /// PCLMULQDQ) and the range is at least that long, else by the tables
   pub fn update(self: &, crc: u32, data: &Array[u8], from: usize, to: usize) u32 {
     var c = crc ^ 0xFFFFFFFFu32;
     var i = from;
     // Raw access, with its arguments:
-    // - 'tp' is the table's data pointer. A 'Crc32' from 'make' holds 4096 entries; the loop runs only when
-    //   'table.len()' is 4096, and every index below is 256 * table number + a byte (at most 15 * 256 + 255
-    //   = 4095), so each table load is inside the table. (An empty Crc32, which inflate keeps for non-gzip
-    //   formats, skips the loop and meets the checked loads below.)
-    // - 'dp' is the data's data pointer. The loop runs only while i + 16 <= to, and 'to' is at most data.len
-    //   (checked before the loop), so the 8-byte loads at dp + i and dp + i + 8 end by i + 16 <= data.len.
+    // - 'tp' is the table's data pointer. A 'Crc32' from 'make' holds 4096 entries; 'slice16' runs only when
+    //   'table.len()' is 4096. (An empty Crc32, which inflate keeps for non-gzip formats, skips this and meets
+    //   the checked loads below.)
+    // - 'dp' is the data's data pointer. 'to' is at most data.len (checked before). The fold runs only when
+    //   from <= to (so 'to - from' does not wrap) and takes whole 16-byte blocks of data[from, to); the loop
+    //   after it loads two words only while i + 16 <= to. Both end by to <= data.len.
     // - The 8-byte loads are little-endian words, as on every target Cone builds for.
     if to <= data.len && self.table.len() == 4096usize {
       let tp = self.table.view() as *u32;
       let dp = data as *u8;
+      #if #arch == .x64 {
+        if from <= to && to - from >= 64usize && mem.cpuHas("pclmul") {
+          let blocks = (to - from) / 16usize;
+          let x = crcFold(dp, from, blocks, c);
+          c = slice16(tp, x[0usize], x[1usize], 0u32);
+          i = from + blocks * 16usize;
+        }
+      }
       while i + 16usize <= to {
-        let w0 = loadU64(dp + i);
-        let w1 = loadU64(dp + (i + 8usize));
-        let a = u32.from(w0 & 0xFFFFFFFFu64) ^ c;
-        let b = u32.from(w0 >> 32u64);
-        let d = u32.from(w1 & 0xFFFFFFFFu64);
-        let e = u32.from(w1 >> 32u64);
-        c = trust mem.readRaw[u32](tp + (3840usize + usize.from(a & 0xFFu32)))
-          ^ trust mem.readRaw[u32](tp + (3584usize + usize.from((a >> 8u32) & 0xFFu32)))
-          ^ trust mem.readRaw[u32](tp + (3328usize + usize.from((a >> 16u32) & 0xFFu32)))
-          ^ trust mem.readRaw[u32](tp + (3072usize + usize.from(a >> 24u32)))
-          ^ trust mem.readRaw[u32](tp + (2816usize + usize.from(b & 0xFFu32)))
-          ^ trust mem.readRaw[u32](tp + (2560usize + usize.from((b >> 8u32) & 0xFFu32)))
-          ^ trust mem.readRaw[u32](tp + (2304usize + usize.from((b >> 16u32) & 0xFFu32)))
-          ^ trust mem.readRaw[u32](tp + (2048usize + usize.from(b >> 24u32)))
-          ^ trust mem.readRaw[u32](tp + (1792usize + usize.from(d & 0xFFu32)))
-          ^ trust mem.readRaw[u32](tp + (1536usize + usize.from((d >> 8u32) & 0xFFu32)))
-          ^ trust mem.readRaw[u32](tp + (1280usize + usize.from((d >> 16u32) & 0xFFu32)))
-          ^ trust mem.readRaw[u32](tp + (1024usize + usize.from(d >> 24u32)))
-          ^ trust mem.readRaw[u32](tp + (768usize + usize.from(e & 0xFFu32)))
-          ^ trust mem.readRaw[u32](tp + (512usize + usize.from((e >> 8u32) & 0xFFu32)))
-          ^ trust mem.readRaw[u32](tp + (256usize + usize.from((e >> 16u32) & 0xFFu32)))
-          ^ trust mem.readRaw[u32](tp + usize.from(e >> 24u32));
+        c = slice16(tp, loadU64(dp + i), loadU64(dp + (i + 8usize)), c);
         i = i + 16usize;
       }
     }

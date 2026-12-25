@@ -836,7 +836,7 @@ enum ErrorCode {
     ErrorWriteCopy = 1633,      // A '&mut' or '&uni' borrow, or a '&mut self' method call, on the value of an assignment (`(b = Box(x)).refill()`): the value is a copy of what was stored, so a write lands on the copy, or for a type that moves corrupts the target's storage. The message says to write to the target
     ErrorTargetAttr = 1640,     // '@target' where it cannot be: on a method, a generic, an inline or intrinsic function, an anonymous one, or one with '@c'
     ErrorTargetFeature = 1641,  // A CPU feature that is not one of the known ones (sse4.1, ssse3, sse4.2, aes, pclmul, sha, fma, avx2) in '@target("...")' or 'mem.cpuHas', or an argument that is no constant string
-    ErrorTargetNeeded = 1642,   // A call of an intrinsic that needs a CPU feature (mem.sha256rnds2, msg1, msg2: 'sha'), in a function whose '@target' does not name it
+    ErrorTargetNeeded = 1642,   // A call of an intrinsic that needs a CPU feature (mem.sha256rnds2, msg1, msg2: 'sha'; mem.clmul: 'pclmul'), in a function whose '@target' does not name it
     ErrorHeldRecord = 1631,     // '@heldwrites', the record a generated include file keeps of a function body it leaves out, written anywhere but a generated include file (or without its number); or '@arenaheld', the record it keeps of a type its package allocates into an arena, written anywhere but a generated include file
     ErrorIncStale = 1632,       // A generated include file written before include files recorded what the held walk finds in a body they leave out (it carries no record version): the package is compiled again to write it anew
     ErrorMetaFieldsType = 1590,// A '#fields(T)' that cannot be answered for the type the generic was cloned for: T is no struct (a primitive, reference, enum or trait), or a field has no written permission or region for '#f.perm' or '#f.region' to describe. Pointed at the loop, inside the generic's instance
@@ -848,6 +848,7 @@ enum ErrorCode {
     ErrorAssocName = 1655,     // A constraint's 'Name = Type' where Name is no associated type of the trait (or the trait declares none), or one named twice. Pointed at the equality, naming the trait
     ErrorAssocOrder = 1656,    // A positional argument written after an associated type's 'Name = Type' in a trait's brackets: positionals come first. Pointed at the argument
     ErrorClosureMade = 1670,   // A closure's type called to construct one ('F(...)', 'Self(...)', 'Rc[F](...)'): its value is made only where its literal is written
+    ErrorClmulHalves = 1672,   // 'mem.clmul' given halves that are no constant, or not 0x00, 0x01, 0x10 or 0x11: they are the instruction's immediate
 
     // Warnings
     WarnCode = 3000,
