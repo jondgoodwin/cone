@@ -1366,7 +1366,7 @@ static void fnCallNoCandidate(INode *callnode, enum OverloadMatch status, Name *
             for (nodesFor(call->args, argcnt, argp)) {
                 INode *parm;
                 if (isExpNode(*argp)
-                    && (parm = iNsTypeBorrowParm(binding, argi + parmoff, iexpGetTypeDcl(*argp)))) {
+                    && (parm = iNsTypeBorrowParm(binding, argi + parmoff, *argp))) {
                     errorMsgNode(callnode, ErrorNoCandidate,
                         "No %s declared by `%s` accepts the call's arguments. Parameter `%s` takes a borrow, and the argument is a value: pass a borrow, `&x`.",
                         kind, &namesym->namestr, &((VarDclNode*)parm)->namesym->namestr);
@@ -1650,6 +1650,16 @@ static void fnCallDemandCandidatesWith(INode *binding, int sigonly) {
 
 static int fnCallPlaceAsMut(TypeCheckState *pstate, INode **placep);
 
+// The method the call selects, counting the lending of a plain value to a '&T'
+// parameter (borrowLendMatches) where 'lend' asks. Lending is counted only while
+// selecting, never while anything is type checked
+static FnDclNode *fnCallFind(int lend, INode *foundnode, INode **self, Nodes *args, enum OverloadMatch *status) {
+    borrowLendSelecting(lend);
+    FnDclNode *selected = iNsTypeFindMethod(foundnode, self, args, status);
+    borrowLendSelecting(0);
+    return selected;
+}
+
 // A receiver held as a value -- 'v.push(x)' for a 'var v: List[i64]' -- reaches
 // a method that declared 'self: &' or 'self: &mut' by being borrowed, as though
 // '(&v).len()' or '(&mut v).push(x)' had been written: "Cone will automatically
@@ -1668,7 +1678,7 @@ static int fnCallPlaceAsMut(TypeCheckState *pstate, INode **placep);
 // lives to the end of its statement (borrowTempRef).
 // Returns the selected method, with the borrow now the receiver, or NULL.
 static FnDclNode *fnCallBorrowReceiver(TypeCheckState *pstate, FnCallNode *callnode, INode *foundnode,
-        enum OverloadMatch *status) {
+        enum OverloadMatch *status, int lend) {
     INode *obj = callnode->objfn;
     INode *objtype = iexpGetTypeDcl(obj);
     // A reference is passed as it is, but for an owner (not a borrow) of the type: a
@@ -1699,7 +1709,7 @@ static FnDclNode *fnCallBorrowReceiver(TypeCheckState *pstate, FnCallNode *calln
         INode *perm = newPermUseNode(perms[i]);
         INode *probe = newBorrowMutRef(obj, objtype, perm);
         enum OverloadMatch probestatus;
-        FnDclNode *selected = iNsTypeFindMethod(foundnode, &probe, callnode->args, &probestatus);
+        FnDclNode *selected = fnCallFind(lend, foundnode, &probe, callnode->args, &probestatus);
         if (selected == NULL) {
             if (probestatus == OverloadAmbiguous) {
                 *status = probestatus;
@@ -2569,9 +2579,15 @@ static int fnCallLowerMethodOn(TypeCheckState *pstate, FnCallNode *callnode, INo
 
     // Test every candidate the name declares, without altering the call
     fnCallDemandCandidates(foundnode);
+    // Selection runs first without lending a plain value to a '&T' parameter, and
+    // only a call that nothing takes is asked again with it ('lend'), so no call
+    // changes the method it runs
     enum OverloadMatch status;
+    FnDclNode *selected;
+    int lend = 0;
+  select:
     shapeRefusedClear();
-    FnDclNode *selected = iNsTypeFindMethod(foundnode, &callnode->objfn, callnode->args, &status);
+    selected = fnCallFind(lend, foundnode, &callnode->objfn, callnode->args, &status);
 
     // A receiver held through a reference or a pointer still satisfies a method that
     // declared 'self' by value, so dereference it and select again. That is a load and
@@ -2608,13 +2624,13 @@ static int fnCallLowerMethodOn(TypeCheckState *pstate, FnCallNode *callnode, INo
         INode *arg = argp ? *argp : NULL;
         int objread = derefInject(&callnode->objfn);
         if (objread)
-            selected = iNsTypeFindMethod(foundnode, &callnode->objfn, callnode->args, &status);
+            selected = fnCallFind(lend, foundnode, &callnode->objfn, callnode->args, &status);
         if (selected == NULL && status == OverloadNone && argp) {
             fnCallReadThroughAll(argp);
-            selected = iNsTypeFindMethod(foundnode, &callnode->objfn, callnode->args, &status);
+            selected = fnCallFind(lend, foundnode, &callnode->objfn, callnode->args, &status);
             if (selected == NULL && status == OverloadNone && objread) {
                 callnode->objfn = obj;
-                selected = iNsTypeFindMethod(foundnode, &callnode->objfn, callnode->args, &status);
+                selected = fnCallFind(lend, foundnode, &callnode->objfn, callnode->args, &status);
             }
             if (selected == NULL)
                 *argp = arg;
@@ -2626,7 +2642,7 @@ static int fnCallLowerMethodOn(TypeCheckState *pstate, FnCallNode *callnode, INo
     // A receiver held as a value reaches a method declaring 'self: &' or
     // 'self: &mut' by being borrowed (fnCallBorrowReceiver)
     if (selected == NULL && status == OverloadNone)
-        selected = fnCallBorrowReceiver(pstate, callnode, foundnode, &status);
+        selected = fnCallBorrowReceiver(pstate, callnode, foundnode, &status, lend);
 
     // An operator's argument that is a borrow of a value that copies freely is
     // read through for a receiver that has to be borrowed as well, 'print <- n'
@@ -2639,7 +2655,7 @@ static int fnCallLowerMethodOn(TypeCheckState *pstate, FnCallNode *callnode, INo
         INode **argp = &nodesGet(callnode->args, 0);
         INode *arg = *argp;
         if (fnCallReadThroughAll(argp)) {
-            selected = fnCallBorrowReceiver(pstate, callnode, foundnode, &status);
+            selected = fnCallBorrowReceiver(pstate, callnode, foundnode, &status, lend);
             if (selected == NULL)
                 *argp = arg;
         }
@@ -2661,7 +2677,7 @@ static int fnCallLowerMethodOn(TypeCheckState *pstate, FnCallNode *callnode, INo
         // (a struct: a number has its own comparison, which a borrow cannot cure)
         if (iexpGetTypeDcl(arg)->tag == StructTag) {
             fnCallLendEnumOperand(pstate, argp);
-            selected = fnCallBorrowReceiver(pstate, callnode, foundnode, &status);
+            selected = fnCallBorrowReceiver(pstate, callnode, foundnode, &status, lend);
             if (selected == NULL)
                 *argp = arg;
         }
@@ -2670,9 +2686,9 @@ static int fnCallLowerMethodOn(TypeCheckState *pstate, FnCallNode *callnode, INo
     // 'x[i].m()' where no 'm' takes the element's read-only borrow: the index
     // is in set position, so a type declaring '&[]' lends its mutable borrow
     if (selected == NULL && status == OverloadNone && fnCallIndexAsMut(pstate, callnode)) {
-        selected = iNsTypeFindMethod(foundnode, &callnode->objfn, callnode->args, &status);
+        selected = fnCallFind(lend, foundnode, &callnode->objfn, callnode->args, &status);
         if (selected == NULL && status == OverloadNone)
-            selected = fnCallBorrowReceiver(pstate, callnode, foundnode, &status);
+            selected = fnCallBorrowReceiver(pstate, callnode, foundnode, &status, lend);
     }
 
     // A call on a reference that does not permit what the method's 'self' borrows
@@ -2691,7 +2707,7 @@ static int fnCallLowerMethodOn(TypeCheckState *pstate, FnCallNode *callnode, INo
         if (refobjtype->tag == RefTag && !permIsLock(((RefNode*)refobjtype)->perm) && derefInject(&derefobj)) {
             int errsbefore = errors;
             callnode->objfn = derefobj;
-            selected = fnCallBorrowReceiver(pstate, callnode, foundnode, &status);
+            selected = fnCallBorrowReceiver(pstate, callnode, foundnode, &status, lend);
             if (selected == NULL)
                 callnode->objfn = obj;
             else if (errors != errsbefore) {
@@ -2703,7 +2719,7 @@ static int fnCallLowerMethodOn(TypeCheckState *pstate, FnCallNode *callnode, INo
         }
     }
 
-    if (selected == NULL && status == OverloadNone && textValueFallback(pstate, callnode))
+    if (selected == NULL && status == OverloadNone && !lend && textValueFallback(pstate, callnode))
         return fnCallLowerMethodOn(pstate, callnode, NULL);
 
     if (selected == NULL) {
@@ -2711,10 +2727,16 @@ static int fnCallLowerMethodOn(TypeCheckState *pstate, FnCallNode *callnode, INo
         // console) is the piece's own toText written into the writer the receiver
         // is or lends (textSendFallback)
         if (methsym == lessDashName && (callnode->flags & FlagOpAssgn) && status == OverloadNone
-            && textSendFallback(pstate, callnode, obj)) {
+            && !lend && textSendFallback(pstate, callnode, obj)) {
             if (callnode->vtype == errorType)
                 return -1;
             return fnCallLowerMethodOn(pstate, callnode, NULL);
+        }
+        // Nothing takes the call as written: asked again, lending
+        if (status == OverloadNone && !lend) {
+            lend = 1;
+            callnode->objfn = obj;
+            goto select;
         }
         // A lock-managed reference reaches its value through a borrow only,
         // which a method's receiver is not made of
@@ -4766,25 +4788,31 @@ static FnDclNode *fnCallClosureOverload(TypeCheckState *pstate, FnCallNode *node
     FnDclNode *viable[32];
     uint32_t nviable = 0;
     uint32_t j;
-    for (; ncand-- ; ++candp) {
-        FnDclNode *cand = (FnDclNode*)*candp;
-        FnSigNode *sig = (FnSigNode*)itypeGetTypeDcl(cand->vtype);
-        if (node->args->used + firstparm > sig->parms->used)
-            continue;
-        FnSigNode *callable = fnCallCallableParm(cand, firstparm + argi);
-        if (callable == NULL || callable->parms->used != nclo)
-            continue;
-        // A generic is judged by what its other arguments give its type parameters
-        int fits = !cand->genericinfo || genericOverloadViable(cand, NULL, node->args, firstparm);
-        for (j = 0; j < node->args->used && !cand->genericinfo; ++j) {
-            INode **argp = &nodesGet(node->args, j);
-            if (j == argi || (*argp)->tag == ClosureTag || !isExpNode(*argp))
+    // Only where no candidate takes the other arguments as written are they
+    // asked again, lending a plain value to a '&T' parameter (borrowLendMatches)
+    for (int lend = 0; lend < 2 && nviable == 0; ++lend) {
+        for (uint32_t c = 0; c < ncand; ++c) {
+            FnDclNode *cand = (FnDclNode*)candp[c];
+            FnSigNode *sig = (FnSigNode*)itypeGetTypeDcl(cand->vtype);
+            if (node->args->used + firstparm > sig->parms->used)
                 continue;
-            if (iexpMatches(argp, ((VarDclNode*)nodesGet(sig->parms, firstparm + j))->vtype, Coercion) == NoMatch)
-                fits = 0;
+            FnSigNode *callable = fnCallCallableParm(cand, firstparm + argi);
+            if (callable == NULL || callable->parms->used != nclo)
+                continue;
+            // A generic is judged by what its other arguments give its type parameters
+            int fits = !cand->genericinfo || genericOverloadViable(cand, NULL, node->args, firstparm);
+            for (j = 0; j < node->args->used && !cand->genericinfo; ++j) {
+                INode **argp = &nodesGet(node->args, j);
+                if (j == argi || (*argp)->tag == ClosureTag || !isExpNode(*argp))
+                    continue;
+                INode *parmtype = ((VarDclNode*)nodesGet(sig->parms, firstparm + j))->vtype;
+                if (iexpMatches(argp, parmtype, Coercion) == NoMatch
+                    && !(lend && borrowLendMatches(*argp, parmtype)))
+                    fits = 0;
+            }
+            if (fits && nviable < 32)
+                viable[nviable++] = cand;
         }
-        if (fits && nviable < 32)
-            viable[nviable++] = cand;
     }
     // Written in the full form, its parameters' types pick exactly
     if (nviable > 1 && !closureNeedsSig(clo)) {

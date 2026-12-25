@@ -860,6 +860,10 @@ void varDclTypeCheck(TypeCheckState *pstate, VarDclNode *name) {
         else
             matches = name->scope >= 2 ? iexpTypeCheckCoerceLocal(pstate, name->vtype, &name->value)
                 : iexpTypeCheckCoerceStated(pstate, name->vtype, &name->value);
+        // A macro's plain argument is bound to its '&T' parameter by lending, as a
+        // call's is, so the macro that lending picked takes it
+        if (!matches && (name->flags & FlagMacroBind) && borrowLendMatches(name->value, name->vtype))
+            matches = borrowLendArg(pstate, &name->value, name->vtype);
         // A temporary the initializer extends becomes a hidden local of the block
         if (matches && pstate->extend && pstate->extend->var == name && !(name->flags & FlagStatic))
             varDclExtend(pstate->extend, &name->value);

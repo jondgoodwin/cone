@@ -637,7 +637,8 @@ static int macroEarlyBindingsFit(TypeCheckState *pstate, INode *use, MacroDclNod
         }
         if (iexpMatches(&var->value, parmtype, Coercion) == EqMatch)
             continue;
-        if (iexpCheckedCoerceIn(pstate, parmtype, &var->value))
+        if (borrowLendMatches(var->value, parmtype) ? borrowLendArg(pstate, &var->value, parmtype)
+                : iexpCheckedCoerceIn(pstate, parmtype, &var->value))
             var->vtype = parmtype;
         else {
             macroArgTypeRefused(var->value, parm->namesym, 0, parmtype);

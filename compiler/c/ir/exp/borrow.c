@@ -992,7 +992,17 @@ int borrowLendMatches(INode *arg, INode *parmtype) {
     INode *argtype = ((IExpNode*)arg)->vtype;
     if (argtype == unknownType || argtype == NULL || itypeGetTypeDcl(argtype)->tag == VoidTag)
         return 0;
-    return itypeIsSame(ref->vtexp, argtype);
+    // Exactly T: the same type. A reference held by T may differ in its lifetime,
+    // as it does for '&value' written
+    if (itypeIsSame(ref->vtexp, argtype))
+        return 1;
+    INode *given = itypeGetTypeDcl(argtype);
+    if (held->tag != given->tag || (held->tag != RefTag && held->tag != ArrayRefTag))
+        return 0;
+    RefNode *a = (RefNode*)held;
+    RefNode *b = (RefNode*)given;
+    return a->marks == b->marks && itypeIsSame(a->vtexp, b->vtexp)
+        && permIsSame(a->perm, b->perm) && itypeIsSame(a->region, b->region);
 }
 
 static int borrowLendSelectingOn = 0;
@@ -1005,15 +1015,44 @@ int borrowLendOffered(INode *arg, INode *parmtype) {
     return borrowLendSelectingOn && borrowLendMatches(arg, parmtype);
 }
 
+// A named constant has no place to borrow from ('&Five' is refused), so what is
+// lent of one, or of a field or element of one, is a copy of its value, a
+// temporary. A constant array or string is borrowed where it is (borrowIsConstLit)
+static void borrowLendConst(TypeCheckState *pstate, INode **argp) {
+    if (borrowIsConstLit(*argp))
+        return;
+    INode **place = argp;
+    while ((*place)->tag == FldAccessTag || (*place)->tag == ArrIndexTag) {
+        uint16_t objtag = iexpGetTypeDcl(((FnCallNode*)*place)->objfn)->tag;
+        if (objtag == RefTag || objtag == ArrayRefTag || objtag == PtrTag || objtag == VirtRefTag)
+            return;
+        place = &((FnCallNode*)*place)->objfn;
+    }
+    if (!nameUseNames(*place, ConstDclTag))
+        return;
+    INode *value = *place;
+    while (nameUseNames(value, ConstDclTag))
+        value = ((ConstDclNode*)nameUseGetDcl((NameUseNode*)value))->value;
+    CloneState cstate;
+    clonePushState(&cstate, *place, NULL, pstate->scope, NULL, NULL);
+    *place = cloneNode(&cstate, value);
+    clonePopState();
+}
+
 int borrowLendArg(TypeCheckState *pstate, INode **argp, INode *parmtype) {
     if (!borrowLendMatches(*argp, parmtype) || iexpMatches(argp, parmtype, Coercion) != NoMatch)
         return iexpCoerceIn(pstate, argp, parmtype);
     if (litIsUntypedNumber(*argp))
         litAdoptNumberType(argp, itypeGetTypeDcl(((RefNode*)itypeGetTypeDcl(parmtype))->vtexp));
+    borrowLendConst(pstate, argp);
     // '&value' with no permission written, so it is inferred as a written borrow's is
-    *argp = (INode*)newRefNodeFull(BorrowTag, *argp, borrowRef, unknownType, *argp);
+    RefNode *borrow = newRefNodeFull(BorrowTag, *argp, borrowRef, unknownType, *argp);
+    // The flags of a reference type are not a borrow's (FlagSuffix would be read from them)
+    borrow->flags = 0;
+    *argp = (INode*)borrow;
     borrowCheck(pstate, (RefNode**)argp, 1);
-    return iexpCoerce(argp, parmtype);
+    // The borrow is coerced as a written one is
+    return iexpCoerceIn(pstate, argp, parmtype);
 }
 
 // Walk the place a borrow points at, checking that its value was not moved out.
