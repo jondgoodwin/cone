@@ -1,7 +1,8 @@
 // What a callable holds is held while its result is used: with it changed, or
 // gone, each form lifetime_callable_held_run accepts is refused, and so is a
 // callable's own reference handed back. A callable passed by reference is
-// refused too where what it holds is changed or gone.
+// refused too where what it holds is changed or gone, with the reference's
+// lifetime named or not.
 
 mod lifetime_callable_held_refused;
 
@@ -26,6 +27,7 @@ struct Hold[T, U, F: fn(x: T) U] {
 }
 fn ap[T, U, F: fn(x: T) U](x: T, f: &F) U { f(x) }
 fn wrap[F](f: F) Option[F] { Some[F](f) }
+fn apNamed[T, U, F: fn(x: T) U](x: T, f: &'f F) U { f(x) }  //~ ErrorEscape
 
 // Accepted, and first on purpose: with this file's other errors, the first
 // function to instance the list cursor's 'map' for 'Kept' is not reported
@@ -187,4 +189,26 @@ fn capResultGone(p: &P) Result[&i64, i32] {
   let c = &k;
   let g = fn(x: &P) Result[&i64, i32] { Ok[&i64, i32](c) };
   g(p)                                                  //~ ErrorEscape
+}
+
+// The reference's own name frees the result from the reference, and from
+// nothing the callable holds
+fn byNamedRefGone(a: &P) &i64 {
+  let k = 9i64;
+  let h = Kept(&k);
+  apNamed(a, &h)                                        //~ ErrorEscape
+}
+
+fn byNamedRefChanged(a: &P) i64 {
+  var k = 9i64;
+  let h = Kept(&k);
+  let r = apNamed(a, &h);
+  k = 10i64;                                            //~ ErrorFrozen
+  *r
+}
+
+// A '()' that hands back its own receiver is refused in 'apNamed''s body
+fn byNamedRefOwn(a: &P) &i64 {
+  let h = Own(3i64);
+  apNamed(a, &h)
 }
