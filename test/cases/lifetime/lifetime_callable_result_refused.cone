@@ -1,0 +1,255 @@
+// What a type worked out from a callable's result borrows from is held at every
+// caller: with what it points into changed, or gone, while the result is still
+// used, each form lifetime_callable_result_run accepts is refused.
+
+mod lifetime_callable_result_refused;
+
+import collections use List;
+
+struct P { pub n: i64; pub m: i64; }
+
+fn pick(x: &P) &i64 { &x.n }
+fn optPick(x: &P) Option[&i64] { Some[&i64](&x.n) }
+fn resPick(x: &P) Result[&i64, i32] { Ok[&i64, i32](&x.m) }
+
+struct Named {
+  pub z: i64;
+  pub fn `()`(self: &, x: &'a P) &'a i64 { &x.n }
+}
+struct NamedOpt {
+  pub z: i64;
+  pub fn `()`(self: &, x: &'a P) Option[&'a i64] { Some[&i64](&x.m) }
+}
+struct Kept['c] {
+  pub r: &'c i64;
+  pub fn `()`(self: &, x: &P) &'c i64 { self.r }
+}
+
+fn optClosureChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Some[&P](&a).map(fn(x: &P) &i64 { &x.n });
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn optFnChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Some[&P](&a).map(pick);
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn optStructChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Some[&P](&a).map(Named(1i64));
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn resFnChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Ok[&P, i32](&a).map(pick);
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  let z = 0i64;
+  *(r || &z)
+}
+
+fn thenClosureChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Some[&P](&a).andThen(fn(x: &P) Option[&i64] { Some[&i64](&x.m) });
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn thenFnChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Some[&P](&a).andThen(optPick);
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn optArrowChanged(p0: i64) i64 {
+  var a = P(p0, 2i64);
+  let p: Option[&P] = Some[&P](&a);
+  let r = p.map(x => &x.m);
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn thenStructChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Some[&P](&a).andThen(NamedOpt(1i64));
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn resClosureChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Ok[&P, i32](&a).map(fn(x: &P) &i64 { &x.m });
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  let z = 0i64;
+  *(r || &z)
+}
+
+fn resThenClosureChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Ok[&P, i32](&a).andThen(fn(x: &P) Result[&i64, i32] { Ok[&i64, i32](&x.n) });
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  let z = 0i64;
+  *(r || &z)
+}
+
+fn resThenFnChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Ok[&P, i32](&a).andThen(resPick);
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  let z = 0i64;
+  *(r || &z)
+}
+
+fn listFnChanged() i64 {
+  var l = List[P]();
+  l.push(P(5i64, 6i64));
+  let v = List.from(l.iter().map(pick));
+  l.push(P(7i64, 8i64));                                //~ ErrorFrozen
+  **v[0usize]
+}
+
+fn listFnGone() List[&i64] {
+  var l = List[P]();
+  l.push(P(5i64, 6i64));
+  List.from(l.iter().map(pick))                         //~ ErrorEscape
+}
+
+// The result would outlive the local it borrows from
+fn optFnGone() Option[&i64] {
+  let a = P(1i64, 2i64);
+  Some[&P](&a).map(pick)                                //~ ErrorEscape
+}
+
+fn thenClosureGone() Option[&i64] {
+  let a = P(1i64, 2i64);
+  Some[&P](&a).andThen(fn(x: &P) Option[&i64] { Some[&i64](&x.n) })   //~ ErrorEscape
+}
+
+fn resFnGone() Result[&i64, i32] {
+  let a = P(1i64, 2i64);
+  Ok[&P, i32](&a).map(pick)                             //~ ErrorEscape
+}
+
+fn optClosureGone() Option[&i64] {
+  let a = P(1i64, 2i64);
+  Some[&P](&a).map(fn(x: &P) &i64 { &x.n })             //~ ErrorEscape
+}
+
+fn optStructGone() Option[&i64] {
+  let a = P(1i64, 2i64);
+  Some[&P](&a).map(Named(1i64))                         //~ ErrorEscape
+}
+
+fn resThenFnGone() Result[&i64, i32] {
+  let a = P(1i64, 2i64);
+  Ok[&P, i32](&a).andThen(resPick)                      //~ ErrorEscape
+}
+
+fn fmap[T, U, F: fn(x: T) U](o: T, f: F) U { f(o) }
+
+fn freeFnChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = fmap(&a, pick);
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  *r
+}
+
+fn resStructChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Ok[&P, i32](&a).map(Named(1i64));
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  let z = 0i64;
+  *(r || &z)
+}
+
+fn resStructGone() Result[&i64, i32] {
+  let a = P(1i64, 2i64);
+  Ok[&P, i32](&a).map(Named(1i64))                      //~ ErrorEscape
+}
+
+// What the callable holds is held as long as the result is
+fn capNamedChanged() i64 {
+  var a = P(1i64, 2i64);
+  var k = 9i64;
+  let r = Some[&P](&a).map(fn(x: &P) &i64 { &k });
+  k = 3i64;                                             //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn capListedChanged() i64 {
+  var a = P(1i64, 2i64);
+  var k = 9i64;
+  let c = &k;
+  let r = Some[&P](&a).map(fn(x: &P) [c] &i64 { c });
+  k = 3i64;                                             //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn capStructChanged() i64 {
+  var a = P(1i64, 2i64);
+  var k = 9i64;
+  let r = Some[&P](&a).map(Kept(&k));
+  k = 3i64;                                             //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn capFreeChanged() i64 {
+  var a = P(1i64, 2i64);
+  var k = 9i64;
+  let c = &k;
+  let r = fmap(&a, fn(x: &P) [c] &i64 { c });
+  k = 3i64;                                             //~ ErrorFrozen
+  *r
+}
+
+fn capGone(p: Option[&P]) Option[&i64] {
+  let k = 9i64;
+  let c = &k;
+  p.map(fn(x: &P) [c] &i64 { c })                       //~ ErrorEscape
+}
+
+
+fn capResChanged() i64 {
+  var a = P(1i64, 2i64);
+  var k = 9i64;
+  let c = &k;
+  let r = Ok[&P, i32](&a).map(fn(x: &P) [c] &i64 { c });
+  k = 3i64;                                             //~ ErrorFrozen
+  let z = 0i64;
+  *(r || &z)
+}
+
+fn capThenChanged() i64 {
+  var a = P(1i64, 2i64);
+  var k = 9i64;
+  let c = &k;
+  let r = Some[&P](&a).andThen(fn(x: &P) [c] Option[&i64] { Some[&i64](c) });
+  k = 3i64;                                             //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn capListChanged() i64 {
+  var l = List[P]();
+  l.push(P(5i64, 6i64));
+  var k = 9i64;
+  let c = &k;
+  let v = List.from(l.iter().map(fn(x: &P) [c] &i64 { c }));
+  k = 3i64;                                             //~ ErrorFrozen
+  **v[0usize]
+}
+
+fn mapErrorChanged() i64 {
+  var a = P(1i64, 2i64);
+  let r = Err[i64, &P](&a).mapError(fn(x: &P) &i64 { &x.n });
+  a = P(3i64, 4i64);                                    //~ ErrorFrozen
+  *r.error().unwrap()
+}
+
+fn main() {}
