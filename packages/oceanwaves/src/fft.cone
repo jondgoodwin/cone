@@ -187,6 +187,24 @@ pub struct Fft {
 }
 
 // ---- the passes ----
+//
+// A vector pass checks once, at its head, that each array it works on reaches the pass's largest offset
+// ('reaches'), and then loads and stores through raw pointers to the arrays' first elements, with no range check.
+
+// Panics, as a checked load would, unless 'a' has at least 'end' numbers (end >= 1).
+fn reaches(a: &Array[f32], end: usize) {
+  let _ = a[end - 1usize];
+}
+
+// The four numbers at 'p', which need not be 16-byte aligned, as a vector. No range check.
+fn @needstrust load4(p: *f32) V4 {
+  V4.from(trust *(p as *Array[f32, 4]))
+}
+
+// The vector 'v' as the four numbers at 'p', which need not be 16-byte aligned. No range check.
+fn @needstrust store4(p: *f32, v: V4) {
+  trust {*(p as *Array[f32, 4]) = Array[f32, 4].from(v);}
+}
 
 // One radix-4 pass on single numbers, any stride (the small sizes).
 fn scalar4(nn: usize, s: usize, xr: &Array[f32], xi: &Array[f32], xo: usize, yr: &uni Array[f32], yi: &uni Array[f32], yo: usize, t: &Array[f32], to: usize) {
@@ -233,6 +251,13 @@ fn scalar2(s: usize, xr: &Array[f32], xi: &Array[f32], xo: usize, yr: &uni Array
 // at off + r * pitch. The 1-D transform at stride 4 or more is this with w = 4 and the stride divided by 4.
 fn rows4(nn: usize, s: usize, w: usize, xr: &Array[f32], xi: &Array[f32], xo: usize, xp: usize, yr: &uni Array[f32], yi: &uni Array[f32], yo: usize, yp: usize, t: &Array[f32], to: usize) {
   let m = nn / 4usize;
+  // the last butterfly has p = m - 1, q = s - 1, c = w - 4; its d and fourth output are s * nn - 1 rows on
+  reaches(xr, xo + (s * nn - 1usize) * xp + w);
+  reaches(xi, xo + (s * nn - 1usize) * xp + w);
+  reaches(yr, yo + (s * nn - 1usize) * yp + w);
+  reaches(yi, yo + (s * nn - 1usize) * yp + w);
+  let pxr = xr as *f32; let pxi = xi as *f32;
+  let pyr = yr as *f32; let pyi = yi as *f32;
   var p = 0usize;
   while p < m {
     let w1r = V4() <- fill t[to + p];              let w1i = V4() <- fill t[to + m + p];
@@ -250,23 +275,26 @@ fn rows4(nn: usize, s: usize, w: usize, xr: &Array[f32], xi: &Array[f32], xo: us
       let o2 = o1 + s * yp;
       let o3 = o2 + s * yp;
       var c = 0usize;
-      while c < w {
-        let ar = Vector[f32, 4].load(xr, a0 + c); let ai = Vector[f32, 4].load(xi, a0 + c);
-        let br = Vector[f32, 4].load(xr, b0 + c); let bi = Vector[f32, 4].load(xi, b0 + c);
-        let cr = Vector[f32, 4].load(xr, c0 + c); let ci = Vector[f32, 4].load(xi, c0 + c);
-        let dr = Vector[f32, 4].load(xr, d0 + c); let di = Vector[f32, 4].load(xi, d0 + c);
-        let t0r = ar + cr; let t0i = ai + ci;
-        let t1r = ar - cr; let t1i = ai - ci;
-        let t2r = br + dr; let t2i = bi + di;
-        let jr = di - bi;  let ji = br - dr;
-        (t0r + t2r).store(yr, o0 + c); (t0i + t2i).store(yi, o0 + c);
-        let e1r = t1r + jr; let e1i = t1i + ji;
-        (e1r * w1r - e1i * w1i).store(yr, o1 + c); (e1r * w1i + e1i * w1r).store(yi, o1 + c);
-        let e2r = t0r - t2r; let e2i = t0i - t2i;
-        (e2r * w2r - e2i * w2i).store(yr, o2 + c); (e2r * w2i + e2i * w2r).store(yi, o2 + c);
-        let e3r = t1r - jr; let e3i = t1i - ji;
-        (e3r * w3r - e3i * w3i).store(yr, o3 + c); (e3r * w3i + e3i * w3r).store(yi, o3 + c);
-        c = c + 4usize;
+      // safe by the 'reaches' checks above: every offset here is at most the pass's largest
+      trust {
+        while c < w {
+          let ar = load4(pxr + (a0 + c)); let ai = load4(pxi + (a0 + c));
+          let br = load4(pxr + (b0 + c)); let bi = load4(pxi + (b0 + c));
+          let cr = load4(pxr + (c0 + c)); let ci = load4(pxi + (c0 + c));
+          let dr = load4(pxr + (d0 + c)); let di = load4(pxi + (d0 + c));
+          let t0r = ar + cr; let t0i = ai + ci;
+          let t1r = ar - cr; let t1i = ai - ci;
+          let t2r = br + dr; let t2i = bi + di;
+          let jr = di - bi;  let ji = br - dr;
+          store4(pyr + (o0 + c), t0r + t2r); store4(pyi + (o0 + c), t0i + t2i);
+          let e1r = t1r + jr; let e1i = t1i + ji;
+          store4(pyr + (o1 + c), e1r * w1r - e1i * w1i); store4(pyi + (o1 + c), e1r * w1i + e1i * w1r);
+          let e2r = t0r - t2r; let e2i = t0i - t2i;
+          store4(pyr + (o2 + c), e2r * w2r - e2i * w2i); store4(pyi + (o2 + c), e2r * w2i + e2i * w2r);
+          let e3r = t1r - jr; let e3i = t1i - ji;
+          store4(pyr + (o3 + c), e3r * w3r - e3i * w3i); store4(pyi + (o3 + c), e3r * w3i + e3i * w3r);
+          c = c + 4usize;
+        }
       }
       q = q + 1usize;
     }
@@ -276,6 +304,13 @@ fn rows4(nn: usize, s: usize, w: usize, xr: &Array[f32], xi: &Array[f32], xo: us
 
 // The radix-2 pass (nn = 2) over rows of `w` numbers: rows q and q + s, for q < s.
 fn rows2(s: usize, w: usize, xr: &Array[f32], xi: &Array[f32], xo: usize, xp: usize, yr: &uni Array[f32], yi: &uni Array[f32], yo: usize, yp: usize) {
+  // the last butterfly has q = s - 1, c = w - 4; its second row is 2 s - 1 rows on
+  reaches(xr, xo + (2usize * s - 1usize) * xp + w);
+  reaches(xi, xo + (2usize * s - 1usize) * xp + w);
+  reaches(yr, yo + (2usize * s - 1usize) * yp + w);
+  reaches(yi, yo + (2usize * s - 1usize) * yp + w);
+  let pxr = xr as *f32; let pxi = xi as *f32;
+  let pyr = yr as *f32; let pyi = yi as *f32;
   var q = 0usize;
   while q < s {
     let a0 = xo + q * xp;
@@ -283,12 +318,15 @@ fn rows2(s: usize, w: usize, xr: &Array[f32], xi: &Array[f32], xo: usize, xp: us
     let o0 = yo + q * yp;
     let o1 = o0 + s * yp;
     var c = 0usize;
-    while c < w {
-      let ar = Vector[f32, 4].load(xr, a0 + c); let ai = Vector[f32, 4].load(xi, a0 + c);
-      let br = Vector[f32, 4].load(xr, b0 + c); let bi = Vector[f32, 4].load(xi, b0 + c);
-      (ar + br).store(yr, o0 + c); (ai + bi).store(yi, o0 + c);
-      (ar - br).store(yr, o1 + c); (ai - bi).store(yi, o1 + c);
-      c = c + 4usize;
+    // safe by the 'reaches' checks above: every offset here is at most the pass's largest
+    trust {
+      while c < w {
+        let ar = load4(pxr + (a0 + c)); let ai = load4(pxi + (a0 + c));
+        let br = load4(pxr + (b0 + c)); let bi = load4(pxi + (b0 + c));
+        store4(pyr + (o0 + c), ar + br); store4(pyi + (o0 + c), ai + bi);
+        store4(pyr + (o1 + c), ar - br); store4(pyi + (o1 + c), ai - bi);
+        c = c + 4usize;
+      }
     }
     q = q + 1usize;
   }
@@ -298,36 +336,48 @@ fn rows2(s: usize, w: usize, xr: &Array[f32], xi: &Array[f32], xo: usize, xp: us
 // each p, which are neighbours in y, are made by transposing four vectors.
 fn first4(nn: usize, xr: &Array[f32], xi: &Array[f32], xo: usize, yr: &uni Array[f32], yi: &uni Array[f32], yo: usize, t: &Array[f32], to: usize) {
   let m = nn / 4usize;
+  // the last butterfly has p = m - 4: its inputs end nn numbers on, as do its 16 outputs; its twiddles end 6 m on
+  reaches(xr, xo + nn);
+  reaches(xi, xo + nn);
+  reaches(yr, yo + nn);
+  reaches(yi, yo + nn);
+  reaches(t, to + 6usize * m);
+  let pxr = xr as *f32; let pxi = xi as *f32;
+  let pyr = yr as *f32; let pyi = yi as *f32;
+  let pt = t as *f32;
   var p = 0usize;
-  while p < m {
-    let w1r = Vector[f32, 4].load(t, to + p);              let w1i = Vector[f32, 4].load(t, to + m + p);
-    let w2r = Vector[f32, 4].load(t, to + 2usize * m + p); let w2i = Vector[f32, 4].load(t, to + 3usize * m + p);
-    let w3r = Vector[f32, 4].load(t, to + 4usize * m + p); let w3i = Vector[f32, 4].load(t, to + 5usize * m + p);
-    let ar = Vector[f32, 4].load(xr, xo + p);          let ai = Vector[f32, 4].load(xi, xo + p);
-    let br = Vector[f32, 4].load(xr, xo + p + m);      let bi = Vector[f32, 4].load(xi, xo + p + m);
-    let cr = Vector[f32, 4].load(xr, xo + p + 2usize * m); let ci = Vector[f32, 4].load(xi, xo + p + 2usize * m);
-    let dr = Vector[f32, 4].load(xr, xo + p + 3usize * m); let di = Vector[f32, 4].load(xi, xo + p + 3usize * m);
-    let t0r = ar + cr; let t0i = ai + ci;
-    let t1r = ar - cr; let t1i = ai - ci;
-    let t2r = br + dr; let t2i = bi + di;
-    let jr = di - bi;  let ji = br - dr;
-    let o0r = t0r + t2r; let o0i = t0i + t2i;
-    let e1r = t1r + jr; let e1i = t1i + ji;
-    let o1r = e1r * w1r - e1i * w1i; let o1i = e1r * w1i + e1i * w1r;
-    let e2r = t0r - t2r; let e2i = t0i - t2i;
-    let o2r = e2r * w2r - e2i * w2i; let o2i = e2r * w2i + e2i * w2r;
-    let e3r = t1r - jr; let e3i = t1i - ji;
-    let o3r = e3r * w3r - e3i * w3i; let o3i = e3r * w3i + e3i * w3r;
-    let o = yo + 4usize * p;
-    // out[4 (p + l) + k] = ok[l]: the transpose of (o0, o1, o2, o3)
-    let lo01r = o0r.join(o1r).(0, 4, 1, 5); let lo23r = o2r.join(o3r).(0, 4, 1, 5);
-    let hi01r = o0r.join(o1r).(2, 6, 3, 7); let hi23r = o2r.join(o3r).(2, 6, 3, 7);
-    lo01r.join(lo23r).(0, 1, 4, 5).store(yr, o);       lo01r.join(lo23r).(2, 3, 6, 7).store(yr, o + 4usize);
-    hi01r.join(hi23r).(0, 1, 4, 5).store(yr, o + 8usize); hi01r.join(hi23r).(2, 3, 6, 7).store(yr, o + 12usize);
-    let lo01i = o0i.join(o1i).(0, 4, 1, 5); let lo23i = o2i.join(o3i).(0, 4, 1, 5);
-    let hi01i = o0i.join(o1i).(2, 6, 3, 7); let hi23i = o2i.join(o3i).(2, 6, 3, 7);
-    lo01i.join(lo23i).(0, 1, 4, 5).store(yi, o);       lo01i.join(lo23i).(2, 3, 6, 7).store(yi, o + 4usize);
-    hi01i.join(hi23i).(0, 1, 4, 5).store(yi, o + 8usize); hi01i.join(hi23i).(2, 3, 6, 7).store(yi, o + 12usize);
-    p = p + 4usize;
+  // safe by the 'reaches' checks above: every offset here is at most the pass's largest
+  trust {
+    while p < m {
+      let w1r = load4(pt + (to + p));              let w1i = load4(pt + (to + m + p));
+      let w2r = load4(pt + (to + 2usize * m + p)); let w2i = load4(pt + (to + 3usize * m + p));
+      let w3r = load4(pt + (to + 4usize * m + p)); let w3i = load4(pt + (to + 5usize * m + p));
+      let ar = load4(pxr + (xo + p));              let ai = load4(pxi + (xo + p));
+      let br = load4(pxr + (xo + p + m));          let bi = load4(pxi + (xo + p + m));
+      let cr = load4(pxr + (xo + p + 2usize * m)); let ci = load4(pxi + (xo + p + 2usize * m));
+      let dr = load4(pxr + (xo + p + 3usize * m)); let di = load4(pxi + (xo + p + 3usize * m));
+      let t0r = ar + cr; let t0i = ai + ci;
+      let t1r = ar - cr; let t1i = ai - ci;
+      let t2r = br + dr; let t2i = bi + di;
+      let jr = di - bi;  let ji = br - dr;
+      let o0r = t0r + t2r; let o0i = t0i + t2i;
+      let e1r = t1r + jr; let e1i = t1i + ji;
+      let o1r = e1r * w1r - e1i * w1i; let o1i = e1r * w1i + e1i * w1r;
+      let e2r = t0r - t2r; let e2i = t0i - t2i;
+      let o2r = e2r * w2r - e2i * w2i; let o2i = e2r * w2i + e2i * w2r;
+      let e3r = t1r - jr; let e3i = t1i - ji;
+      let o3r = e3r * w3r - e3i * w3i; let o3i = e3r * w3i + e3i * w3r;
+      let o = yo + 4usize * p;
+      // out[4 (p + l) + k] = ok[l]: the transpose of (o0, o1, o2, o3)
+      let lo01r = o0r.join(o1r).(0, 4, 1, 5); let lo23r = o2r.join(o3r).(0, 4, 1, 5);
+      let hi01r = o0r.join(o1r).(2, 6, 3, 7); let hi23r = o2r.join(o3r).(2, 6, 3, 7);
+      store4(pyr + o, lo01r.join(lo23r).(0, 1, 4, 5));            store4(pyr + (o + 4usize), lo01r.join(lo23r).(2, 3, 6, 7));
+      store4(pyr + (o + 8usize), hi01r.join(hi23r).(0, 1, 4, 5));  store4(pyr + (o + 12usize), hi01r.join(hi23r).(2, 3, 6, 7));
+      let lo01i = o0i.join(o1i).(0, 4, 1, 5); let lo23i = o2i.join(o3i).(0, 4, 1, 5);
+      let hi01i = o0i.join(o1i).(2, 6, 3, 7); let hi23i = o2i.join(o3i).(2, 6, 3, 7);
+      store4(pyi + o, lo01i.join(lo23i).(0, 1, 4, 5));            store4(pyi + (o + 4usize), lo01i.join(lo23i).(2, 3, 6, 7));
+      store4(pyi + (o + 8usize), hi01i.join(hi23i).(0, 1, 4, 5));  store4(pyi + (o + 12usize), hi01i.join(hi23i).(2, 3, 6, 7));
+      p = p + 4usize;
+    }
   }
 }
