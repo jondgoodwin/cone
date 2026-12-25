@@ -754,19 +754,14 @@ static LLVMValueRef genlXgetbv(GenState *gen, LLVMBuilderRef b) {
     return LLVMBuildCall2(b, asmtype, asmfn, &arg, 1, "xcr0");
 }
 
-static void genlFnAttribute(GenState *gen, LLVMValueRef fn, const char *name) {
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-        LLVMCreateEnumAttribute(gen->context, LLVMGetEnumAttributeKindForName(name, strlen(name)), 0));
-}
-
 // Asks 'cpuid', keeps the mask in 'cache' and answers it
 static LLVMValueRef genlCpuFeaturesAsk(GenState *gen, LLVMValueRef cache) {
     LLVMTypeRef i32 = LLVMInt32TypeInContext(gen->context);
     LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
     LLVMValueRef fn = LLVMAddFunction(gen->module, "cone.cpufeatures.ask", LLVMFunctionType(i64, NULL, 0, 0));
     LLVMSetLinkage(fn, LLVMInternalLinkage);
-    genlFnAttribute(gen, fn, "noinline");
-    genlFnAttribute(gen, fn, "cold");
+    genlFnAttr(gen, fn, "noinline");
+    genlFnAttr(gen, fn, "cold");
     LLVMBuilderRef b = LLVMCreateBuilderInContext(gen->context);
     LLVMBasicBlockRef ask = LLVMAppendBasicBlockInContext(gen->context, fn, "ask");
     LLVMPositionBuilderAtEnd(b, ask);
@@ -831,7 +826,7 @@ static LLVMValueRef genlCpuFeatures(GenState *gen) {
     LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
     fn = LLVMAddFunction(gen->module, "cone.cpufeatures", LLVMFunctionType(i64, NULL, 0, 0));
     LLVMSetLinkage(fn, LLVMInternalLinkage);
-    genlFnAttribute(gen, fn, "alwaysinline");
+    genlFnAttr(gen, fn, "alwaysinline");
     LLVMValueRef cache = LLVMAddGlobal(gen->module, i64, "cone.cpufeatures.cache");
     LLVMSetLinkage(cache, LLVMInternalLinkage);
     LLVMSetInitializer(cache, LLVMConstInt(i64, 0, 0));
