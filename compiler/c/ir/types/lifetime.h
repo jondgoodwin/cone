@@ -324,8 +324,9 @@ char *lifeSigSpell(char *bufp, struct FnSigNode *sig);
 // once per instance (lifeInstanceLend): the method meeting each requirement
 // lends by its own reference to its result, adding 'unnamed >= ''+X'; a
 // callable's own signature hands back what an input lends, adding
-// ''+T >= ''+U' for that input, or lends by its own reference, adding
-// 'unnamed >= ''+U'. A signature that cannot be read is taken to do both.
+// ''+T >= ''+U' for that input, or lends by its own reference (or, handed to
+// the call itself, by what it holds), adding 'unnamed >= ''+U'. A signature
+// that cannot be read is taken to do both.
 //
 // On a virtual reference, '&<Trait + 'a' (RefNode.bound), it says what the
 // referenced value's borrows outlive: the type holds ''a' as well as its own
