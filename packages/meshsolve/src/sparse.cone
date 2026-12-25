@@ -1,27 +1,3 @@
-// ======== PartSums: a long sum added side by side ========
-
-// Four running sums taken in turn, so that an add does not wait for the one before it:
-// the values at positions k with the same k modulo 4 go into the same sum. The number is
-// fixed here, never taken from the machine, so a total is the same bits on every
-// computer. It may differ in its last bits from adding the values one after another.
-struct PartSums {
-  a: f64;
-  b: f64;
-  c: f64;
-  d: f64;
-
-  // add v: the sum added to longest ago takes it, and goes to the back
-  fn add(self: &uni, v: f64) inline {
-    let t = a + v;
-    a = b;
-    b = c;
-    c = d;
-    d = t;
-  }
-
-  fn total(self: &) f64 inline { (a + b) + (c + d) }
-}
-
 // ======== SparseMatrix: a square f64 matrix in compressed rows ========
 
 /// A square matrix of f64, row r's entries at rowStart[r] up to rowStart[r + 1] in
@@ -172,41 +148,34 @@ pub struct SparseMatrix {
   }
 
   // out = this matrix times x (out holds n values); returns the sum over r of x[r] * out[r],
-  // for a caller that wants that dot at once. A row is added in two parts, its entries taken
-  // in turn, and the dot in four (PartSums). The order is fixed by the matrix, so a product
-  // is the same bits on every computer; it may differ in its last bits from a sum added one
-  // entry after another. An entry whose column is past the end of x adds nothing.
-  // What the optimised code shows (llvm-objdump of the release object, 24 Dec 2026): the slices are checked once
-  // per row, x[c] is guarded by `c < x.len()` (a branch, no panic), and LLVM unrolls the inner loop by 2, one
-  // scalar add chain to each of the row's two sums. It is not vectorised.
+  // added in row order, for a caller that wants that dot at once.
+  // What the optimised code shows (--llvmir of bench/msbench.cone, 23 Dec 2026): the inner loop has no bounds
+  // check left (the slices are checked once per row: rowStart twice, col and val once each; x[c] is guarded by
+  // `c < x.len()`, a branch with no panic); LLVM unrolls it by 2. It stays a scalar chain of one load of col, one
+  // of val, one of x, a multiply and an add: the adds are not reassociated, so it is not vectorised, and the sum
+  // order is the same as before (answers are bit-equal to the old `times`).
   fn timesInto(self: &, x: &Array[f64], out: &mut Array[f64]) f64 {
     let rsv = rowStart.view();
     let cv = col.view();
     let vv = val.view();
-    var dot = PartSums(0.0, 0.0, 0.0, 0.0);
+    var dot = 0.0;
     var r = 0usize;
     while r < n {
       let s = usize.from(rsv[r]);
       let e = usize.from(rsv[r + 1usize]);
       let cs = cv.slice(s, e);
       let vs = vv.slice(s, e);
-      // the row's two sums, taken in turn
-      var sum0 = 0.0;
-      var sum1 = 0.0;
+      var sum = 0.0;
       var k = 0usize;
       while k < cs.len() {
         let c = usize.from(cs[k]);
-        var t = sum0;
-        if c < x.len() { t = t + vs[k] * x[c]; }
-        sum0 = sum1;
-        sum1 = t;
+        if c < x.len() { sum = sum + vs[k] * x[c]; }
         k = k + 1usize;
       }
-      let sum = sum0 + sum1;
       out[r] = sum;
-      if r < x.len() { dot.add(x[r] * sum); }
+      if r < x.len() { dot = dot + x[r] * sum; }
       r = r + 1usize;
     }
-    dot.total()
+    dot
   }
 }
