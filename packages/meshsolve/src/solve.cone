@@ -22,13 +22,37 @@ fn dotd(a: &List[f64], b: &List[f64]) f64 {
   sum
 }
 
+// Four running sums taken in turn, so that an add does not wait for the one before it:
+// the values at positions k with the same k modulo 4 go into the same sum. The number is
+// fixed here, never taken from the machine, so a total is the same bits on every
+// computer. It may differ in its last bits from adding the values one after another.
+struct PartSums {
+  a: f64;
+  b: f64;
+  c: f64;
+  d: f64;
+
+  // add v: the sum added to longest ago takes it, and goes to the back
+  fn add(self: &uni, v: f64) inline {
+    let t = a + v;
+    a = b;
+    b = c;
+    c = d;
+    d = t;
+  }
+
+  fn total(self: &) f64 inline { (a + b) + (c + d) }
+}
+
 // Measured (23 Dec 2026, Azure VM, row 1711, bunny/blob82k/spot): this in-place loop with the product's
 // row dot fused in took 1,375 / 234 / 5.0 ms against 2,247 / 364 / 7.9 ms before; libigl's takes
 // 1,258 / 186 / 4.0 ms.
 // Then (24 Dec 2026, row 1731, same VM and meshes) with the two sums below added in parts:
 // 1,397 / 217 / 4.9 ms, against 1,373 / 233 / 5.0 without and libigl's 1,259 / 185 / 4.0.
-// What is left is mostly the product (timesInto), which adds in order; adding its row sums
-// in two parts made it slower.
+// Then (25 Dec 2026, row 1731, another VM run) with the product's row sums added in two parts, the pairs
+// free of bounds checks: spot 4.66 ms (4.89 without; libigl 3.96), blob82k 208 (218; 185), bunny 1,374
+// (1,412; 1,248), and bunny without its unused vertices, which converges, 227 (237; 210). What is left is
+// mostly the product. The update loop unrolled by four by hand was slower on spot and blob82k.
 
 /// Solve A x = b for x by conjugate gradients with a Jacobi (diagonal) preconditioner, in
 /// f64, starting from the x given and leaving the answer there. A must be symmetric
@@ -42,12 +66,9 @@ pub fn conjugateGradient(a: &SparseMatrix, b: &List[f64], x: &uni List[f64], tol
   let n = a.size();
   if b.len() != n || x.len() != n { return SolveReport(0u32, 1.0, false); }
   // Each pass over the vectors does what was three. The two sums that decide each step are
-  // added in four parts, so that an add does not wait for the one before it: the update
-  // loop takes four values a turn, one into each part, and the up to three left over join
-  // the first. The number of parts is fixed here, never taken from the machine, so the
-  // iterations and the answer are the same bits on every computer. They may differ in
-  // their last bits from adding the values one after another. Vectors are made once and
-  // written in place.
+  // added in four parts (PartSums), in an order fixed by the source and n, so the
+  // iterations and the answer are the same bits on every machine. Vectors are made once
+  // and written in place.
   var inv = List[f64]();
   inv.resize(n, 0.0);
   var r = 0usize;
@@ -98,61 +119,21 @@ pub fn conjugateGradient(a: &SparseMatrix, b: &List[f64], x: &uni List[f64], tol
     if dad <= 0.0 { stuck = true; }
     else {
       let alpha = rz / dad;
-      var rz0 = 0.0;
-      var rz1 = 0.0;
-      var rz2 = 0.0;
-      var rz3 = 0.0;
-      var rr0 = 0.0;
-      var rr1 = 0.0;
-      var rr2 = 0.0;
-      var rr3 = 0.0;
+      var rzParts = PartSums(0.0, 0.0, 0.0, 0.0);
+      var rrParts = PartSums(0.0, 0.0, 0.0, 0.0);
       r = 0usize;
-      while r + 4usize <= n {
-        let q = r + 1usize;
-        let s = r + 2usize;
-        let t = r + 3usize;
-        let rn0 = resv[r] - adv[r] * alpha;
-        let rn1 = resv[q] - adv[q] * alpha;
-        let rn2 = resv[s] - adv[s] * alpha;
-        let rn3 = resv[t] - adv[t] * alpha;
-        let zn0 = rn0 * invv[r];
-        let zn1 = rn1 * invv[q];
-        let zn2 = rn2 * invv[s];
-        let zn3 = rn3 * invv[t];
-        xv[r] = xv[r] + dv[r] * alpha;
-        xv[q] = xv[q] + dv[q] * alpha;
-        xv[s] = xv[s] + dv[s] * alpha;
-        xv[t] = xv[t] + dv[t] * alpha;
-        resv[r] = rn0;
-        resv[q] = rn1;
-        resv[s] = rn2;
-        resv[t] = rn3;
-        zv[r] = zn0;
-        zv[q] = zn1;
-        zv[s] = zn2;
-        zv[t] = zn3;
-        rz0 = rz0 + rn0 * zn0;
-        rz1 = rz1 + rn1 * zn1;
-        rz2 = rz2 + rn2 * zn2;
-        rz3 = rz3 + rn3 * zn3;
-        rr0 = rr0 + rn0 * rn0;
-        rr1 = rr1 + rn1 * rn1;
-        rr2 = rr2 + rn2 * rn2;
-        rr3 = rr3 + rn3 * rn3;
-        r = r + 4usize;
-      }
       while r < n {
         xv[r] = xv[r] + dv[r] * alpha;
         let rn = resv[r] - adv[r] * alpha;
         let zn = rn * invv[r];
         resv[r] = rn;
         zv[r] = zn;
-        rz0 = rz0 + rn * zn;
-        rr0 = rr0 + rn * rn;
+        rzParts.add(rn * zn);
+        rrParts.add(rn * rn);
         r = r + 1usize;
       }
-      let rzNew = (rz0 + rz1) + (rz2 + rz3);
-      rr = (rr0 + rr1) + (rr2 + rr3);
+      let rzNew = rzParts.total();
+      rr = rrParts.total();
       let beta = if rz > 0.0 {rzNew / rz} else {0.0};
       rz = rzNew;
       r = 0usize;
