@@ -1,0 +1,190 @@
+// What a callable holds is held while its result is used: with it changed, or
+// gone, each form lifetime_callable_held_run accepts is refused, and so is a
+// callable's own reference handed back. A callable passed by reference is
+// refused too where what it holds is changed or gone.
+
+mod lifetime_callable_held_refused;
+
+import collections use List;
+
+struct P { pub n: i64; pub m: i64; }
+struct Kept['c] {
+  pub r: &'c i64;
+  pub fn `()`(self: &, x: &P) &'c i64 { self.r }
+}
+struct Bump['c] {
+  pub r: &'c i64;
+  pub fn `()`(self: &, x: &'c i64) &'c i64 { self.r }
+}
+struct Own {
+  pub n: i64;
+  pub fn `()`(self: &'s, x: &P) &'s i64 { &self.n }
+}
+struct Hold[T, U, F: fn(x: T) U] {
+  pub f: F;
+  pub fn go(self: &, x: T) U { self.f(x) }
+}
+fn ap[T, U, F: fn(x: T) U](x: T, f: &F) U { f(x) }
+fn wrap[F](f: F) Option[F] { Some[F](f) }
+
+// Accepted, and first on purpose: with this file's other errors, the first
+// function to instance the list cursor's 'map' for 'Kept' is not reported
+fn keptUse(l: &List[P], c: &i64) List[&i64] { List.from(l.iter().map(Kept(c))) }
+
+fn mapChanged(l: &List[P]) i64 {
+  var k = 9i64;
+  let v = List.from(l.iter().map(Kept(&k)));
+  k = 10i64;                                            //~ ErrorFrozen
+  **v[0usize]
+}
+
+fn mapGone(l: &List[P]) List[&i64] {
+  let k = 9i64;
+  List.from(l.iter().map(Kept(&k)))                     //~ ErrorEscape
+}
+
+fn mapScope(l: &List[P]) i64 {
+  let z = 1i64;
+  var r = &z;
+  {
+    let k = 9i64;                                       //~ ErrorFrozen
+    each x in l.iter().map(Kept(&k)) { r = x; }
+  }
+  *r
+}
+
+fn nextChanged(l: &List[P]) i64 {
+  var k = 9i64;
+  var it = l.iter().map(Kept(&k));
+  let r = it.next();
+  k = 10i64;                                            //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn nextGone(l: &List[P]) Option[&i64] {
+  let k = 9i64;
+  var it = l.iter().map(Kept(&k));
+  it.next()                                             //~ ErrorEscape
+}
+
+fn twoMapsChanged(l: &List[P]) i64 {
+  var k = 9i64;
+  let j = 3i64;
+  let v = List.from(l.iter().map(Kept(&j)).map(Bump(&k)));
+  k = 10i64;                                            //~ ErrorFrozen
+  **v[0usize]
+}
+
+fn closureMapChanged(l: &List[P]) i64 {
+  var k = 9i64;
+  let v = List.from(l.iter().map(fn(x: &P) [c = &k] &i64 { c }));
+  k = 10i64;                                            //~ ErrorFrozen
+  **v[0usize]
+}
+
+fn holdChanged(a: &P) i64 {
+  var k = 9i64;
+  let h = Hold[&P, &i64, Kept](Kept(&k));
+  let r = h.go(a);
+  k = 10i64;                                            //~ ErrorFrozen
+  *r
+}
+
+fn holdGone(a: &P) &i64 {
+  let k = 9i64;
+  let h = Hold[&P, &i64, Kept](Kept(&k));
+  h.go(a)                                               //~ ErrorEscape
+}
+
+fn holdOwn(a: &P) &i64 {
+  let h = Hold[&P, &i64, Own](Own(4i64));
+  h.go(a)                                               //~ ErrorEscape
+}
+
+fn byRefGone(a: &P) &i64 {
+  let k = 9i64;
+  let h = Kept(&k);
+  ap(a, &h)                                             //~ ErrorEscape
+}
+
+fn byRefChanged(a: &P) i64 {
+  var k = 9i64;
+  let h = Kept(&k);
+  let r = ap(a, &h);
+  k = 10i64;                                            //~ ErrorFrozen
+  *r
+}
+
+// A result that is an 'Option' holding the closure still holds what the closure
+// captured, though calling the closure gives none of it out
+fn wrapped(p: &P) i64 {
+  var k = 9i64;
+  let o = wrap(fn(x: &P) [c = &k] i64 { *c });
+  k = 10i64;                                            //~ ErrorFrozen
+  o.unwrap()(p)
+}
+
+fn optKeptGone(o: Option[&P]) Option[&i64] {
+  let k = 9i64;
+  o.map(Kept(&k))                                       //~ ErrorEscape
+}
+
+fn optKeptChanged(a: &P) i64 {
+  var k = 9i64;
+  let r = Some[&P](a).map(Kept(&k));
+  k = 10i64;                                            //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn optThenGone(o: Option[&P]) Option[&i64] {
+  let k = 9i64;
+  o.andThen(fn(x: &P) [c = &k] Option[&i64] { Some[&i64](c) })  //~ ErrorEscape
+}
+
+fn capMapGone(o: Option[&P]) Option[&i64] {
+  let k = 9i64;
+  o.map(fn(x: &P) &i64 { &k })                          //~ ErrorEscape
+}
+
+fn capMapLocalGone(o: Option[&P]) Option[&i64] {
+  let k = 9i64;
+  let c = &k;
+  o.map(fn(x: &P) &i64 { c })                           //~ ErrorEscape
+}
+
+fn capMapChanged(p: &P) i64 {
+  var k = 9i64;
+  let c = &k;
+  let r = Some[&P](p).map(fn(x: &P) &i64 { c });
+  k = 10i64;                                            //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn capDirectGone(p: &P) Option[&i64] {
+  let k = 9i64;
+  let g = fn(x: &P) Option[&i64] { Some[&i64](&k) };
+  g(p)                                                  //~ ErrorEscape
+}
+
+fn capDirectLocalGone(p: &P) Option[&i64] {
+  let k = 9i64;
+  let c = &k;
+  let g = fn(x: &P) Option[&i64] { Some[&i64](c) };
+  g(p)                                                  //~ ErrorEscape
+}
+
+fn capDirectChanged(p: &P) i64 {
+  var k = 9i64;
+  let c = &k;
+  let g = fn(x: &P) Option[&i64] { Some[&i64](c) };
+  let r = g(p);
+  k = 10i64;                                            //~ ErrorFrozen
+  *r.unwrap()
+}
+
+fn capResultGone(p: &P) Result[&i64, i32] {
+  let k = 9i64;
+  let c = &k;
+  let g = fn(x: &P) Result[&i64, i32] { Ok[&i64, i32](c) };
+  g(p)                                                  //~ ErrorEscape
+}
