@@ -6,8 +6,8 @@
 // material, sensor flag, filter or joint gets new points, so does a pair deeper
 // than 5 mm, sensor events come in the same order, and two runs of a scene agree
 // exactly. The four moving scenes are run with reuse off (recycleDistance 0) and
-// with the default, and both are printed; the changes, the deep pair and the two
-// runs are checked with it on.
+// with the default, and both are printed; the spinning ball, the changes, the
+// deep pair and the two runs are checked with it on.
 
 mod recycle;
 
@@ -34,7 +34,7 @@ fn still(w: &uni World, recycle: f32) {
 // ---------------------------------------------------------------------------
 // A box with its centre just past the edge of a ledge: the step it has fallen
 
-fn ledge(recycle: f32, past: f32) i32 {
+fn ledge(recycle: f32, past: f32, used: &uni i32) i32 {
   var w = World.make();
   still(&uni w, recycle);
   let ledgeS = w.addShape(Shape.single(Prim.box(Vec3(1., 1., 1.))));
@@ -44,6 +44,7 @@ fn ledge(recycle: f32, past: f32) i32 {
   var s = 0;
   while s < 900 {
     w.step(1. / 60.);
+    if w.lastRecycled > 0usize { *used = *used + 1; }
     if w.positionOf(box).y < 0. { return s; }
     s = s + 1;
   }
@@ -54,11 +55,14 @@ fn testLedge() {
   var i = 0;
   while i < 2 {
     let past: f32 = if i == 0 { 0.02 } else { 0.01 };
-    let off = ledge(0., past);
-    let on = ledge(0.01, past);
-    print <- "ledge, ", mm(past), " mm past: falls at step ", off, " without reuse, ", on, " with\n";
+    var offUsed = 0;
+    var onUsed = 0;
+    let off = ledge(0., past, &uni offUsed);
+    let on = ledge(0.01, past, &uni onUsed);
+    print <- "ledge, ", mm(past), " mm past: falls at step ", off, " without reuse, ", on, " with, kept on ", offUsed, "/", onUsed, " steps\n";
     expectBool(off < 900, true, "the box falls");
     expectBool(on - off <= 2 && off - on <= 2, true, "at the step it did, within two");
+    expectBool(offUsed == 0 && onUsed > 10, true, "and its points were kept on the way");
     i = i + 1;
   }
 }
