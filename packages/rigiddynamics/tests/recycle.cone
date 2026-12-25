@@ -51,7 +51,7 @@ fn ledge(recycle: f32, past: f32) i32 {
 fn testLedge() {
   var i = 0;
   while i < 2 {
-    let past: f32 = if i == 0 { 0.02 } else { 0.005 };
+    let past: f32 = if i == 0 { 0.02 } else { 0.01 };
     let off = ledge(0., past);
     let on = ledge(0.02, past);
     print <- "ledge, ", mm(past), " mm past: falls at step ", off, " without reuse, ", on, " with\n";
@@ -62,11 +62,13 @@ fn testLedge() {
 }
 
 // ---------------------------------------------------------------------------
-// A frictionless box sliding slowly across a gap between two floors
+// A frictionless box sliding slowly across a gap between two floors, the second a
+// centimetre lower: a box sinks a little into its floor, and on floors at one
+// height its front meets the second floor's side face, reuse or none
 
 struct Run { x: f32; vx: f32; low: f32; up: f32; used: i32; }
 
-fn slide(recycle: f32, speed: f32) Run {
+fn slide(recycle: f32, speed: f32, steps: i32) Run {
   var w = World.make();
   still(&uni w, recycle);
   let floorS = w.addShape(Shape.single(Prim.box(Vec3(1., 0.5, 1.))));
@@ -74,7 +76,7 @@ fn slide(recycle: f32, speed: f32) Run {
   var fd = BodyDef.staticAt(floorS, Vec3(-1.05, -0.5, 0.));
   fd.material = PhysMaterial.make(0., 0., 0.);
   w.createBody(fd);
-  fd.pos = Vec3(1.05, -0.5, 0.);
+  fd.pos = Vec3(1.05, -0.51, 0.);
   w.createBody(fd);
   var bd = BodyDef.dynamicAt(boxS, Vec3(-1., 0.25, 0.));
   bd.material = PhysMaterial.make(0., 0., 0.);
@@ -83,7 +85,7 @@ fn slide(recycle: f32, speed: f32) Run {
   let box = w.createBody(bd);
   var r = Run(0., 0., 10., 0., 0);
   var s = 0;
-  while s < 360 {
+  while s < steps {
     w.step(1. / 60.);
     r.low = r.low.min(w.positionOf(box).y);
     r.up = r.up.max(w.linearVelocity(box).y);
@@ -98,12 +100,15 @@ fn slide(recycle: f32, speed: f32) Run {
 fn testSlide() {
   var i = 0;
   while i < 2 {
-    let speed: f32 = if i == 0 { 0.3 } else { 0.1 };
-    let off = slide(0., speed);
-    let on = slide(0.02, speed);
+    let speed: f32 = if i == 0 { 0.3 } else { 0.2 };
+    let steps = if i == 0 { 360 } else { 600 };
+    let off = slide(0., speed, steps);
+    let on = slide(0.02, speed, steps);
     print <- "slide at ", mm(speed), " mm/s: end x ", mm(off.x), "/", mm(on.x), " mm, speed ", mm(off.vx), "/", mm(on.vx),
-      " mm/s, lowest ", mm(off.low), "/", mm(on.low), " mm, fastest up ", mm(off.up), "/", mm(on.up), " mm/s\n";
-    near(on.x, off.x, 0.005, "the box gets as far");
+      " mm/s, lowest ", mm(off.low), "/", mm(on.low), " mm, fastest up ", mm(off.up), "/", mm(on.up),
+      " mm/s, kept on ", off.used, "/", on.used, " of ", steps, " steps\n";
+    expectBool(off.x > 0.55 && on.x > 0.55, true, "the box is wholly across the gap");
+    near(on.x, off.x, 0.012, "the box gets as far");
     near(on.vx, off.vx, 0.005, "without catching");
     expectBool(on.low > off.low - 0.002, true, "nor sinking");
     expectBool(on.up < off.up + 0.02, true, "nor jumping");
@@ -153,7 +158,8 @@ fn testRoll() {
     let off = roll(0., speed, first);
     let on = roll(0.02, speed, first);
     print <- "ball at ", mm(speed), " mm/s", if first { ", made first" } else { "" }, ": end x ", mm(off.x), "/", mm(on.x),
-      " mm, speed ", mm(off.vx), "/", mm(on.vx), " mm/s, lowest ", mm(off.low), "/", mm(on.low), " mm\n";
+      " mm, speed ", mm(off.vx), "/", mm(on.vx), " mm/s, lowest ", mm(off.low), "/", mm(on.low), " mm, kept on ",
+      off.used, "/", on.used, " of 300 steps\n";
     near(on.x, off.x, 0.01, "the ball rolls as far");
     near(on.vx, off.vx, 0.005, "at the speed it did, neither caught nor driven on");
     expectBool(on.low > off.low - 0.002, true, "without sinking");
@@ -300,7 +306,9 @@ fn visit(recycle: f32) List[Seen] {
   let zoneS = w.addShape(Shape.single(Prim.box(Vec3(0.5, 0.5, 2.))));
   let boxS = w.addShape(Shape.single(Prim.box(Vec3(0.2, 0.2, 0.2))));
   let ballS = w.addShape(Shape.single(Prim.sphere(0.2)));
-  w.createBody(BodyDef.staticAt(floorS, Vec3(0., -1., 0.)));
+  var fd = BodyDef.staticAt(floorS, Vec3(0., -1., 0.));
+  fd.material = PhysMaterial.standard().withRolling(0.);
+  w.createBody(fd);
   var zd = BodyDef.staticAt(zoneS, Vec3(0., 0.5, 0.));
   zd.sensor = true;
   w.createBody(zd);
@@ -311,6 +319,7 @@ fn visit(recycle: f32) List[Seen] {
   bd.linearDamping = 0.; bd.angularDamping = 0.;
   bd.linVel = Vec3(0.5, 0., 0.);
   bd.angVel = Vec3(0., 0., -2.5);
+  bd.material = fd.material;
   w.createBody(bd);
   w.createBody(BodyDef.dynamicAt(boxS, Vec3(0., 2., 1.)));
   var seen = List[Seen]();

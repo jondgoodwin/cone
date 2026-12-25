@@ -29,7 +29,24 @@ struct PairRecord {
   shapeB: u32;
   sensorA: bool;
   sensorB: bool;
+  round: bool;      // whether either shape has a curved surface, over which a contact point moves as it rolls
 }
+
+// The widest gap, in metres, across which a manifold is kept
+const keptGap = 0.001f;
+
+// Whether a shape has a curved surface
+fn isRound(s: &Shape) bool {
+  if !s.isCompound() { return isRoundKind(s.prim.kind); }
+  var i = 0usize;
+  while i < s.leaves.len() {
+    if isRoundKind(s.leaves[i].prim.kind) { return true; }
+    i = i + 1usize;
+  }
+  false
+}
+
+fn isRoundKind(kind: i32) bool { kind == KSphere || kind == KCapsule || kind == KCylinder }
 
 // How far a point of the smaller body, at most `radius` from its centre, may have moved relative to the larger since `r`
 fn drift(r: &PairRecord, pos: Vec3, rot: Quat, radius: f32) f32 {
@@ -39,18 +56,35 @@ fn drift(r: &PairRecord, pos: Vec3, rot: Quat, radius: f32) f32 {
 }
 
 // Places the points of a manifold found on an earlier step where the two bodies now are, and returns the middle of its
-// first point. `larger` is the orientation of the body whose frame holds the normal.
-fn keepPoints(c: &uni Contact, xfA: Rigid, xfB: Rigid, larger: Quat, posA: Vec3, posB: Vec3) Vec3 {
+// first point. `larger` is the orientation of the body whose frame holds the normal. The depth comes from the two points
+// held in the bodies' frames. So do the arms, from the middle of the two, when both shapes are flat-faced. On a round
+// shape the held points stay behind a contact that rolls on, and arms to them would drive the body on: there the arms
+// are those found, turned with the larger body.
+fn keepPoints(c: &uni Contact, r: &PairRecord, aLarger: bool, xfA: Rigid, xfB: Rigid, larger: Quat,
+    posA: Vec3, posB: Vec3, comA: Vec3, comB: Vec3) Vec3 {
   c.normal = larger * c.keptNormal;
   var first = zero3();
   var k = 0usize;
   while k < c.count {
-    let onA = xfA.apply(c.pts[k].spot);
-    let onB = xfB.apply(c.pts[k].spotB);
-    let pnt = (onA + onB) * 0.5;
+    let spotA = c.pts[k].spot;
+    let spotB = c.pts[k].spotB;
+    let onA = xfA.apply(spotA);
+    let onB = xfB.apply(spotB);
     c.pts[k].depth = (onA - onB).dot(c.normal);
-    c.pts[k].rA = pnt - posA;
-    c.pts[k].rB = pnt - posB;
+    let pnt = (onA + onB) * 0.5;
+    if r.round {
+      // the middle of the two points as they were found, from the larger body's centre of mass, in its frame
+      let largeArm = if aLarger { spotA - comA } else { spotB - comB };
+      let smallArm = if aLarger { spotB - comB } else { spotA - comA };
+      let mid = (largeArm + r.pos + r.rot * smallArm) * 0.5;
+      let fromLarge = larger * mid;
+      let fromSmall = larger * (mid - r.pos);
+      c.pts[k].rA = if aLarger { fromLarge } else { fromSmall };
+      c.pts[k].rB = if aLarger { fromSmall } else { fromLarge };
+    } else {
+      c.pts[k].rA = pnt - posA;
+      c.pts[k].rB = pnt - posB;
+    }
     if k == 0usize { first = pnt; }
     k = k + 1usize;
   }
@@ -865,6 +899,20 @@ pub struct World {
     isAwakeDynamic(b) || isMovingKinematic(b)
   }
 
+  // Whether every manifold in cache[from..end] has its surfaces closer than keptGap. A manifold across a wider gap took
+  // its normal from where the shapes stood, and kept, it would stop a body at an edge that it has come to pass over.
+  fn allClose(self: &, from: usize, end: usize) bool {
+    var g = from;
+    while g < end {
+      var deepest = -bigNumber;
+      var k = 0usize;
+      while k < cache[g].count { deepest = deepest.max(cache[g].pts[k].depth); k = k + 1usize; }
+      if deepest < -keptGap { return false; }
+      g = g + 1usize;
+    }
+    true
+  }
+
   /// Runs the third phase of a step: finds the contacts of the pairs the broad phase found, matches them to the last step's and makes the events.
   pub fn updateContacts(self: &uni, dt: f32) {
     bp.pairs(&uni pairs);
@@ -928,14 +976,16 @@ pub struct World {
             let r = &records[ri];
             kept = r.stampA == stampA && r.stampB == stampB && r.shapeA == bA.shape && r.shapeB == bB.shape
               && r.sensorA == bA.sensor && r.sensorB == bB.sensor
-              && drift(r, relPos, relRot, if aLarger { bB.radius } else { bA.radius }) <= r.limit;
+              && drift(r, relPos, relRot, if aLarger { bB.radius } else { bA.radius }) <= r.limit
+              && self.allClose(oldIdx, groupEnd);
           }
           if kept {
             recordsNext.push(*records[ri]);
             lastRecycled = lastRecycled + 1usize;
           } else {
             recordsNext.push(PairRecord(a, b, relPos, relRot, recycle.min(margin), stampA, stampB,
-              bA.shape, bB.shape, bA.sensor, bB.sensor));
+              bA.shape, bB.shape, bA.sensor, bB.sensor,
+              isRound(&shapes[usize.from(bA.shape)]) || isRound(&shapes[usize.from(bB.shape)])));
           }
         }
         out.clear();
@@ -965,7 +1015,7 @@ pub struct World {
             var first = zero3();                   // the middle of the manifold's first point, for the event
             if kept {
               c = *cache[oldIdx + m];
-              first = keepPoints(&uni c, xfA, xfB, larger, bA.pos, bB.pos);
+              first = keepPoints(&uni c, &records[ri], aLarger, xfA, xfB, larger, bA.pos, bB.pos, bA.comLocal, bB.comLocal);
             } else {
               let mf = &prep[m];
               c.partA = mf.partA; c.partB = mf.partB; c.subA = mf.subA; c.subB = mf.subB;
