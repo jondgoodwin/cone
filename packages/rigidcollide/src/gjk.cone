@@ -243,7 +243,8 @@ pub fn gjk(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, maxDist: f32) GjkResult {
     lam = cl.lam;
     if cl.inside { hit = true; break; }
     // In exact arithmetic the distance falls with every vertex: one that does not lower it is the rounding floor,
-    // and the search would add and drop the same vertex until it ran out of turns
+    // and the search would add and drop the same vertex until it ran out of turns. This stop is for speed: no
+    // answer depends on it
     if v.lengthSquared() >= v2 { break; }
   }
   // Stopped with the nearest point within the rounding of the difference's own size
@@ -273,42 +274,15 @@ struct EFace {
   n: Vec3;
   dist: f32;
   alive: bool;
-  // No area to have a normal: never alive, so a hole in the polytope; dist is how far off the origin it is
-  flat: bool;
 }
 
 fn makeEFace(w: &List[Vec3], i: usize, j: usize, k: usize) EFace {
   let wi = *w[i];
-  let wj = *w[j];
-  let wk = *w[k];
-  let c = (wj - wi).cross(wk - wi);
+  let c = (*w[j] - wi).cross(*w[k] - wi);
   let l = c.length();
-  if l < 1.0e-12 {
-    // the face is a segment: its longest side
-    var p = wi;
-    var q = wj;
-    if (wk - wi).lengthSquared() > (q - p).lengthSquared() { q = wk; }
-    if (wk - wj).lengthSquared() > (q - p).lengthSquared() { p = wj; q = wk; }
-    let t = segWeights(p, q);
-    return EFace(i, j, k, Vec3(1., 0., 0.), (p * t[0usize] + q * t[1usize]).length(), false, true);
-  }
+  if l < 1.0e-12 { return EFace(i, j, k, Vec3(1., 0., 0.), 0., false); }
   let n = c * (1. / l);
-  EFace(i, j, k, n, n.dot(wi).max(0.), true, false)
-}
-
-// Whether a face with no area, made in any turn, lies nearer the origin than every face with one: the nearest face
-// is then a hole, and the nearest live one may be on the far side
-fn holeNearest(faces: &List[EFace]) bool {
-  var live = bigNumber;
-  var flat = bigNumber;
-  var i = 0usize;
-  while i < faces.len() {
-    let fc = faces[i];
-    if fc.alive { live = live.min(fc.dist); }
-    if fc.flat { flat = flat.min(fc.dist); }
-    i = i + 1usize;
-  }
-  flat < live - 1.0e-4
+  EFace(i, j, k, n, n.dot(wi).max(0.), true)
 }
 
 /// What [`epa`] found: how the cores of two overlapping prims are best pushed apart.
@@ -361,7 +335,7 @@ fn completeSimplex(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, s: &uni Simplex) bo
 /// Returns the penetration of two overlapping convex prims' cores, growing the simplex that [`gjk`] ended with.
 ///
 /// It fails (`ok` false) if no tetrahedron round the origin can be built, as when a core is flat and the shapes only touch,
-/// and when the search breaks down and no face it holds can be trusted.
+/// and when its turns run out with a broken polytope, whose face answers nothing.
 pub fn epa(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, start: Simplex) EpaResult {
   var s = start;
   let none = EpaResult(false, Vec3(0., 1., 0.), 0., Vec3(0., 0., 0.), Vec3(0., 0., 0.));
@@ -384,7 +358,6 @@ pub fn epa(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, start: Simplex) EpaResult {
     faces.push(fc);
     f = f + 1usize;
   }
-  if holeNearest(&faces) { return none; }
   var best = 0usize;
   var lastDist = 0.f;
   var chosen = *faces[0usize];
@@ -458,8 +431,6 @@ pub fn epa(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, start: Simplex) EpaResult {
       faces.push(makeEFace(&w, *ha[k], *hb[k], vi));
       k = k + 1usize;
     }
-    // no going on with a hole where the nearest face is: the last good face answers
-    if holeNearest(&faces) { break; }
   }
   let bf = chosen;
   // Out of turns with the difference still reaching far past the face: the polytope is broken (the origin at a
@@ -531,7 +502,7 @@ pub fn convexPenetration(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, maxGap: f32) 
     // beyond that is EPA having lost its way on a thin or very large core (one box on a flat
     // triangle came out 2.7 m deep when the box is 0.87 m across)
     let wid = coreWidth(a, xa, e.normal) + coreWidth(b, xb, e.normal);
-    if e.depth <= wid + 1.0e-3 * wid + 1.0e-4 && !deeperThanLine(a, xa, b, xb, e.depth, 1.0e-3 * wid + 1.0e-3) {
+    if e.depth <= wid + 1.0e-3 * wid + 1.0e-4 {
       return Penetration(true, e.normal, e.depth + ra + rb, e.pa + e.normal * ra, e.pb - e.normal * rb);
     }
   }
@@ -548,14 +519,19 @@ fn coreWidth(p: &Prim, x: Rigid, n: Vec3) f32 {
   supportWorld(p, x, n).dot(n) + supportWorld(p, x, -n).dot(-n)
 }
 
-// Whether a depth is more than the cores can overlap. The overlap along any direction is never less than the true
-// depth, so a depth past the overlap along the line between the two bodies is wrong, whatever gave it. `slack` allows
-// for rounding
-fn deeperThanLine(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, depth: f32, slack: f32) bool {
+// How far two prims overlap along the line from the first to the second, rounding radii included; huge when both
+// sit at one point and there is no line
+fn overlapOnLine(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid) f32 {
   let between = xb.pos - xa.pos;
-  if between.lengthSquared() <= 1.0e-10 { return false; }
+  if between.lengthSquared() <= 1.0e-10 { return bigNumber; }
   let n = between.normalize();
-  depth > supportWorld(a, xa, n).dot(n) - supportWorld(b, xb, -n).dot(n) + slack
+  supportWorld(a, xa, n).dot(n) - supportWorld(b, xb, -n).dot(n) + a.coreRadius() + b.coreRadius()
+}
+
+// The answer of the least overlap among the axes penetrationByAxes tries, n one of them
+fn leastOnAxes(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, n: Vec3) Penetration {
+  let z = Vec3(0., 0., 0.);
+  penetrationByAxes(a, xa, b, xb, EpaResult(true, n, 0., z, z), a.coreRadius(), b.coreRadius())
 }
 
 // The fallback when EPA fails: the least overlap of the two cores along a few candidate axes

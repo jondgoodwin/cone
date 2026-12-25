@@ -467,6 +467,19 @@ fn facePoint(q: Vec3, r0: Vec3, n: Vec3, fu: Vec3, refIsA: bool) ContactPoint {
 fn collideGeneric(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, margin: f32) Manifold {
   let p = convexPenetration(a, xa, b, xb, margin);
   if !p.hit { return emptyManifold(); }
+  let m = contactAlong(a, xa, b, xb, p, margin);
+  // With a right normal no point is deeper than the true depth, which is never more than the overlap along any
+  // direction, the line between the bodies among them; 1 mm and 0.1% are left for rounding
+  let line = overlapOnLine(a, xa, b, xb);
+  if m.deepest() <= line + 1.0e-3 + 1.0e-3 * line.abs() { return m; }
+  // Deeper, so wrong: clip again along the least overlap among a few axes, p's normal one of them
+  let q = leastOnAxes(a, xa, b, xb, p.normal);
+  if !q.hit { return emptyManifold(); }
+  contactAlong(a, xa, b, xb, q, margin)
+}
+
+// The contact at p's normal: the two supporting faces clipped, or p's one point
+fn contactAlong(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, p: Penetration, margin: f32) Manifold {
   let fa = supportingFace(a, xa, p.normal);
   let fb = supportingFace(b, xb, -p.normal);
   if fa.n >= 3usize || fb.n >= 3usize {

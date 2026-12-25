@@ -4,8 +4,8 @@
 // about 1 m for the small bodies of a heap.
 //
 // `testPairs` holds pairs taken from a heap of 1000 small bodies; `testSweep` places pairs of every convex kind,
-// turned and placed at random from a fixed seed, from 5 mm apart to 5 mm overlapped. Neither shares any code with
-// GJK or EPA to know the answer: the overlap of two convex shapes along a unit direction n is
+// turned and placed at random from a fixed seed, from 5 mm apart to 5 mm overlapped; `testDeep` holds a deep pair
+// whose clipped contact came out too deep. None shares any code with GJK or EPA to know the answer: the overlap of two convex shapes along a unit direction n is
 // support_a(n) . n + support_b(-n) . n, and the true depth is the least of it over every n.
 
 mod epanormal;
@@ -131,6 +131,38 @@ fn testPairs() {
   checkPair(&box, Rigid(Vec3(-5.400379, 0.7016371, -0.054268308), Quat(0.79080766, -0.054104745, -0.46667698, 0.39231193)),
     &cyl, Rigid(Vec3(-4.7289267, 0.5163455, -0.10413762), Quat(0.6032676, 0.64967525, 0.10144158, -0.45133138)),
     "box, cylinder (step 382)");
+}
+
+// ---- a deep pair ----
+
+// A cylinder and a hull well into each other. EPA's answer is good, but clipping the faces at its normal puts a point
+// 0.64 m deep, past the 0.45 m the two overlap along the line between them. The depth given is no more than that
+// overlap, and no less than the true depth.
+fn testDeep() {
+  let cyl = Shape.single(Prim.cylinder(0.31968263, 0.25885347));
+  var pts = List[Vec3]();
+  pts.push(Vec3(-0.05760151, -0.28019103, 0.1403963));
+  pts.push(Vec3(0.09477475, 0.1281713, -0.29313773));
+  pts.push(Vec3(0.23860359, -0.25773105, 0.16982028));
+  pts.push(Vec3(-0.088949636, -0.015782297, -0.12550962));
+  pts.push(Vec3(-0.0808205, 0.22119385, 0.20387006));
+  pts.push(Vec3(-0.22637087, -0.27630338, -0.15452228));
+  pts.push(Vec3(-0.011295199, -0.046882093, 0.28421175));
+  pts.push(Vec3(0.20956212, -0.26340845, -0.1512248));
+  pts.push(Vec3(0.005289674, 0.22624022, -0.027267665));
+  pts.push(Vec3(0.21796483, -0.19501963, -0.05411589));
+  let hull = Shape.single(convexHull(pts.view()));
+  let xc = Rigid(Vec3(0., 0., 0.), Quat(0.11702317, -0.06151697, 0.71685916, -0.68456864));
+  let xh = Rigid(Vec3(0.08334406, -0.00095269684, -0.03934219), Quat(-0.06422482, 0.019212704, -0.16212031, 0.9844913));
+  let line = overlapAlong(&cyl.prim, xc, &hull.prim, xh, (xh.pos - xc.pos).normalize());
+  let truth = leastOverlap(&cyl.prim, xc, &hull.prim, xh);
+  var order = 0;
+  while order < 2 {
+    let h = if order == 0 { contact(&cyl, xc, &hull, xh, 0.01) } else { contact(&hull, xh, &cyl, xc, 0.01) };
+    expectBool(h.hit && h.depth <= line + 0.001 + 0.001 * line, true, "deep cylinder, hull: no deeper than the line");
+    expectBool(h.depth >= truth - 0.01, true, "deep cylinder, hull: no shallower than the truth");
+    order = order + 1;
+  }
 }
 
 // ---- the sweep ----
@@ -278,6 +310,7 @@ fn testSweep() {
 
 fn main() i32 {
   testPairs();
+  testDeep();
   testSweep();
   done()
 }
