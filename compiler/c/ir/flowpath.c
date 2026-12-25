@@ -2750,6 +2750,7 @@ static int pwHoldsClosure(INode *type, int depth) {
     case FloatNbrTag:
     case VoidTag:
     case FnSigTag:
+    case EnumTag:   // the tag of an enum, as 'Option' and 'Result' are
         return 0;
     case RefTag:
     case ArrayRefTag:
