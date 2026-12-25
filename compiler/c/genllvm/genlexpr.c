@@ -754,26 +754,21 @@ static LLVMValueRef genlXgetbv(GenState *gen, LLVMBuilderRef b) {
     return LLVMBuildCall2(b, asmtype, asmfn, &arg, 1, "xcr0");
 }
 
-static LLVMValueRef genlCpuFeatures(GenState *gen) {
-    LLVMValueRef fn = LLVMGetNamedFunction(gen->module, "cone.cpufeatures");
-    if (fn)
-        return fn;
+static void genlFnAttribute(GenState *gen, LLVMValueRef fn, const char *name) {
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
+        LLVMCreateEnumAttribute(gen->context, LLVMGetEnumAttributeKindForName(name, strlen(name)), 0));
+}
+
+// Asks 'cpuid', keeps the mask in 'cache' and answers it
+static LLVMValueRef genlCpuFeaturesAsk(GenState *gen, LLVMValueRef cache) {
     LLVMTypeRef i32 = LLVMInt32TypeInContext(gen->context);
     LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
-    fn = LLVMAddFunction(gen->module, "cone.cpufeatures", LLVMFunctionType(i64, NULL, 0, 0));
+    LLVMValueRef fn = LLVMAddFunction(gen->module, "cone.cpufeatures.ask", LLVMFunctionType(i64, NULL, 0, 0));
     LLVMSetLinkage(fn, LLVMInternalLinkage);
-    LLVMValueRef cache = LLVMAddGlobal(gen->module, i64, "cone.cpufeatures.cache");
-    LLVMSetLinkage(cache, LLVMInternalLinkage);
-    LLVMSetInitializer(cache, LLVMConstInt(i64, 0, 0));
+    genlFnAttribute(gen, fn, "noinline");
+    genlFnAttribute(gen, fn, "cold");
     LLVMBuilderRef b = LLVMCreateBuilderInContext(gen->context);
-    LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(gen->context, fn, "entry");
-    LLVMBasicBlockRef known = LLVMAppendBasicBlockInContext(gen->context, fn, "known");
     LLVMBasicBlockRef ask = LLVMAppendBasicBlockInContext(gen->context, fn, "ask");
-    LLVMPositionBuilderAtEnd(b, entry);
-    LLVMValueRef cached = LLVMBuildLoad2(b, i64, cache, "cached");
-    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntNE, cached, LLVMConstInt(i64, 0, 0), "isknown"), known, ask);
-    LLVMPositionBuilderAtEnd(b, known);
-    LLVMBuildRet(b, cached);
     LLVMPositionBuilderAtEnd(b, ask);
     LLVMValueRef maxleaf = genlCpuid(gen, b, 0, 0);     // leaf 0's eax
     LLVMValueRef ecx1 = genlCpuid(gen, b, 1, 2);        // leaf 1's ecx
@@ -823,6 +818,35 @@ static LLVMValueRef genlCpuFeatures(GenState *gen) {
     }
     LLVMBuildStore(b, mask, cache);
     LLVMBuildRet(b, mask);
+    LLVMDisposeBuilder(b);
+    return fn;
+}
+
+// The mask, from the cache once it is there. Always inlined, so that 'cpuHas'
+// in a function called for a few bytes costs a load and a test, not a call
+static LLVMValueRef genlCpuFeatures(GenState *gen) {
+    LLVMValueRef fn = LLVMGetNamedFunction(gen->module, "cone.cpufeatures");
+    if (fn)
+        return fn;
+    LLVMTypeRef i64 = LLVMInt64TypeInContext(gen->context);
+    fn = LLVMAddFunction(gen->module, "cone.cpufeatures", LLVMFunctionType(i64, NULL, 0, 0));
+    LLVMSetLinkage(fn, LLVMInternalLinkage);
+    genlFnAttribute(gen, fn, "alwaysinline");
+    LLVMValueRef cache = LLVMAddGlobal(gen->module, i64, "cone.cpufeatures.cache");
+    LLVMSetLinkage(cache, LLVMInternalLinkage);
+    LLVMSetInitializer(cache, LLVMConstInt(i64, 0, 0));
+    LLVMValueRef askfn = genlCpuFeaturesAsk(gen, cache);
+    LLVMBuilderRef b = LLVMCreateBuilderInContext(gen->context);
+    LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(gen->context, fn, "entry");
+    LLVMBasicBlockRef known = LLVMAppendBasicBlockInContext(gen->context, fn, "known");
+    LLVMBasicBlockRef unknown = LLVMAppendBasicBlockInContext(gen->context, fn, "unknown");
+    LLVMPositionBuilderAtEnd(b, entry);
+    LLVMValueRef cached = LLVMBuildLoad2(b, i64, cache, "cached");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntNE, cached, LLVMConstInt(i64, 0, 0), "isknown"), known, unknown);
+    LLVMPositionBuilderAtEnd(b, known);
+    LLVMBuildRet(b, cached);
+    LLVMPositionBuilderAtEnd(b, unknown);
+    LLVMBuildRet(b, LLVMBuildCall2(b, LLVMGlobalGetValueType(askfn), askfn, NULL, 0, "asked"));
     LLVMDisposeBuilder(b);
     return fn;
 }
