@@ -32,8 +32,9 @@ struct PairRecord {
   round: bool;      // whether either shape has a curved surface, over which a contact point moves as it rolls
 }
 
-// The widest gap, in metres, across which a manifold is kept
+// The widest gap and the deepest overlap, in metres, at which a manifold is kept
 const keptGap = 0.001f;
+const keptDeep = 0.005f;
 
 // Whether a shape has a curved surface
 fn isRound(s: &Shape) bool {
@@ -899,15 +900,16 @@ pub struct World {
     isAwakeDynamic(b) || isMovingKinematic(b)
   }
 
-  // Whether every manifold in cache[from..end] has its surfaces closer than keptGap. A manifold across a wider gap took
-  // its normal from where the shapes stood, and kept, it would stop a body at an edge that it has come to pass over.
-  fn allClose(self: &, from: usize, end: usize) bool {
+  // Whether every manifold in cache[from..end] has its surfaces closer than keptGap and overlapping by no more than
+  // keptDeep. A manifold across a wider gap took its normal from where the shapes stood, and kept, it would stop a body
+  // at an edge that it has come to pass over. A deeper one is of a pair still settling, which needs fresh points most.
+  fn mayKeep(self: &, from: usize, end: usize) bool {
     var g = from;
     while g < end {
       var deepest = -bigNumber;
       var k = 0usize;
       while k < cache[g].count { deepest = deepest.max(cache[g].pts[k].depth); k = k + 1usize; }
-      if deepest < -keptGap { return false; }
+      if deepest < -keptGap || deepest > keptDeep { return false; }
       g = g + 1usize;
     }
     true
@@ -977,7 +979,7 @@ pub struct World {
             kept = r.stampA == stampA && r.stampB == stampB && r.shapeA == bA.shape && r.shapeB == bB.shape
               && r.sensorA == bA.sensor && r.sensorB == bB.sensor
               && drift(r, relPos, relRot, if aLarger { bB.radius } else { bA.radius }) <= r.limit
-              && self.allClose(oldIdx, groupEnd);
+              && self.mayKeep(oldIdx, groupEnd);
           }
           if kept {
             recordsNext.push(*records[ri]);
