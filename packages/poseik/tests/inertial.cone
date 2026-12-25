@@ -1,0 +1,317 @@
+// Inertialization (inertial.cone's Inertializer), on the humanoid skeleton
+// (19 bones). Bone 1 (the spine) turns about x and bone 0 (the pelvis) moves
+// up; the other bones hold the rest pose.
+//
+// The spring: an offset x with velocity v decays with y = 2 ln 2 / halflife:
+// j = v + x y, x(t) = e^-yt (x + j t). A switch measures x and v from the
+// last output and its velocity, then decays by the frame's dt.
+//
+// 1. No jump at a switch (step 1/960 s, halflife 0.2 s, so y = 6.93). The
+//    spine turns at 2 rad/s and the pelvis rises at 1 m/s; the switch is to a
+//    pose 90 degrees and 0.5 m away, first a still one, then one turning at
+//    2 rad/s the other way while the pelvis sinks at 0.5 m/s. The change on
+//    the switch frame differs from the change on the frame before (vOut dt)
+//    by at most 5%. It is not zero because the spring moves the switch frame
+//    by up to (y*y*|x|/2 + y*|v|) dt dt: spine x = 1.571, v = 2 (still) is
+//    2.7% of the step, v = 4 (turning) 3.4%. A switch that measured the offset
+//    against the new pose as it is now, not a frame ago, is 100% off in the
+//    turning run. Printed beside each, the old behaviour (blendPoses from the
+//    frozen pose over 4 halflives): about 100% off.
+// 2. A switch in the middle of a switch: one halflife on (the offset about
+//    half settled), switch to a third pose, checked the same way.
+// 3. Settling: still to still, 90 degrees and 0.2 m. After t the fraction left
+//    is (1 + y t) e^-yt. At 4 halflives y t = 8 ln 2: (1 + 5.545) / 256 =
+//    0.02557 (at most 3%). At 8 halflives y t = 16 ln 2: (1 + 11.09) / 65536
+//    = 0.000184, which is 0.00029 rad and 0.000037 m.
+// 4. Shortest arc: from angle 0 to 179 degrees the spine turns up to 179; to
+//    181 (which is -179) it turns down to -179. Neither passes 180.
+// 5. No switch ever: the output is the target.
+// 6. One update of 0.5 s at halflife 0.05 s (y t = 13.9): within the
+//    8-halflife bound, never past the target.
+// 7. dt 0 and halflife 0.
+
+mod inertial;
+
+import testing use *;
+import stdio use print, printStr;
+import collections use List;
+import geomath use *;
+import bonepose use *;
+import poseik use *;
+
+fn near(got: f32, want: f32, within: f32, label: &Array[u8]) bool {
+  expectFloat(f64.from(got), f64.from(want), f64.from(within), label)
+}
+
+// The rest pose with the pelvis 'lift' metres up and the spine turned 'spine'
+// radians about x
+fn variant(rest: &Pose, lift: f32, spine: f32) Pose {
+  var p = rest.clone();
+  let t = (*p.locals[0usize]).translation;
+  p.setTranslation(0usize, Vec3(t.x, t.y + lift, t.z));
+  p.setRotation(1usize, Quat.angleAxis(spine, Vec3(1., 0., 0.)));
+  p
+}
+
+fn pelvisY(p: &Pose) f32 { (*p.locals[0usize]).translation.y }
+
+// An angle brought into -pi to pi
+fn wrap(a: f32) f32 {
+  if a > pi { return a - 2. * pi; }
+  if a < -pi { return a + 2. * pi; }
+  a
+}
+
+// The spine's turn about x
+fn spine(p: &Pose) f32 {
+  let q = p.rotation(1usize);
+  wrap(2. * atan2(q.x, q.w))
+}
+
+// A motion: the spine at 'a0 + spin t', the pelvis lifted 'l0 + rise t'
+struct Motion {
+  a0: f32;
+  spin: f32;
+  l0: f32;
+  rise: f32;
+
+  fn at(self: &, rest: &Pose, t: f32) Pose { variant(rest, l0 + rise * t, a0 + spin * t) }
+}
+
+// A fraction as a percentage to one decimal
+fn printPercent(v: f32) {
+  let tenths = u64.from(v * 1000. + 0.5);
+  print <- tenths / 10u64; print <- "."; print <- tenths % 10u64; print <- "%";
+}
+
+// A fraction as a whole percentage, for the old blend's, about 100%
+fn printWhole(v: f32) {
+  print <- u64.from(v * 100. + 0.5); print <- "%";
+}
+
+// How far this frame's change is from the frame before's, as a fraction of it
+fn offBy(change: f32, before: f32) f32 { (change - before).abs() / before.abs() }
+
+// Switches 'it', whose last two outputs are 'a' then 'b', to 'next' (its clock
+// starting now), checks the change on that frame against the frame before's,
+// prints it beside the old blend's, and returns the output
+fn switchCheck(it: &uni Inertializer, rest: &Pose, a: &Pose, b: &Pose, next: Motion, label: &Array[u8]) Pose {
+  let dt = 1.f / 960.;
+  let halflife = 0.2f;
+  let now = next.at(rest, 0.);
+  let soon = next.at(rest, dt);
+  let out = it.switchTo(&now, &soon, halflife, dt);
+  let turned = wrap(spine(b) - spine(a));
+  let rose = pelvisY(b) - pelvisY(a);
+  let spineOff = offBy(wrap(spine(&out) - spine(b)), turned);
+  let pelvisOff = offBy(pelvisY(&out) - pelvisY(b), rose);
+  expectBool(spineOff <= 0.05, true, label);
+  expectBool(pelvisOff <= 0.05, true, label);
+  // The old behaviour: a smoothstep cross-fade over 4 halflives from the pose frozen as it was
+  let old = blendPoses(b, &now, smoothstep(0., 1., dt / (4. * halflife)));
+  printStr(trust label as &str); print <- ": spine "; printPercent(spineOff); print <- " off, old blend ";
+  printWhole(offBy(wrap(spine(&old) - spine(b)), turned));
+  print <- "; pelvis "; printPercent(pelvisOff); print <- " off, old blend ";
+  printWhole(offBy(pelvisY(&old) - pelvisY(b), rose)); print <- "\n";
+  out
+}
+
+// Runs 'm' from its time 'from' for 'frames' frames of 'dt', keeping the last
+// two outputs in 'a' and 'b'
+fn run(it: &uni Inertializer, rest: &Pose, m: Motion, from: usize, frames: usize, a: &uni Pose, b: &uni Pose) {
+  let dt = 1.f / 960.;
+  var k = 0usize;
+  while k < frames {
+    let t = f32.from(from + k) * dt;
+    let target = m.at(rest, t);
+    *a = b.clone();
+    *b = it.update(&target, dt);
+    k = k + 1usize;
+  }
+}
+
+// Checks 1 and 2, to a still pose or to a turning one
+fn testSwitch(turning: bool) {
+  let s = humanoid(1.75);
+  let rest = s.restPose();
+  let dt = 1.f / 960.;
+  var it = Inertializer.make(&rest);
+  var a = rest.clone();
+  var b = rest.clone();
+  let first = Motion(0., 2., 0., 1.);
+  run(&uni it, &rest, first, 0usize, 96usize, &uni a, &uni b);
+  near(spine(&b), 190. * dt, 0.0001, "before the switch the spine follows the target");
+
+  // The second motion starts 90 degrees and 0.5 m on from where the output is
+  let second = Motion(spine(&b) + pi / 2., if turning { -2. } else { 0. },
+    pelvisY(&b) - 0.9275 + 0.5, if turning { -0.5 } else { 0. });
+  let out = switchCheck(&uni it, &rest, &a, &b, second,
+    if turning { "switch to a turning pose" } else { "switch to a still pose" });
+  a = b.clone();
+  b = out.clone();
+
+  // One halflife on (192 frames, the switch frame counted), about half settled
+  run(&uni it, &rest, second, 1usize, 191usize, &uni a, &uni b);
+  let goal = second.at(&rest, 191. * dt);
+  let left = wrap(spine(&goal) - spine(&b)).abs() / (pi / 2.);
+  expectBool(left > 0.4 && left < 0.6, true, "the first change is about half settled");
+
+  let third = Motion(spine(&b) - pi / 2., if turning { 2. } else { 0. },
+    pelvisY(&b) - 0.9275 - 0.4, if turning { 1. } else { 0. });
+  switchCheck(&uni it, &rest, &a, &b, third,
+    if turning { "a turning third pose mid-switch" } else { "a still third pose mid-switch" });
+}
+
+fn testSettle() {
+  let s = humanoid(1.75);
+  let rest = s.restPose();
+  let goal = variant(&rest, 0.2, pi / 2.);
+  let dt = 1.f / 60.;
+  var it = Inertializer.make(&rest);
+  it.update(&rest, dt);
+  it.update(&rest, dt);
+  var out = it.switchTo(&goal, &goal, 0.2, dt);
+  var k = 1usize;
+  while k < 48usize { out = it.update(&goal, dt); k = k + 1usize; }
+  let spineLeft = (pi / 2. - spine(&out)) / (pi / 2.);
+  let pelvisLeft = (pelvisY(&goal) - pelvisY(&out)) / 0.2;
+  expectBool(spineLeft <= 0.03, true, "after 4 halflives at most 3% of the turn is left");
+  expectBool(pelvisLeft <= 0.03, true, "and of the lift");
+  near(spineLeft, 0.02557, 0.0002, "as the spring says: (1 + 8 ln 2) / 256");
+  near(pelvisLeft, 0.02557, 0.0002, "for the translation too");
+  while k < 96usize { out = it.update(&goal, dt); k = k + 1usize; }
+  near(spine(&out), pi / 2., 0.001, "after 8 halflives under 0.001 rad");
+  near(pelvisY(&out), pelvisY(&goal), 0.0001, "and 0.0001 m");
+
+  // Past 20 halflives the offsets are dropped (before they reach the
+  // denormals): the pelvis's x, 0 in the target, then reads exactly 0. Left
+  // to decay it would still be about 2e-17 at these 30 halflives
+  var aside = rest.clone();
+  let t = (*aside.locals[0usize]).translation;
+  aside.setTranslation(0usize, Vec3(0.5, t.y, t.z));
+  var from = Inertializer.make(&aside);
+  from.update(&aside, dt);
+  var back = from.switchTo(&rest, &rest, 0.05, dt);
+  k = 1usize;
+  while k < 90usize { back = from.update(&rest, dt); k = k + 1usize; }
+  expectBool((*back.locals[0usize]).translation.x == 0., true, "past 20 halflives no offset is left");
+}
+
+// Switches from the rest to the spine at 'degrees' and follows it: it ends at
+// 'ends' degrees, having turned that way and never past 180
+fn testArc(degrees: f32, ends: f32) {
+  let s = humanoid(1.75);
+  let rest = s.restPose();
+  let goal = variant(&rest, 0., radians(degrees));
+  let dt = 1.f / 60.;
+  var it = Inertializer.make(&rest);
+  var last = it.update(&rest, dt);
+  var out = it.switchTo(&goal, &goal, 0.2, dt);
+  var turned: f32 = 0.;
+  var furthest: f32 = 0.;
+  var k = 0usize;
+  while k < 180usize {
+    turned = turned + wrap(spine(&out) - spine(&last));
+    furthest = furthest.max(turned.abs());
+    last = out.clone();
+    out = it.update(&goal, dt);
+    k = k + 1usize;
+  }
+  near(turned, radians(ends), 0.001, "it arrives the short way");
+  expectBool(furthest <= pi, true, "never past 180 degrees from where it began");
+}
+
+// The largest difference between any component of the two poses
+fn difference(a: &Pose, b: &Pose) f32 {
+  var worst: f32 = 0.;
+  var i = 0usize;
+  while i < a.count() {
+    let ta = *a.locals[i];
+    let tb = *b.locals[i];
+    worst = worst.max((ta.translation - tb.translation).length()).max((ta.scale - tb.scale).length());
+    let p = ta.rotation;
+    let q = tb.rotation;
+    worst = worst.max((p.x - q.x).abs()).max((p.y - q.y).abs()).max((p.z - q.z).abs()).max((p.w - q.w).abs());
+    i = i + 1usize;
+  }
+  worst
+}
+
+fn testNothingAdded() {
+  let s = humanoid(1.75);
+  let rest = s.restPose();
+  var it = Inertializer.make(&rest);
+  var worst: f32 = 0.;
+  var k = 0usize;
+  while k < 100usize {
+    let t = f32.from(k) / 60.;
+    var target = variant(&rest, t, 2. * t);
+    target.setRotation(2usize, Quat.angleAxis(-3. * t, Vec3(0., 1., 0.)));
+    let out = it.update(&target, 1. / 60.);
+    worst = worst.max(difference(&out, &target));
+    k = k + 1usize;
+  }
+  near(worst, 0., 0.000001, "with no switch the output is the target");
+}
+
+fn testLongFrame() {
+  let s = humanoid(1.75);
+  let rest = s.restPose();
+  let goal = variant(&rest, 0.2, pi / 2.);
+  var it = Inertializer.make(&rest);
+  it.update(&rest, 1. / 960.);
+  it.switchTo(&goal, &goal, 0.05, 1. / 960.);
+  let out = it.update(&goal, 0.5);
+  expectBool(spine(&out) <= pi / 2. + 0.000001 && spine(&out) >= pi / 2. - 0.001, true,
+    "a long frame: the turn is within 0.001 rad, not past");
+  expectBool(pelvisY(&out) <= pelvisY(&goal) + 0.000001 && pelvisY(&out) >= pelvisY(&goal) - 0.0001, true,
+    "and the lift within 0.0001 m, not past");
+}
+
+fn testNoTime() {
+  let s = humanoid(1.75);
+  let rest = s.restPose();
+  let dt = 1.f / 960.;
+  let far = variant(&rest, 0.5, pi / 2.);
+  var it = Inertializer.make(&rest);
+  var a = rest.clone();
+  var b = rest.clone();
+  let moving = Motion(0., 2., 0., 1.);
+  run(&uni it, &rest, moving, 0usize, 96usize, &uni a, &uni b);
+
+  // A frame of no time keeps the velocities
+  let held = moving.at(&rest, 95. * dt);
+  let same = it.update(&held, 0.);
+  near(difference(&same, &b), 0., 0.000001, "update with dt 0: the same pose");
+  // A switch of no time: nothing moves
+  let paused = it.switchTo(&far, &far, 0.2, 0.);
+  near(difference(&paused, &b), 0., 0.000001, "switchTo with dt 0: the same pose");
+  // and the motion goes on as it was
+  let on = it.update(&far, dt);
+  expectBool(offBy(spine(&on) - spine(&b), spine(&b) - spine(&a)) <= 0.05, true,
+    "after frames of no time the spine still turns as it did");
+  expectBool(offBy(pelvisY(&on) - pelvisY(&b), pelvisY(&b) - pelvisY(&a)) <= 0.05, true,
+    "and the pelvis rises as it did");
+
+  // Halflife 0: the new target at once
+  let other = variant(&rest, -0.3, -1.);
+  let at = it.switchTo(&other, &other, 0., dt);
+  near(difference(&at, &other), 0., 0.000001, "halflife 0: the new target at once");
+  // The jump it made is not motion: the next switch starts from a still pose
+  let third = variant(&rest, 0., 0.5);
+  let after = it.switchTo(&third, &third, 0.2, dt);
+  near(spine(&after), -1., 0.01, "a switch right after an instant one does not fly off");
+  near(pelvisY(&after), pelvisY(&other), 0.01, "nor does the pelvis");
+}
+
+fn main() i32 {
+  testSwitch(false);
+  testSwitch(true);
+  testSettle();
+  testArc(179., 179.);
+  testArc(181., -179.);
+  testNothingAdded();
+  testLongFrame();
+  testNoTime();
+  done()
+}
