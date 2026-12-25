@@ -29,6 +29,20 @@
 // 6. One update of 0.5 s at halflife 0.05 s (y t = 13.9): within the
 //    8-halflife bound, never past the target.
 // 7. dt 0 and halflife 0.
+// 8. Offset and motion about different axes (step 1/960 s, halflife 0.2 s).
+//    The spine turns about y at 2 rad/s, or is still, and the switch is to a
+//    pose 90 degrees about x away. The angular velocity, a vector, on the
+//    switch frame differs from the frame before's by at most 5% of that speed
+//    (of 2 rad/s when it was slower). The spring alone moves it by up to
+//    (y*y*|x|/2 + y*|v|) dt, with x = pi/2 and v the offset's velocity,
+//    vOut - R(x) vNew through the inverse Jacobian of exp: |v| is 2.22 when
+//    one motion is still and 3.14 when both turn. The first term is 37.7
+//    along x; the second lies across x, where exp's Jacobian shrinks it to
+//    13.9 (19.6 when both turn). At right angles they make 40.2 (42.5), so
+//    0.042 rad/s (0.044): about 2.1% (2.2%) of 2. With v taken as
+//    vOut - vNew the three are 73%, 73% and 141% off. Then, halfway through
+//    each change, a switch to a pose 90 degrees about z away that turns about
+//    x, where the output's own velocity is about no one axis.
 
 mod inertial;
 
@@ -304,9 +318,83 @@ fn testNoTime() {
   near(pelvisY(&after), pelvisY(&other), 0.01, "nor does the pelvis");
 }
 
+// A motion of the spine alone: turned 'spin t' about 'axis' from 'base'
+struct Turn {
+  base: Quat;
+  axis: Vec3;
+  spin: f32;
+
+  fn at(self: &, rest: &Pose, t: f32) Pose {
+    var p = rest.clone();
+    p.setRotation(1usize, Quat.angleAxis(spin * t, axis) * base);
+    p
+  }
+}
+
+// The spine's angular velocity over the frame of 'dt' from 'a' to 'b'
+fn spineVelocity(a: &Pose, b: &Pose, dt: f32) Vec3 {
+  let q = b.rotation(1usize) * a.rotation(1usize).conjugate();
+  let sign = if q.w < 0. { -1.f } else { 1. };
+  Vec3(q.x, q.y, q.z) * (2. * sign / dt)
+}
+
+// Switches 'it', whose last two outputs are 'a' then 'b', to 'next' (its clock
+// starting now), checks the angular velocity on that frame against the frame
+// before's, and returns the output
+fn axesCheck(it: &uni Inertializer, rest: &Pose, a: &Pose, b: &Pose, next: Turn, label: &Array[u8]) Pose {
+  let dt = 1.f / 960.;
+  let now = next.at(rest, 0.);
+  let soon = next.at(rest, dt);
+  let out = it.switchTo(&now, &soon, 0.2, dt);
+  let before = spineVelocity(a, b, dt);
+  let jumped = (spineVelocity(b, &out, dt) - before).length() / before.length().max(2.);
+  expectBool(jumped <= 0.05, true, label);
+  printStr(trust label as &str); print <- ": angular velocity "; printPercent(jumped); print <- " off\n";
+  out
+}
+
+// Check 8: the spine turning at 'spinFrom' about y switches to a motion 90
+// degrees about x away turning at 'spinTo' about y, then mid-change to a third
+fn testAxes(spinFrom: f32, spinTo: f32, label: &Array[u8]) {
+  let s = humanoid(1.75);
+  let rest = s.restPose();
+  let dt = 1.f / 960.;
+  let y = Vec3(0., 1., 0.);
+  var it = Inertializer.make(&rest);
+  var a = rest.clone();
+  var b = rest.clone();
+  let first = Turn(Quat.identity(), y, spinFrom);
+  var k = 0usize;
+  while k < 96usize {
+    let target = first.at(&rest, f32.from(k) * dt);
+    a = b.clone();
+    b = it.update(&target, dt);
+    k = k + 1usize;
+  }
+
+  let second = Turn(Quat.angleAxis(-pi / 2., Vec3(1., 0., 0.)) * b.rotation(1usize), y, spinTo);
+  let out = axesCheck(&uni it, &rest, &a, &b, second, label);
+  a = b.clone();
+  b = out.clone();
+
+  // One halflife on
+  k = 1usize;
+  while k < 192usize {
+    let target = second.at(&rest, f32.from(k) * dt);
+    a = b.clone();
+    b = it.update(&target, dt);
+    k = k + 1usize;
+  }
+  let third = Turn(Quat.angleAxis(-pi / 2., Vec3(0., 0., 1.)) * b.rotation(1usize), Vec3(1., 0., 0.), 2.);
+  axesCheck(&uni it, &rest, &a, &b, third, "  and mid-change to a third");
+}
+
 fn main() i32 {
   testSwitch(false);
   testSwitch(true);
+  testAxes(0., 2., "other axes, still to turning");
+  testAxes(2., 0., "other axes, turning to still");
+  testAxes(2., 2., "other axes, turning to turning");
   testSettle();
   testArc(179., 179.);
   testArc(181., -179.);
