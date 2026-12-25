@@ -39,7 +39,7 @@ struct Vel {
 struct Rows {
   /// `Slots` vectors of four lanes for each batch.
   f: List[f32];
-  /// Eight rows of the body table for each batch: the four A bodies, then the four B bodies; the table's last row pads a short batch.
+  /// Eight body cells for each batch: the four A bodies, then the four B bodies; one cell past the last body pads a short batch.
   ids: List[usize];
   /// Four cache indices for each batch; `NoBody` pads a short batch.
   cis: List[u32];
@@ -47,9 +47,11 @@ struct Rows {
   cnt: List[u32];
   /// The number of batches.
   n: usize;
-  /// The body table: `TabFields` columns of `nb1` numbers, a row for each body cell and one more, for padding. The batches gather from it and scatter to it, so a body is read from the world and written back once a sub-step.
+  /// The body table: `TabFields` columns of `nb1` numbers, a row for each body cell and one more, for padding. `refreshRows` fills it and gathers the batches' rows from it.
   bt: List[f32];
-  /// The rows of the body table.
+  /// The velocities: a record of `VelFields` numbers for each body cell and one more, for padding (linear x y z, one unused, angular x y z, one unused). The sweeps read and write them a body at a time, so in a sub-step a velocity is read from the world once, and written back after the solve sweeps and again after the relax sweeps.
+  vel: List[f32];
+  /// The rows of the body table, and the records of `vel`.
   nb1: usize;
 }
 
@@ -95,11 +97,14 @@ const FR1 = 11usize;
 const FR2 = 12usize;
 const Slots = 109usize;
 // the columns of the body table
-const TVel = 0usize;       // linear x y z, angular x y z
-const TInv = 6usize;       // the nine of the inverse inertia
-const TDp = 15usize;       // dpos
-const TDq = 18usize;       // dq x y z w
-const TabFields = 22usize;
+const TInv = 0usize;       // the nine of the inverse inertia
+const TDp = 9usize;        // dpos
+const TDq = 12usize;       // dq x y z w
+const TabFields = 16usize;
+// a body's record in `vel`
+const VLin = 0usize;       // linear x y z
+const VAng = 4usize;       // angular x y z
+const VelFields = 8usize;
 
 fn splat(x: f32) V4 inline { V4() <- fill x }
 
@@ -207,6 +212,7 @@ fn buildRows(w: &uni World, r: &uni Rows, soft: Softness, softStatic: Softness) 
   r.nb1 = usize.from(w.bodies.bound()) + 1usize;
   r.ids.resize(r.n * 8usize, r.nb1 - 1usize);
   r.bt.resize(r.nb1 * TabFields, 0.);
+  r.vel.resize(r.nb1 * VelFields, 0.);
   var b = 0usize;
   while b < r.n {
     var l = 0usize;
@@ -302,7 +308,7 @@ fn writeBack(w: &uni World, r: &uni Rows) {
 }
 
 // ---------------------------------------------------------------------------
-// Gathering from and scattering to the bodies, through the body table
+// Body data on its way to and from the batches: velocities through `vel`, the rest through the body table
 
 alias IV4 = Vector[usize, 4];
 
@@ -311,33 +317,33 @@ fn tcol(r: &uni Rows, idx: IV4, col: usize) V4 inline {
   Vector[f32, 4].gather(r.bt.view(), idx + (IV4() <- fill (col * r.nb1)))
 }
 
-fn tput(r: &uni Rows, v: V4, idx: IV4, col: usize) inline {
-  v.scatter(r.bt.viewMut(), idx + (IV4() <- fill (col * r.nb1)));
-}
-
 fn tset(r: &uni Rows, col: usize, i: usize, x: f32) inline {
   r.bt.set(col * r.nb1 + i, x);
 }
 
-/// Copies the bodies' velocities into the table.
+fn vset(r: &uni Rows, at: usize, v: Vec3) inline {
+  r.vel.set(at, v.x);
+  r.vel.set(at + 1usize, v.y);
+  r.vel.set(at + 2usize, v.z);
+}
+
+fn vget(r: &uni Rows, at: usize) Vec3 inline { Vec3(*r.vel[at], *r.vel[at + 1usize], *r.vel[at + 2usize]) }
+
+/// Copies the bodies' velocities into `vel`.
 fn syncIn(w: &uni World, r: &uni Rows) {
   let n = usize.from(w.bodies.bound());
   var i = 0usize;
   while i < n {
     if w.bodies.isLive(u32.from(i)) {
       let p = w.bodies.borrowAt(u32.from(i)).unwrap();
-      tset(r, TVel, i, p.linVel.x);
-      tset(r, TVel + 1usize, i, p.linVel.y);
-      tset(r, TVel + 2usize, i, p.linVel.z);
-      tset(r, TVel + 3usize, i, p.angVel.x);
-      tset(r, TVel + 4usize, i, p.angVel.y);
-      tset(r, TVel + 5usize, i, p.angVel.z);
+      vset(r, i * VelFields + VLin, p.linVel);
+      vset(r, i * VelFields + VAng, p.angVel);
     }
     i = i + 1usize;
   }
 }
 
-/// Copies the table's velocities back to the dynamic bodies (the others are not changed by a solve).
+/// Copies the velocities of `vel` back to the dynamic bodies (the others are not changed by a solve).
 fn syncOut(w: &uni World, r: &uni Rows) {
   let n = usize.from(w.bodies.bound());
   var i = 0usize;
@@ -345,32 +351,64 @@ fn syncOut(w: &uni World, r: &uni Rows) {
     if w.bodies.isLive(u32.from(i)) {
       let p = w.bodies.borrowMutAt(u32.from(i)).unwrap();
       if p.motion == MotionDynamic {
-        p.linVel = Vec3(*r.bt[TVel * r.nb1 + i], *r.bt[(TVel + 1usize) * r.nb1 + i], *r.bt[(TVel + 2usize) * r.nb1 + i]);
-        p.angVel = Vec3(*r.bt[(TVel + 3usize) * r.nb1 + i], *r.bt[(TVel + 4usize) * r.nb1 + i], *r.bt[(TVel + 5usize) * r.nb1 + i]);
+        p.linVel = vget(r, i * VelFields + VLin);
+        p.angVel = vget(r, i * VelFields + VAng);
       }
     }
     i = i + 1usize;
   }
 }
 
-/// Reads the velocities of the eight bodies of batch `b`.
-fn gatherVel(r: &uni Rows, b: usize) Vel {
-  let ia = Vector[usize, 4].load(r.ids.view(), b * 8usize);
-  let ib = Vector[usize, 4].load(r.ids.view(), b * 8usize + 4usize);
-  Vel(V3(tcol(r, ia, TVel), tcol(r, ia, TVel + 1usize), tcol(r, ia, TVel + 2usize)),
-    V3(tcol(r, ia, TVel + 3usize), tcol(r, ia, TVel + 4usize), tcol(r, ia, TVel + 5usize)),
-    V3(tcol(r, ib, TVel), tcol(r, ib, TVel + 1usize), tcol(r, ib, TVel + 2usize)),
-    V3(tcol(r, ib, TVel + 3usize), tcol(r, ib, TVel + 4usize), tcol(r, ib, TVel + 5usize)))
+/// Four vectors of four lanes: a 4x4 matrix of numbers.
+struct V4x4 {
+  a: V4;
+  b: V4;
+  c: V4;
+  d: V4;
 }
 
-/// Writes the velocities of batch `b` to the table (a pad lane hits the padding row; a body in two lanes, a static one, is written its own value twice).
+/// The rows of `m` as columns: from four bodies' x y z w, the four x, the four y, the four z and the four w.
+fn transpose4(m: V4x4) V4x4 inline {
+  let ab = m.a.join(m.b);
+  let cd = m.c.join(m.d);
+  let lo = ab.(0, 4, 1, 5).join(cd.(0, 4, 1, 5));    // two x, two y; then the other two of each
+  let hi = ab.(2, 6, 3, 7).join(cd.(2, 6, 3, 7));    // the same of z and w
+  V4x4(lo.(0, 1, 4, 5), lo.(2, 3, 6, 7), hi.(0, 1, 4, 5), hi.(2, 3, 6, 7))
+}
+
+/// Reads one velocity of each of the four bodies `ids[at]` to `ids[at + 3]`: the linear one if `part` is `VLin`, the angular if `VAng`.
+fn gatherFour(r: &uni Rows, at: usize, part: usize) V3 inline {
+  let t = transpose4(V4x4(ldv(r.vel.view(), *r.ids[at] * VelFields + part),
+    ldv(r.vel.view(), *r.ids[at + 1usize] * VelFields + part),
+    ldv(r.vel.view(), *r.ids[at + 2usize] * VelFields + part),
+    ldv(r.vel.view(), *r.ids[at + 3usize] * VelFields + part)));
+  V3(t.a, t.b, t.c)
+}
+
+/// Writes what `gatherFour` reads, lane by lane, so a body in two lanes keeps the later lane's value.
+fn scatterFour(r: &uni Rows, at: usize, part: usize, v: V3) inline {
+  let t = transpose4(V4x4(v.x, v.y, v.z, splat(0.)));
+  t.a.store(r.vel.viewMut(), *r.ids[at] * VelFields + part);
+  t.b.store(r.vel.viewMut(), *r.ids[at + 1usize] * VelFields + part);
+  t.c.store(r.vel.viewMut(), *r.ids[at + 2usize] * VelFields + part);
+  t.d.store(r.vel.viewMut(), *r.ids[at + 3usize] * VelFields + part);
+}
+
+/// Reads the velocities of the eight bodies of batch `b`.
+fn gatherVel(r: &uni Rows, b: usize) Vel {
+  let ia = b * 8usize;
+  let ib = ia + 4usize;
+  Vel(gatherFour(r, ia, VLin), gatherFour(r, ia, VAng), gatherFour(r, ib, VLin), gatherFour(r, ib, VAng))
+}
+
+/// Writes the velocities of batch `b` (a pad lane hits the padding record; a body in two lanes, a static one, is written its own value twice).
 fn scatterVel(r: &uni Rows, b: usize, v: Vel) {
-  let ia = Vector[usize, 4].load(r.ids.view(), b * 8usize);
-  let ib = Vector[usize, 4].load(r.ids.view(), b * 8usize + 4usize);
-  tput(r, v.va.x, ia, TVel); tput(r, v.va.y, ia, TVel + 1usize); tput(r, v.va.z, ia, TVel + 2usize);
-  tput(r, v.wa.x, ia, TVel + 3usize); tput(r, v.wa.y, ia, TVel + 4usize); tput(r, v.wa.z, ia, TVel + 5usize);
-  tput(r, v.vb.x, ib, TVel); tput(r, v.vb.y, ib, TVel + 1usize); tput(r, v.vb.z, ib, TVel + 2usize);
-  tput(r, v.wb.x, ib, TVel + 3usize); tput(r, v.wb.y, ib, TVel + 4usize); tput(r, v.wb.z, ib, TVel + 5usize);
+  let ia = b * 8usize;
+  let ib = ia + 4usize;
+  scatterFour(r, ia, VLin, v.va);
+  scatterFour(r, ia, VAng, v.wa);
+  scatterFour(r, ib, VLin, v.vb);
+  scatterFour(r, ib, VAng, v.wb);
 }
 
 /// Reads the inverse inertias, displacements and separations as the bodies are now, into the table and the rows of every batch.
@@ -656,5 +694,5 @@ fn sweepRows(w: &uni World, r: &uni Rows, useBias: bool, rev: bool, invH: f32) {
 
 /// Returns empty rows.
 fn makeRows() Rows {
-  Rows(List[f32](), List[usize](), List[u32](), List[u32](), 0usize, List[f32](), 0usize)
+  Rows(List[f32](), List[usize](), List[u32](), List[u32](), 0usize, List[f32](), List[f32](), 0usize)
 }
