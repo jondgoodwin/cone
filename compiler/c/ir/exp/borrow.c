@@ -706,23 +706,25 @@ int borrowLocalLendsUni(INode *lval, INode *lvalperm, uint16_t scope, INode *ref
 // The receiver borrow of an '&imm x[i]' that calls '[]' (fnCallTypeCheck sets it): refused with the reason
 RefNode *borrowImmIndexRecv = NULL;
 
-// Analyze borrow node
-void borrowTypeCheck(TypeCheckState *pstate, RefNode **nodep) {
+// Type check a borrow. 'lent' is one the compiler made of a call's argument
+// (borrowLendArg), whose operand is already checked: the steps that read its
+// written shape, and the check itself, are done
+static void borrowCheck(TypeCheckState *pstate, RefNode **nodep, int lent) {
     RefNode *node = *nodep;
 
     // '&uni ps[i]' over a row of a type declaring SoaLayout: the row is split into columns
-    if (!(node->flags & FlagSuffix) && fnCallSoaRowBorrow(node->vtexp)) {
+    if (!lent && !(node->flags & FlagSuffix) && fnCallSoaRowBorrow(node->vtexp)) {
         *((INode**)nodep) = newErrorNode((INode*)node);
         return;
     }
     // '&uni ps[i].f' is '&uni ps.f[i]': the field of the row, lowered to the column's element
     // before the borrow of an index is reassociated below
-    if (!(node->flags & FlagSuffix) && fnCallSoaFieldLower(&node->vtexp) < 0) {
+    if (!lent && !(node->flags & FlagSuffix) && fnCallSoaFieldLower(&node->vtexp) < 0) {
         *((INode**)nodep) = newErrorNode((INode*)node);
         return;
     }
 
-    if (borrowReassocIndex(node)) {
+    if (!lent && borrowReassocIndex(node)) {
         FnCallNode *index = (FnCallNode*)node->vtexp;
         node->vtexp = index->objfn;
         node->flags |= FlagSuffix;  // the borrow is now the inner link of an index chain
@@ -751,9 +753,9 @@ void borrowTypeCheck(TypeCheckState *pstate, RefNode **nodep) {
         derefSliceBorrowed = (StarNode*)node->vtexp;
     // A literal borrowed is taken as its bytes before it is checked, so that the bytes of a
     // '#embed' file are not asked to be text (slitTypeCheck leaves an array as it is)
-    if (node->vtexp->tag == StringLitTag)
+    if (!lent && node->vtexp->tag == StringLitTag)
         slitAsArray((SLitNode*)node->vtexp);
-    int placed = iexpTypeCheckAny(pstate, &node->vtexp);
+    int placed = lent || iexpTypeCheckAny(pstate, &node->vtexp);
     derefSliceBorrowed = NULL;
     if (placed && node->tag == BorrowTag && node->vtexp->tag == DerefTag && !(node->flags & FlagSuffix)
         && ((IExpNode*)node->vtexp)->vtype->tag == ArrayDerefTag)
@@ -777,7 +779,7 @@ void borrowTypeCheck(TypeCheckState *pstate, RefNode **nodep) {
     // A written borrow of a string literal, '&"text"', borrows the bytes the
     // text is kept in: a reference to an array of its length, '&[]"text"' the
     // slice of them. (The literal alone is the borrow of its text, '&imm str'.)
-    if (node->vtexp->tag == StringLitTag)
+    if (!lent && node->vtexp->tag == StringLitTag)
         slitAsArray((SLitNode*)node->vtexp);
 
     // A borrow reaches the whole suffixed term, so '&p.sum()' borrows the
@@ -956,6 +958,62 @@ void borrowTypeCheck(TypeCheckState *pstate, RefNode **nodep) {
         fnCallLowerMethod(pstate, call);
         *nodep = (RefNode*)call;
     }
+}
+
+// Analyze borrow node
+void borrowTypeCheck(TypeCheckState *pstate, RefNode **nodep) {
+    borrowCheck(pstate, nodep, 0);
+}
+
+// Lending takes a parameter written '&T': a borrow that only reads, so never
+// '&mut', '&uni', '&opaq' or a written '&imm' (the 'imm' an Immutable type's
+// plain '&' is does count), and neither a slice, a virtual reference nor a
+// reference to a function. The argument is of exactly T: nothing is converted,
+// widened or wrapped, but an untyped number literal takes T as it does where T
+// is wanted by value. A string literal is left to slitBorrowCoerce.
+int borrowLendMatches(INode *arg, INode *parmtype) {
+    if (!isExpNode(arg) || arg->tag == StringLitTag)
+        return 0;
+    INode *parmdcl = itypeGetTypeDcl(parmtype);
+    if (parmdcl->tag != RefTag)
+        return 0;
+    RefNode *ref = (RefNode*)parmdcl;
+    if (itypeGetTypeDcl(ref->region) != borrowRef || !isTypeNode(ref->perm))
+        return 0;
+    INode *perm = itypeGetTypeDcl(ref->perm);
+    if (perm != (INode*)roPerm && !(perm == (INode*)immPerm && ref->permImmDefault))
+        return 0;
+    INode *held = itypeGetTypeDcl(ref->vtexp);
+    if (held->tag == FnSigTag || held->tag == VoidTag)
+        return 0;
+    if (litIsUntypedNumber(arg))
+        return (held->tag == UintNbrTag || held->tag == IntNbrTag || held->tag == FloatNbrTag)
+            && iexpMatches(&arg, held, Coercion) != NoMatch;
+    INode *argtype = ((IExpNode*)arg)->vtype;
+    if (argtype == unknownType || argtype == NULL || itypeGetTypeDcl(argtype)->tag == VoidTag)
+        return 0;
+    return itypeIsSame(ref->vtexp, argtype);
+}
+
+static int borrowLendSelectingOn = 0;
+
+void borrowLendSelecting(int on) {
+    borrowLendSelectingOn = on;
+}
+
+int borrowLendOffered(INode *arg, INode *parmtype) {
+    return borrowLendSelectingOn && borrowLendMatches(arg, parmtype);
+}
+
+int borrowLendArg(TypeCheckState *pstate, INode **argp, INode *parmtype) {
+    if (!borrowLendMatches(*argp, parmtype) || iexpMatches(argp, parmtype, Coercion) != NoMatch)
+        return iexpCoerceIn(pstate, argp, parmtype);
+    if (litIsUntypedNumber(*argp))
+        litAdoptNumberType(argp, itypeGetTypeDcl(((RefNode*)itypeGetTypeDcl(parmtype))->vtexp));
+    // '&value' with no permission written, so it is inferred as a written borrow's is
+    *argp = (INode*)newRefNodeFull(BorrowTag, *argp, borrowRef, unknownType, *argp);
+    borrowCheck(pstate, (RefNode**)argp, 1);
+    return iexpCoerce(argp, parmtype);
 }
 
 // Walk the place a borrow points at, checking that its value was not moved out.

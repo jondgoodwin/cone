@@ -1125,7 +1125,8 @@ void fnCallFinalizeArgs(TypeCheckState *pstate, FnCallNode *node) {
         // (but not for vref as self)
         // (A string literal wanted as a read-only borrow of a type declaring
         // 'fromLiteral' is lent as a temporary of it: iexpCoerceIn.)
-        if (!iexpCoerceIn(pstate, argsp, ((IExpNode*)*parmp)->vtype)
+        // (A value wanted as a read-only borrow of its type is lent: borrowLendArg.)
+        if (!borrowLendArg(pstate, argsp, ((IExpNode*)*parmp)->vtype)
             && !(cnt == node->args->used && (node->flags & FlagVDisp))) {
             // A lock-managed reference lends nothing but through a borrow
             INode *argtype = iexpGetTypeDcl(*argsp);
@@ -3637,6 +3638,12 @@ int fnCallLowerOverloadFn(TypeCheckState *pstate, FnCallNode **nodep) {
     enum OverloadMatch status;
     shapeRefusedClear();
     FnDclNode *selected = iNsTypeFindMethod((INode*)overloadnode, NULL, node->args, &status);
+    // Only a call no candidate takes is asked again with lending
+    if (selected == NULL && status == OverloadNone) {
+        borrowLendSelecting(1);
+        selected = iNsTypeFindMethod((INode*)overloadnode, NULL, node->args, &status);
+        borrowLendSelecting(0);
+    }
     if (selected == NULL) {
         fnCallNoCandidate((INode*)node, status, overloadnode->namesym, "function", (INode*)overloadnode, 0);
         node->vtype = errorType;
