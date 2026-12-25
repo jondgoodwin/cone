@@ -1,0 +1,175 @@
+// Runs that copy from their own output (distances 1 to 32, so a run is often
+// longer than its distance) placed at the very end of a stream, where the
+// inflater has the least room to write past them; and streams cut off at every
+// length, or with a byte changed, which must answer an error. Each stream is
+// built here by hand as one fixed-Huffman block, and the output it must give is
+// made a byte at a time.
+
+mod runends;
+
+import testing use *;
+import collections use *;
+import deflate use *;
+import stdio use *;
+
+var @threadlocal seed: u64 = 41u64;
+fn rnd() u64 {
+  seed = seed * 6364136223846793005u64 + 1442695040888963407u64;
+  seed >> 24u64
+}
+
+struct BitW {
+  v: List[u8];
+  acc: u64;
+  n: u32;
+
+  fn put(self: &uni, val: u64, bits: u32) {
+    acc = acc | (val << u64.from(n));
+    n += bits;
+    while n >= 8u32 { v.push(u8.from(acc & 255u64)); acc = acc >> 8u64; n -= 8u32; }
+  }
+  fn code(self: &uni, c: u64, bits: u32) {
+    var r = 0u64;
+    var i = 0u32;
+    while i < bits { r = (r << 1u64) | ((c >> u64.from(i)) & 1u64); i += 1u32; }
+    self.put(r, bits);
+  }
+  fn lit(self: &uni, s: u64) {
+    if s < 144u64 { self.code(0x30u64 + s, 8u32); }
+    else if s < 256u64 { self.code(0x190u64 + (s - 144u64), 9u32); }
+    else if s < 280u64 { self.code(s - 256u64, 7u32); }
+    else { self.code(0xC0u64 + (s - 280u64), 8u32); }
+  }
+}
+
+let lenB: Array[u64, 29] = [3u64,4u64,5u64,6u64,7u64,8u64,9u64,10u64,11u64,13u64,15u64,17u64,19u64,23u64,27u64,31u64,35u64,43u64,51u64,59u64,67u64,83u64,99u64,115u64,131u64,163u64,195u64,227u64,258u64];
+let lenE: Array[u32, 29] = [0u32,0u32,0u32,0u32,0u32,0u32,0u32,0u32,1u32,1u32,1u32,1u32,2u32,2u32,2u32,2u32,3u32,3u32,3u32,3u32,4u32,4u32,4u32,4u32,5u32,5u32,5u32,5u32,0u32];
+let disB: Array[u64, 10] = [1u64,2u64,3u64,4u64,5u64,7u64,9u64,13u64,17u64,25u64];
+let disE: Array[u32, 10] = [0u32,0u32,0u32,0u32,1u32,1u32,2u32,2u32,3u32,3u32];
+
+// One match of 'len' bytes from 'dist' (1 to 32) back, into the stream and into the expected output
+fn run(w: &uni BitW, len: usize, dist: usize, want: &uni List[u8]) {
+  var li = 28usize;
+  while lenB[li] > u64.from(len) { li -= 1usize; }
+  w.lit(257u64 + u64.from(li));
+  w.put(u64.from(len) - lenB[li], lenE[li]);
+  var di = 9usize;
+  while disB[di] > u64.from(dist) { di -= 1usize; }
+  w.code(u64.from(di), 5u32);
+  w.put(u64.from(dist) - disB[di], disE[di]);
+  var k = 0usize;
+  while k < len { want.push(*want[want.len() - dist]); k += 1usize; }
+}
+
+// 'dist' literals, then 'runs' runs of 'len' bytes at 'dist', then the end of the block: the output ends where
+// the last run does
+fn build(dist: usize, len: usize, runs: usize, want: &uni List[u8]) List[u8] {
+  var w = BitW(List[u8](), 0u64, 0u32);
+  w.put(1u64, 1u32);
+  w.put(1u64, 2u32);
+  var i = 0usize;
+  while i < dist {
+    let b = u8.from(rnd() % 256u64);
+    w.lit(u64.from(b));
+    want.push(b);
+    i += 1usize;
+  }
+  var r = 0usize;
+  while r < runs { run(&uni w, len, dist, want); r += 1usize; }
+  w.lit(256u64);
+  w.put(0u64, 7u32);
+  var out = List[u8].withCapacity(w.v.len());
+  out.appendSlice(w.v.view());
+  out
+}
+
+fn sameBytes(a: &Array[u8], b: &Array[u8]) bool {
+  if a.len != b.len { return false; }
+  var i = 0usize;
+  while i < a.len { if a[i] != b[i] { return false; } i += 1usize; }
+  true
+}
+
+fn main() i32 {
+  var cases = 0usize;
+  var bad = 0usize;
+  let lens: Array[usize, 14] = [3usize, 4usize, 5usize, 8usize, 15usize, 16usize, 17usize, 31usize, 32usize, 33usize,
+    64usize, 100usize, 257usize, 258usize];
+  var dist = 1usize;
+  while dist <= 32usize {
+    var k = 0usize;
+    while k < 14usize {
+      var runs = 1usize;
+      while runs <= 40usize {
+        var want = List[u8].withCapacity(dist + runs * lens[k]);
+        let s = build(dist, lens[k], runs, &uni want);
+        var used = 0usize;
+        // The size told exactly, and not told: the output ends at the end of the room it has, or well inside it
+        let sizes: Array[usize, 2] = [want.len(), 0usize];
+        var e = 0usize;
+        while e < 2usize {
+          cases += 1usize;
+          match inflate(s.view(), 0usize, sizes[e], &uni used) {
+            case let Ok(out) { if !sameBytes(out.view(), want.view()) { bad += 1usize; } }
+            case is Err { bad += 1usize; }
+          }
+          e += 1usize;
+        }
+        // One byte too few expected is refused
+        if want.len() > 1usize {
+          cases += 1usize;
+          match inflate(s.view(), 0usize, want.len() - 1usize, &uni used) {
+            case is Ok { bad += 1usize; }
+            case is Err {}
+          }
+        }
+        runs += 13usize;
+      }
+      k += 1usize;
+    }
+    dist += 1usize;
+  }
+  printStr("runs at the end checked "); printInt(i64.from(cases)); printStr(", wrong "); printInt(i64.from(bad)); printStr("\n");
+  expectInt(i64.from(bad), 0i64, "every run at the end matches the byte-at-a-time copy");
+
+  // A zlib stream of runs, cut off at every length, and with each byte changed in turn
+  // The last run starts below 6000 and holds at most 30 bytes
+  var data = List[u8].withCapacity(6029usize);
+  var i = 0usize;
+  while i < 6000usize {
+    let v = u8.from(rnd() % 256u64);
+    let n = 1usize + usize.from(rnd() % 30u64);
+    var j = 0usize;
+    while j < n { data.push(v); j += 1usize; }
+    i += n;
+  }
+  let z = zlibCompress(data.view(), 6);
+  var cutRefused = 0usize;
+  var len = 0usize;
+  while len < z.len() {
+    match zlibDecompress(&z.view()[0usize ..< len], data.len()) {
+      case is Ok {}
+      case is Err { cutRefused += 1usize; }
+    }
+    len += 1usize;
+  }
+  printStr("cut-off streams refused "); printInt(i64.from(cutRefused)); printStr(" of "); printInt(i64.from(z.len())); printStr("\n");
+  expectInt(i64.from(cutRefused), i64.from(z.len()), "every cut-off stream is refused");
+  var wrong = 0usize;
+  var changed = List[u8].withCapacity(z.len());
+  changed.appendSlice(z.view());
+  var at = 0usize;
+  while at < z.len() {
+    changed[at] = *changed[at] ^ 0x5Au8;
+    match zlibDecompress(changed.view(), data.len()) {
+      // A change that does not reach the output (a spare bit) may still decode, to the same bytes
+      case let Ok(out) { if !sameBytes(out.view(), data.view()) { wrong += 1usize; } }
+      case is Err {}
+    }
+    changed[at] = *changed[at] ^ 0x5Au8;
+    at += 1usize;
+  }
+  printStr("changed streams decoded to other bytes "); printInt(i64.from(wrong)); printStr("\n");
+  expectInt(i64.from(wrong), 0i64, "a changed stream is refused");
+  done()
+}

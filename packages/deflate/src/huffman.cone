@@ -1,19 +1,20 @@
 // ======== Huffman tables for decoding ========
 //
 // The decoder is zlib's idea in a simpler dress: a table indexed by the
-// next FastBits bits of input answers every code of that many bits or fewer
-// with its symbol and length at once; a longer code falls to the canonical
-// walk of RFC 1951 section 3.2.2 (Mark Adler's puff.c), one length at a
-// time over the count of codes of each length. Deflate packs Huffman codes
-// most-significant bit first into a stream read least-significant bit
-// first, so the table is indexed by the code with its bits reversed.
+// next FastBits bits of input (LitBits for literals and lengths) answers
+// every code of that many bits or fewer with its symbol and length at once;
+// a longer code falls to the canonical walk of RFC 1951 section 3.2.2 (Mark
+// Adler's puff.c), one length at a time over the count of codes of each
+// length. Deflate packs Huffman codes most-significant bit first into a
+// stream read least-significant bit first, so the table is indexed by the
+// code with its bits reversed.
 
 // A canonical Huffman code ready to decode: 'fast' is indexed by the next
-// FastBits bits (low bit first) and holds symbol * 16 + length for a code
+// 'indexBits' bits (low bit first) and holds symbol * 16 + length for a code
 // that short, else 0; 'count' is the number of codes of each length 0 to 15
 // and 'symbols' begins with the symbols in order of code (by length, then value), for the
 // longer codes' walk.
-const FastSize = 1usize << usize.from(FastBits);
+const LitSize = 1usize << usize.from(LitBits);
 
 // What 'Huffman.build' packs into 'fast32' beside 'fast': nothing, a literal/length code or a distance code
 const KindNone = 0u32;
@@ -33,13 +34,15 @@ pub struct Huffman is Default {
   /// The hot loop's table, `fast` repacked into 32-bit entries as `build` assigns the codes (empty until a build of
   /// kind KindLit or KindDist)
   pub fast32: List[u32];
+  // How many bits of input index 'fast' and 'fast32': LitBits for a literal and length code, else FastBits
+  indexBits: u32;
 
   // The 'fast32' entry of the code of symbol 'sym' and length 'len'.
   //
   // KindLit: an entry is 0 where the loop must stop (no short code here, the end of
   // block, a symbol of 286 or more); else bits 0-3 the code's length, bits 4-7 the extra bits of a length symbol,
   // bit 8 set for a literal, bit 9 for a length, and bits 16-31 the literal or the length's base. Where two
-  // literal codes follow each other inside the FastBits bits, the entry is both (as fdeflate's tables are): bit 10
+  // literal codes follow each other inside the LitBits bits, the entry is both (as fdeflate's tables are): bit 10
   // is also set, bits 0-3 are the two codes' lengths together, bits 16-23 the first literal and bits 24-31 the second.
   //
   // KindDist: 0 where the loop must stop (no short code, a symbol of 30 or more); else bits
@@ -70,11 +73,13 @@ pub struct Huffman is Default {
   /// refused, as zlib does. `kind` says whether `fast32` is made too.
   pub fn build(self: &uni, lengths: &Array[u8], n: usize, kind: u32) bool {
     // The tables are sized once, at the first build, and rewritten after that: no growing an entry at a time
-    if fast.len() != FastSize { fast.resize(FastSize); }
+    indexBits = if kind == KindLit {LitBits} else {FastBits};
+    let size = 1usize << usize.from(indexBits);
+    if fast.len() != size { fast.resize(size); }
     if count.len() != 16usize { count.resize(16usize); }
     if symbols.len() < n { symbols.resize(n); }
     let packing = kind != KindNone;
-    if packing && fast32.len() != FastSize { fast32.resize(FastSize); }
+    if packing && fast32.len() != size { fast32.resize(size); }
     let table = fast.viewMut();
     let out = fast32.viewMut();
     let cnt = count.viewMut();
@@ -121,7 +126,7 @@ pub struct Huffman is Default {
     var code = 0u32;
     var k = 0usize;       // index in 'symbols'
     len = 1usize;
-    while len <= usize.from(FastBits) {
+    while len <= usize.from(indexBits) {
       var c = 0u16;
       while c < cnt[len] {
         let sym = syms[k];
@@ -144,7 +149,7 @@ pub struct Huffman is Default {
       code = code << 1u32;
       // The next length is read with one bit more, which no code so far cares about: the first 2^len slots
       // are repeated to fill the next 2^len (zlib's way), instead of a strided write of every code's slots
-      if len < usize.from(FastBits) {
+      if len < usize.from(indexBits) {
         let w = 1usize << len;
         table.copyWithin(0usize, w, w);
         if packing { out.copyWithin(0usize, w, w); }
@@ -153,12 +158,12 @@ pub struct Huffman is Default {
     }
     if kind == KindLit {
       // Two literals in one entry: where the code at 'j' is a literal of length l1 and the bits after it (known
-      // for FastBits - l1 of them) begin a literal code that fits in them. The second code is read from the
+      // for LitBits - l1 of them) begin a literal code that fits in them. The second code is read from the
       // entry at j >> l1 (its unknown high bits zero, which a code that fits in the known ones does not care
       // about). Downwards, so the entry at j >> l1 (below j) is still a single one.
       // No branch on the data (about half the entries are literals, and a test of them mispredicts): the pair is
       // computed for every entry, and the entry stays as it was unless both are literals that fit.
-      var j = FastSize;
+      var j = LitSize;
       while j > 0usize {
         j = j - 1usize;
         let e1 = out[j];
@@ -166,7 +171,7 @@ pub struct Huffman is Default {
         let e2 = out[j >> usize.from(l1)];
         let s = l1 + (e2 & 15u32);
         let both = (e1 & e2) >> 8u32;
-        let fits = ((32u32 + FastBits - s) >> 5u32) & 1u32;
+        let fits = ((32u32 + LitBits - s) >> 5u32) & 1u32;
         let dbl = (e1 & 0x00FF0000u32) | ((e2 & 0x00FF0000u32) << 8u32) | 1280u32 | s;
         out[j] = if (both & fits) != 0u32 { dbl } else { e1 };
       }
