@@ -33,6 +33,9 @@
 //   dense table summed in the order given, to the bit; a star (one row and one column of
 //   400 entries); an empty matrix; arrays of unequal length; times with a short x; a
 //   mesh with a vertex no face uses (its row holds a stored 0 on the diagonal).
+// - Every size from 1 to 11 of the tridiagonal matrix (3 on the diagonal, -1 beside it),
+//   the right side its row sums, so x is all ones: the solver's part sums end at each
+//   place they can, so a total that drops a part fails here.
 
 mod solves;
 
@@ -156,6 +159,37 @@ fn solver() {
   expectFloat(*x[0], 1.0, 0.000000001, "x0");
   expectFloat(*x[1], 1.0, 0.000000001, "x1");
   expectFloat(*x[2], 1.0, 0.000000001, "x2");
+
+  // every length from 1 to 11, so the solver's part sums are left at each place: the
+  // tridiagonal matrix times ones is the right side, so the answer is ones
+  var n = 1u32;
+  while n <= 11u32 {
+    var tr = List[u32](); var tc = List[u32](); var tv = List[f64]();
+    var rhs = List[f64]();
+    var sol = List[f64]();
+    var q = 0u32;
+    while q < n {
+      tr.push(q); tc.push(q); tv.push(3.0);
+      var rowSum = 3.0;
+      if q > 0u32 { tr.push(q); tc.push(q - 1u32); tv.push(-1.0); rowSum = rowSum - 1.0; }
+      if q + 1u32 < n { tr.push(q); tc.push(q + 1u32); tv.push(-1.0); rowSum = rowSum - 1.0; }
+      rhs.push(rowSum);
+      sol.push(0.0);
+      q = q + 1u32;
+    }
+    let tm = SparseMatrix.fromTriplets(usize.from(n), tr.view(), tc.view(), tv.view());
+    let tp = conjugateGradient(&tm, &rhs, &uni sol, 0.0000000001, 100u32);
+    expectBool(tp.converged, true, "each length converged");
+    var worst = 0.0;
+    q = 0u32;
+    while q < n {
+      let off = (*sol[usize.from(q)] - 1.0).abs();
+      if off > worst { worst = off; }
+      q = q + 1u32;
+    }
+    expectFloat(worst, 0.0, 0.000000001, "each length's answer is ones");
+    n = n + 1u32;
+  }
 
   // zeros
   var r0 = List[u32](); var c0 = List[u32](); var v0 = List[f64]();
