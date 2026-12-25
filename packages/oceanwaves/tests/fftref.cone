@@ -6,6 +6,8 @@
 // 3. 2-D, n = 8, 16, 32, 64: the transform is the naive rows-then-columns DFT, to 3e-5 of the rms.
 // 4. 2-D at the cascade's own size (128), through scratch lists of n values: equals the naive 2-D sum at sampled points.
 // 5. Two calls on the same `Fft` value give the same bits (the plan is not used up).
+// 6. 1-D, n = 16 to 1024, on slices that start at an odd element (so no vector load or store is 16-byte aligned): the
+//    same bits as on slices that start at element 0.
 
 mod fftref;
 
@@ -43,6 +45,31 @@ fn naive(re: &List[f64], im: &List[f64], n: usize, outR: &uni List[f64], outI: &
 
 fn zeros64(n: usize) List[f64] { var l = List[f64].withCapacity(n); l.resize(n, 0.0); l }
 fn zeros32(n: usize) List[f32] { var l = List[f32].withCapacity(n); l.resize(n, 0.f); l }
+
+// The number of values that differ between the transform of n values from element 0 and from element 1 of a list.
+fn oddStart(n: usize, seed0: u32) usize {
+  var seed = seed0;
+  var r = zeros32(n);
+  var i = zeros32(n);
+  var shiftR = zeros32(n + 1usize);
+  var shiftI = zeros32(n + 1usize);
+  var k = 0usize;
+  while k < n {
+    let a = rnd(&uni seed);
+    let b = rnd(&uni seed);
+    r.set(k, a); i.set(k, b); shiftR.set(k + 1usize, a); shiftI.set(k + 1usize, b);
+    k = k + 1usize;
+  }
+  let f = Fft.make(n);
+  f.inverse1(r.viewUni(), i.viewUni());
+  let vr = shiftR.viewUni();
+  let vi = shiftI.viewUni();
+  f.inverse1(&uni vr[1usize..], &uni vi[1usize..]);
+  var bad = 0usize;
+  k = 0usize;
+  while k < n { if *r[k] != *shiftR[k + 1usize] || *i[k] != *shiftI[k + 1usize] { bad = bad + 1usize; } k = k + 1usize; }
+  bad
+}
 
 // worst |a - b| over the lists, as a fraction of the rms of b
 fn worstOfRms(ar: &List[f32], ai: &List[f32], br: &List[f64], bi: &List[f64], n: usize) f64 {
@@ -236,5 +263,9 @@ fn main() i32 {
   k = 0usize;
   while k < 256usize { if *ra[k] != *rb[k] || *ia[k] != *ib[k] { same = false; } k = k + 1usize; }
   expect(same, "two calls of the same Fft on the same input give the same bits");
+  var odd = 0usize;
+  n = 16usize;
+  while n <= 1024usize { odd = odd + oddStart(n, 31u32 + u32.from(n)); n = n * 2usize; }
+  expect(odd == 0usize, "slices from an odd element, n = 16 to 1024: the same bits as from element 0");
   done()
 }
