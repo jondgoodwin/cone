@@ -1,0 +1,402 @@
+// A pair of bodies that has barely moved keeps its contact points
+// (Settings.recycleDistance), and behaves as one whose points are found again
+// each step: a box rocking off a ledge falls when it did, a box sliding over a
+// gap and a rolling ball neither catch nor sink, two bodies turning together
+// keep their contact, a body replaced in the same cell or given another shape,
+// material, sensor flag, filter or joint gets new points, sensor events come in
+// the same order, and two runs of a scene agree exactly. Each scene is run with
+// reuse off (recycleDistance 0) and with the default, and both are printed.
+
+mod recycle;
+
+import testing use *;
+import collections use List;
+import stdio use *;
+import geomath use *;
+import rigidcollide use *;
+import rigiddynamics use *;
+
+fn mm(v: f32) i64 {
+  i64.from(if v >= 0. { v * 1000. + 0.5 } else { v * 1000. - 0.5 })
+}
+
+fn near(got: f32, want: f32, within: f32, label: &Array[u8]) bool {
+  expectFloat(f64.from(got), f64.from(want), f64.from(within), label)
+}
+
+fn still(w: &uni World, recycle: f32) {
+  w.settings.sleepEnabled = false;
+  w.settings.recycleDistance = recycle;
+}
+
+// ---------------------------------------------------------------------------
+// A box with its centre just past the edge of a ledge: the step it has fallen
+
+fn ledge(recycle: f32, past: f32) i32 {
+  var w = World.make();
+  still(&uni w, recycle);
+  let ledgeS = w.addShape(Shape.single(Prim.box(Vec3(1., 1., 1.))));
+  let boxS = w.addShape(Shape.single(Prim.box(Vec3(0.5, 0.5, 0.5))));
+  w.createBody(BodyDef.staticAt(ledgeS, Vec3(-1., -1., 0.)));
+  let box = w.createBody(BodyDef.dynamicAt(boxS, Vec3(past, 0.5, 0.)));
+  var s = 0;
+  while s < 900 {
+    w.step(1. / 60.);
+    if w.positionOf(box).y < 0. { return s; }
+    s = s + 1;
+  }
+  900
+}
+
+fn testLedge() {
+  var i = 0;
+  while i < 2 {
+    let past: f32 = if i == 0 { 0.02 } else { 0.005 };
+    let off = ledge(0., past);
+    let on = ledge(0.02, past);
+    print <- "ledge, ", mm(past), " mm past: falls at step ", off, " without reuse, ", on, " with\n";
+    expectBool(off < 900, true, "the box falls");
+    expectBool(on - off <= 2 && off - on <= 2, true, "at the step it did, within two");
+    i = i + 1;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// A frictionless box sliding slowly across a gap between two floors
+
+struct Run { x: f32; vx: f32; low: f32; up: f32; used: i32; }
+
+fn slide(recycle: f32, speed: f32) Run {
+  var w = World.make();
+  still(&uni w, recycle);
+  let floorS = w.addShape(Shape.single(Prim.box(Vec3(1., 0.5, 1.))));
+  let boxS = w.addShape(Shape.single(Prim.box(Vec3(0.5, 0.25, 0.5))));
+  var fd = BodyDef.staticAt(floorS, Vec3(-1.05, -0.5, 0.));
+  fd.material = PhysMaterial.make(0., 0., 0.);
+  w.createBody(fd);
+  fd.pos = Vec3(1.05, -0.5, 0.);
+  w.createBody(fd);
+  var bd = BodyDef.dynamicAt(boxS, Vec3(-1., 0.25, 0.));
+  bd.material = PhysMaterial.make(0., 0., 0.);
+  bd.linearDamping = 0.; bd.angularDamping = 0.;
+  bd.linVel = Vec3(speed, 0., 0.);
+  let box = w.createBody(bd);
+  var r = Run(0., 0., 10., 0., 0);
+  var s = 0;
+  while s < 360 {
+    w.step(1. / 60.);
+    r.low = r.low.min(w.positionOf(box).y);
+    r.up = r.up.max(w.linearVelocity(box).y);
+    if w.lastRecycled > 0usize { r.used = r.used + 1; }
+    s = s + 1;
+  }
+  r.x = w.positionOf(box).x;
+  r.vx = w.linearVelocity(box).x;
+  r
+}
+
+fn testSlide() {
+  var i = 0;
+  while i < 2 {
+    let speed: f32 = if i == 0 { 0.3 } else { 0.1 };
+    let off = slide(0., speed);
+    let on = slide(0.02, speed);
+    print <- "slide at ", mm(speed), " mm/s: end x ", mm(off.x), "/", mm(on.x), " mm, speed ", mm(off.vx), "/", mm(on.vx),
+      " mm/s, lowest ", mm(off.low), "/", mm(on.low), " mm, fastest up ", mm(off.up), "/", mm(on.up), " mm/s\n";
+    near(on.x, off.x, 0.005, "the box gets as far");
+    near(on.vx, off.vx, 0.005, "without catching");
+    expectBool(on.low > off.low - 0.002, true, "nor sinking");
+    expectBool(on.up < off.up + 0.02, true, "nor jumping");
+    expectBool(off.used == 0 && on.used > 100, true, "and its points were kept on many steps");
+    i = i + 1;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// A ball rolling slowly; made before the floor or after it, as the lower cell
+// holds the first of the pair
+
+fn roll(recycle: f32, speed: f32, ballFirst: bool) Run {
+  var w = World.make();
+  still(&uni w, recycle);
+  let floorS = w.addShape(Shape.single(Prim.box(Vec3(20., 1., 20.))));
+  let ballS = w.addShape(Shape.single(Prim.sphere(0.25)));
+  var fd = BodyDef.staticAt(floorS, Vec3(0., -1., 0.));
+  fd.material = PhysMaterial.standard().withRolling(0.);
+  var bd = BodyDef.dynamicAt(ballS, Vec3(0., 0.25, 0.));
+  bd.material = fd.material;
+  bd.linearDamping = 0.; bd.angularDamping = 0.;
+  bd.linVel = Vec3(speed, 0., 0.);
+  bd.angVel = Vec3(0., 0., -speed / 0.25);
+  var ball = BodyId.none();
+  if ballFirst { ball = w.createBody(bd); w.createBody(fd); }
+  else { w.createBody(fd); ball = w.createBody(bd); }
+  var r = Run(0., 0., 10., 0., 0);
+  var s = 0;
+  while s < 300 {
+    w.step(1. / 60.);
+    r.low = r.low.min(w.positionOf(ball).y);
+    r.up = r.up.max(w.linearVelocity(ball).y);
+    if w.lastRecycled > 0usize { r.used = r.used + 1; }
+    s = s + 1;
+  }
+  r.x = w.positionOf(ball).x;
+  r.vx = w.linearVelocity(ball).x;
+  r
+}
+
+fn testRoll() {
+  var i = 0;
+  while i < 4 {
+    let speed: f32 = if i < 2 { 0.3 } else { 0.05 };
+    let first = i % 2 == 1;
+    let off = roll(0., speed, first);
+    let on = roll(0.02, speed, first);
+    print <- "ball at ", mm(speed), " mm/s", if first { ", made first" } else { "" }, ": end x ", mm(off.x), "/", mm(on.x),
+      " mm, speed ", mm(off.vx), "/", mm(on.vx), " mm/s, lowest ", mm(off.low), "/", mm(on.low), " mm\n";
+    near(on.x, off.x, 0.01, "the ball rolls as far");
+    near(on.vx, off.vx, 0.005, "at the speed it did, neither caught nor driven on");
+    expectBool(on.low > off.low - 0.002, true, "without sinking");
+    expectBool(on.used > 100, true, "and its points were kept on many steps");
+    i = i + 1;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// A box on a platform that turns, and on one that tips: the points and the
+// normal turn with the pair
+
+struct Ride { at: Vec3; removed: i32; used: i32; off: f32; }
+
+fn ride(recycle: f32, spin: Vec3, steps: i32) Ride {
+  var w = World.make();
+  still(&uni w, recycle);
+  let platS = w.addShape(Shape.single(Prim.box(Vec3(2., 0.25, 2.))));
+  let boxS = w.addShape(Shape.single(Prim.box(Vec3(0.25, 0.25, 0.25))));
+  var pd = BodyDef.kinematicAt(platS, Vec3(0., -0.25, 0.));
+  pd.material = PhysMaterial.rubber();
+  let plat = w.createBody(pd);
+  var bd = BodyDef.dynamicAt(boxS, Vec3(1., 0.25, 0.));
+  bd.material = PhysMaterial.rubber();
+  let box = w.createBody(bd);
+  w.setAngularVelocity(plat, spin);
+  var r = Ride(zero3(), 0, 0, 0.);
+  var s = 0;
+  while s < steps {
+    w.step(1. / 60.);
+    let events = w.takeEvents();
+    var k = 0usize;
+    while k < events.len() { if events[k].kind == EvContactRemoved { r.removed = r.removed + 1; } k = k + 1usize; }
+    if w.lastRecycled > 0usize { r.used = r.used + 1; }
+    // the box's height above the platform's top, seen from the platform
+    let local = w.rotationOf(plat).conjugate() * (w.positionOf(box) - w.positionOf(plat));
+    r.off = r.off.max((local.y - 0.5).abs());
+    r.at = local;
+    s = s + 1;
+  }
+  r
+}
+
+fn testRide() {
+  var i = 0;
+  while i < 2 {
+    let spin = if i == 0 { Vec3(0., 1., 0.) } else { Vec3(0.25, 0., 0.) };
+    let steps = if i == 0 { 180 } else { 90 };
+    let off = ride(0., spin, steps);
+    let on = ride(0.02, spin, steps);
+    print <- if i == 0 { "turning" } else { "tipping" }, " platform: box at ", mm(off.at.x), " ", mm(off.at.z), "/",
+      mm(on.at.x), " ", mm(on.at.z), " mm on it, off its top by at most ", mm(off.off), "/", mm(on.off),
+      " mm, contacts lost ", off.removed, "/", on.removed, "\n";
+    expectInt(i64.from(on.removed), 0i64, "the contact is kept");
+    near(on.at.x, off.at.x, 0.01, "the box stays where it did on the platform");
+    near(on.at.z, off.at.z, 0.01, "and does not slide off");
+    expectBool(on.off < off.off + 0.003, true, "nor sink or lift");
+    expectBool(on.used > steps / 2, true, "and its points were kept on most steps");
+    i = i + 1;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// What makes a pair find its points again
+
+// The deepest depth among the pair's points
+fn deepest(w: &uni World) f32 {
+  var d: f32 = -100.;
+  var i = 0usize;
+  while i < w.cache.len() {
+    var k = 0usize;
+    while k < w.cache[i].count { d = d.max(w.cache[i].pts[k].depth); k = k + 1usize; }
+    i = i + 1usize;
+  }
+  d
+}
+
+// One step, printing how many pairs kept their points and how deep the deepest is
+fn after(w: &uni World, what: &str, kept: i64) {
+  w.step(1. / 60.);
+  print <- what, ": ", w.lastRecycled, " kept, deepest ", mm(deepest(&uni *w)), " mm\n";
+  expectInt(i64.from(w.lastRecycled), kept, "the pairs kept after the change printed last");
+}
+
+fn testChanges() {
+  var w = World.make();
+  still(&uni w, 0.02);
+  let floorS = w.addShape(Shape.single(Prim.box(Vec3(20., 1., 20.))));
+  let boxS = w.addShape(Shape.single(Prim.box(Vec3(0.5, 0.5, 0.5))));
+  let bigS = w.addShape(Shape.single(Prim.box(Vec3(0.51, 0.51, 0.51))));
+  let floor = w.createBody(BodyDef.staticAt(floorS, Vec3(0., -1., 0.)));
+  let box = w.createBody(BodyDef.dynamicAt(boxS, Vec3(0., 0.5, 0.)));
+  var s = 0;
+  while s < 60 { w.step(1. / 60.); s = s + 1; }
+  after(&uni w, "resting box", 1i64);
+  w.setMaterial(box, PhysMaterial.rubber());
+  after(&uni w, "material changed", 0i64);
+  near(w.cache[0usize].friction, combineFriction(0.5, 1.0), 0.001, "with the new friction");
+  after(&uni w, "the step after", 1i64);
+  w.bd(usize.from(box.index)).shape = bigS;
+  after(&uni w, "shape changed", 0i64);
+  near(deepest(&uni w), 0.01, 0.003, "the new, larger box is a centimetre into the floor");
+  s = 0;
+  while s < 120 { w.step(1. / 60.); s = s + 1; }
+  w.bd(usize.from(box.index)).shape = boxS;
+  w.step(1. / 60.);
+  s = 0;
+  while s < 120 { w.step(1. / 60.); s = s + 1; }
+  w.setLayers(box, 1u32, 0xffffffffu32);
+  after(&uni w, "filter set", 0i64);
+  after(&uni w, "the step after", 1i64);
+  w.setSensor(box, true);
+  after(&uni w, "made a sensor", 0i64);
+  w.setSensor(box, false);
+  after(&uni w, "made solid again", 0i64);
+  s = 0;
+  while s < 120 { w.step(1. / 60.); s = s + 1; }
+  let joint = w.addPointJoint(floor, box, w.positionOf(box));
+  w.setJointCollide(joint, true);
+  after(&uni w, "joint made", 0i64);
+  after(&uni w, "the step after", 1i64);
+  w.removeJoint(joint);
+  after(&uni w, "joint removed", 0i64);
+  s = 0;
+  while s < 120 { w.step(1. / 60.); s = s + 1; }
+  after(&uni w, "resting again", 1i64);
+  let at = w.positionOf(box);
+  w.destroyBody(box);
+  let other = w.createBody(BodyDef.dynamicAt(bigS, at));
+  expectUInt(u64.from(other.index), u64.from(box.index), "the new body takes the old one's cell");
+  after(&uni w, "body replaced", 0i64);
+  near(deepest(&uni w), 0.01, 0.003, "and its own points are found");
+}
+
+// ---------------------------------------------------------------------------
+// Sensor events come in the same order, each once
+
+struct Seen { step: i32; kind: u32; a: u32; b: u32; }
+
+fn visit(recycle: f32) List[Seen] {
+  var w = World.make();
+  still(&uni w, recycle);
+  let floorS = w.addShape(Shape.single(Prim.box(Vec3(20., 1., 20.))));
+  let zoneS = w.addShape(Shape.single(Prim.box(Vec3(0.5, 0.5, 2.))));
+  let boxS = w.addShape(Shape.single(Prim.box(Vec3(0.2, 0.2, 0.2))));
+  let ballS = w.addShape(Shape.single(Prim.sphere(0.2)));
+  w.createBody(BodyDef.staticAt(floorS, Vec3(0., -1., 0.)));
+  var zd = BodyDef.staticAt(zoneS, Vec3(0., 0.5, 0.));
+  zd.sensor = true;
+  w.createBody(zd);
+  // a kinematic box creeping through, a ball rolling through and a box dropped in
+  let slow = w.createBody(BodyDef.kinematicAt(boxS, Vec3(-1., 0.6, -1.)));
+  w.setLinearVelocity(slow, Vec3(0.3, 0., 0.));
+  var bd = BodyDef.dynamicAt(ballS, Vec3(-1.5, 0.2, 0.));
+  bd.linearDamping = 0.; bd.angularDamping = 0.;
+  bd.linVel = Vec3(0.5, 0., 0.);
+  bd.angVel = Vec3(0., 0., -2.5);
+  w.createBody(bd);
+  w.createBody(BodyDef.dynamicAt(boxS, Vec3(0., 2., 1.)));
+  var seen = List[Seen]();
+  var s = 0;
+  while s < 420 {
+    w.step(1. / 60.);
+    let events = w.takeEvents();
+    var k = 0usize;
+    while k < events.len() {
+      let e = events[k];
+      if e.kind == EvSensorEnter || e.kind == EvSensorExit { seen.push(Seen(s, e.kind, e.a.index, e.b.index)); }
+      k = k + 1usize;
+    }
+    s = s + 1;
+  }
+  seen
+}
+
+fn testEvents() {
+  let off = visit(0.);
+  let on = visit(0.02);
+  print <- "sensor events: ", off.len(), "/", on.len(), "\n";
+  expectUInt(u64.from(on.len()), u64.from(off.len()), "as many events");
+  var i = 0usize;
+  while i < off.len() && i < on.len() {
+    let a = off[i];
+    let b = on[i];
+    print <- "  ", if a.kind == EvSensorEnter { "enter" } else { "exit" }, " body ", a.b, " at step ", a.step, "/", b.step, "\n";
+    expectBool(a.kind == b.kind && a.a == b.a && a.b == b.b, true, "in the same order");
+    expectBool(a.step - b.step <= 2 && b.step - a.step <= 2, true, "at nearly the same step");
+    var j = 0usize;
+    while j < i {
+      expectBool(on[j].kind != b.kind || on[j].b != b.b, true, "each once");
+      j = j + 1usize;
+    }
+    i = i + 1usize;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Two runs of one scene agree exactly
+
+fn drop(recycle: f32) List[Vec3] {
+  var w = World.make();
+  still(&uni w, recycle);
+  let floorS = w.addShape(Shape.single(Prim.box(Vec3(20., 1., 20.))));
+  let boxS = w.addShape(Shape.single(Prim.box(Vec3(0.3, 0.2, 0.25))));
+  let ballS = w.addShape(Shape.single(Prim.sphere(0.25)));
+  let capS = w.addShape(Shape.single(Prim.capsule(0.15, 0.25)));
+  w.createBody(BodyDef.staticAt(floorS, Vec3(0., -1., 0.)));
+  var ids = List[BodyId]();
+  var i = 0;
+  while i < 48 {
+    let shape = if i % 3 == 0 { boxS } else if i % 3 == 1 { ballS } else { capS };
+    var bd = BodyDef.dynamicAt(shape, Vec3(f32.from(i % 4) * 0.4, 0.5 + f32.from(i / 4) * 0.5, f32.from(i % 2) * 0.1));
+    bd.rot = Quat.angleAxis(f32.from(i), Vec3(1., 2., 3.).normalize());
+    ids.push(w.createBody(bd));
+    i = i + 1;
+  }
+  var s = 0;
+  while s < 240 { w.step(1. / 60.); s = s + 1; }
+  var out = List[Vec3]();
+  var k = 0usize;
+  while k < ids.len() { out.push(w.positionOf(*ids[k])); k = k + 1usize; }
+  out
+}
+
+fn testSame() {
+  let a = drop(0.02);
+  let b = drop(0.02);
+  var same = a.len() == b.len();
+  var i = 0usize;
+  while i < a.len() {
+    if a[i].x != b[i].x || a[i].y != b[i].y || a[i].z != b[i].z { same = false; }
+    i = i + 1usize;
+  }
+  expectBool(same, true, "two runs of one scene are bit for bit the same");
+}
+
+fn main() i32 {
+  testLedge();
+  testSlide();
+  testRoll();
+  testRide();
+  testChanges();
+  testEvents();
+  testSame();
+  done()
+}
