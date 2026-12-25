@@ -714,7 +714,7 @@ contains = ["call <4 x i32> @llvm.x86.sha256rnds2(", "call <4 x i32> @llvm.x86.s
 
 [scenario.intrinsic_typecheck_clmul]
 category = "reject"
-description = "mem.clmul called in a function with no '@target', in one whose '@target' lacks 'pclmul', at a vector that is not Vector[u64, 2], and with halves that are no constant or not one of 0x00, 0x01, 0x10 and 0x11"
+description = "mem.clmul called in a function with no '@target', in one whose '@target' lacks 'pclmul' for two lanes, 'vpclmulqdq' for four, or 'vpclmulqdq' or 'avx512f' for eight, at a vector of another shape, and with halves that are no constant or not one of 0x00, 0x01, 0x10 and 0x11"
 tags = ["typecheck"]
 
 [scenario.intrinsic_clmul_run]
@@ -733,7 +733,7 @@ options = ["--debug"]
 
 [scenario.intrinsic_genllvm_clmul]
 category = "compile"
-description = "On x86 mem.clmul is a call of llvm.x86.pclmulqdq with the halves as its immediate, in a function with target-features +pclmul"
+description = "On x86 mem.clmul is a call of llvm.x86.pclmulqdq, pclmulqdq.256 or pclmulqdq.512 by the vector's lanes, with the halves as its immediate, in a function with the target-features it needs"
 tags = ["genllvm"]
 
 [[scenario.intrinsic_genllvm_clmul.run]]
@@ -743,7 +743,37 @@ options = ["--triple=x86_64-pc-windows-msvc", "--library", "--verify"]
 [[scenario.intrinsic_genllvm_clmul.check]]
 name = "the-instruction-and-the-feature"
 target = "preir"
-contains = ["call <2 x i64> @llvm.x86.pclmulqdq(", "i8 17)", "\"target-features\"=\"+pclmul\""]
+contains = ["call <2 x i64> @llvm.x86.pclmulqdq(", "i8 17)", "\"target-features\"=\"+pclmul\"",
+  "call <4 x i64> @llvm.x86.pclmulqdq.256(", "i8 1)", "\"target-features\"=\"+vpclmulqdq\"",
+  "call <8 x i64> @llvm.x86.pclmulqdq.512(", "i8 16)", "\"target-features\"=\"+vpclmulqdq,+avx512f\""]
+
+[scenario.intrinsic_clmul_wide_run]
+category = "run"
+description = "The 4- and 8-lane forms of mem.clmul against carry-less products computed outside Cone, one for each choice of halves, each 128-bit part with operands of its own, inside '@target' functions guarded by mem.cpuHas"
+tags = ["genllvm", "runtime"]
+cpus = ["x86_64"]
+
+[[scenario.intrinsic_clmul_wide_run.run]]
+name = "release"
+options = []
+
+[[scenario.intrinsic_clmul_wide_run.run]]
+name = "debug"
+options = ["--debug"]
+
+[scenario.intrinsic_cpuhas_wide_run]
+category = "run"
+description = "'@target' and mem.cpuHas know 'vpclmulqdq' and 'avx512f', and the functions that use 256- and 512-bit vectors are called only where cpuHas says so"
+tags = ["genllvm", "runtime"]
+cpus = ["x86_64"]
+
+[[scenario.intrinsic_cpuhas_wide_run.run]]
+name = "release"
+options = []
+
+[[scenario.intrinsic_cpuhas_wide_run.run]]
+name = "debug"
+options = ["--debug"]
 
 # Row 1374: the decompressors' (and compressors') 16/32/64-bit reads and writes at byte offsets. Row 1467 split the one
 # test of all three codecs (30 s to compile alone, 120 s timeout in the suite) into one test per codec.

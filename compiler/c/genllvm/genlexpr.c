@@ -722,7 +722,7 @@ static LLVMValueRef genlNumberIntrinsic(GenState *gen, int16_t kind, INode *type
 // The processor's features, asked of 'cpuid' once and kept in an internal
 // global of the module: a function that answers a mask, a bit for each name
 // '@target' knows. Bit 63 is set once answered, so 0 means "not yet asked".
-static const char *cpuFeatureNames[] = {"sse4.1", "ssse3", "sse4.2", "aes", "pclmul", "sha", "fma", "avx2"};
+static const char *cpuFeatureNames[] = {"sse4.1", "ssse3", "sse4.2", "aes", "pclmul", "sha", "fma", "avx2", "vpclmulqdq", "avx512f"};
 
 static LLVMValueRef genlCpuid(GenState *gen, LLVMBuilderRef b, unsigned leaf, unsigned reg) {
     LLVMTypeRef i32 = LLVMInt32TypeInContext(gen->context);
@@ -778,34 +778,44 @@ static LLVMValueRef genlCpuFeatures(GenState *gen) {
     LLVMValueRef maxleaf = genlCpuid(gen, b, 0, 0);     // leaf 0's eax
     LLVMValueRef ecx1 = genlCpuid(gen, b, 1, 2);        // leaf 1's ecx
     LLVMValueRef ebx7 = genlCpuid(gen, b, 7, 1);        // leaf 7's ebx
+    LLVMValueRef ecx7 = genlCpuid(gen, b, 7, 2);        // leaf 7's ecx
     // Leaf 7 only answers where the processor has it
-    ebx7 = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntUGE, maxleaf, LLVMConstInt(i32, 7, 0), "has7"),
-        ebx7, LLVMConstInt(i32, 0, 0), "ebx7ok");
+    LLVMValueRef has7 = LLVMBuildICmp(b, LLVMIntUGE, maxleaf, LLVMConstInt(i32, 7, 0), "has7");
+    ebx7 = LLVMBuildSelect(b, has7, ebx7, LLVMConstInt(i32, 0, 0), "ebx7ok");
+    ecx7 = LLVMBuildSelect(b, has7, ecx7, LLVMConstInt(i32, 0, 0), "ecx7ok");
     // Each name's bit: leaf 1 ecx has pclmul 1, ssse3 9, sse4.1 19, sse4.2 20, aes 25; leaf 7 ebx has sha 29
-    // 'fma' and 'avx2' are VEX instructions: besides their own bits (leaf 1 ecx 12; leaf 7 ebx 5) they need
-    // OSXSAVE (ecx 27), AVX (ecx 28) and an OS that saves the XMM and YMM registers (XCR0 bits 1 and 2)
+    // 'fma', 'avx2', 'vpclmulqdq' and 'avx512f' use the wider registers: besides their own bits (leaf 1 ecx 12;
+    // leaf 7 ebx 5, ecx 10 and ebx 16) they need OSXSAVE (ecx 27), AVX (ecx 28) and an OS that saves those
+    // registers: XMM and YMM (XCR0 bits 1 and 2), and for 'avx512f' the mask and ZMM ones too (bits 5 to 7)
     LLVMValueRef need = LLVMConstInt(i32, (1u << 27) | (1u << 28), 0);
     LLVMValueRef hasbits = LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildAnd(b, ecx1, need, "vexbits"), need, "hasbits");
     LLVMBasicBlockRef askos = LLVMAppendBasicBlockInContext(gen->context, fn, "askos");
     LLVMBasicBlockRef answer = LLVMAppendBasicBlockInContext(gen->context, fn, "answer");
     LLVMBuildCondBr(b, hasbits, askos, answer);
     LLVMPositionBuilderAtEnd(b, askos);
-    LLVMValueRef six = LLVMConstInt(i32, 6, 0);
-    LLVMValueRef saved = LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildAnd(b, genlXgetbv(gen, b), six, "ymm"), six, "saved");
-    LLVMValueRef savedbit = LLVMBuildZExt(b, saved, i32, "savedbit");
+    LLVMValueRef saved = genlXgetbv(gen, b);
     LLVMBuildBr(b, answer);
     LLVMPositionBuilderAtEnd(b, answer);
-    LLVMValueRef osword = LLVMBuildPhi(b, i32, "osymm");
-    LLVMValueRef incoming[2] = { savedbit, LLVMConstInt(i32, 0, 0) };
+    LLVMValueRef xcr0 = LLVMBuildPhi(b, i32, "xcr0saved");
+    LLVMValueRef incoming[2] = { saved, LLVMConstInt(i32, 0, 0) };
     LLVMBasicBlockRef blocks[2] = { askos, ask };
-    LLVMAddIncoming(osword, incoming, blocks, 2);
+    LLVMAddIncoming(xcr0, incoming, blocks, 2);
+    LLVMValueRef ymm = LLVMConstInt(i32, 0x06, 0);
+    LLVMValueRef zmm = LLVMConstInt(i32, 0xE6, 0);
+    LLVMValueRef osword = LLVMBuildZExt(b,
+        LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildAnd(b, xcr0, ymm, "ymmbits"), ymm, "ymm"), i32, "osymm");
+    LLVMValueRef oszmm = LLVMBuildZExt(b,
+        LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildAnd(b, xcr0, zmm, "zmmbits"), zmm, "zmm"), i32, "oszmm");
     // bit 0 of each word: the feature's own bit and the OS's answer together
     LLVMValueRef fmaword = LLVMBuildAnd(b, LLVMBuildLShr(b, ecx1, LLVMConstInt(i32, 12, 0), "fmash"), osword, "fma");
     LLVMValueRef avx2word = LLVMBuildAnd(b, LLVMBuildLShr(b, ebx7, LLVMConstInt(i32, 5, 0), "avx2sh"), osword, "avx2");
-    struct { LLVMValueRef src; unsigned bit; unsigned idx; } feats[8] = {
-        {ecx1, 19, 0}, {ecx1, 9, 1}, {ecx1, 20, 2}, {ecx1, 25, 3}, {ecx1, 1, 4}, {ebx7, 29, 5}, {fmaword, 0, 6}, {avx2word, 0, 7}};
+    LLVMValueRef vpclmulword = LLVMBuildAnd(b, LLVMBuildLShr(b, ecx7, LLVMConstInt(i32, 10, 0), "vpclmulsh"), osword, "vpclmul");
+    LLVMValueRef avx512word = LLVMBuildAnd(b, LLVMBuildLShr(b, ebx7, LLVMConstInt(i32, 16, 0), "avx512sh"), oszmm, "avx512f");
+    struct { LLVMValueRef src; unsigned bit; unsigned idx; } feats[] = {
+        {ecx1, 19, 0}, {ecx1, 9, 1}, {ecx1, 20, 2}, {ecx1, 25, 3}, {ecx1, 1, 4}, {ebx7, 29, 5}, {fmaword, 0, 6}, {avx2word, 0, 7},
+        {vpclmulword, 0, 8}, {avx512word, 0, 9}};
     LLVMValueRef mask = LLVMConstInt(i64, 1ULL << 63, 0);
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < (int)(sizeof(feats) / sizeof(feats[0])); ++i) {
         LLVMValueRef bit = LLVMBuildAnd(b, LLVMBuildLShr(b, feats[i].src, LLVMConstInt(i32, feats[i].bit, 0), "sh"),
             LLVMConstInt(i32, 1, 0), "bit");
         bit = LLVMBuildShl(b, LLVMBuildZExt(b, bit, i64, "wide"), LLVMConstInt(i64, feats[i].idx, 0), "place");
@@ -1120,12 +1130,15 @@ static LLVMValueRef genlDeclaredIntrinsic(GenState *gen, FnDclNode *fndcl, LLVMV
         return LLVMBuildCall2(gen->builder, LLVMIntrinsicGetType(gen->context, id, NULL, 0), fn, fnargs, nargs, "sha");
     }
 
-    // The x86 carry-less multiply, over two <2 x i64> and an immediate that
-    // picks a lane of each (intrinsicCallCheck has held it to a constant). Like
-    // the SHA instructions it has no meaning on another target
+    // The x86 carry-less multiply, over two <2 x i64>, <4 x i64> or <8 x i64>
+    // and an immediate that picks a lane of each in every 128-bit part
+    // (intrinsicCallCheck has held it to a constant). Like the SHA instructions
+    // it has no meaning on another target
     case ClmulIntrinsic: {
         const char *triple = gen->opt->triple;
-        const char *name = "llvm.x86.pclmulqdq";
+        unsigned lanes = LLVMGetVectorSize(LLVMTypeOf(fnargs[0]));
+        const char *name = lanes == 8 ? "llvm.x86.pclmulqdq.512"
+            : lanes == 4 ? "llvm.x86.pclmulqdq.256" : "llvm.x86.pclmulqdq";
         unsigned id = 0;
         if (!gen->opt->gpu && !gen->opt->wasm
             && (strncmp(triple, "x86_64", 6) == 0 || strncmp(triple, "i386", 4) == 0

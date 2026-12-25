@@ -1,0 +1,36 @@
+// '@target' knows 'vpclmulqdq' and 'avx512f', and mem.cpuHas answers for both,
+// the same each time. 'vpclmulqdq' is VEX encoded and 'avx512f' EVEX, and a
+// processor with 'avx512f' has AVX2 as well. The functions that use them are
+// called only where cpuHas says they are there, so this prints the same on any
+// processor.
+
+mod intrinsic_cpuhas_wide_run;
+
+import stdio use *;
+
+fn @target("vpclmulqdq") sum4(x: u64) u64 {
+  let v = Vector[u64, 4]() <- x, x + 1u64, x + 2u64, x + 3u64;
+  (v ^ (Vector[u64, 4]() <- 1u64, 1u64, 1u64, 1u64)).sum()
+}
+
+fn @target("avx512f") sum8(x: u64) u64 {
+  let v = Vector[u64, 8]() <- x, x + 1u64, x + 2u64, x + 3u64, x + 4u64, x + 5u64, x + 6u64, x + 7u64;
+  (v + v).sum()
+}
+
+fn main() i32 {
+  if mem.cpuHas("vpclmulqdq") != mem.cpuHas("vpclmulqdq") || mem.cpuHas("avx512f") != mem.cpuHas("avx512f")
+      || (mem.cpuHas("avx512f") && !mem.cpuHas("avx2")) {
+    printStr("cpuHas disagrees\n");
+    return 1i32;
+  }
+  // 10^1 + 11^1 + 12^1 + 13^1, and twice the sum of 10 to 17
+  let four = if mem.cpuHas("vpclmulqdq") {sum4(10u64)} else {46u64};
+  let eight = if mem.cpuHas("avx512f") {sum8(10u64)} else {216u64};
+  if four != 46u64 || eight != 216u64 {
+    printStr("wrong sum\n");
+    return 1i32;
+  }
+  printStr("cpuhas-wide-checked\n");
+  0i32
+}

@@ -4,6 +4,10 @@
 // which never fold; the two must agree with each other and with the definition,
 // at every start and length, and however a buffer is cut into pieces. On a
 // processor without the instruction both are the table and the test still holds.
+// Where it has the 256- and 512-bit multiplies, ranges of 256 bytes and of 2048
+// bytes up go to loops of their own. A processor without one of them cannot run
+// that loop, so after the checks the test says which did not run and is reported
+// skipped rather than passed.
 
 mod crcfold;
 
@@ -37,6 +41,34 @@ fn crcTable(table: &Crc32, crc: u32, data: &Array[u8], from: usize, to: usize) u
     i = stop;
   }
   c
+}
+
+// 'update' against the table at every start 0-15 and length lo to hi
+fn sameAsTable(table: &Crc32, data: &Array[u8], lo: usize, hi: usize) bool {
+  var same = true;
+  var from = 0usize;
+  while from < 16usize {
+    var n = lo;
+    while n <= hi {
+      if table.update(0u32, data, from, from + n) != crcTable(table, 0u32, data, from, from + n) { same = false; }
+      n += 1usize;
+    }
+    from += 1usize;
+  }
+  same
+}
+
+// 'update' against the definition from a state an earlier piece left, at start 3
+// and length lo to hi
+fn sameFromState(table: &Crc32, data: &Array[u8], lo: usize, hi: usize) bool {
+  let state = 0x9e3779b9u32;
+  var same = true;
+  var n = lo;
+  while n <= hi {
+    if table.update(state, data, 3usize, 3usize + n) != crcBitwise(state, data, 3usize, 3usize + n) { same = false; }
+    n += 1usize;
+  }
+  same
 }
 
 fn gen(n: usize, seed: u64) List[u8] {
@@ -93,6 +125,15 @@ fn main() i32 {
   }
   expect(carried, "folding continues from a nonzero state");
 
+  // Both sides of the limits: 256 bytes (the 256-bit loop, 128 bytes a step) and
+  // 2048 (the 512-bit one, 256 bytes a step, a rest of 128 bytes or more going
+  // round the 128-bit loop again)
+  let long = gen(2400usize, 43u64);
+  expect(sameAsTable(&crc, long.view(), 100usize, 440usize), "equals the table around the 256-bit limit");
+  expect(sameAsTable(&crc, long.view(), 2000usize, 2370usize), "equals the table around the 512-bit limit");
+  expect(sameFromState(&crc, long.view(), 240usize, 420usize) && sameFromState(&crc, long.view(), 2030usize, 2330usize),
+    "both limits from a nonzero state");
+
   // Fed in pieces of uneven size, some folding and some not
   let big = gen(100000usize, 5u64);
   let whole = crc.update(0u32, big.view(), 0usize, big.len());
@@ -114,5 +155,25 @@ fn main() i32 {
   // A range that ends before it starts takes nothing
   expectUInt(u64.from(crc.update(7u32, d.view(), 200usize, 10usize)), 7u64, "from past to");
 
-  done()
+  // Which loops the checks above ran on this processor
+  var wide = false;
+  var widest = false;
+  var narrow = false;
+  #if #arch == .x64 {
+    narrow = mem.cpuHas("pclmul");
+    wide = narrow && mem.cpuHas("vpclmulqdq");
+    widest = wide && mem.cpuHas("avx512f");
+  }
+  if widest { print <- "crc32 loops run: 128-bit, 256-bit, 512-bit\n"; }
+  let status = done();
+  if status != 0i32 || widest {
+    return status;
+  }
+  if wide {
+    return skip("the 512-bit loop did not run (no avx512f); the 128- and 256-bit loops did");
+  }
+  if narrow {
+    return skip("the 256- and 512-bit loops did not run (no vpclmulqdq); the 128-bit loop did");
+  }
+  skip("no carry-less multiply loop ran (no pclmul); the table did")
 }
