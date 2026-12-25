@@ -244,8 +244,9 @@ enum IntrinsicFn {
     Sha256Msg1Intrinsic,        // sha256msg1[T](a: T, b: T) T
     Sha256Msg2Intrinsic,        // sha256msg2[T](a: T, b: T) T
     // The x86 carry-less multiply of one lane of each of two Vector[u64, 2]s,
-    // the lanes chosen by a constant. Only in a function whose '@target' names
-    // 'pclmul' (intrinsicTargetCheck); no fallback body
+    // or of each 128-bit part of two Vector[u64, 4]s or [u64, 8]s, the lanes
+    // chosen by a constant. Only in a function whose '@target' names the
+    // features of that width (intrinsicTargetCheck); no fallback body
     ClmulIntrinsic,             // clmul[T](a: T, b: T, halves: u32) T
     // Whether the processor running the program has a CPU feature, a name
     // from the '@target' list written as a constant string
@@ -401,14 +402,14 @@ int intrinsicIsAtomicType(INode *type);
 // one the operation allows
 void intrinsicCallCheck(FnCallNode *call, FnDclNode *fndcl);
 
-// Check a call to a declared intrinsic that needs a CPU feature ('sha' for the
-// SHA-256 ones): the function it is called in must name the feature in its '@target'
+// Check a call to a declared intrinsic that needs CPU features ('sha' for the
+// SHA-256 ones): the function it is called in must name them in its '@target'
 void intrinsicTargetCheck(FnDclNode *incall, FnCallNode *call, FnDclNode *fndcl);
 
 // The CPU features '@target("...")' and 'mem.cpuHas("...")' know, all x86
-// ones that 'cpuid' answers, 'fma' and 'avx2' also needing the operating system
-// to save the AVX registers ('xgetbv')
-#define TargetFeatureWords "sse4.1, ssse3, sse4.2, aes, pclmul, sha, fma and avx2"
+// ones that 'cpuid' answers, 'fma', 'avx2', 'vpclmulqdq' and 'avx512f' also
+// needing the operating system to save the registers they use ('xgetbv')
+#define TargetFeatureWords "sse4.1, ssse3, sse4.2, aes, pclmul, sha, fma, avx2, vpclmulqdq and avx512f"
 
 // Is the text (not null ended, len bytes) one of those feature names?
 int targetFeatureKnown(char *name, size_t len);

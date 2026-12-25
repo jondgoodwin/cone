@@ -227,15 +227,36 @@ fn @target("pclmul") foldOnto(a: Vector[u64, 2], next: Vector[u64, 2], k: Vector
   mem.clmul(a, k, 0x00u32) ^ mem.clmul(a, k, 0x11u32) ^ next
 }
 
-// Folds the 'blocks' (at least 4) 16-byte blocks from dp + at into one 16-byte
-// value that leaves the same CRC: 'c' is the running value before them, and the
-// result, fed to 'slice16' with a running value of 0, is the running value after.
+// The last step of a fold: the 'left' 16-byte blocks from dp + at are folded
+// one by one into 'x', and the running CRC value is what is left modulo the
+// polynomial, got by Barrett reduction (three multiplies, where the tables
+// would take sixteen loads). The constants are x^n mod P, bit-reflected, for 16
+// bytes, then floor(x^95 / P) and P, bit-reflected.
+fn @target("pclmul") crcFinish(x: Vector[u64, 2], dp: *u8, at: usize, left: usize) u32 {
+  let by16 = Vector[u64, 2]() <- 0x1751997d0u64, 0x0ccaa009eu64;
+  let barrett = Vector[u64, 2]() <- 0xb4e5b025f7011641u64, 0x1db710641u64;
+  var y = x;
+  var p = at;
+  var n = left;
+  while n > 0usize {
+    y = foldOnto(y, load16(dp, p), by16);
+    p = p + 16usize;
+    n = n - 1usize;
+  }
+  // 128 bits to 96: the low half is folded onto the high one
+  y = mem.clmul(y, by16, 0x10u32) ^ (Vector[u64, 2]() <- y[1usize], 0u64);
+  let t = mem.clmul(mem.clmul(y, barrett, 0x00u32), barrett, 0x10u32);
+  u32.from((y ^ t)[1usize] & 0xFFFFFFFFu64)
+}
+
+// Takes the 'blocks' (at least 4) 16-byte blocks from dp + at into the CRC
+// whose running value before them is 'c', and gives the running value after.
 // Four blocks are folded side by side, 64 bytes a step, then the four into one.
 // The constants are x^n mod P, bit-reflected, for the distances 64 and 16 bytes
 // (Gopal and others, "Fast CRC computation for generic polynomials using
 // PCLMULQDQ", Intel, 2009). The loads are inside the data: the caller checked
 // that dp + at + 16 * blocks is.
-fn @target("pclmul") crcFold(dp: *u8, at: usize, blocks: usize, c: u32) Vector[u64, 2] {
+fn @target("pclmul") crcFold(dp: *u8, at: usize, blocks: usize, c: u32) u32 {
   let by64 = Vector[u64, 2]() <- 0x154442bd4u64, 0x1c6e41596u64;
   let by16 = Vector[u64, 2]() <- 0x1751997d0u64, 0x0ccaa009eu64;
   var x0 = load16(dp, at) ^ (Vector[u64, 2]() <- u64.from(c), 0u64);
@@ -255,12 +276,107 @@ fn @target("pclmul") crcFold(dp: *u8, at: usize, blocks: usize, c: u32) Vector[u
   var x = foldOnto(x0, x1, by16);
   x = foldOnto(x, x2, by16);
   x = foldOnto(x, x3, by16);
-  while left > 0usize {
-    x = foldOnto(x, load16(dp, p), by16);
-    p = p + 16usize;
-    left = left - 1usize;
+  crcFinish(x, dp, p, left)
+}
+
+// The 32 bytes at dp + at as one vector (LLVM makes the four loads one
+// 'vmovdqu'); the caller has checked that they are inside the data
+fn @target("avx2,vpclmulqdq,pclmul") load32(dp: *u8, at: usize) Vector[u64, 4] {
+  Vector[u64, 4]() <- loadU64(dp + at), loadU64(dp + (at + 8usize)),
+    loadU64(dp + (at + 16usize)), loadU64(dp + (at + 24usize))
+}
+
+// 'foldOnto' in each 128-bit half
+fn @target("avx2,vpclmulqdq,pclmul") foldOnto256(a: Vector[u64, 4], next: Vector[u64, 4], k: Vector[u64, 4]) Vector[u64, 4] {
+  mem.clmul(a, k, 0x00u32) ^ mem.clmul(a, k, 0x11u32) ^ next
+}
+
+// 'crcFold' for eight blocks or more, four 256-bit vectors (eight streams) at
+// 128 bytes a step, with the constants for that distance; then the eight parts,
+// earliest first, into one
+fn @target("avx2,vpclmulqdq,pclmul") crcFold256(dp: *u8, at: usize, blocks: usize, c: u32) u32 {
+  let by128 = Vector[u64, 4]() <- 0x1e88ef372u64, 0x14a7fe880u64, 0x1e88ef372u64, 0x14a7fe880u64;
+  let by16 = Vector[u64, 2]() <- 0x1751997d0u64, 0x0ccaa009eu64;
+  var v0 = load32(dp, at) ^ (Vector[u64, 4]() <- u64.from(c), 0u64, 0u64, 0u64);
+  var v1 = load32(dp, at + 32usize);
+  var v2 = load32(dp, at + 64usize);
+  var v3 = load32(dp, at + 96usize);
+  var p = at + 128usize;
+  var left = blocks - 8usize;
+  while left >= 8usize {
+    v0 = foldOnto256(v0, load32(dp, p), by128);
+    v1 = foldOnto256(v1, load32(dp, p + 32usize), by128);
+    v2 = foldOnto256(v2, load32(dp, p + 64usize), by128);
+    v3 = foldOnto256(v3, load32(dp, p + 96usize), by128);
+    p = p + 128usize;
+    left = left - 8usize;
   }
-  x
+  var x = foldOnto(v0.(0, 1), v0.(2, 3), by16);
+  x = foldOnto(x, v1.(0, 1), by16);
+  x = foldOnto(x, v1.(2, 3), by16);
+  x = foldOnto(x, v2.(0, 1), by16);
+  x = foldOnto(x, v2.(2, 3), by16);
+  x = foldOnto(x, v3.(0, 1), by16);
+  x = foldOnto(x, v3.(2, 3), by16);
+  crcFinish(x, dp, p, left)
+}
+
+// The 64 bytes at dp + at as one vector; the caller has checked that they are
+// inside the data
+fn @target("avx2,vpclmulqdq,avx512f,pclmul") load64(dp: *u8, at: usize) Vector[u64, 8] {
+  Vector[u64, 8]() <- loadU64(dp + at), loadU64(dp + (at + 8usize)),
+    loadU64(dp + (at + 16usize)), loadU64(dp + (at + 24usize)),
+    loadU64(dp + (at + 32usize)), loadU64(dp + (at + 40usize)),
+    loadU64(dp + (at + 48usize)), loadU64(dp + (at + 56usize))
+}
+
+// 'foldOnto' in each 128-bit quarter
+fn @target("avx2,vpclmulqdq,avx512f,pclmul") foldOnto512(a: Vector[u64, 8], next: Vector[u64, 8], k: Vector[u64, 8]) Vector[u64, 8] {
+  mem.clmul(a, k, 0x00u32) ^ mem.clmul(a, k, 0x11u32) ^ next
+}
+
+// 'crcFold' for sixteen blocks or more, four 512-bit vectors (sixteen streams)
+// at 256 bytes a step; then the sixteen parts into one. A rest of eight blocks
+// or more goes round the four-stream fold again, from the running value
+// reached, which is faster than one block at a time
+fn @target("avx2,vpclmulqdq,avx512f,pclmul") crcFold512(dp: *u8, at: usize, blocks: usize, c: u32) u32 {
+  let by256 = Vector[u64, 8]() <- 0x11542778au64, 0x1322d1430u64, 0x11542778au64, 0x1322d1430u64,
+    0x11542778au64, 0x1322d1430u64, 0x11542778au64, 0x1322d1430u64;
+  let by16 = Vector[u64, 2]() <- 0x1751997d0u64, 0x0ccaa009eu64;
+  var v0 = load64(dp, at) ^ (Vector[u64, 8]() <- u64.from(c), 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+  var v1 = load64(dp, at + 64usize);
+  var v2 = load64(dp, at + 128usize);
+  var v3 = load64(dp, at + 192usize);
+  var p = at + 256usize;
+  var left = blocks - 16usize;
+  while left >= 16usize {
+    v0 = foldOnto512(v0, load64(dp, p), by256);
+    v1 = foldOnto512(v1, load64(dp, p + 64usize), by256);
+    v2 = foldOnto512(v2, load64(dp, p + 128usize), by256);
+    v3 = foldOnto512(v3, load64(dp, p + 192usize), by256);
+    p = p + 256usize;
+    left = left - 16usize;
+  }
+  var x = foldOnto(v0.(0, 1), v0.(2, 3), by16);
+  x = foldOnto(x, v0.(4, 5), by16);
+  x = foldOnto(x, v0.(6, 7), by16);
+  x = foldOnto(x, v1.(0, 1), by16);
+  x = foldOnto(x, v1.(2, 3), by16);
+  x = foldOnto(x, v1.(4, 5), by16);
+  x = foldOnto(x, v1.(6, 7), by16);
+  x = foldOnto(x, v2.(0, 1), by16);
+  x = foldOnto(x, v2.(2, 3), by16);
+  x = foldOnto(x, v2.(4, 5), by16);
+  x = foldOnto(x, v2.(6, 7), by16);
+  x = foldOnto(x, v3.(0, 1), by16);
+  x = foldOnto(x, v3.(2, 3), by16);
+  x = foldOnto(x, v3.(4, 5), by16);
+  x = foldOnto(x, v3.(6, 7), by16);
+  if left >= 8usize {
+    crcFold(dp, p, left, crcFinish(x, dp, p, 0usize))
+  } else {
+    crcFinish(x, dp, p, left)
+  }
 }
 }
 
@@ -308,9 +424,11 @@ pub struct Crc32 {
     Crc32(t)
   }
 
-  /// The CRC of data[from, to), continuing from `crc` (0 to start): 64 bytes
-  /// at a time by carry-less multiply where the processor has it (x86-64 with
-  /// PCLMULQDQ) and the range is at least that long, else by the tables
+  /// The CRC of data[from, to), continuing from `crc` (0 to start): by
+  /// carry-less multiply where the processor has it (x86-64 with PCLMULQDQ)
+  /// and the range is at least 64 bytes, else by the tables. A processor with
+  /// VPCLMULQDQ and AVX2 takes 256 bytes up in 256-bit vectors, and one with
+  /// AVX-512 too takes 2048 bytes up in 512-bit ones
   pub fn update(self: &, crc: u32, data: &Array[u8], from: usize, to: usize) u32 {
     var c = crc ^ 0xFFFFFFFFu32;
     var i = from;
@@ -318,7 +436,7 @@ pub struct Crc32 {
     // - 'tp' is the table's data pointer. A 'Crc32' from 'make' holds 4096 entries; 'slice16' runs only when
     //   'table.len()' is 4096. (An empty Crc32, which inflate keeps for non-gzip formats, skips this and meets
     //   the checked loads below.)
-    // - 'dp' is the data's data pointer. 'to' is at most data.len (checked before). The fold runs only when
+    // - 'dp' is the data's data pointer. 'to' is at most data.len (checked before). A fold runs only when
     //   from <= to (so 'to - from' does not wrap) and takes whole 16-byte blocks of data[from, to); the loop
     //   after it loads two words only while i + 16 <= to. Both end by to <= data.len.
     // - The 8-byte loads are little-endian words, as on every target Cone builds for.
@@ -327,9 +445,18 @@ pub struct Crc32 {
       let dp = data as *u8;
       #if #arch == .x64 {
         if from <= to && to - from >= 64usize && mem.cpuHas("pclmul") {
-          let blocks = (to - from) / 16usize;
-          let x = crcFold(dp, from, blocks, c);
-          c = slice16(tp, x[0usize], x[1usize], 0u32);
+          let len = to - from;
+          let blocks = len / 16usize;
+          // the wide loops pay for their setup only from these lengths, and the processor is asked only past them
+          if len >= 256usize && mem.cpuHas("vpclmulqdq") && mem.cpuHas("avx2") {
+            if len >= 2048usize && mem.cpuHas("avx512f") {
+              c = crcFold512(dp, from, blocks, c);
+            } else {
+              c = crcFold256(dp, from, blocks, c);
+            }
+          } else {
+            c = crcFold(dp, from, blocks, c);
+          }
           i = from + blocks * 16usize;
         }
       }
