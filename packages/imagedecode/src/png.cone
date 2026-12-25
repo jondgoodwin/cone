@@ -488,8 +488,7 @@ pub fn decodePng(data: &Array[u8]) Result[Raster, DecodeError] {
     }
   } else {
     // Interlaced: the passes' pixels land all over the picture, so the whole of it is inflated first
-    var idat = List[u8]();
-    idat.reserve(idatLen);
+    var idat = List[u8].withCapacity(idatLen);
     var c = 0usize;
     while c < chunks.len() {
       let at = chunks[c].at;
@@ -524,10 +523,11 @@ const pngRoom = 67108864usize;
 
 // Decodes a picture that is not interlaced into 'out' as its data comes out of the inflater: the IDAT chunks
 // are fed a piece at a time, what the inflater gives is appended to a window of scanlines, and each scanline
-// is unfiltered and converted as soon as it is whole, so only the picture and a few buffers are held. The
-// picture grows a row at a time, so a cut-off file does not touch the memory its header asks for. A damaged
-// file answers what inflating all of it first would answer: the inflater's failure, then the wrong size, then
-// a bad filter.
+// is unfiltered and converted as soon as it is whole, so only the picture and a few buffers are held. A row is
+// converted into one row's worth of samples, which stays in the cache, and appended to the picture: the picture
+// is written once (no zero fill first) and grows a row at a time, so a cut-off file does not touch the memory
+// its header asks for. A damaged file answers what inflating all of it first would answer: the inflater's
+// failure, then the wrong size, then a bad filter.
 fn pngStream(data: &Array[u8], chunks: &Array[IdatChunk], idatLen: usize, info: &PngInfo, total: usize,
   out: &uni Raster) Option[String] {
   if idatLen < 6usize { return Some[String](String.from("zlib: the stream is too short")); }
@@ -547,6 +547,10 @@ fn pngStream(data: &Array[u8], chunks: &Array[IdatChunk], idatLen: usize, info: 
   inf.setLimit(u64.from(total));
   var buf = IoBuf(pngPiece);
   var window = List[u8]();
+  // One row of the picture's samples, at its depth: sized at the first whole scanline, not on the header's word
+  let rowSamples = w * 4usize;
+  var row8 = List[u8]();
+  var row16 = List[u16]();
   // In 'window': where the next scanline (its filter byte) starts, and the previous one's data, below it
   var next = 0usize;
   var prev = noRow;
@@ -582,11 +586,13 @@ fn pngStream(data: &Array[u8], chunks: &Array[IdatChunk], idatLen: usize, info: 
           break;
         }
         if info.depth == 16u8 {
-          out.pixels16.resize((y + 1usize) * w * 4usize, 0u16);
-          convertRow16(window.view(), next + 1usize, info, w, y * w * 4usize, 4usize, out.pixels16.viewUni());
+          if row16.len() != rowSamples { row16.resize(rowSamples, 0u16); }
+          convertRow16(window.view(), next + 1usize, info, w, 0usize, 4usize, row16.viewUni());
+          out.pixels16.appendSlice(row16.view());
         } else {
-          out.pixels8.resize((y + 1usize) * w * 4usize, 0u8);
-          convertRow8(window.view(), next + 1usize, info, w, y * w * 4usize, 4usize, out.pixels8.viewUni());
+          if row8.len() != rowSamples { row8.resize(rowSamples, 0u8); }
+          convertRow8(window.view(), next + 1usize, info, w, 0usize, 4usize, row8.viewUni());
+          out.pixels8.appendSlice(row8.view());
         }
         prev = next + 1usize;
         next += rb + 1usize;

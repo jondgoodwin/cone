@@ -199,7 +199,7 @@ struct BitIn {
   // Decode one symbol with a table. -1 on a bad code.
   fn decode(self: &uni, h: &Huffman) i32 {
     if nbits < 16u32 { self.refill(); }
-    let e = *h.fast[usize.from(bits & ((1u64 << u64.from(FastBits)) - 1u64))];
+    let e = *h.fast[usize.from(bits & ((1u64 << u64.from(h.indexBits)) - 1u64))];
     if e != 0u16 {
       let l = u32.from(e & 15u16);
       bits = bits >> u64.from(l);
@@ -925,7 +925,8 @@ pub struct Inflater {
       bits = bits & ((1u64 << u64.from(nbits)) - 1u64);
     }
     let inLen = src.len;
-    let fmask = (1u64 << u64.from(FastBits)) - 1u64;
+    let lmask = (1u64 << u64.from(LitBits)) - 1u64;
+    let dmask = (1u64 << u64.from(FastBits)) - 1u64;
     var produced = 0usize;
     // Raw access, with its arguments:
     // - 'bp' is the history's data pointer, 'w0' its length: byte w0 + produced is the next to write. 'fastRun'
@@ -941,11 +942,11 @@ pub struct Inflater {
     let sp = src as *u8;
     // the same room as a slice, for the vector copies of 'wideMatch': w0 + maxOut + 16 bytes from bp
     let room = trust mem.sliceFromPartsMut[u8](bp, w0 + maxOut + 16usize);
-    // The two tables are read unchecked: 'fmask' keeps an index below 1024, and a table of fewer entries (one
-    // never packed) keeps the loop from running at all.
+    // The two tables are read unchecked: 'lmask' and 'dmask' keep an index below the table's size, and a table of
+    // fewer entries (one never packed) keeps the loop from running at all.
     let lp = lf as *u32;
     let dp = df as *u32;
-    let tablesOk = lf.len >= (1usize << usize.from(FastBits)) && df.len >= (1usize << usize.from(FastBits));
+    let tablesOk = lf.len >= (1usize << usize.from(LitBits)) && df.len >= (1usize << usize.from(FastBits));
     while tablesOk && produced + 258usize <= maxOut && pos + 8usize <= inLen {
       // Bit budget: a match takes at most 15 (literal/length code) + 5 (length extra) + 15 (distance code)
       // + 13 (distance extra) = 48 bits, and up to 3 literals 45. So one refill (and one input-slop check, in the
@@ -958,9 +959,9 @@ pub struct Inflater {
       pos = pos + usize.from((63u32 ^ nbits) >> 3u32);
       nbits = nbits | 56u32;
       // Packed entries (see Huffman.packed): 0 stops the loop, bit 8 a literal, bit 9 a length
-      var e = trust mem.readRaw[u32](lp + usize.from(bits & fmask));
+      var e = trust mem.readRaw[u32](lp + usize.from(bits & lmask));
       if (e & 256u32) != 0u32 {
-        // Up to three entries of literals from this refill (3 x 10 bits <= 30 <= nbits). An entry holds two
+        // Up to three entries of literals from this refill (3 x 11 bits <= 33 <= nbits). An entry holds two
         // literals when its bit 10 says so (see Huffman.packed). Both bytes are stored; where the entry holds
         // one, the second byte is zero and the next store overwrites it, inside the 16 bytes of slack.
         let l1 = e & 15u32;
@@ -968,14 +969,14 @@ pub struct Inflater {
         nbits = nbits - l1;
         storeU16(bp + (w0 + produced), u16.from(e >> 16u32));
         produced = produced + 1usize + usize.from((e >> 10u32) & 1u32);
-        e = trust mem.readRaw[u32](lp + usize.from(bits & fmask));
+        e = trust mem.readRaw[u32](lp + usize.from(bits & lmask));
         if (e & 256u32) != 0u32 {
           let l2 = e & 15u32;
           bits = bits >> u64.from(e & 63u32);
           nbits = nbits - l2;
           storeU16(bp + (w0 + produced), u16.from(e >> 16u32));
           produced = produced + 1usize + usize.from((e >> 10u32) & 1u32);
-          e = trust mem.readRaw[u32](lp + usize.from(bits & fmask));
+          e = trust mem.readRaw[u32](lp + usize.from(bits & lmask));
           if (e & 256u32) != 0u32 {
             let l3 = e & 15u32;
             bits = bits >> u64.from(e & 63u32);
@@ -992,7 +993,7 @@ pub struct Inflater {
       let le = (e >> 4u32) & 15u32;
       let len = usize.from(e >> 16u32) + usize.from((bits >> u64.from(l)) & ((1u64 << u64.from(le)) - 1u64));
       let b = bits >> u64.from(l + le);
-      let de = trust mem.readRaw[u32](dp + usize.from(b & fmask));
+      let de = trust mem.readRaw[u32](dp + usize.from(b & dmask));
       if de == 0u32 { break; }
       let dl = de & 15u32;
       let dx = (de >> 4u32) & 15u32;
