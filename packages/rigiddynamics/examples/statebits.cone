@@ -1,0 +1,109 @@
+// Prints where every body ends, as bits, so that two builds of the solver can be compared to the last bit: run it
+// with each and compare the files.
+//
+//   statebits pyramid    650 boxes in a 12-level pyramid, 600 steps of 1/60 s
+//   statebits heap       1000 mixed bodies dropped into a pit, 600 steps of 1/60 s
+//
+// One line a dynamic body: its number, then the bits of its position x y z and of its rotation x y z w.
+mod statebits;
+
+import collections use *;
+import process;
+import stdio use *;
+import geomath use *;
+import rigidcollide use *;
+import rigiddynamics use *;
+
+struct Rng { x: u64; }
+
+fn rnd(r: &uni Rng) f32 {
+  r.x = (r.x * 1664525u64 + 1013904223u64) & 0xFFFFFFFFu64;
+  f32.from(i64.from(r.x >> 8u64)) / 16777216.0
+}
+
+fn rr(r: &uni Rng, lo: f32, hi: f32) f32 { lo + (hi - lo) * rnd(r) }
+
+fn bitsOf(x: f32) u32 trust {
+  var c = x;
+  mem.readRaw[u32](&mut c as *f32 as *u32)
+}
+
+fn quietWorld() World {
+  var w = World.make();
+  w.settings.sleepEnabled = false;
+  w.settings.ccd = false;
+  w
+}
+
+fn pyramid(w: &uni World, ids: &uni List[BodyId]) {
+  let n = 12;
+  let floor = w.addShape(Shape.single(Prim.box(Vec3(40., 0.5, 40.))));
+  let box = w.addShape(Shape.single(Prim.box(Vec3(0.5, 0.5, 0.5))));
+  w.createBody(BodyDef.staticAt(floor, Vec3(0., -0.5, 0.)));
+  var h = 0;
+  while h < n {
+    let side = n - h;
+    let o = (f32.from(side) - 1.) * 0.5;
+    var i = 0;
+    while i < side {
+      var j = 0;
+      while j < side {
+        ids.push(w.createBody(BodyDef.dynamicAt(box, Vec3(f32.from(i) - o, 0.5 + f32.from(h), f32.from(j) - o))));
+        j = j + 1;
+      }
+      i = i + 1;
+    }
+    h = h + 1;
+  }
+}
+
+fn heap(w: &uni World, ids: &uni List[BodyId]) {
+  let floor = w.addShape(Shape.single(Prim.box(Vec3(8., 0.5, 8.))));
+  let wallX = w.addShape(Shape.single(Prim.box(Vec3(0.5, 6., 8.))));
+  let wallZ = w.addShape(Shape.single(Prim.box(Vec3(8., 6., 0.5))));
+  w.createBody(BodyDef.staticAt(floor, Vec3(0., -0.5, 0.)));
+  w.createBody(BodyDef.staticAt(wallX, Vec3(-8.5, 5., 0.)));
+  w.createBody(BodyDef.staticAt(wallX, Vec3(8.5, 5., 0.)));
+  w.createBody(BodyDef.staticAt(wallZ, Vec3(0., 5., -8.5)));
+  w.createBody(BodyDef.staticAt(wallZ, Vec3(0., 5., 8.5)));
+  var kinds = List[u32]();
+  kinds.push(w.addShape(Shape.single(Prim.box(Vec3(0.3, 0.2, 0.25)))));
+  kinds.push(w.addShape(Shape.single(Prim.sphere(0.25))));
+  kinds.push(w.addShape(Shape.single(Prim.capsule(0.15, 0.25))));
+  kinds.push(w.addShape(Shape.single(Prim.cylinder(0.2, 0.2))));
+  var r = Rng(12345u64);
+  var n = 0;
+  while n < 1000 {
+    let px = -6. + f32.from(n % 10) * 1.3 + rr(&uni r, -0.1, 0.1);
+    let py = 1. + f32.from(n / 100) * 0.9;
+    let pz = -6. + f32.from((n / 10) % 10) * 1.3 + rr(&uni r, -0.1, 0.1);
+    let ang = rr(&uni r, 0., 3.);
+    let ax = rr(&uni r, -1., 1.);
+    let az = rr(&uni r, -1., 1.);
+    var def = BodyDef.dynamicAt(*kinds[usize.from(n % 4)], Vec3(px, py, pz));
+    def.rot = Quat.angleAxis(ang, Vec3(ax, 1., az).normalize());
+    ids.push(w.createBody(def));
+    n = n + 1;
+  }
+}
+
+fn main() i32 {
+  let args = process.args();
+  var w = quietWorld();
+  var ids = List[BodyId]();
+  if args.len() > 1usize && args[1].view() == "heap" {
+    heap(&uni w, &uni ids);
+  } else {
+    pyramid(&uni w, &uni ids);
+  }
+  var s = 0;
+  while s < 600 { w.step(1. / 60.); s = s + 1; }
+  var i = 0usize;
+  while i < ids.len() {
+    let t = w.transformOf(*ids[i]);
+    print <- i, " ", bitsOf(t.pos.x), " ", bitsOf(t.pos.y), " ", bitsOf(t.pos.z), " ",
+      bitsOf(t.rot.x), " ", bitsOf(t.rot.y), " ", bitsOf(t.rot.z), " ", bitsOf(t.rot.w), "\n";
+    i = i + 1usize;
+  }
+  0i32
+}
