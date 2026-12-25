@@ -1,0 +1,122 @@
+// The byte buffers under the positional mode: varints at every length boundary with their exact bytes, a buffer that grows
+// many times (longer than any first block), text of every length around a block edge, and truncated or lengthened bytes,
+// which must stay DataErrors. The bytes are those of every earlier build (this test is what a faster writer or reader must
+// still pass).
+
+mod blocks;
+
+import testing use *;
+import collections use *;
+import compact use toCompact, fromCompact;
+
+struct Wide is Serialize, Deserialize[Wide] { pub a: u64; pub b: i64; pub c: f32; pub d: f64; pub e: String; }
+struct Quad is Serialize, Deserialize[Quad] { pub x: f32; pub y: f32; pub z: f32; pub w: f32; }
+
+fn bytesOf(l: &List[u8], want: &Array[u8]) bool {
+  if l.len() != want.len { return false; }
+  var i = 0usize;
+  while i < l.len() {
+    if l[i] != want[i] { return false; }
+    i = i + 1usize;
+  }
+  true
+}
+
+fn isBad[T](r: Result[T, DataError]) bool {
+  match r {
+    case is Err { true }
+    case is Ok { false }
+  }
+}
+
+fn main() i32 {
+  // A varint's length changes at 2^7, 2^14, 2^21, ... and ends at 10 bytes
+  expect(bytesOf(&toCompact(&127u64), &[127u8]), "127 is one byte");
+  expect(bytesOf(&toCompact(&128u64), &[128u8, 1u8]), "128 is two");
+  expect(bytesOf(&toCompact(&16383u64), &[255u8, 127u8]), "16383 is two");
+  expect(bytesOf(&toCompact(&16384u64), &[128u8, 128u8, 1u8]), "16384 is three");
+  expect(bytesOf(&toCompact(&0xFFFFFFFFFFFFFFFFu64), &[255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 1u8]), "u64 max is ten");
+  expect(bytesOf(&toCompact(&-1i64), &[1u8]), "-1 zigzags to 1");
+  expect(bytesOf(&toCompact(&0x01020304u32), &[132u8, 134u8, 136u8, 8u8]), "a u32 is a varint");
+  var shift = 0u64;
+  while shift < 64u64 {
+    let v = 1u64 << shift;
+    var edge = 0u64;
+    while edge < 3u64 {
+      let x = if edge == 0u64 { v - 1u64 } else if edge == 1u64 { v } else { v + 1u64 };
+      match fromCompact[u64](toCompact(&x).view()) {
+        case let Ok(y) { expect(y == x, "a varint round trip"); }
+        case is Err { expect(false, "a varint read"); }
+      }
+      edge = edge + 1u64;
+    }
+    shift = shift + 1u64;
+  }
+  let w = Wide(300u64, -70000i64, 1.5f32, -2.25f64, String.from("hello"));
+  let wb = toCompact(&w);
+  expectInt(i64.from(wb.len()), 2i64 + 3i64 + 4i64 + 8i64 + 6i64, "a record's size");
+  expect(wb[0] == 172u8 && wb[1] == 2u8, "300 first");
+  expect(wb[5] == 0u8 && wb[6] == 0u8 && wb[7] == 192u8 && wb[8] == 63u8, "1.5f32 little-endian");
+  match fromCompact[Wide](wb.view()) {
+    case let Ok(b) { expect(b.a == 300u64 && b.b == -70000i64 && b.c == 1.5f32 && b.d == -2.25f64 && b.e.view() == "hello", "the record back"); }
+    case is Err { expect(false, "record read"); }
+  }
+
+  // A buffer that grows past every first block
+  var floats = List[f32]();
+  var i = 0usize;
+  while i < 100003usize { floats.push(f32.from(i64.from(i)) * 0.5f32); i = i + 1usize; }
+  let fb = toCompact(&floats);
+  expectInt(i64.from(fb.len()), 100003i64 * 4i64 + 3i64, "a long list of f32 is 4 bytes each and its length");
+  match fromCompact[List[f32]](fb.view()) {
+    case let Ok(b) {
+      expectInt(i64.from(b.len()), 100003i64, "the long list's length");
+      expect(b[0] == 0.0f32 && b[99999] == 49999.5f32 && b[100002] == 50001.0f32, "the long list's values");
+    }
+    case is Err { expect(false, "long list read"); }
+  }
+  var quads = List[Quad]();
+  i = 0usize;
+  while i < 5000usize { quads.push(Quad(1.0f32, f32.from(i64.from(i)), -3.5f32, 0.0f32)); i = i + 1usize; }
+  match fromCompact[List[Quad]](toCompact(&quads).view()) {
+    case let Ok(b) { expectInt(i64.from(b.len()), 5000i64, "records"); expect(b[4999].y == 4999.0f32 && b[7].z == -3.5f32, "records' fields"); }
+    case is Err { expect(false, "records read"); }
+  }
+
+  // Text of lengths around the edges of a one-byte length and of a block
+  var lens = List[usize]();
+  lens.push(0usize); lens.push(1usize); lens.push(127usize); lens.push(128usize); lens.push(129usize); lens.push(16383usize); lens.push(16384usize); lens.push(70000usize);
+  i = 0usize;
+  while i < lens.len() {
+    var s = String();
+    var k = 0usize;
+    while k < lens[i] { s.appendByte(97u8 + u8.from(k % 26usize)); k = k + 1usize; }
+    let tb = toCompact(&s);
+    match fromCompact[String](tb.view()) {
+      case let Ok(t) { expect(t.view() == s.view(), "text round trip"); }
+      case is Err { expect(false, "text read"); }
+    }
+    i = i + 1usize;
+  }
+  // Text that is not UTF-8, and a high byte in the middle of ASCII
+  expect(isBad(fromCompact[String](&[2u8, 97u8, 200u8])), "a lone lead byte is refused");
+  expect(!isBad(fromCompact[String](&[3u8, 97u8, 0xC3u8, 0xA9u8])), "e-acute after a is fine");
+  expect(isBad(fromCompact[String](&[2u8, 0xC3u8, 0x28u8])), "a bad continuation is refused");
+  expect(isBad(fromCompact[String](&[2u8, 97u8, 0x80u8])), "a lone continuation is refused");
+
+  // Short, long and lengthened bytes are errors, at every cut
+  var cut = 0usize;
+  while cut < wb.len() {
+    expect(isBad(fromCompact[Wide](wb.view().slice(0usize, cut))), "a cut record is an error");
+    cut = cut + 1usize;
+  }
+  var longer = List[u8]();
+  longer.appendSlice(wb.view());
+  longer.push(0u8);
+  expect(isBad(fromCompact[Wide](longer.view())), "a byte after the value is an error");
+  expect(isBad(fromCompact[u64](&[128u8, 0u8])), "a varint written longer than it needs");
+  expect(isBad(fromCompact[u64](&[255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 2u8])), "a varint over 64 bits");
+  expect(isBad(fromCompact[u64](&[255u8, 255u8])), "a varint cut short");
+  expect(isBad(fromCompact[List[u8]](&[200u8, 1u8, 1u8])), "a length longer than the bytes");
+  done()
+}
