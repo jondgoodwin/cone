@@ -29,6 +29,7 @@ fn picture(w: i32, h: i32, depth: i32, alpha: bool) Raster {
   r.depth = depth;
   r.hasAlpha = alpha;
   let n = usize.from(w) * usize.from(h) * 4usize;
+  if depth == 16 { r.pixels16 = List[u16].withCapacity(n); } else { r.pixels8 = List[u8].withCapacity(n); }
   var v = 0u64;
   var left = 0u64;
   var i = 0usize;
@@ -74,7 +75,7 @@ fn putChunk(out: &uni List[u8], crc: &Crc32, tag: u32, body: &Array[u8]) {
 
 // The IDAT chunks' bodies, joined
 fn idatOf(png: &Array[u8]) List[u8] {
-  var z = List[u8]();
+  var z = List[u8].withCapacity(png.len);
   var pos = 8usize;
   while pos + 12usize <= png.len {
     let n = usize.from(be32(png, pos));
@@ -88,7 +89,10 @@ fn idatOf(png: &Array[u8]) List[u8] {
 // every piece when 'empties'
 fn rebuild(png: &Array[u8], z: &Array[u8], piece: usize, empties: bool, height: u32) List[u8] {
   let crc = Crc32.make();
-  var out = List[u8]();
+  // The signature, IHDR, IEND and the data, each IDAT chunk 12 bytes besides what it holds
+  let chunks = (z.len + piece - 1usize) / piece;
+  let idats = if empties {2usize * chunks + 1usize} else {chunks};
+  var out = List[u8].withCapacity(45usize + z.len + 12usize * idats);
   out.appendSlice(&png[0usize ..< 8usize]);
   var ihdr = List[u8].withCapacity(13usize);
   ihdr.appendSlice(&png[16usize ..< 29usize]);
