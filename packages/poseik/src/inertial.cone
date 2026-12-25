@@ -14,10 +14,12 @@
 //   the offsets are dropped, before they reach the denormals.
 // - SWITCH. The offset is what the last output differs by from the new motion
 //   one frame ago, because the last output is one frame old; its velocity is
-//   the output's less the new motion's. So a switch during a switch is nothing
-//   special: it starts from the last output and its velocity. The angular
-//   velocities are subtracted as vectors, which is exact when the offset and
-//   the new motion turn about one axis and an approximation otherwise.
+//   the one that makes the two together move as the last output did. So a
+//   switch during a switch is nothing special: it starts from the last output
+//   and its velocity. For a translation that velocity is the output's less the
+//   new motion's. A rotation exp(x) * target turns at J(x) x' + exp(x) wNew,
+//   with J the Jacobian of exp and wNew the new motion's angular velocity, so
+//   x' = J(x)^-1 (wOut - exp(x) wNew), whatever the axes of the three.
 
 // An offset from the target and its velocity, held as a critically damped spring
 struct Offset {
@@ -59,9 +61,20 @@ fn rotationFrom(v: Vec3) Quat {
   Quat.angleAxis(angle, v * (1. / angle))
 }
 
+// How fast the rotation vector v changes when its rotation turns at the angular
+// velocity w: the inverse of exp's (left) Jacobian,
+// w - v × w / 2 + c v × (v × w), where c = 1/a² - cot(a/2) / (2a) and a = |v|,
+// at most pi. c goes to 1/12 as a goes to 0.
+fn rotationVectorRate(v: Vec3, w: Vec3) Vec3 {
+  let a = v.length();
+  let c = if a < 0.1 { 1.f / 12. } else { 1. / (a * a) - (a * 0.5).cos() / (2. * a * (a * 0.5).sin()) };
+  let across = v.cross(w);
+  w - across * 0.5 + v.cross(across) * c
+}
+
 /// Carries a skeleton from the pose it is in, and the way each bone is moving, into a new motion with no jump in position or speed.
 ///
-/// Give it the pose the motion asks for on every frame: [`Inertializer.update`] on an ordinary frame, [`Inertializer.switchTo`] on the frame the motion changes (a new state, a landing, an IK target that moves suddenly). Show what they return. A switch keeps the pose and speed on screen and settles into the new motion over the halflife given, also when the last change is still settling. Where the new motion turns a bone about another axis than the offset from it, the speed of that turn is carried over only roughly.
+/// Give it the pose the motion asks for on every frame: [`Inertializer.update`] on an ordinary frame, [`Inertializer.switchTo`] on the frame the motion changes (a new state, a landing, an IK target that moves suddenly). Show what they return. A switch keeps the pose and speed on screen and settles into the new motion over the halflife given, also when the last change is still settling.
 pub struct Inertializer {
   bones: BoneMotions;
   // The last pose returned
@@ -118,8 +131,10 @@ pub struct Inertializer {
       if halflife > 0. {
         let shown = *last.locals[i];
         b.shift = Offset(shown.translation - was.translation, b.outVelocity - step * perSecond);
-        b.turn = Offset(rotationVector(shown.rotation * was.rotation.conjugate()),
-          b.outTurnVelocity - rotationVector(turned) * perSecond);
+        let gap = shown.rotation * was.rotation.conjugate();
+        let x = rotationVector(gap);
+        // The new motion turns too, and the offset turns its turning
+        b.turn = Offset(x, rotationVectorRate(x, b.outTurnVelocity - gap * (rotationVector(turned) * perSecond)));
       } else {
         // At once: the jump is not motion, so the output's velocity is to
         // come out as the new motion's
