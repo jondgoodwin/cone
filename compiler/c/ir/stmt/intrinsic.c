@@ -72,7 +72,8 @@ typedef enum {
     ClassPtr = 4,       // a raw pointer, to anything
     ClassFloat = 8,     // f32 or f64
     ClassSigned = 16,   // a signed integer type of 8 to 64 bits (also ClassInt)
-    ClassVecU32x4 = 32  // Vector[u32, 4]
+    ClassVecU32x4 = 32, // Vector[u32, 4]
+    ClassVecU64x2 = 64  // Vector[u64, 2]
 } IntrinsicClass;
 
 // Where the compiler answers an intrinsic: every one built so far is answered
@@ -230,6 +231,11 @@ static IntrinsicSpec intrinsicRegistry[] = {
         1, 2, {ShapeT, ShapeT}, ShapeT, 0, 0, PhaseOperation, 1, ClassVecU32x4},
     {"sha256msg2", Sha256Msg2Intrinsic, "sha256msg2[T](a: T, b: T) T",
         1, 2, {ShapeT, ShapeT}, ShapeT, 0, 0, PhaseOperation, 1, ClassVecU32x4},
+    // The x86 carry-less multiply over a Vector[u64, 2], callable only in a
+    // function whose '@target' names 'pclmul'. 'halves' is the instruction's
+    // immediate, a constant (intrinsicCallCheck). No fallback body
+    {"clmul", ClmulIntrinsic, "clmul[T](a: T, b: T, halves: u32) T",
+        1, 3, {ShapeT, ShapeT, ShapeU32}, ShapeT, 0, 0, PhaseOperation, 1, ClassVecU64x2},
     // Whether the processor has a CPU feature, named by a constant string
     // from '@target''s list; false where the target has none. No fallback body
     {"cpuHas", CpuHasIntrinsic, "cpuHas(feature: &str) bool",
@@ -803,6 +809,9 @@ static int intrinsicClassOf(INode *type) {
     if (dcl->tag == VectorTag && vectorLanes(dcl) == 4
         && itypeGetTypeDcl(vectorElemType(dcl)) == (INode *)u32Type)
         return ClassVecU32x4;
+    if (dcl->tag == VectorTag && vectorLanes(dcl) == 2
+        && itypeGetTypeDcl(vectorElemType(dcl)) == (INode *)u64Type)
+        return ClassVecU64x2;
     return 0;
 }
 
@@ -815,6 +824,7 @@ static char *intrinsicClassWords(int tclass) {
     case ClassSigned | ClassFloat:          return "a signed integer type of 8 to 64 bits or a float";
     case ClassFloat:                        return "a float type";
     case ClassVecU32x4:                     return "a Vector[u32, 4]";
+    case ClassVecU64x2:                     return "a Vector[u64, 2]";
     default:                                return "of another class";
     }
 }
@@ -915,6 +925,8 @@ static char *intrinsicFeatureNeeded(int16_t kind) {
     switch (kind) {
     case Sha256Rnds2Intrinsic: case Sha256Msg1Intrinsic: case Sha256Msg2Intrinsic:
         return "sha";
+    case ClmulIntrinsic:
+        return "pclmul";
     default:
         return NULL;
     }
@@ -961,6 +973,24 @@ void intrinsicCallCheck(FnCallNode *call, FnDclNode *fndcl) {
         if (arg->tag != StringLitTag || !targetFeatureKnown(((SLitNode *)arg)->strlit, ((SLitNode *)arg)->strlen))
             errorMsgNode(nodesGet(call->args, 0), ErrorTargetFeature,
                 "mem.cpuHas takes a string literal naming a CPU feature, one of %s.", TargetFeatureWords);
+        return;
+    }
+    // Which halves a carry-less multiply takes is its instruction's immediate:
+    // an integer literal, or a const holding one, with bit 0 for a's lane and
+    // bit 4 for b's
+    if (spec->intrinsicFn == ClmulIntrinsic) {
+        INode *arg = nodesGet(call->args, 2);
+        for (;;) {
+            if (arg->tag == CastTag && !(arg->flags & FlagConvert))
+                arg = ((CastNode *)arg)->exp;
+            else if (nameUseNames(arg, ConstDclTag))
+                arg = ((ConstDclNode *)((NameUseNode *)arg)->dclnode)->value;
+            else
+                break;
+        }
+        if (arg == NULL || arg->tag != ULitTag || (((ULitNode *)arg)->uintlit & ~(uint64_t)0x11) != 0)
+            errorMsgNode(nodesGet(call->args, 2), ErrorClmulHalves,
+                "mem.clmul takes its halves as a constant, 0x00, 0x01, 0x10 or 0x11 (an integer literal or a const holding one): which instruction the call is depends on it.");
         return;
     }
     MemOrderKind orders[2];

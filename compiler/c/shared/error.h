@@ -848,6 +848,7 @@ enum ErrorCode {
     ErrorAssocName = 1655,     // A constraint's 'Name = Type' where Name is no associated type of the trait (or the trait declares none), or one named twice. Pointed at the equality, naming the trait
     ErrorAssocOrder = 1656,    // A positional argument written after an associated type's 'Name = Type' in a trait's brackets: positionals come first. Pointed at the argument
     ErrorClosureMade = 1670,   // A closure's type called to construct one ('F(...)', 'Self(...)', 'Rc[F](...)'): its value is made only where its literal is written
+    ErrorClmulHalves = 1672,   // 'mem.clmul' given halves that are no constant, or not 0x00, 0x01, 0x10 or 0x11: they are the instruction's immediate
 
     // Warnings
     WarnCode = 3000,

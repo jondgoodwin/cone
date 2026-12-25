@@ -1120,6 +1120,28 @@ static LLVMValueRef genlDeclaredIntrinsic(GenState *gen, FnDclNode *fndcl, LLVMV
         return LLVMBuildCall2(gen->builder, LLVMIntrinsicGetType(gen->context, id, NULL, 0), fn, fnargs, nargs, "sha");
     }
 
+    // The x86 carry-less multiply, over two <2 x i64> and an immediate that
+    // picks a lane of each (intrinsicCallCheck has held it to a constant). Like
+    // the SHA instructions it has no meaning on another target
+    case ClmulIntrinsic: {
+        const char *triple = gen->opt->triple;
+        const char *name = "llvm.x86.pclmulqdq";
+        unsigned id = 0;
+        if (!gen->opt->gpu && !gen->opt->wasm
+            && (strncmp(triple, "x86_64", 6) == 0 || strncmp(triple, "i386", 4) == 0
+                || strncmp(triple, "i686", 4) == 0 || strncmp(triple, "amd64", 5) == 0))
+            id = LLVMLookupIntrinsicID(name, strlen(name));
+        if (id == 0) {
+            errorMsgNode((INode*)fndcl, ErrorTargetNeeded,
+                "mem.clmul is an x86 carry-less multiply, and the target %s has none.", triple);
+            return LLVMGetUndef(LLVMTypeOf(fnargs[0]));
+        }
+        LLVMValueRef args[3] = {fnargs[0], fnargs[1],
+            LLVMConstInt(LLVMInt8TypeInContext(gen->context), LLVMConstIntGetZExtValue(fnargs[2]), 0)};
+        LLVMValueRef fn = LLVMGetIntrinsicDeclaration(gen->module, id, NULL, 0);
+        return LLVMBuildCall2(gen->builder, LLVMIntrinsicGetType(gen->context, id, NULL, 0), fn, args, 3, "clmul");
+    }
+
     // A GPU workgroup's barriers (genlgpusync.c): on a GPU an instruction, on
     // the CPU a call to the thread's barrier hook when it has set one.
     // WebAssembly links no conestd, which holds the hook, and runs a kernel one

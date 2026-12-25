@@ -243,6 +243,10 @@ enum IntrinsicFn {
     Sha256Rnds2Intrinsic,       // sha256rnds2[T](cdgh: T, abef: T, wk: T) T
     Sha256Msg1Intrinsic,        // sha256msg1[T](a: T, b: T) T
     Sha256Msg2Intrinsic,        // sha256msg2[T](a: T, b: T) T
+    // The x86 carry-less multiply of one lane of each of two Vector[u64, 2]s,
+    // the lanes chosen by a constant. Only in a function whose '@target' names
+    // 'pclmul' (intrinsicTargetCheck); no fallback body
+    ClmulIntrinsic,             // clmul[T](a: T, b: T, halves: u32) T
     // Whether the processor running the program has a CPU feature, a name
     // from the '@target' list written as a constant string
     CpuHasIntrinsic             // cpuHas(feature: &str) bool

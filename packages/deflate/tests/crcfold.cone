@@ -1,0 +1,118 @@
+// CRC-32 where the processor has carry-less multiply: 'update' folds 64 bytes
+// at a time when the input is long enough, and takes the lookup table for the
+// rest. The table's answer is got by feeding 'update' in pieces under 64 bytes,
+// which never fold; the two must agree with each other and with the definition,
+// at every start and length, and however a buffer is cut into pieces. On a
+// processor without the instruction both are the table and the test still holds.
+
+mod crcfold;
+
+import testing use *;
+import collections use *;
+import deflate use *;
+
+// CRC-32 by its definition, one bit at a time, continuing from 'crc'
+fn crcBitwise(crc: u32, data: &Array[u8], from: usize, to: usize) u32 {
+  var c = crc ^ 0xFFFFFFFFu32;
+  var i = from;
+  while i < to {
+    c = c ^ u32.from(data[i]);
+    var k = 0u32;
+    while k < 8u32 {
+      c = if (c & 1u32) != 0u32 {0xEDB88320u32 ^ (c >> 1u32)} else {c >> 1u32};
+      k += 1u32;
+    }
+    i += 1usize;
+  }
+  c ^ 0xFFFFFFFFu32
+}
+
+// data[from, to) fed to 'update' 63 bytes at a time: the table alone
+fn crcTable(table: &Crc32, crc: u32, data: &Array[u8], from: usize, to: usize) u32 {
+  var c = crc;
+  var i = from;
+  while i < to {
+    let stop = if to - i > 63usize {i + 63usize} else {to};
+    c = table.update(c, data, i, stop);
+    i = stop;
+  }
+  c
+}
+
+fn gen(n: usize, seed: u64) List[u8] {
+  var d = List[u8]();
+  var s = seed;
+  var i = 0usize;
+  while i < n {
+    s = s * 6364136223846793005u64 + 1442695040888963407u64;
+    d.push(u8.from((s >> 40u64) & 255u64));
+    i += 1usize;
+  }
+  d
+}
+
+fn main() i32 {
+  let crc = Crc32.make();
+
+  // Published values: the check value, and zlib's for inputs long enough to fold
+  expectUInt(u64.from(crc.update(0u32, "123456789", 0usize, 9usize)), 0xCBF43926u64, "crc32 of 123456789");
+  var ramp = List[u8]();
+  var r = 0usize;
+  while r < 1024usize { ramp.push(u8.from(r & 255usize)); r += 1usize; }
+  expectUInt(u64.from(crc.update(0u32, ramp.view(), 0usize, 1024usize)), 0xb70b4c26u64, "crc32 of 0..255 four times");
+  var zeros = List[u8]();
+  var z = 0usize;
+  while z < 64usize { zeros.push(0u8); z += 1usize; }
+  expectUInt(u64.from(crc.update(0u32, zeros.view(), 0usize, 64usize)), 0x758d6336u64, "crc32 of 64 zeros");
+
+  // Every length from 0 to 300 at every start from 0 to 15
+  let d = gen(320usize, 41u64);
+  var tableSame = true;
+  var defSame = true;
+  var from = 0usize;
+  while from < 16usize {
+    var n = 0usize;
+    while n <= 300usize {
+      let fast = crc.update(0u32, d.view(), from, from + n);
+      if fast != crcTable(&crc, 0u32, d.view(), from, from + n) { tableSame = false; }
+      if fast != crcBitwise(0u32, d.view(), from, from + n) { defSame = false; }
+      n += 1usize;
+    }
+    from += 1usize;
+  }
+  expect(tableSame, "folding equals the table at every start 0-15 and length 0-300");
+  expect(defSame, "folding equals the definition at every start 0-15 and length 0-300");
+
+  // From a state an earlier piece left
+  let state = 0x9e3779b9u32;
+  var carried = true;
+  var m = 56usize;
+  while m <= 200usize {
+    if crc.update(state, d.view(), 3usize, 3usize + m) != crcBitwise(state, d.view(), 3usize, 3usize + m) { carried = false; }
+    m += 1usize;
+  }
+  expect(carried, "folding continues from a nonzero state");
+
+  // Fed in pieces of uneven size, some folding and some not
+  let big = gen(100000usize, 5u64);
+  let whole = crc.update(0u32, big.view(), 0usize, big.len());
+  expectUInt(u64.from(whole), u64.from(crcTable(&crc, 0u32, big.view(), 0usize, big.len())), "100000 bytes, the table");
+  var sizes = List[usize]();
+  sizes <- 1usize, 63usize, 64usize, 65usize, 0usize, 200usize, 7usize, 128usize, 4096usize, 79usize, 127usize, 1000usize;
+  var c = 0u32;
+  var at = 0usize;
+  var k = 0usize;
+  while at < big.len() {
+    let size = *sizes[k % sizes.len()];
+    let stop = if at + size < big.len() {at + size} else {big.len()};
+    c = crc.update(c, big.view(), at, stop);
+    at = stop;
+    k += 1usize;
+  }
+  expectUInt(u64.from(c), u64.from(whole), "100000 bytes in uneven pieces");
+
+  // A range that ends before it starts takes nothing
+  expectUInt(u64.from(crc.update(7u32, d.view(), 200usize, 10usize)), 7u64, "from past to");
+
+  done()
+}
