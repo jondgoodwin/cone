@@ -12,6 +12,7 @@ import testing use *;
 import collections use *;
 import deflate as flate use Crc32;
 import imagedecode use *;
+import iobuf use IoBuf;
 import stdio use *;
 
 var @threadlocal seed: u64 = 7u64;
@@ -218,5 +219,17 @@ fn main() i32 {
   more.push(0u8);
   more.push(1u8);
   say("bytes after the checksum", rebuild(png.view(), more.view(), 4096usize, false, 0u32).view());
+
+  // Last, because it keeps the buffer pool full to the end: every buffer the pool will lend for input is held,
+  // so the inflater is refused a block for the first piece fed it, and the decode answers that
+  expect(n > 16384usize, "the data fed needs a buffer of the class held here");
+  var held = List[IoBuf]();
+  while true {
+    match IoBuf.tryMake(65536usize) {
+      case var Some(b) { held.push(b); }
+      case is None[IoBuf] { break; }
+    }
+  }
+  say("the buffer pool full", png.view());
   done()
 }
