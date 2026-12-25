@@ -462,6 +462,12 @@ pub fn epa(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, start: Simplex) EpaResult {
     if holeNearest(&faces, made) { break; }
   }
   let bf = chosen;
+  // Out of turns with the difference still reaching far past the face: the polytope is broken (the origin at a
+  // vertex, the same points added again and again) and the face answers nothing
+  if iter == 96u32 {
+    let reach = (supportWorld(a, xa, bf.n) - supportWorld(b, xb, -bf.n)).dot(bf.n);
+    if reach - bf.dist > 1.0e-2 * (1. + bf.dist) { return none; }
+  }
   // The origin's projection on the face, as weights of its three corners
   let p = bf.n * bf.dist;
   let a0 = *w[bf.i];
@@ -525,7 +531,7 @@ pub fn convexPenetration(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, maxGap: f32) 
     // beyond that is EPA having lost its way on a thin or very large core (one box on a flat
     // triangle came out 2.7 m deep when the box is 0.87 m across)
     let wid = coreWidth(a, xa, e.normal) + coreWidth(b, xb, e.normal);
-    if e.depth <= wid + 1.0e-3 * wid + 1.0e-4 && !deeperThanLine(a, xa, b, xb, e, wid) {
+    if e.depth <= wid + 1.0e-3 * wid + 1.0e-4 && !deeperThanLine(a, xa, b, xb, e.depth, 1.0e-3 * wid + 1.0e-3) {
       return Penetration(true, e.normal, e.depth + ra + rb, e.pa + e.normal * ra, e.pb - e.normal * rb);
     }
   }
@@ -542,19 +548,14 @@ fn coreWidth(p: &Prim, x: Rigid, n: Vec3) f32 {
   supportWorld(p, x, n).dot(n) + supportWorld(p, x, -n).dot(-n)
 }
 
-// How far the cores overlap along unit n from a to b: the far side of a past the near side of b
-fn overlapAlong(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, n: Vec3) f32 {
-  supportWorld(a, xa, n).dot(n) - supportWorld(b, xb, -n).dot(n)
-}
-
-// Whether EPA's answer is deeper than the cores can be. The overlap along any direction is never less than the true
-// depth, so neither EPA's depth nor the overlap along its normal (what the contact points are measured by) may pass
-// the overlap along the line between the two bodies. `wid` sets the slack
-fn deeperThanLine(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, e: EpaResult, wid: f32) bool {
+// Whether a depth is more than the cores can overlap. The overlap along any direction is never less than the true
+// depth, so a depth past the overlap along the line between the two bodies is wrong, whatever gave it. `slack` allows
+// for rounding
+fn deeperThanLine(a: &Prim, xa: Rigid, b: &Prim, xb: Rigid, depth: f32, slack: f32) bool {
   let between = xb.pos - xa.pos;
   if between.lengthSquared() <= 1.0e-10 { return false; }
-  let limit = overlapAlong(a, xa, b, xb, between.normalize()) + 1.0e-3 * wid + 1.0e-3;
-  e.depth > limit || overlapAlong(a, xa, b, xb, e.normal) > limit
+  let n = between.normalize();
+  depth > supportWorld(a, xa, n).dot(n) - supportWorld(b, xb, -n).dot(n) + slack
 }
 
 // The fallback when EPA fails: the least overlap of the two cores along a few candidate axes
