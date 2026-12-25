@@ -1,0 +1,55 @@
+// A borrow a callable holds comes back through it, as in Rust: a hand-written
+// '()' through a list cursor's 'map', a closure that names a borrowed parameter
+// with an 'Option' or 'Result' as its result, and a callable passed by reference
+// that hands back what it holds. Every value is worked out by hand and written at
+// its line. lifetime_callable_held_refused holds the refusals.
+
+mod lifetime_callable_held_run;
+
+import stdio use *;
+import collections use List;
+
+struct P { pub n: i64; pub m: i64; }
+struct Kept['c] {
+  pub r: &'c i64;
+  pub fn `()`(self: &, x: &P) &'c i64 { self.r }
+}
+struct Hold[T, U, F: fn(x: T) U] {
+  pub f: F;
+  pub fn go(self: &, x: T) U { self.f(x) }
+}
+fn ap[T, U, F: fn(x: T) U](x: T, f: &F) U { f(x) }
+
+fn mk() List[P] { var l = List[P](); l.push(P(5i64, 6i64)); l.push(P(7i64, 8i64)); l }
+
+// Through a list cursor
+fn keptParam(l: &List[P], c: &i64) List[&i64] { List.from(l.iter().map(Kept(c))) }
+fn adaptDies(l: &List[P], c: &i64) Option[&i64] { var it = l.iter().map(Kept(c)); it.next() }
+
+// A closure naming a borrowed parameter, with an 'Option' or 'Result' result
+fn capMap(p: Option[&P], c: &i64) Option[&i64] { p.map(fn(x: &P) &i64 { c }) }
+fn capDirect(p: &P, c: &i64) Option[&i64] { let g = fn(x: &P) Option[&i64] { Some[&i64](c) }; g(p) }
+fn capResult(p: &P, c: &i64) Result[&i64, i32] { let g = fn(x: &P) Result[&i64, i32] { Ok[&i64, i32](c) }; g(p) }
+
+// A callable passed by reference
+fn byRef(a: &P, c: &i64) &i64 { let h = Kept(c); ap(a, &h) }
+fn byRefClosure(a: &P, c: &i64) &i64 { let h = fn(x: &P) &i64 { c }; ap(a, &h) }
+
+fn main() {
+  let a = P(1i64, 2i64);
+  let k = 9i64;
+  let l = mk();
+
+  let v = List.from(l.iter().map(Kept(&k)));
+  print <- **v[0usize], " ", **v[1usize], "\n";                            // 9 9
+  let w = keptParam(&l, &k);
+  print <- **w[0usize], " ", *adaptDies(&l, &k).unwrap(), "\n";            // 9 9
+  let h = Hold[&P, &i64, Kept](Kept(&k));
+  print <- *h.go(&a), "\n";                                                 // 9
+  let named = List.from(l.iter().map(fn(x: &P) [c = &k] &i64 { c }));
+  print <- **named[1usize], "\n";                                           // 9
+  print <- *capMap(Some[&P](&a), &k).unwrap(), " ", *capDirect(&a, &k).unwrap(), "\n";  // 9 9
+  let z = 0i64;
+  print <- *(capResult(&a, &k) || &z), "\n";                               // 9
+  print <- *byRef(&a, &k), " ", *byRefClosure(&a, &k), "\n";               // 9 9
+}
