@@ -22,9 +22,35 @@ fn dotd(a: &List[f64], b: &List[f64]) f64 {
   sum
 }
 
+// Four running sums taken in turn, so that an add does not wait for the one before it:
+// the values at positions k with the same k modulo 4 go into the same sum. The number is
+// fixed here, never taken from the machine, so a total is the same bits on every
+// computer. It may differ in its last bits from adding the values one after another.
+struct PartSums {
+  a: f64;
+  b: f64;
+  c: f64;
+  d: f64;
+
+  // add v: the sum added to longest ago takes it, and goes to the back
+  fn add(self: &uni, v: f64) inline {
+    let t = a + v;
+    a = b;
+    b = c;
+    c = d;
+    d = t;
+  }
+
+  fn total(self: &) f64 inline { (a + b) + (c + d) }
+}
+
 // Measured (23 Dec 2026, Azure VM, row 1711, bunny/blob82k/spot): this in-place loop with the product's
 // row dot fused in took 1,375 / 234 / 5.0 ms against 2,247 / 364 / 7.9 ms before; libigl's takes
-// 1,258 / 186 / 4.0 ms. The product's serial add chain (see timesInto) is what is left.
+// 1,258 / 186 / 4.0 ms.
+// Then (24 Dec 2026, row 1731, same VM and meshes) with the two sums below added in parts:
+// 1,397 / 217 / 4.9 ms, against 1,373 / 233 / 5.0 without and libigl's 1,259 / 185 / 4.0.
+// What is left is mostly the product (timesInto), which adds in order; adding its row sums
+// in two parts made it slower.
 
 /// Solve A x = b for x by conjugate gradients with a Jacobi (diagonal) preconditioner, in
 /// f64, starting from the x given and leaving the answer there. A must be symmetric
@@ -37,9 +63,10 @@ pub fn conjugateGradient(a: &SparseMatrix, b: &List[f64], x: &uni List[f64], tol
     maxIterations: u32) SolveReport {
   let n = a.size();
   if b.len() != n || x.len() != n { return SolveReport(0u32, 1.0, false); }
-  // Each pass over the vectors does what was three: the sums that decide the step are
-  // added in the order of the plain loops, so the iterations and the answer are the same
-  // bits as before. Vectors are made once and written in place.
+  // Each pass over the vectors does what was three. The two sums that decide each step are
+  // added in four parts (PartSums), in an order fixed by the source and n, so the
+  // iterations and the answer are the same bits on every machine. Vectors are made once
+  // and written in place.
   var inv = List[f64]();
   inv.resize(n, 0.0);
   var r = 0usize;
@@ -90,8 +117,8 @@ pub fn conjugateGradient(a: &SparseMatrix, b: &List[f64], x: &uni List[f64], tol
     if dad <= 0.0 { stuck = true; }
     else {
       let alpha = rz / dad;
-      var rzNew = 0.0;
-      rr = 0.0;
+      var rzParts = PartSums(0.0, 0.0, 0.0, 0.0);
+      var rrParts = PartSums(0.0, 0.0, 0.0, 0.0);
       r = 0usize;
       while r < n {
         xv[r] = xv[r] + dv[r] * alpha;
@@ -99,10 +126,12 @@ pub fn conjugateGradient(a: &SparseMatrix, b: &List[f64], x: &uni List[f64], tol
         let zn = rn * invv[r];
         resv[r] = rn;
         zv[r] = zn;
-        rzNew = rzNew + rn * zn;
-        rr = rr + rn * rn;
+        rzParts.add(rn * zn);
+        rrParts.add(rn * rn);
         r = r + 1usize;
       }
+      let rzNew = rzParts.total();
+      rr = rrParts.total();
       let beta = if rz > 0.0 {rzNew / rz} else {0.0};
       rz = rzNew;
       r = 0usize;

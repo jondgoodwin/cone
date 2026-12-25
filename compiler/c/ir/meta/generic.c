@@ -560,7 +560,6 @@ static int genericInferType(FnCallNode *inferredgencall, Nodes *genparms, INode 
 // that receiver where the call has one written (NULL for a method named bare in
 // its type's braces), and is matched against 'self' first.
 static void genericInferFromBounds(Nodes *genparms, Nodes *where, FnCallNode *inferredgencall);
-static FnSigNode *genericFnTypeSig(INode *type);
 
 // An unsuffixed number literal passed for a parameter that is a bare type
 // parameter, 'v T': it is whichever number type is wanted, and only defaults to
@@ -733,6 +732,31 @@ static int genericInferReceiver(FnCallNode *inferredgencall, Nodes *genparms, IN
     return genericInferType(inferredgencall, genparms, parmtype, recvtype);
 }
 
+// A function is not a value, so its name given where a type parameter bounded by
+// a signature is inferred, 'p.map(pick)', is the reference to it: '&pick'
+static void genericBorrowFnName(TypeCheckState *pstate, Nodes *where, INode *parmtype, INode **argp) {
+    if (where == NULL || !nameUseNames(parmtype, GenVarDclTag) || !nameUseNames(*argp, FnDclTag)
+        || itypeGetTypeDcl(((IExpNode *)*argp)->vtype)->tag != FnSigTag)
+        return;
+    INode **condp;
+    uint32_t cnt;
+    for (nodesFor(where, cnt, condp)) {
+        if ((*condp)->tag != IsTag)
+            continue;
+        CastNode *clause = (CastNode *)*condp;
+        if (clause->typ->tag == FnSigTag && isNameUseNode(clause->exp)
+            && ((NameUseNode *)clause->exp)->dclnode == nameUseGetDcl((NameUseNode *)parmtype)) {
+            RefNode *borrow = newRefNode(BorrowTag);
+            inodeLexCopy((INode *)borrow, *argp);
+            borrow->perm = unknownType;
+            borrow->vtexp = *argp;
+            *argp = (INode *)borrow;
+            inodeTypeCheckAny(pstate, argp);
+            return;
+        }
+    }
+}
+
 // 'what' names what is inferred, for the message where two arguments disagree
 // on a type parameter: "generic function", or a macro's type parameters.
 static int genericInferFnParms(TypeCheckState *pstate, Nodes *genparms, FnSigNode *genfnsig,
@@ -766,6 +790,7 @@ static int genericInferFnParms(TypeCheckState *pstate, Nodes *genparms, FnSigNod
     INode **parmp = &nodesGet(genfnsig->parms, firstparm);
     for (cnt = args ? args->used : 0, argsp = args ? &nodesGet(args, 0) : NULL; cnt; cnt--, argsp++) {
         INode *parmtype = ((VarDclNode *)(*parmp))->vtype;
+        genericBorrowFnName(pstate, where, parmtype, argsp);
         INode *argtype = ((IExpNode *)*argsp)->vtype;
         // Capture the type of each generic variable the parameter's type names.
         // A 'null' is whichever pointer type is wanted, so says nothing of
@@ -1923,6 +1948,19 @@ void genericConstraintsNameRes(NameResState *pstate, Nodes *parms, Nodes **where
     if (clauses) {
         for (nodesFor(clauses, cnt, nodesp))
             genericAssocBoundNote(*nodesp);
+        // Noted before any instance substitutes what the parameter is, where a
+        // written '&P' and a 'T' made '&P' can no longer be told apart
+        for (nodesFor(clauses, cnt, nodesp)) {
+            if ((*nodesp)->tag != IsTag || ((CastNode*)*nodesp)->typ->tag != FnSigTag)
+                continue;
+            INode **parmp;
+            uint32_t parmcnt;
+            for (nodesFor(((FnSigNode*)((CastNode*)*nodesp)->typ)->parms, parmcnt, parmp)) {
+                INode *ptype = ((VarDclNode*)*parmp)->vtype;
+                if (ptype && nameUseNames(ptype, GenVarDclTag))
+                    (*parmp)->flags |= FlagBoundTypeParm;
+            }
+        }
     }
 }
 
@@ -2517,7 +2555,7 @@ static FnDclNode *genericParensMethod(StructNode *strnode, FnSigNode *sig) {
 // plain function referenced as '&byName' is the argument as ('&F' reaching
 // the function type) or, taken by value, the reference itself. NULL for any
 // other type.
-static FnSigNode *genericFnTypeSig(INode *type) {
+FnSigNode *genericFnTypeSig(INode *type) {
     INode *dcl = itypeGetTypeDcl(type);
     if (dcl->tag == RefTag) {
         INode *target = ((RefNode*)dcl)->vtexp;
@@ -2528,6 +2566,7 @@ static FnSigNode *genericFnTypeSig(INode *type) {
 
 // Does this type meet the signature, a checked one?
 static int genericSigMeets(INode *type, FnSigNode *sig) {
+    sig = lifeBoundSigNamed(sig);
     FnSigNode *fnsig = genericFnTypeSig(type);
     if (fnsig)
         return fnSigMeets(fnsig, sig);
@@ -2572,6 +2611,7 @@ static int genericSigMeetWhy(char *buf, size_t size, INode *type, FnSigNode *sig
     INode *dcl = itypeGetTypeDcl(type);
     char wanted[256] = "";
     genericFnSigCat(wanted, sizeof(wanted), sig);
+    sig = lifeBoundSigNamed(sig);
     FnSigLayoutDiff diff;
     char layout[700];
     FnSigNode *fnsig = genericFnTypeSig(type);
@@ -2583,6 +2623,27 @@ static int genericSigMeetWhy(char *buf, size_t size, INode *type, FnSigNode *sig
             snprintf(buf, size, " A function must meet %s; this one is %s, and %s Write a wrapper function that converts, and use that.",
                 wanted, have, layout);
             return 1;
+        }
+        // Do the types alone meet? Then it is what the result borrows that does not
+        FnSigNode plain = *fnsig, plainreq = *sig;
+        plain.lifenamed = plainreq.lifenamed = 0;
+        if (fnSigMeets(&plain, &plainreq)) {
+            char lends[200] = "this one promises less of what it borrows than the bound asks";
+            uint32_t n = lifeSigMeetsWhy(fnsig, sig);
+            if (n) {
+                VarDclNode *parm = (VarDclNode*)nodesGet(fnsig->parms, n - 1);
+                INode *ptype = itypeGetTypeDcl(parm->vtype);
+                Name *life = ptype->tag == RefTag || ptype->tag == ArrayRefTag ? ((RefNode*)ptype)->lifename : NULL;
+                int named = parm->namesym && parm->namesym != anonName;
+                snprintf(lends, sizeof(lends), "its result may borrow what its parameter %u%s%s lends%s%s%s",
+                    n, named ? ", " : "", named ? &parm->namesym->namestr : "",
+                    life ? " (the lifetime " : "", life ? &life->namestr : "", life ? ")" : "");
+            }
+            snprintf(buf, size, " The types meet, and the lifetimes do not: %s, which the bound %s does not let the result hold. "
+                "A result type worked out from a callable holds what the bound's type parameters hold, as in 'fn(x: T) U', "
+                "so write that parameter as one, or give a function whose result does not borrow from it.",
+                lends, wanted);
+            return 0;
         }
         snprintf(buf, size, " A function must meet %s (its types, or a recast's difference from them); this one is %s.", wanted, have);
         return 0;
@@ -4485,7 +4546,9 @@ static INode *genericInstanceArg(INode *generic, GenericInfo *info, uint32_t i, 
         // (loanSameOwnName)
         if (lifeParmBounded(generic, tparm))
             return lifeRenamed(arg, lifeBoundName(tparm));
-        int trait = generic->tag == StructTag && (generic->flags & TraitType);
+        // An enum is closed, met by no type of another's writing, so its
+        // parameters are a struct's
+        int trait = generic->tag == StructTag && (generic->flags & TraitType) && !(generic->flags & EnumType);
         if (!trait && !lifeParmFnBound(generic, tparm) && closureOfStruct(itypeGetTypeDcl(arg)) == NULL)
             return lifeRenamed(arg, lifeBoundName(tparm));
     }

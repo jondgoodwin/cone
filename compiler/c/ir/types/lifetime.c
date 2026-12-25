@@ -1485,6 +1485,19 @@ Name *lifeBoundParm(Name *name) {
     return nametblFind(&name->namestr + 2, name->namesz - 2);
 }
 
+INode *lifeUnbounded(INode *type) {
+    if (type == NULL)
+        return type;
+    LifeSet set;
+    lifeSetInit(&set);
+    lifeGather(type, 0, &set);
+    for (uint32_t i = 0; i < set.cnt; ++i) {
+        if (lifeBoundParm(set.names[i]) == NULL)
+            return type;
+    }
+    return set.cnt ? lifeErased(type) : type;
+}
+
 static Name *lifeRenamedName(Name *name, Name *to) {
     return lifeIsInvariant(name) ? name : to;
 }
@@ -1694,6 +1707,25 @@ static void lifeBoundHeldOf(GenericInfo *info, INode *type, LifeBoundHeld *held)
     }
 }
 
+// The named lifetimes a callable bound's parameter or result holds, added to
+// 'held->names': its type parameters' names, and those an instance has already
+// written where its generic type's own stood ('T' of 'Option[T]' in the bound
+// of 'map')
+static void lifeBoundTieNames(GenericInfo *info, INode *type, LifeBoundHeld *held) {
+    LifeBoundHeld found;
+    memset(&found, 0, sizeof(found));
+    lifeBoundHeldOf(info, type, &found);
+    for (uint32_t i = 0; i < found.nnames; ++i) {
+        if (found.names[i])
+            lifeBoundHeldAdd(held->names, &held->nnames, found.names[i]);
+    }
+    LifeSet set;
+    lifeSetInit(&set);
+    lifeGather(type, 0, &set);
+    for (uint32_t i = 0; i < set.cnt; ++i)
+        lifeBoundHeldAdd(held->names, &held->nnames, set.names[i]);
+}
+
 static void lifeBoundPairAdd(LifeOrder **order, Name *longer, Name *shorter, INode *at) {
     if (longer == shorter)
         return;
@@ -1712,10 +1744,12 @@ static void lifeBoundPairAdd(LifeOrder **order, Name *longer, Name *shorter, INo
 // - A trait bound, 'I: Iterator[T]': what I holds is what the trait's arguments
 //   hold (''+I' outlasts each lifetime they hold), and what they hold is what
 //   I may hold (each type parameter among them, ''+T', outlasts ''+I').
-// - A callable bound, 'F: fn(x: T) U': the result U holds what T holds, and F
-//   may keep what it is handed, so T's borrows outlast the unnamed lifetime.
-//   F itself is not named (a callable's captures take the name of the
-//   reference that reaches them).
+// - A callable bound, 'F: fn(x: T) U': F may keep what it is handed, so T's
+//   borrows outlast the unnamed lifetime. F itself is not named (a callable's
+//   captures take the name of the reference that reaches them). What U holds of
+//   T is a fact of the argument, asked of its own signature once per instance
+//   (lifeLendWhere); the bound's signature says U may hold it, so that a
+//   function meeting the bound may hand back what an input lends.
 static void lifeBoundsRelate(GenericInfo *info, Nodes *where, LifeOrder **order) {
     if (where == NULL || info == NULL)
         return;
@@ -1746,21 +1780,69 @@ static void lifeBoundsRelate(GenericInfo *info, Nodes *where, LifeOrder **order)
         }
         else if (is->typ->tag == FnSigTag) {
             FnSigNode *bound = (FnSigNode *)is->typ;
-            LifeBoundHeld in, out;
+            LifeBoundHeld in, out, ties;
             memset(&in, 0, sizeof(in));
             memset(&out, 0, sizeof(out));
+            memset(&ties, 0, sizeof(ties));
             INode **parmp;
             uint32_t pcnt;
-            for (nodesFor(bound->parms, pcnt, parmp))
+            for (nodesFor(bound->parms, pcnt, parmp)) {
                 lifeBoundHeldOf(info, ((IExpNode *)*parmp)->vtype, &in);
-            lifeBoundHeldOf(info, bound->rettype, &out);
-            for (uint32_t i = 0; i < in.nparms; ++i) {
-                for (uint32_t j = 0; j < out.nparms; ++j)
-                    lifeBoundPairAdd(order, lifeBoundName(in.parms[i]), lifeBoundName(out.parms[j]), is->exp);
-                lifeBoundPairAdd(order, lifeBoundName(in.parms[i]), NULL, is->exp);
+                lifeBoundTieNames(info, ((IExpNode *)*parmp)->vtype, &ties);
             }
+            lifeBoundTieNames(info, bound->rettype, &out);
+            for (uint32_t i = 0; i < ties.nnames; ++i) {
+                for (uint32_t j = 0; j < out.nnames; ++j)
+                    lifeBoundPairAdd(&bound->lifeorder, ties.names[i], out.names[j], is->exp);
+            }
+            for (uint32_t i = 0; i < in.nparms; ++i)
+                lifeBoundPairAdd(order, lifeBoundName(in.parms[i]), NULL, is->exp);
         }
     }
+}
+
+FnSigNode *lifeBoundSigNamed(FnSigNode *sig) {
+    LifeSet ret;
+    lifeSetInit(&ret);
+    lifeGather(sig->rettype, 0, &ret);
+    if (ret.cnt == 0)
+        return sig;
+    FnSigNode *named = NULL;
+    for (uint32_t i = 0; i < sig->parms->used; ++i) {
+        VarDclNode *parm = (VarDclNode *)nodesGet(sig->parms, i);
+        if (!(parm->flags & FlagBoundTypeParm))
+            continue;
+        LifeSet set;
+        lifeSetInit(&set);
+        lifeGather(parm->vtype, 0, &set);
+        if (!set.unnamed || set.cnt)
+            continue;
+        if (named == NULL) {
+            named = memAllocBlk(sizeof(FnSigNode));
+            memcpy(named, sig, sizeof(FnSigNode));
+            named->lifenamed = 1;
+            named->parms = newNodes(sig->parms->used);
+            INode **nodesp;
+            uint32_t cnt;
+            for (nodesFor(sig->parms, cnt, nodesp))
+                nodesAdd(&named->parms, *nodesp);
+            named->lifeorder = NULL;
+            LifeOrder *order = sig->lifeorder;
+            for (uint32_t k = 0; order && k < order->count; ++k)
+                lifeBoundPairAdd(&named->lifeorder, order->pairs[2 * k], order->pairs[2 * k + 1], order->at[k]);
+        }
+        // A name of its own, so that two such parameters stay apart
+        char tparm[16];
+        int len = snprintf(tparm, sizeof(tparm), "_%u", i);
+        Name *name = lifeBoundName(nametblFind(tparm, (size_t)len));
+        VarDclNode *copy = memAllocBlk(sizeof(VarDclNode));
+        memcpy(copy, parm, sizeof(VarDclNode));
+        copy->vtype = lifeRenamed(parm->vtype, name);
+        nodesGet(named->parms, i) = (INode *)copy;
+        for (uint32_t j = 0; j < ret.cnt; ++j)
+            lifeBoundPairAdd(&named->lifeorder, name, ret.names[j], (INode *)parm);
+    }
+    return named ? named : sig;
 }
 
 // Is this type parameter bounded by a function signature ('F: fn(x: T) U')?
@@ -1857,10 +1939,35 @@ static int lifeArgLends(INode *arg, StructNode *trait) {
     return 0;
 }
 
+// The signature a callable argument is called by, taking 'nparms' parameters,
+// and where they start in it: after a '()''s 'self'. NULL where it cannot be
+// read.
+static FnSigNode *lifeCallableSig(INode *arg, uint32_t nparms, uint32_t *first) {
+    *first = 0;
+    if (!isTypeNode(arg))
+        return NULL;
+    FnSigNode *sig = genericFnTypeSig(arg);
+    if (sig == NULL) {
+        INode *dcl = itypeGetTypeDcl(arg);
+        if (dcl == NULL || dcl->tag != StructTag)
+            return NULL;
+        FnDclNode *meth = genericArityMethodOf(namespaceFind(&((StructNode *)dcl)->namespace, parensName), nparms + 1);
+        if (meth == NULL)
+            return NULL;
+        sig = (FnSigNode *)itypeGetTypeDcl(meth->vtype);
+        *first = 1;
+    }
+    return sig && sig->tag == FnSigTag && sig->parms && sig->parms->used == nparms + *first ? sig : NULL;
+}
+
 // Does a callable argument's own '()' lend, by its receiver, to its result?
 // Its captures count as well as the closure itself (row 1409, ruling 1c). A
 // function reference holds no captures, and lends nothing.
-static int lifeCallableLends(INode *arg, uint32_t wanted) {
+// 'passed': the callable is handed to the call that asks, 'p.map(f)', so a
+// borrow it captured is the caller's, and its '()' may hand that back. One kept
+// in a value of a generic type (a cursor adapter's 'f') is reached through that
+// value's own reference, and only what the reference lends is asked of it.
+static int lifeCallableLends(INode *arg, uint32_t wanted, int passed) {
     INode *dcl = isTypeNode(arg) ? itypeGetTypeDcl(arg) : NULL;
     if (dcl == NULL || dcl->tag != StructTag)
         return 0;
@@ -1874,10 +1981,22 @@ static int lifeCallableLends(INode *arg, uint32_t wanted) {
     // lifetime a signature may name apart from the parameters', as a closure's
     // does: the declaration's type is what says it
     INode *selftype = ((IExpNode *)nodesGet(msig->parms, 0))->vtype;
-    return lifePartFlows(msig, selftype, LifePartOwn, msig->rettype);
+    if (lifeIsOwnBorrow(selftype) && lifePartFlows(msig, selftype, LifePartOwn, msig->rettype))
+        return 1;
+    return passed && lifeHeld(selftype) && lifePartFlows(msig, selftype, LifePartHeld, msig->rettype);
 }
 
-static void lifeLendWhere(GenericInfo *info, Nodes *where, Nodes *args, LifeOrder **order) {
+// May the result of a callable argument hold what its parameter 'i' of
+// 'nparms' lends? Where its signature cannot be read it is taken to.
+static int lifeCallableTies(INode *arg, uint32_t nparms, uint32_t i) {
+    uint32_t first;
+    FnSigNode *msig = lifeCallableSig(arg, nparms, &first);
+    if (msig == NULL)
+        return 1;
+    return lifeFlows(msig, ((IExpNode *)nodesGet(msig->parms, first + i))->vtype, msig->rettype);
+}
+
+static void lifeLendWhere(GenericInfo *info, Nodes *where, Nodes *args, int passed, LifeOrder **order) {
     if (info == NULL || where == NULL || args == NULL || info->parms == NULL)
         return;
     INode **nodesp;
@@ -1890,8 +2009,9 @@ static void lifeLendWhere(GenericInfo *info, Nodes *where, Nodes *args, LifeOrde
             || !nameUseNames(is->exp, GenVarDclTag))
             continue;
         if (is->typ->tag == FnSigTag) {
-            // 'F: fn(x: T) U': where F's own '()' lends to its result, the
-            // unnamed lifetime outlasts what the result holds
+            // 'F: fn(x: T) U': where F's own signature hands back what an
+            // input lends, that input's parameters outlast the result's;
+            // where F's own '()' lends to its result, the unnamed lifetime does
             Name *fparm = ((GenVarDclNode *)nameUseGetDcl((NameUseNode *)is->exp))->namesym;
             uint32_t fidx = 0;
             INode **fp;
@@ -1902,14 +2022,28 @@ static void lifeLendWhere(GenericInfo *info, Nodes *where, Nodes *args, LifeOrde
                 ++fidx;
             }
             FnSigNode *bound = (FnSigNode *)is->typ;
-            LifeBoundHeld out;
-            memset(&out, 0, sizeof(out));
-            lifeBoundHeldOf(info, bound->rettype, &out);
-            if (fidx >= info->parms->used || fidx >= args->used || out.nnames == 0
-                || !lifeCallableLends(nodesGet(args, fidx), bound->parms->used + 1))
+            LifeBoundHeld outnames;
+            memset(&outnames, 0, sizeof(outnames));
+            lifeBoundTieNames(info, bound->rettype, &outnames);
+            if (fidx >= info->parms->used || fidx >= args->used)
                 continue;
-            for (uint32_t i = 0; i < out.nnames; ++i)
-                lifeBoundPairAdd(order, NULL, out.names[i], is->exp);
+            INode *callable = nodesGet(args, fidx);
+            uint32_t nparms = bound->parms->used;
+            for (uint32_t p = 0; p < nparms; ++p) {
+                LifeBoundHeld in;
+                memset(&in, 0, sizeof(in));
+                lifeBoundTieNames(info, ((IExpNode *)nodesGet(bound->parms, p))->vtype, &in);
+                if (in.nnames == 0 || !lifeCallableTies(callable, nparms, p))
+                    continue;
+                for (uint32_t i = 0; i < in.nnames; ++i) {
+                    for (uint32_t j = 0; j < outnames.nnames; ++j)
+                        lifeBoundPairAdd(order, in.names[i], outnames.names[j], is->exp);
+                }
+            }
+            if (lifeCallableLends(callable, nparms + 1, passed)) {
+                for (uint32_t i = 0; i < outnames.nnames; ++i)
+                    lifeBoundPairAdd(order, NULL, outnames.names[i], is->exp);
+            }
             continue;
         }
         Name *tparm = ((GenVarDclNode *)nameUseGetDcl((NameUseNode *)is->exp))->namesym;
@@ -1958,10 +2092,10 @@ void lifeInstanceLend(FnDclNode *fn) {
     GenericInfo *fninfo = fn->instgeneric ? ((FnDclNode *)fn->instgeneric)->genericinfo : NULL;
     lifeBoundOuter = fninfo;
     if (ownerinfo)
-        lifeLendWhere(ownerinfo, ownerinfo->where, ownerinst->instargs, &work);
+        lifeLendWhere(ownerinfo, ownerinfo->where, ownerinst->instargs, 0, &work);
     lifeBoundOuter = ownerinfo;
     if (fninfo)
-        lifeLendWhere(fninfo, ((FnDclNode *)fn->instgeneric)->where, fn->instargs, &work);
+        lifeLendWhere(fninfo, ((FnDclNode *)fn->instgeneric)->where, fn->instargs, 1, &work);
     lifeBoundOuter = NULL;
     if (work->count != before)
         sig->lifeorder = work;
@@ -2169,6 +2303,19 @@ int lifeSigsAgree(FnSigNode *a, FnSigNode *b, int recv) {
     INode *recvtype = recv && a->parms->used > 0 ? ((IExpNode *)nodesGet(a->parms, 0))->vtype : NULL;
     int detail = strcmp(lifeSigShape(a), lifeSigShape(b)) == 0;
     return strcmp(lifeSigPromises(a, !a->lifenamed, detail, NULL, NULL), lifeSigPromises(b, !b->lifenamed, detail, NULL, recvtype)) == 0;
+}
+
+uint32_t lifeSigMeetsWhy(FnSigNode *impl, FnSigNode *req) {
+    if (impl->parms->used != req->parms->used)
+        return 0;
+    for (uint32_t i = 0; i < impl->parms->used; ++i) {
+        INode *iparm = ((IExpNode *)nodesGet(impl->parms, i))->vtype;
+        INode *rparm = ((IExpNode *)nodesGet(req->parms, i))->vtype;
+        if (lifeFlowsAs(impl, iparm, impl->rettype, !impl->lifenamed)
+            && !lifeFlowsAs(req, rparm, req->rettype, !req->lifenamed))
+            return i + 1;
+    }
+    return 0;
 }
 
 // A call made through 'req' carries what 'req' says may flow, and is checked

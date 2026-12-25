@@ -190,6 +190,13 @@ with `self` in it, so `fn(x: &P) { out.push(x) }` still needs its caller held, a
 `fn(x: i64) [var kept = 5i64] &i64 { &kept }` still lends what it keeps. Generators
 are not touched.
 
+**Where the types come from.** The written parameter and result types are checked
+before `lifeSigElides` is asked, since `Option[&i64]` is a call until it is made and
+says nothing of what it borrows. A type the closure does not write is the bound's, and
+the bound's may name a type parameter's lifetime (`'+T`), which means nothing in the
+closure's own signature: those names are dropped (`lifeUnbounded`), so the closure is
+elided as if the author had written the type.
+
 **Which orders.** The candidates for the `()` signature's `where` clause are: a name
 outlives the unnamed lifetime (a capture the result can come from), the unnamed one
 outlives a name (a parameter the body stores into a capture, `seen.push(x)`), and one
