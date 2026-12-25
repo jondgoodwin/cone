@@ -149,11 +149,13 @@ pub struct SparseMatrix {
 
   // out = this matrix times x (out holds n values); returns the sum over r of x[r] * out[r],
   // added in row order, for a caller that wants that dot at once.
-  // What the optimised code shows (--llvmir of bench/msbench.cone, 23 Dec 2026): the inner loop has no bounds
-  // check left (the slices are checked once per row: rowStart twice, col and val once each; x[c] is guarded by
-  // `c < x.len()`, a branch with no panic); LLVM unrolls it by 2. It stays a scalar chain of one load of col, one
-  // of val, one of x, a multiply and an add: the adds are not reassociated, so it is not vectorised, and the sum
-  // order is the same as before (answers are bit-equal to the old `times`).
+  // A row is added in two parts, its entries in turn, so that the processor runs two chains of adds at once. The
+  // number is fixed here, so a product is the same bits on every machine; it may differ in its last bits from
+  // adding the row's entries one after another.
+  // What the optimised code shows (llvm-objdump of the object, 25 Dec 2026): the loop over the pairs has no bounds
+  // check (the slices are checked once per row: rowStart twice, col and val once each, and `k + 1 < len` proves
+  // both entries; written `k + 2 <= len` it kept two checks a pair; x[c] is guarded by `c < x.len()`, a branch
+  // with no panic).
   fn timesInto(self: &, x: &Array[f64], out: &mut Array[f64]) f64 {
     let rsv = rowStart.view();
     let cv = col.view();
@@ -165,13 +167,22 @@ pub struct SparseMatrix {
       let e = usize.from(rsv[r + 1usize]);
       let cs = cv.slice(s, e);
       let vs = vv.slice(s, e);
-      var sum = 0.0;
+      // two part sums: the row's entries go to each in turn, an odd last one to the first
+      var sa = 0.0;
+      var sb = 0.0;
       var k = 0usize;
-      while k < cs.len() {
+      while k + 1usize < cs.len() {
         let c = usize.from(cs[k]);
-        if c < x.len() { sum = sum + vs[k] * x[c]; }
-        k = k + 1usize;
+        let d = usize.from(cs[k + 1usize]);
+        if c < x.len() { sa = sa + vs[k] * x[c]; }
+        if d < x.len() { sb = sb + vs[k + 1usize] * x[d]; }
+        k = k + 2usize;
       }
+      if k < cs.len() {
+        let c = usize.from(cs[k]);
+        if c < x.len() { sa = sa + vs[k] * x[c]; }
+      }
+      let sum = sa + sb;
       out[r] = sum;
       if r < x.len() { dot = dot + x[r] * sum; }
       r = r + 1usize;
