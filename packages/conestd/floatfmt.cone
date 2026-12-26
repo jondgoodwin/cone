@@ -749,23 +749,25 @@ fn zerosEnd(text: *u8, len: usize, from: usize) usize inline {
   i
 }
 
-// The digits from 'from', added to 'sofar'. 'w' wraps past 19 of them, and the
-// caller then reads them again
+// The digits from 'from', added to 'sofar' until it holds 19 of them; any past
+// that are only passed over. 'sofar' starts at zero and is given no leading
+// zeros, so under 10^11 it has room for eight more, and under 10^18 for one
 fn digitRun(text: *u8, len: usize, from: usize, sofar: u64) Run inline {
   var i = from;
   var w = sofar;
-  while len - i >= 8usize {
+  while len - i >= 8usize && w < 100000000000u64 {
     let v = load8(text + i);
     if !eightDigits(v) { break; }
     w = w * 100000000u64 + eightValue(v);
     i = i + 8usize;
   }
-  while i < len {
+  while i < len && w < 1000000000000000000u64 {
     let d = *(text + i) - '0';
     if d > 9u8 { break; }
     w = w * 10u64 + u64.from(d);
     i = i + 1usize;
   }
+  while i < len && *(text + i) - '0' <= 9u8 { i = i + 1usize; }
   Run(i, w)
 }
 
@@ -812,26 +814,7 @@ fn scanFloat(text: *u8, len: usize, from: usize) Scan inline {
   if i != len { return Scan(scanRefused, 0u64, 0i64); }
   let q = e - i64.from(after);
   if digits <= 19usize { return Scan(scanShort, run.w, q); }
-  scanLongText(text, first, digits, q)
-}
-
-// The walk's answer for more than 19 digits, zeros at the front apart: 'w' has
-// wrapped, so the first 19 of them are read again, from the first one that is
-// not zero. 'from' is at or before it, and the text has been checked
-fn scanLongText(text: *u8, from: usize, digits: usize, q: i64) Scan {
-  var i = from;
-  while *(text + i) == '0' || *(text + i) == '.' { i = i + 1usize; }
-  var w = 0u64;
-  var taken = 0usize;
-  while taken < 19usize {
-    let c = *(text + i);
-    if c != '.' {
-      w = w * 10u64 + u64.from(c - '0');
-      taken = taken + 1usize;
-    }
-    i = i + 1usize;
-  }
-  Scan(scanLong, w, q + i64.from(digits - 19usize))
+  Scan(scanLong, run.w, q + i64.from(digits - 19usize))
 }
 
 // Whether the text from 'from' is, all of it, the word (in lower case), in
