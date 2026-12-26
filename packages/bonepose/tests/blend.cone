@@ -1,0 +1,177 @@
+// A pose's in-place blends, held in blocks of four bones: blend against Quat.slerp, the masked and additive blends,
+// and the bones a weight of 0 leaves as they are.
+
+mod blend;
+
+import testing use *;
+import collections use List;
+import geomath use *;
+import bonepose use *;
+
+fn turned(axis: Vec3, a: f32) Quat { Quat.angleAxis(a, axis.normalize()) }
+
+// The angle between two rotations, in degrees (q and -q are one rotation)
+fn degreesApart(a: Quat, b: Quat) f32 {
+  let d = a.conjugate() * b;
+  let v = Vec3(d.x, d.y, d.z).length();
+  2. * atan2(v, d.w.abs()) * 180. / pi
+}
+
+// The bits of a number
+fn word(f: f32) u32 {
+  var v = f;
+  trust { *(&v as *u8 as *u32) }
+}
+
+// The same bits in all ten numbers
+fn sameBits(a: Transform3, b: Transform3) bool {
+  word(a.translation.x) == word(b.translation.x) &&
+  word(a.translation.y) == word(b.translation.y) &&
+  word(a.translation.z) == word(b.translation.z) &&
+  word(a.rotation.x) == word(b.rotation.x) &&
+  word(a.rotation.y) == word(b.rotation.y) &&
+  word(a.rotation.z) == word(b.rotation.z) &&
+  word(a.rotation.w) == word(b.rotation.w) &&
+  word(a.scale.x) == word(b.scale.x) &&
+  word(a.scale.y) == word(b.scale.y) &&
+  word(a.scale.z) == word(b.scale.z)
+}
+
+// A pose of `n` bones, each turned and moved its own way
+fn posed(n: usize, seed: f32) Pose {
+  var p = Pose.make(n);
+  var i = 0usize;
+  while i < n {
+    let f = f32.from(i) + seed;
+    p.set(i, Transform3(Vec3(0.1 * f, -0.02 * f, 0.3), turned(Vec3(0.3, 0.8, f * 0.1), 0.3 + 0.2 * f),
+      Vec3(1. + 0.01 * f, 0.9, 1.1)));
+    i = i + 1usize;
+  }
+  p
+}
+
+// Pairs of rotations from 0 to 180 degrees apart, every other one in the opposite hemisphere, at several weights.
+fn testAgainstSlerp() {
+  let n = 19usize;
+  var a = Pose.make(n);
+  var b = Pose.make(n);
+  var i = 0usize;
+  while i < n {
+    let f = f32.from(i);
+    let qa = turned(Vec3(0.2 + f, 1., -0.5), 0.17 * f);
+    var qb = turned(Vec3(1., -0.3, 0.1 * f), radians(10. * f)) * qa;
+    if i % 2usize == 1usize { qb = Quat(-qb.x, -qb.y, -qb.z, -qb.w); }
+    a.set(i, Transform3(Vec3(f, 0., 0.), qa, Vec3(1., 1., 1.)));
+    b.set(i, Transform3(Vec3(f, 2., 0.), qb, Vec3(3., 1., 1.)));
+    i = i + 1usize;
+  }
+  let weights = [0f, 0.1f, 0.25f, 0.5f, 0.7f, 0.9f, 1f];
+  var worst = 0f;
+  var worstT = 0f;
+  var k = 0usize;
+  while k < 7usize {
+    let w = weights[k];
+    var out = a.clone();
+    out.blend(&b, w);
+    i = 0usize;
+    while i < n {
+      let got = out[i];
+      let ta = a[i];
+      let tb = b[i];
+      worst = worst.max(degreesApart(got.rotation, ta.rotation.slerp(tb.rotation, w)));
+      worstT = worstT.max(got.translation.distance(ta.translation.lerp(tb.translation, w)));
+      worstT = worstT.max(got.scale.distance(ta.scale.lerp(tb.scale, w)));
+      i = i + 1usize;
+    }
+    k = k + 1usize;
+  }
+  expectBool(worst < 0.1, true, "blend is within 0.1 degree of slerp, 0 to 180 degrees apart");
+  expectFloat(f64.from(worstT), 0., 0.00001, "translations and scales are linear");
+}
+
+// A count that isn't a multiple of 4, a mask with zeros, and the other ways of reading and writing a pose
+fn testMasked() {
+  let n = 11usize;
+  let a = posed(n, 0.);
+  let b = posed(n, 3.);
+  var mask = List[f32]();
+  var i = 0usize;
+  // the second block is all zeros; bones 1 and 9 are zeros beside others that move
+  while i < n {
+    mask.push(if (i >= 4usize && i < 8usize) || i == 1usize || i == 9usize { 0. } else { 1. });
+    i = i + 1usize;
+  }
+  var out = a.clone();
+  out.blendMasked(&b, 0.5, mask.view());
+  var kept = true;
+  var moved = true;
+  i = 0usize;
+  while i < n {
+    if (*mask[i]) == 0. {
+      if !sameBits(out[i], a[i]) { kept = false; }
+    } else {
+      if degreesApart(out[i].rotation, a[i].rotation.slerp(b[i].rotation, 0.5)) > 0.1 { moved = false; }
+      if out[i].translation.distance(a[i].translation.lerp(b[i].translation, 0.5)) > 0.00001 { moved = false; }
+    }
+    i = i + 1usize;
+  }
+  expectBool(kept, true, "a bone the mask leaves at 0 keeps its bits");
+  expectBool(moved, true, "every other bone is blended, the last partly filled block's too");
+
+  var still = a.clone();
+  still.blend(&b, 0.);
+  kept = true;
+  i = 0usize;
+  while i < n { if !sameBits(still[i], a[i]) { kept = false; } i = i + 1usize; }
+  expectBool(kept, true, "a blend at weight 0 keeps every bit");
+
+  // additive: the delta's turn scaled by the weight before the bone's own, its move times the weight added
+  var delta = Pose.make(n);
+  i = 0usize;
+  while i < n {
+    delta.set(i, Transform3(Vec3(0., 0.5, 0.), turned(Vec3(0., 0., 1.), 0.4 + 0.2 * f32.from(i)), Vec3(5., 5., 5.)));
+    i = i + 1usize;
+  }
+  var added = a.clone();
+  added.addMasked(&delta, 0.6, mask.view());
+  kept = true;
+  moved = true;
+  i = 0usize;
+  while i < n {
+    if (*mask[i]) == 0. {
+      if !sameBits(added[i], a[i]) { kept = false; }
+    } else {
+      let want = Quat.identity().slerp(delta[i].rotation, 0.6) * a[i].rotation;
+      if degreesApart(added[i].rotation, want) > 0.1 { moved = false; }
+      if added[i].translation.distance(a[i].translation + Vec3(0., 0.3, 0.)) > 0.00001 { moved = false; }
+      if added[i].scale.distance(a[i].scale) != 0. { moved = false; }
+    }
+    i = i + 1usize;
+  }
+  expectBool(kept, true, "an additive blend leaves a masked bone's bits");
+  expectBool(moved, true, "an additive blend turns and moves the others and leaves scale alone");
+
+  // copyFrom, to a pose of the same count and to one of another
+  var copy = Pose.make(n);
+  copy.copyFrom(&a);
+  var other = Pose.make(2usize);
+  other.copyFrom(&a);
+  expectInt(i64.from(other.count()), 11, "copyFrom takes the other's count");
+  kept = true;
+  i = 0usize;
+  while i < n { if !sameBits(copy[i], a[i]) || !sameBits(other[i], a[i]) { kept = false; } i = i + 1usize; }
+  expectBool(kept, true, "copyFrom copies every bone");
+
+  var p = Pose.make(5usize);
+  expectBool(sameBits(p[4usize], Transform3.identity()), true, "a made pose is at the identity");
+  p.setRotation(4usize, turned(Vec3(1., 0., 0.), 0.5));
+  p.setTranslation(4usize, Vec3(1., 2., 3.));
+  expectBool(degreesApart(p.rotation(4usize), turned(Vec3(1., 0., 0.), 0.5)) < 0.001, true, "setRotation then rotation");
+  expectFloat(f64.from(p[4usize].translation.y), 2., 0., "setTranslation replaces the move");
+}
+
+fn main() i32 {
+  testAgainstSlerp();
+  testMasked();
+  done()
+}

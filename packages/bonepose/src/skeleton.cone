@@ -1,4 +1,4 @@
-// Bone, Socket, Skeleton and Pose, and the forward kinematics.
+// Bone, Socket and Skeleton, and the forward kinematics.
 
 /// A bone: its parent's number (-1: the root, whose parent is the model
 /// origin) and its rest transform relative to the parent
@@ -15,56 +15,6 @@ pub struct Socket {
   pub bone: usize;
   /// the socket's place in its bone's frame
   pub offset: Transform3;
-}
-
-/// A pose: one local transform per bone, relative to its parent
-pub struct Pose is Default {
-  /// one local transform per bone, in the skeleton's bone order
-  pub locals: List[Transform3];
-
-  /// Returns a pose of `count` bones, every one at the identity.
-  pub fn make(count: usize) Pose {
-    var out = Pose(List[Transform3].withCapacity(count));
-    var i = 0usize;
-    while i < count { out.locals.push(Transform3.identity()); i = i + 1usize; }
-    out
-  }
-
-  /// How many bones the pose has
-  pub fn count(self: &) usize { locals.len() }
-
-  /// Returns bone `i`'s local transform, written `pose[i]`. Panics when the pose has no bone `i`.
-  pub fn `[]`(self: &, i: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Transform3 inline {
-    *locals[i, file, line]
-  }
-
-  /// Replaces bone `i`'s local transform with `t`. Panics when the pose has no bone `i`.
-  pub fn set(self: &uni, i: usize, t: Transform3, file: &Array[u8] = srcFile(), line: u32 = srcLine()) inline {
-    locals.set(i, t, file, line);
-  }
-
-  /// Bone `i`'s local rotation
-  pub fn rotation(self: &, i: usize) Quat { (*locals[i]).rotation }
-
-  /// Bone `i`'s local rotation replaced (its translation kept)
-  pub fn setRotation(self: &uni, i: usize, q: Quat) {
-    let t = *locals[i];
-    locals.set(i, Transform3(t.translation, q, t.scale));
-  }
-
-  /// Bone `i`'s local translation replaced (its rotation kept)
-  pub fn setTranslation(self: &uni, i: usize, p: Vec3) {
-    let t = *locals[i];
-    locals.set(i, Transform3(p, t.rotation, t.scale));
-  }
-
-  /// A copy of the pose
-  pub fn clone(self: &) Pose {
-    var out = Pose();
-    var i = 0usize;
-    while i < locals.len() { out.locals.push(*locals[i]); i = i + 1usize; }
-    out
-  }
 }
 
 /// A skeleton: bones in an order where a parent comes before its child, each with its rest transform relative to its parent, and sockets, named attachment points on the bones.
@@ -110,9 +60,9 @@ pub struct Skeleton is Default {
 
   /// The rest pose
   pub fn restPose(self: &) Pose {
-    var p = Pose();
+    var p = Pose.make(bones.len());
     var i = 0usize;
-    while i < bones.len() { p.locals.push((*bones[i]).rest); i = i + 1usize; }
+    while i < bones.len() { p.set(i, (*bones[i]).rest); i = i + 1usize; }
     p
   }
 
@@ -122,32 +72,72 @@ pub struct Skeleton is Default {
     let n = bones.len();
     // a list already n long (the last frame's) is overwritten as it is; any other is made n long first
     if out.len() != n { out.clear(); out.resize(n, Transform3.identity()); }
-    var i = 0usize;
-    while i < n {
-      let p = (*bones[i]).parent;
-      let lt = *pose.locals[i];
-      if p < 0i32 { out.set(i, lt); } else {
-        // parent * local written out (Transform3's `*`): parent placed over local
-        let par = *out[usize.from(p)];
-        out.set(i, Transform3(par.transformPoint(lt.translation), par.rotation * lt.rotation, par.scale * lt.scale));
-      }
-      i = i + 1usize;
-    }
+    self.placeBones(pose, out, 0usize);
   }
 
   /// Bone 'i''s transform in model space again after its local or a
   /// parent's changed: bone `i` and every bone after it are recomposed
   /// (`from` the first changed bone; parents come before children)
   pub fn recompose(self: &, pose: &Pose, out: &uni List[Transform3], from: usize) {
-    var i = from;
-    while i < bones.len() {
-      let p = (*bones[i]).parent;
-      let lt = *pose.locals[i];
-      if p < 0i32 { out.set(i, lt); } else {
-        let par = *out[usize.from(p)];
-        out.set(i, Transform3(par.transformPoint(lt.translation), par.rotation * lt.rotation, par.scale * lt.scale));
+    self.placeBones(pose, out, from);
+  }
+
+  // Each bone from `from` on placed under its parent: parent * local written out (Transform3's `*`). A block's four
+  // bones are turned into one register each (rotation, translation, scale), and a bone's products with its parent's
+  // worked out in one register each.
+  fn placeBones(self: &, pose: &Pose, out: &uni List[Transform3], from: usize) {
+    let n = bones.len();
+    if pose.count() < n { panic("bonepose: the pose has fewer bones than the skeleton"); }
+    let list = bones.view();
+    let blocks = pose.blocks.view();
+    let o = out.viewUni();
+    let zero = splat(0.);
+    var qs = Array[Vector[f32, 4], 4]() <- fill zero;
+    var ts = Array[Vector[f32, 4], 4]() <- fill zero;
+    var ss = Array[Vector[f32, 4], 4]() <- fill zero;
+    let flipX = Vector[f32, 4]() <- 1., -1., 1., -1.;
+    let flipY = Vector[f32, 4]() <- 1., 1., -1., -1.;
+    let flipZ = Vector[f32, 4]() <- -1., 1., 1., -1.;
+    var g = from / 4usize;
+    while g * 4usize < n {
+      let b = &blocks[g];
+      transpose4(b.qx, b.qy, b.qz, b.qw, &uni qs);
+      transpose4(b.tx, b.ty, b.tz, zero, &uni ts);
+      transpose4(b.sx, b.sy, b.sz, zero, &uni ss);
+      var l = 0usize;
+      while l < 4usize {
+        let i = g * 4usize + l;
+        if i >= n { break; }
+        if i >= from {
+          let par = list[i].parent;
+          let q = qs[l];
+          let t = ts[l];
+          let s = ss[l];
+          if par < 0i32 {
+            o[i] = Transform3(Vec3(t[0usize], t[1usize], t[2usize]), Quat(q[0usize], q[1usize], q[2usize], q[3usize]),
+              Vec3(s[0usize], s[1usize], s[2usize]));
+          } else {
+            let m = o[usize.from(par)];
+            let pq = Vector[f32, 4]() <- m.rotation.x, m.rotation.y, m.rotation.z, m.rotation.w;
+            let pt = Vector[f32, 4]() <- m.translation.x, m.translation.y, m.translation.z, 0.;
+            let ps = Vector[f32, 4]() <- m.scale.x, m.scale.y, m.scale.z, 0.;
+            // the parent's turn times the bone's
+            let r = pq.(3, 3, 3, 3) * q + pq.(0, 0, 0, 0) * flipX * q.(3, 2, 1, 0) +
+              pq.(1, 1, 1, 1) * flipY * q.(2, 3, 0, 1) + pq.(2, 2, 2, 2) * flipZ * q.(1, 0, 3, 2);
+            // v + 2w(u x v) + 2 u x (u x v), v the bone's place under the parent's scale
+            let v = ps * t;
+            let c = pq.(1, 2, 0, 3) * v.(2, 0, 1, 3) - pq.(2, 0, 1, 3) * v.(1, 2, 0, 3);
+            let c2 = c + c;
+            let e = pq.(1, 2, 0, 3) * c2.(2, 0, 1, 3) - pq.(2, 0, 1, 3) * c2.(1, 2, 0, 3);
+            let p = pt + v + pq.(3, 3, 3, 3) * c2 + e;
+            let k = ps * s;
+            o[i] = Transform3(Vec3(p[0usize], p[1usize], p[2usize]), Quat(r[0usize], r[1usize], r[2usize], r[3usize]),
+              Vec3(k[0usize], k[1usize], k[2usize]));
+          }
+        }
+        l = l + 1usize;
       }
-      i = i + 1usize;
+      g = g + 1usize;
     }
   }
 
@@ -164,4 +154,16 @@ pub struct Skeleton is Default {
     if p < 0i32 { pose.setRotation(i, q); return; }
     pose.setRotation(i, (*models[usize.from(p)]).rotation.conjugate() * q);
   }
+}
+
+// Four registers of four numbers turned about: `out[l]` holds lane `l` of `a`, `b`, `c` and `d`
+fn transpose4(a: Vector[f32, 4], b: Vector[f32, 4], c: Vector[f32, 4], d: Vector[f32, 4], out: &uni Array[Vector[f32, 4], 4]) inline {
+  let ab = a.join(b);
+  let cd = c.join(d);
+  let low = ab.(0, 4, 1, 5).join(cd.(0, 4, 1, 5));
+  let high = ab.(2, 6, 3, 7).join(cd.(2, 6, 3, 7));
+  out[0usize] = low.(0, 1, 4, 5);
+  out[1usize] = low.(2, 3, 6, 7);
+  out[2usize] = high.(0, 1, 4, 5);
+  out[3usize] = high.(2, 3, 6, 7);
 }
