@@ -187,11 +187,13 @@ INode *iNsTypeNumberParm(INode *binding, uint32_t argi) {
     return NULL;
 }
 
-// The parameter some candidate declares as a borrow '&T' at position 'parmi' of its
-// signature (self counts as 0), where 'argtype' is a value of the type T (a number
-// where T is a number: a literal is typed apart from the key it stands for), or NULL
-// when none does. It names why a value was refused where a borrow is wanted.
-INode *iNsTypeBorrowParm(INode *binding, uint32_t parmi, INode *argtype) {
+// The parameter some candidate declares as a borrow at position 'parmi' of its
+// signature (self counts as 0), where 'arg' is a value of the borrowed type T (a
+// number literal with no suffix where T is a number) that the compiler does not
+// lend (borrowLendMatches: a '&mut', say), or NULL when none does. It names why a
+// value was refused where a borrow is wanted.
+INode *iNsTypeBorrowParm(INode *binding, uint32_t parmi, INode *arg) {
+    INode *argtype = iexpGetTypeDcl(arg);
     INode **candidatep;
     uint32_t cnt = iNsTypeCandidates(&binding, &candidatep);
     if (argtype->tag == RefTag || argtype->tag == PtrTag || argtype->tag == ArrayRefTag)
@@ -208,7 +210,8 @@ INode *iNsTypeBorrowParm(INode *binding, uint32_t parmi, INode *argtype) {
         if (parmtype->tag != RefTag)
             continue;
         INode *held = itypeGetTypeDcl(((RefNode*)parmtype)->vtexp);
-        if (itypeIsSame(held, argtype) || (isNbr(held) && isNbr(argtype)))
+        if (!borrowLendMatches(arg, parmtype)
+            && (itypeIsSame(held, argtype) || (litIsUntypedNumber(arg) && isNbr(held))))
             return parm;
     }
     return NULL;
@@ -254,7 +257,8 @@ static FnDclNode *iNsTypeFindMethodPass(INode *binding, INode **self, Nodes *arg
 // (slitBorrowFallback): the conversion never competes with a candidate that
 // takes the literal as it is. The same holds for a plain value wrapped into an
 // Option's 'Some' (iexpOptWrapOff): the first look has the wrap off, and the wrap
-// joins only when no candidate took the call as written. This is overload
+// joins only when no candidate took the call as written. Last of all, a plain
+// value is lent to a '&T' parameter (borrowLendMatches). This is overload
 // resolution's one ranking rule.
 FnDclNode *iNsTypeFindMethod(INode *binding, INode **self, Nodes *args, enum OverloadMatch *status) {
     int wrapwas = iexpOptWrapOff;

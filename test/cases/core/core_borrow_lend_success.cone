@@ -1,0 +1,129 @@
+// Row 1397: a plain value given where a function takes a read-only reference to exactly its type is
+// lent by the compiler. It stays the caller's, and no call changes which function it runs.
+
+mod core_borrow_lend_success;
+
+import stdio use *;
+import collections use *;
+
+struct Point {
+  pub x: i64;
+  pub y: i64;
+
+  pub fn sum(self: &, other: &Point) i64 { x + y + other.x + other.y }
+
+  // An operator's right operand is an argument like any other
+  pub fn `+`(self: &, other: &Point) i64 { x + other.x + other.y }
+}
+
+struct Meter {
+  pub n: i64;
+
+  pub fn `()`(self: &, p: &Point) i64 { n + p.x }
+}
+
+// A trait reference's method, a type's 'init', a macro's typed parameter, and a generic
+// candidate of an overload set
+trait Reach {
+  pub fn reach(self: &, p: &Point) i64;
+}
+
+struct Arm is Reach {
+  n: i64;
+  pub fn reach(self: &, p: &Point) i64 { n + p.x }
+}
+
+struct Wrap {
+  pub n: i64;
+  pub fn init(self: &new, p: &Point) { *self = Wrap(p.x + p.y); }
+}
+
+macro readX[p: &Point] { p.x * 10 }
+
+// An overloaded macro set, where selection is asked again with lending
+macro peek[p: &Point] { p.y * 10 }
+macro peek[b: bool] { 0 }
+
+fn flagged overload apply(a: bool, b: bool) i64 { 0 }
+fn applied[F: fn(u: i64) i64] overload apply(a: &i64, f: F) i64 { f(*a) }
+
+struct Run {
+  pub n: i64;
+  pub fn flagged overload go(self: &, a: bool, b: bool) i64 { 0 }
+  pub fn applied[F: fn(u: i64) i64] overload go(self: &, a: &i64, f: F) i64 { f(*a) + n }
+}
+
+fn twice(n: &i64) i64 { *n * 2 }
+fn halve(f: &f64) f64 { *f / 2. }
+fn len(s: &String) usize { s.len() }
+fn xOf(p: &Point) i64 { p.x }
+fn mkPoint(x: i64) Point { Point(x, 1) }
+fn mkText() String { String.fromLiteral("four") }
+fn callIt(f: &<mut fn(p: &Point) i64, p: Point) i64 { f(p) }
+fn refRef(r: &&i64) i64 { **r }
+
+// A string literal stays the &str it is, and lending is asked only once no candidate takes the
+// call as written
+fn pickText overload pick(n: &str) i64 { 1 }
+fn pickRef overload pick(n: &i64) i64 { 2 }
+fn pickPoint overload pick(p: &Point) i64 { 3 }
+
+const Five: i64 = 5;
+
+struct Pair {
+  pub a: i64;
+  pub b: i64;
+}
+
+fn main() {
+  // a variable, a field, a constant, a literal, a call's result, a temporary
+  var n: i64 = 21;
+  let pr = Pair(3, 4);
+  printInt(twice(n)); printStr("\n");
+  printInt(twice(pr.b)); printStr("\n");
+  printInt(twice(Five)); printStr("\n");
+  printInt(twice(7)); printStr("\n");
+  printInt(i64.from(len(mkText()))); printStr("\n");
+  printInt(xOf(mkPoint(9))); printStr("\n");
+  printInt(xOf(Point(8, 0))); printStr("\n");
+  printInt(i64.from(halve(9.) * 2.)); printStr("\n");
+
+  // a String variable is lent, and is used afterwards
+  let s = mkText();
+  printInt(i64.from(len(s))); printStr("\n");
+  printInt(i64.from(len(s))); printStr("\n");
+  printStr(s.view()); printStr("\n");
+
+  // a struct to a free function, a method, a reference to a function, a callable's '()'
+  let p = Point(2, 3);
+  printInt(xOf(p)); printStr("\n");
+  printInt(p.sum(p)); printStr("\n");
+  printInt(p + p); printStr("\n");
+  let fref = &xOf;
+  printInt(fref(p)); printStr("\n");
+  let m = Meter(100);
+  printInt(m(p)); printStr("\n");
+  var bias: i64 = 1000;
+  printInt(callIt(fn(q: &Point) i64 { q.y + bias }, p)); printStr("\n");
+
+  // a borrow held in a variable is itself a value that can be lent
+  let r = &n;
+  printInt(refRef(r)); printStr("\n");
+
+  // selection: the exact match first, lending only when nothing else takes the call
+  printInt(pick("a")); printStr("\n");
+  printInt(pick(n)); printStr("\n");
+  printInt(pick(p)); printStr("\n");
+  printInt(pick(&n)); printStr("\n");
+
+  let arm = Arm(40);
+  let reach = &arm as &<Reach;
+  printInt(reach.reach(p)); printStr("\n");
+  let w = Wrap(p);
+  printInt(w.n); printStr("\n");
+  printInt(readX(p)); printStr("\n");
+  printInt(peek(p)); printStr("\n");
+  printInt(apply(n, fn(u: i64) i64 { u + 1 })); printStr("\n");
+  let run = Run(1000);
+  printInt(run.go(n, fn(u: i64) i64 { u + 2 })); printStr("\n");
+}

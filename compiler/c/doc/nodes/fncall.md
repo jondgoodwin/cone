@@ -623,7 +623,8 @@ references to its elements.
 written and the other operand is a struct, `fnCallLowerMethod` lends that operand
 read-only (`fnCallLendEnumOperand`) and borrows the receiver (`fnCallBorrowReceiver`),
 so `a == b` is `&a == &b` and nothing is copied or moved. `!=` is `!(a == b)`.
-Arithmetic operators are not in this list: their right operand is a value.
+Arithmetic operators are not in this list: their right operand is lent only as any
+argument is (below, "Lending a value").
 
 **`==` on an enum with a variant that carries fields is a call of the enum's
 `-eq`** (`fnCallLowerEnumEq`, reached from `fnCallLowerMethod` where the selected
@@ -735,9 +736,19 @@ is not, and its unchecked signature matched no reference receiver; see
 [type check](../phases/type-check.md), "Demand"), then `iNsTypeFindMethod`,
 which tests every candidate with `fnSigViableCall` and **alters nothing**. One
 viable candidate is a match; two are `OverloadAmbiguous`. There is no ranking,
-bar one fallback: a string literal lent as a temporary to a `&T`
-([literals](literals.md)) is counted only when no candidate took the arguments
-without it.
+bar what is asked only when no candidate took the arguments without it: a string
+literal lent as a temporary to a `&T` ([literals](literals.md)), a value wrapped
+into an `Option`'s `Some`, and, last of all, lending a value.
+
+**Lending a value** (`borrowLend*`, `ir/exp/borrow.c`): a call's argument of
+exactly `T` given to a `&T` parameter (read-only, not `&imm`, `&mut`, `&uni`,
+`&opaq`, a trait reference or a slice) is lent, as `&value` written would be, and
+type checked as one. `borrowLendMatches` is the one question selection
+(`borrowLendSelecting`, on for that last pass only) and conversion
+(`borrowLendArg`, which a call to one function uses with no selection) both ask.
+It reaches functions, methods and operators, `()` of a callable or function
+reference, trait-reference calls, a type's `init` and a macro's typed parameters;
+never a `let`, `return`, field or default value, and never a generic's inference.
 For a folded method the receiver is rewritten before any candidate is tried:
 `structFoldReceiver` makes it the access to the field the name was folded
 through, reborrowed with a reference receiver's permission, so selection,
