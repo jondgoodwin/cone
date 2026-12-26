@@ -1,0 +1,241 @@
+mod edit;
+
+// Changing a document in place: remove, move, rename, new text, drop an attribute. After each the
+// written text, a walk by len and at, and findAll say the same.
+
+import testing use *;
+import collections use *;
+import markup use *;
+
+fn load(text: &str) MarkupDocument {
+  match parseMarkup(text) {
+    case let Ok(d) { d }
+    case let Err(e) { panic("edit: the text did not read"); MarkupDocument() }
+  }
+}
+
+// The child at index i of 'under'
+fn kid(d: &MarkupDocument, under: MarkupId, i: usize) MarkupId {
+  match d.node(under).at(i) {
+    case let Some(c) { c.id() }
+    case is None { panic("edit: no child there"); under }
+  }
+}
+
+// A walk by len and at: name(...) for an element, 'text' for a text, !comment!
+fn shape(n: MarkupNode, out: &uni String) {
+  if n.isText() {
+    out.append("'");
+    out.append(n.text().view());
+    out.append("'");
+    return;
+  }
+  if n.isComment() {
+    out.append("!");
+    out.append(n.content());
+    out.append("!");
+    return;
+  }
+  out.append(n.name());
+  out.append("(");
+  var i = 0usize;
+  while i < n.len() {
+    if i > 0usize { out.append(" "); }
+    match n.at(i) {
+      case let Some(c) { shape(c, out); }
+      case is None { out.append("?missing"); }
+    }
+    i = i + 1usize;
+  }
+  match n.at(n.len()) {
+    case let Some(c) { out.append("?extra"); }
+    case is None { }
+  }
+  out.append(")");
+}
+
+// What the writer writes, what the walk finds, and the text of each element findAll gives
+fn check(d: &MarkupDocument, written: &str, walk: &str, tag: &str, found: &str, label: &str) {
+  match writeMarkupNode(d.top(), MarkupMode.Html) {
+    case let Ok(s) { expectStr(s.view(), written, label); }
+    case let Err(e) { expect(false, label); }
+  }
+  var w = String();
+  shape(d.top(), &uni w);
+  expectStr(w.view(), walk, label);
+  var f = String();
+  each e in d.top().findAll(tag) {
+    f.append(e.text().view());
+    f.append(";");
+  }
+  expectStr(f.view(), found, label);
+}
+
+fn three() MarkupDocument { load("<ul><li>1</li><li>2</li><li>3</li></ul>") }
+
+fn main() i32 {
+  // ---- remove: first, middle, last, only child ----
+  {
+    var d = three();
+    let ul = kid(&d, d.top().id(), 0usize);
+    d.remove(kid(&d, ul, 0usize));
+    check(&d, "<ul><li>2</li><li>3</li></ul>", "(ul(li('2') li('3')))", "li", "2;3;", "remove first");
+  }
+  {
+    var d = three();
+    let ul = kid(&d, d.top().id(), 0usize);
+    d.remove(kid(&d, ul, 1usize));
+    check(&d, "<ul><li>1</li><li>3</li></ul>", "(ul(li('1') li('3')))", "li", "1;3;", "remove middle");
+  }
+  {
+    var d = three();
+    let ul = kid(&d, d.top().id(), 0usize);
+    d.remove(kid(&d, ul, 2usize));
+    check(&d, "<ul><li>1</li><li>2</li></ul>", "(ul(li('1') li('2')))", "li", "1;2;", "remove last");
+    // adding after a removal of the last child goes after the new last one
+    let li = d.addElement(ul, "li");
+    d.addText(li, "4");
+    check(&d, "<ul><li>1</li><li>2</li><li>4</li></ul>", "(ul(li('1') li('2') li('4')))", "li", "1;2;4;",
+          "add after remove last");
+  }
+  {
+    var d = load("<ul><li>1</li></ul>");
+    let ul = kid(&d, d.top().id(), 0usize);
+    let li = kid(&d, ul, 0usize);
+    d.remove(li);
+    check(&d, "<ul></ul>", "(ul())", "li", "", "remove only");
+    // a removed node is still read by its id, can be added to, removed again and put back
+    expectStr(d.node(li).text().view(), "1", "removed node read");
+    d.remove(li);
+    d.addText(li, "+");
+    expectStr(d.node(li).text().view(), "1+", "removed node added to");
+    d.moveInto(ul, li);
+    check(&d, "<ul><li>1+</li></ul>", "(ul(li('1+')))", "li", "1+;", "only child put back");
+  }
+  {
+    var d = three();
+    let ul = kid(&d, d.top().id(), 0usize);
+    let two = kid(&d, ul, 1usize);
+    let three_ = kid(&d, ul, 2usize);
+    d.remove(two);
+    d.moveBefore(three_, two);
+    check(&d, "<ul><li>1</li><li>2</li><li>3</li></ul>", "(ul(li('1') li('2') li('3')))", "li", "1;2;3;",
+          "removed and put back");
+  }
+
+  // ---- moving ----
+  {
+    var d = three();
+    let ul = kid(&d, d.top().id(), 0usize);
+    let one = kid(&d, ul, 0usize);
+    d.moveInto(ul, one);
+    check(&d, "<ul><li>2</li><li>3</li><li>1</li></ul>", "(ul(li('2') li('3') li('1')))", "li", "2;3;1;",
+          "moved to the end of its parent");
+    d.moveBefore(kid(&d, ul, 0usize), one);
+    check(&d, "<ul><li>1</li><li>2</li><li>3</li></ul>", "(ul(li('1') li('2') li('3')))", "li", "1;2;3;",
+          "moved before the first child");
+    d.moveBefore(kid(&d, ul, 1usize), kid(&d, ul, 2usize));
+    check(&d, "<ul><li>1</li><li>3</li><li>2</li></ul>", "(ul(li('1') li('3') li('2')))", "li", "1;3;2;",
+          "moved within its parent");
+    d.moveBefore(kid(&d, ul, 2usize), kid(&d, ul, 1usize));
+    check(&d, "<ul><li>1</li><li>3</li><li>2</li></ul>", "(ul(li('1') li('3') li('2')))", "li", "1;3;2;",
+          "moved before what follows it");
+    d.moveInto(ul, kid(&d, ul, 2usize));
+    d.addElement(ul, "li");
+    check(&d, "<ul><li>1</li><li>3</li><li>2</li><li></li></ul>", "(ul(li('1') li('3') li('2') li()))", "li",
+          "1;3;2;;", "last moved to last");
+  }
+  {
+    var d = load("<ul><li>1</li><li>2</li></ul><ol><li>3</li></ol>");
+    let top = d.top().id();
+    let ul = kid(&d, top, 0usize);
+    let ol = kid(&d, top, 1usize);
+    let one = kid(&d, ul, 0usize);
+    d.moveInto(ol, one);
+    check(&d, "<ul><li>2</li></ul><ol><li>3</li><li>1</li></ol>", "(ul(li('2')) ol(li('3') li('1')))", "li",
+          "2;3;1;", "moved into another");
+    d.moveBefore(ul, ol);
+    check(&d, "<ol><li>3</li><li>1</li></ol><ul><li>2</li></ul>", "(ol(li('3') li('1')) ul(li('2')))", "li",
+          "3;1;2;", "moved before a top element");
+    d.moveBefore(kid(&d, ol, 0usize), ul);
+    check(&d, "<ol><ul><li>2</li></ul><li>3</li><li>1</li></ol>", "(ol(ul(li('2')) li('3') li('1')))", "li",
+          "2;3;1;", "a subtree moved inside");
+  }
+
+  // ---- renaming ----
+  {
+    var d = three();
+    let ul = kid(&d, d.top().id(), 0usize);
+    d.setName(ul, "ol");
+    d.setName(kid(&d, ul, 1usize), "item");
+    check(&d, "<ol><li>1</li><item>2</item><li>3</li></ol>", "(ol(li('1') item('2') li('3')))", "li", "1;3;",
+          "renamed");
+    check(&d, "<ol><li>1</li><item>2</item><li>3</li></ol>", "(ol(li('1') item('2') li('3')))", "item", "2;",
+          "renamed found");
+  }
+
+  // ---- changing text, comment, doctype, instruction ----
+  {
+    var d = load("<!DOCTYPE html><?a b?><p>old<!--note--></p>");
+    let top = d.top().id();
+    let p = kid(&d, top, 2usize);
+    d.setContent(kid(&d, top, 0usize), "x");
+    d.setContent(kid(&d, top, 1usize), "c d");
+    d.setContent(kid(&d, p, 0usize), "a longer & <new> text");
+    d.setContent(kid(&d, p, 1usize), "n2");
+    check(&d, "<!DOCTYPE x><?c d?><p>a longer &amp; &lt;new&gt; text<!--n2--></p>",
+          "(() () p('a longer & <new> text' !n2!))", "p", "a longer & <new> text;", "changed");
+    d.setContent(kid(&d, p, 0usize), "s");
+    d.setContent(kid(&d, p, 1usize), "");
+    check(&d, "<!DOCTYPE x><?c d?><p>s<!----></p>", "(() () p('s' !!))", "p", "s;", "changed shorter");
+    // an empty text stays a node
+    d.setContent(kid(&d, p, 0usize), "");
+    expectInt(i64.from(d.node(p).len()), 2i64, "empty text stays");
+  }
+  {
+    // two texts that grew by turns have room of their own; new text ends it
+    var d = MarkupDocument();
+    let a = d.addElement(d.top().id(), "a");
+    let b = d.addElement(d.top().id(), "b");
+    var i = 0usize;
+    while i < 3usize { d.addText(a, "x"); d.addText(b, "y"); i = i + 1usize; }
+    d.setContent(kid(&d, a, 0usize), "Q");
+    d.addText(b, "y");
+    d.addText(a, "R");
+    d.addText(a, "S");
+    check(&d, "<a>QRS</a><b>yyyy</b>", "(a('QRS') b('yyyy'))", "a", "QRS;", "text changed then added to");
+  }
+
+  // ---- attributes ----
+  {
+    var d = load("<p a=1 b=2 c=3 d=4></p>");
+    let p = kid(&d, d.top().id(), 0usize);
+    d.removeAttr(p, "a");
+    check(&d, "<p b=\"2\" c=\"3\" d=\"4\"></p>", "(p())", "p", ";", "attribute first removed");
+    d.removeAttr(p, "c");
+    d.removeAttr(p, "nothing");
+    check(&d, "<p b=\"2\" d=\"4\"></p>", "(p())", "p", ";", "attribute middle removed");
+    d.removeAttr(p, "d");
+    d.setAttr(p, "e", "5");
+    check(&d, "<p b=\"2\" e=\"5\"></p>", "(p())", "p", ";", "attribute last removed, one added");
+    d.setAttr(p, "b", "changed");
+    check(&d, "<p b=\"changed\" e=\"5\"></p>", "(p())", "p", ";", "attribute changed");
+    d.removeAttr(p, "b");
+    d.removeAttr(p, "e");
+    d.removeAttr(p, "e");
+    expect(!d.node(p).hasAttr("e"), "attribute gone");
+    check(&d, "<p></p>", "(p())", "p", ";", "attributes all removed");
+  }
+
+  // ---- texts left side by side stay two nodes, written as one run; a copy of the whole keeps it ----
+  {
+    var d = load("<p>a<b></b>c</p>");
+    let p = kid(&d, d.top().id(), 0usize);
+    d.remove(kid(&d, p, 1usize));
+    check(&d, "<p>ac</p>", "(p('a' 'c'))", "p", "ac;", "two texts");
+    var other = MarkupDocument();
+    other.addCopy(other.top().id(), d.top());
+    check(&other, "<p>ac</p>", "(p('a' 'c'))", "p", "ac;", "edited document copied");
+  }
+  done()
+}
