@@ -1516,7 +1516,9 @@ fn payloadBytes[M: Sendable]() usize {
 
 // What the runtime allocated for messages, counted: segments, the boxes of
 // replies too large for a slot, and the waiters of awaits parked on a future
-// not yet arrived. Atomics held by 'let' globals, set in 'init' (below).
+// not yet arrived. Atomics held by 'let' globals, set in 'init' (below), except
+// that a worker counts the waiters it allocates in its own stats slot
+// (futures.cone), so 'waiterAllocs' holds only those of other threads.
 let segAllocs: Atomic[u64];
 let boxAllocs: Atomic[u64];
 let waiterAllocs: Atomic[u64];
@@ -7093,8 +7095,12 @@ let startOnce: sync.Once;
 // 'stats' sums the slots. After the stop the slots are the run's totals.
 // Published slots first, then their number, both before the workers run; a
 // 'stats' that finds no number answers all 0.
-// (Its counts are 'Atomic' fields: only the worker writes each, with Relaxed
-// stores, and stats() reads them meanwhile.)
+// The slot also holds what a worker counts of its futures and waiters, and its
+// block of request numbers (THE FUTURES' COUNTS, futures.cone).
+// (Its counts are 'Atomic' fields: only the worker writes each, and 'stats',
+// 'liveFutures' and 'messageAllocs' read them meanwhile. The stores are
+// Relaxed, but for 'futuresFreed', which is Release. 'idNext' and 'idEnd' are
+// plain: no other thread reads them.)
 struct StatSlot {
   /// messages handled
   pub messages: Atomic[u64];
