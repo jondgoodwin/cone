@@ -197,7 +197,12 @@ fn main() i32 {
   match csv.readAll("a,b\r\nc,\"d,e\"\r\n") {
     case let Ok(rows) {
       expectUInt(u64.from(rows.len()), 2u64, "readAll rows");
-      expectStr(rows[1usize][1usize].view(), "d,e", "readAll field");
+      expect(rows[1usize][1usize] == "d,e", "readAll field");
+      let second = rows[1usize];
+      expectStr(&second[1usize], "d,e", "a field of a row held");
+      expect(rows[1usize].wasQuoted(1usize) && !rows[1usize].wasQuoted(0usize) && !rows[0usize].wasQuoted(1usize), "readAll keeps which were quoted");
+      expectUInt(u64.from(rows[1usize].line()), 2u64, "readAll line");
+      expectUInt(u64.from(rows[1usize].number()), 2u64, "readAll number");
     }
     case is Err { expect(false, "readAll"); }
   }
@@ -206,10 +211,49 @@ fn main() i32 {
     case let Err(e) { expectStr((String() <- e).view(), "csv: record 1, line 1, column 3: the text ends inside a quoted field", "readAll's error"); }
   }
 
+  // -------- a table of several records --------
+  match csv.readAll("\"a\",b,\"c\"\"c\"\n\"x\ny\",,\"z\"\nq,r,s") {
+    case let Ok(rows) {
+      expectStr(canon(&rows).view(), "'a'|b|'c\"c'/'x\ny'||'z'/q|r|s/", "every field, quoted ones marked");
+      expectUInt(u64.from(rows[2usize].line()), 4u64, "a line after a field of two lines");
+      expectUInt(u64.from(rows[2usize].number()), 3u64, "the third record");
+      expect(rows.get(2usize).isTrue() && !rows.get(3usize).isTrue(), "get past the last row is None");
+      // A Record is a small value: copied, kept and passed on beside others
+      let one = rows[0usize];
+      let two = rows[1usize];
+      expectStr(fld(one, 2usize), "c\"c", "the first row, with another held");
+      expectStr(fld(two, 0usize), "x\ny", "the second row");
+      let owned = two.toList();
+      expectUInt(u64.from(owned.len()), 3u64, "toList of a later row");
+      expectStr(owned[2usize].view(), "z", "toList of a later row's last field");
+    }
+    case is Err { expect(false, "readAll of several records"); }
+  }
+
   done()
 }
 
-fn fld(r: &csv.Record, i: usize) &str { &r[i] }
+// Each field, a quoted one in '', joined by '|', '/' after each row
+fn canon(rows: &csv.Rows) String {
+  var out = String();
+  var i = 0usize;
+  while i < rows.len() {
+    let rec = rows[i];
+    var j = 0usize;
+    while j < rec.len() {
+      if j > 0usize { out.append("|"); }
+      if rec.wasQuoted(j) { out.append("'"); }
+      out.append(&rec[j]);
+      if rec.wasQuoted(j) { out.append("'"); }
+      j = j + 1usize;
+    }
+    out.append("/");
+    i = i + 1usize;
+  }
+  out
+}
+
+fn fld(r: csv.Record['a], i: usize) &'a str { &r[i] }
 
 fn at(i: Option[usize]) usize {
   match i {
