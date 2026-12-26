@@ -66,43 +66,44 @@ fn leaf(tag: &str, s: &str) String {
   out
 }
 
-fn dumpNode(n: &MarkupNode, depth: usize) String {
+fn dumpNode(n: MarkupNode, depth: usize) String {
   var out = spaces(depth);
-  match n {
-    case let Text(s) { let t = leaf("T", s.view()); out.append(t.view()); }
-    case let Comment(s) { let t = leaf("C", s.view()); out.append(t.view()); }
-    case let Doctype(s) { let t = leaf("D", s.view()); out.append(t.view()); }
-    case let Instruction(s) { let t = leaf("I", s.view()); out.append(t.view()); }
-    case let Element(e) {
+  match n.kind() {
+    case is Text {
+      match n.asText() {
+        case let Some(s) { let t = leaf("T", s); out.append(t.view()); }
+        case is None { out.append("?text\n"); }
+      }
+    }
+    case is Comment { let t = leaf("C", n.content()); out.append(t.view()); }
+    case is Doctype { let t = leaf("D", n.content()); out.append(t.view()); }
+    case is Instruction { let t = leaf("I", n.content()); out.append(t.view()); }
+    case is Element {
       out.append("<");
-      out.append(e.name.view());
-      var a = 0usize;
-      while a < e.attrs.len() {
-        let ev = esc(e.attrs[a].value.view());
+      out.append(n.name());
+      each a in n.attrs() {
+        let ev = esc(a.value);
         out.append(" ");
-        out.append(e.attrs[a].name.view());
+        out.append(a.name);
         out.append("=[");
         out.append(ev.view());
         out.append("]");
-        a = a + 1usize;
       }
       out.append(">\n");
-      var c = 0usize;
-      while c < e.children.len() {
-        let sub = dumpNode(&e.children[c], depth + 1usize);
+      each c in n.children() {
+        let sub = dumpNode(c, depth + 1usize);
         out.append(sub.view());
-        c = c + 1usize;
       }
     }
+    case is Document { out.append("?document\n"); }
   }
   out
 }
 
 fn dumpDoc(doc: &MarkupDocument) String {
   var out = String();
+  each n in doc.top().children() { let t = dumpNode(n, 0usize); out.append(t.view()); }
   var i = 0usize;
-  while i < doc.nodes.len() { let t = dumpNode(&doc.nodes[i], 0usize); out.append(t.view()); i = i + 1usize; }
-  i = 0usize;
   while i < doc.notes.len() {
     let nt = &doc.notes[i];
     out.append("! ");
@@ -183,8 +184,7 @@ fn refused(label: &str) bool {
 // The nodes of a document, as the dump writes them (no notes)
 fn dumpNodes(doc: &MarkupDocument) String {
   var out = String();
-  var i = 0usize;
-  while i < doc.nodes.len() { let t = dumpNode(&doc.nodes[i], 0usize); out.append(t.view()); i = i + 1usize; }
+  each n in doc.top().children() { let t = dumpNode(n, 0usize); out.append(t.view()); }
   out
 }
 

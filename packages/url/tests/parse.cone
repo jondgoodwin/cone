@@ -8,11 +8,74 @@ import testing use *;
 import collections use String;
 import url use *;
 
+fn hasPort(u: &Url) bool {
+  match u.port() {
+    case let Some(p) {true}
+    case is None[u16] {false}
+  }
+}
+
+// The parts a URL does not have are empty or None, and a part that is there but empty is Some
+fn absent() {
+  match Url.parse("https://h:443/p?") {
+    case let Ok(u) {
+      expect(!hasPort(&u), "a default port written is not in the text: port() is None");
+      expectUInt(u64.from(u.effectivePort()), 443u64, "...and effectivePort answers it");
+      expectStr(u.userinfo(), "", "no userinfo");
+      expectStr(u.query() || "none", "", "an empty query is Some");
+      expectStr(u.fragment() || "none", "none", "no fragment is None");
+    }
+    case let Err(e) {expect(false, "a default port");}
+  }
+  match Url.parse("ftp://u:p@[::1]:0/#") {
+    case let Ok(u) {
+      expectStr(u.userinfo(), "u:p", "userinfo before a bracketed host");
+      expectStr(u.host(), "::1", "...the host");
+      expect(!hasPort(&u), "port 0 is the default of a scheme with none");
+      expectStr(u.fragment() || "none", "", "an empty fragment is Some");
+      expectStr(u.query() || "none", "none", "no query is None");
+      expectStr(u.text(), "ftp://u:p@[::1]/#", "...its text");
+    }
+    case let Err(e) {expect(false, "userinfo and IPv6");}
+  }
+  match Url.parse("mailto:a@b") {
+    case let Ok(u) {
+      expect(!u.hasAuthority(), "no authority");
+      expectStr(u.host(), "", "...no host");
+      expectStr(u.userinfo(), "", "...no userinfo");
+      expect(!hasPort(&u), "...no port");
+      expectStr(u.path(), "a@b", "...its path");
+    }
+    case let Err(e) {expect(false, "mailto");}
+  }
+  let none = Url();
+  expectStr(none.text(), "", "the empty Url");
+  expect(!none.hasAuthority() && !hasPort(&none), "...has nothing");
+  expectStr(none.scheme(), "", "...no scheme");
+  expectStr(none.path(), "", "...no path");
+  match none.resolve("") {
+    case let Ok(t) {expectStr(t.text(), "", "an empty reference against it is it");}
+    case let Err(e) {expect(false, "an empty reference");}
+  }
+  match none.resolve("g") {
+    case let Ok(t) {expect(false, "a relative reference against the empty Url is refused");}
+    case let Err(e) {expectStr((String() <- e).view(), "url: a URL starts with its scheme, as 'https:' (at 0)", "a relative reference against the empty Url");}
+  }
+  match none.resolve("//h/p") {
+    case let Ok(t) {expect(false, "a network-path reference against the empty Url is refused");}
+    case let Err(e) {expect(true, "a network-path reference against the empty Url is refused");}
+  }
+  match none.resolve("s:p") {
+    case let Ok(t) {expectStr(t.text(), "s:p", "an absolute reference against it");}
+    case let Err(e) {expect(false, "an absolute reference");}
+  }
+}
+
 // u read, written back as want, its origin, authority and target as given
 fn reads(text: &str, want: &Array[u8], origin: &Array[u8], authority: &Array[u8], target: &Array[u8]) {
   match Url.parse(text) {
     case let Ok(r) {
-      expectStr(r.text().view(), want, text);
+      expectStr(r.text(), want, text);
       expectStr(r.origin().view(), origin, "...its origin");
       expectStr(r.authority().view(), authority, "...its authority");
       expectStr(r.target().view(), target, "...its target");
@@ -26,12 +89,13 @@ fn reads(text: &str, want: &Array[u8], origin: &Array[u8], authority: &Array[u8]
 // text refused, the message as given
 fn refused(text: &str, want: &Array[u8]) {
   match Url.parse(text) {
-    case let Ok(r) {expectStr(r.text().view(), want, text);}
+    case let Ok(r) {expectStr(r.text(), want, text);}
     case let Err(e) {expectStr((String() <- e).view(), want, text);}
   }
 }
 
 fn main() i32 {
+  absent();
   // Tidied: the scheme and host lower-cased, the default port left out of
   // the text (kept in the origin), dot segments removed
   reads("HTTPS://Example.COM:443/a/./b/../c?x=1#top", "https://example.com/a/c?x=1#top",
@@ -66,15 +130,18 @@ fn main() i32 {
   match Url.parse("https://u@[::1]:9/p?q#f") {
     case let Ok(r) {
       let u = &r;
-      expectStr(u.scheme.view(), "https", "scheme");
-      expectStr(u.userinfo.view(), "u", "userinfo");
-      expectStr(u.host.view(), "::1", "host, without its brackets");
-      expect(u.hostKind == HostKind.Ipv6, "host kind");
-      expectUInt(u64.from(u.port), 9u64, "port");
-      expect(u.hasPort, "hasPort");
-      expectStr(u.path.view(), "/p", "path");
-      expectStr(u.query.view(), "q", "query");
-      expectStr(u.fragment.view(), "f", "fragment");
+      expectStr(u.scheme(), "https", "scheme");
+      expectStr(u.userinfo(), "u", "userinfo");
+      expectStr(u.host(), "::1", "host, without its brackets");
+      expect(u.hostKind() == HostKind.Ipv6, "host kind");
+      expect(u.hasAuthority(), "an authority");
+      match u.port() {
+        case let Some(p) {expectUInt(u64.from(p), 9u64, "port");}
+        case is None[u16] {expect(false, "a port");}
+      }
+      expectStr(u.path(), "/p", "path");
+      expectStr(u.query() || "none", "q", "query");
+      expectStr(u.fragment() || "none", "f", "fragment");
       expect(u.isSecure() && u.isHttp(), "https is http, secure");
       expectUInt(u64.from(u.effectivePort()), 9u64, "effective port");
     }
@@ -82,18 +149,18 @@ fn main() i32 {
   }
   match Url.parse("http://example.org/") {
     case let Ok(r) {
-      expect(r.hostKind == HostKind.Name, "a name");
+      expect(r.hostKind() == HostKind.Name, "a name");
       expectUInt(u64.from(r.effectivePort()), 80u64, "http's default port");
-      expect(!r.hasPort, "no port written");
+      expect(!hasPort(&r), "no port written");
     }
     case let Err(e) {expect(false, "a name");}
   }
   match Url.parse("http://10.0.0.1/") {
-    case let Ok(r) {expect(r.hostKind == HostKind.Ipv4, "an IPv4 address");}
+    case let Ok(r) {expect(r.hostKind() == HostKind.Ipv4, "an IPv4 address");}
     case let Err(e) {expect(false, "an IPv4 address");}
   }
   match Url.parse("http://10.0.0.256/") {
-    case let Ok(r) {expect(r.hostKind == HostKind.Name, "256: a name, not an address");}
+    case let Ok(r) {expect(r.hostKind() == HostKind.Name, "256: a name, not an address");}
     case let Err(e) {expect(false, "10.0.0.256");}
   }
 
@@ -163,9 +230,9 @@ fn main() i32 {
   built <- ":81/x y";
   match Url.parse(built.view()) {
     case let Ok(r) {
-      expectStr(r.text().view(), "http://host:81/x%20y", "parse of a String's view");
-      expectUInt(u64.from(defaultPort(r.scheme.view())), 80u64, "defaultPort of a scheme's view");
-      expectStr(encodeComponent(r.host.view()).view(), "host", "encodeComponent of a host's view");
+      expectStr(r.text(), "http://host:81/x%20y", "parse of a String's view");
+      expectUInt(u64.from(defaultPort(r.scheme())), 80u64, "defaultPort of a scheme");
+      expectStr(encodeComponent(r.host()).view(), "host", "encodeComponent of a host");
     }
     case let Err(e) {expect(false, "parse of a String's view");}
   }

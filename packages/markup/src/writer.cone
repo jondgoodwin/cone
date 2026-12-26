@@ -247,63 +247,49 @@ pub struct MarkupWriter {
     self.close();
   }
 
-  /// A whole tree
-  pub fn node(self: &uni, n: &MarkupNode) {
-    self.tree(n);
-  }
-
-  fn tree(self: &uni, n: &MarkupNode) {
-    match n {
-      // Copied out first, as in 'elementTree'
-      case let Text(s) { let t = s.clone(); self.text(t.view()); }
-      case let Comment(s) { let t = s.clone(); self.comment(t.view()); }
-      case let Doctype(s) { let t = s.clone(); self.doctypeNode(t.view()); }
-      case let Instruction(s) { let t = s.clone(); self.instructionNode(t.view()); }
-      case let Element(e) { self.elementTree(e); }
+  /// A node of a document and all below it; the document's own node writes its children
+  pub fn node(self: &uni, n: MarkupNode) {
+    if n.index != 0u32 { self.tree(n.doc, n.index); return; }
+    var i = n.doc.tree[0usize].first;
+    while i != 0u32 && !self.failed {
+      self.tree(n.doc, i);
+      i = n.doc.tree[usize.from(i)].next;
     }
   }
 
-  fn openWithAttrs(self: &uni, e: &MarkupElement) {
-    self.open(e.name.view());
-    var i = 0usize;
-    while i < e.attrs.len() {
-      self.attr(e.attrs[i].name.view(), e.attrs[i].value.view());
-      i = i + 1usize;
-    }
-  }
-
-  // An element's descendants are walked with a list of the elements open and the next child of each,
-  // and no recursion, so a tree as deep as the reader allows costs memory, not the stack.
-  fn elementTree(self: &uni, root: &MarkupElement) {
-    self.openWithAttrs(root);
-    var open = List[&MarkupElement]();
-    var next = List[usize]();
-    open.push(root);
-    next.push(0usize);
-    while open.len() > 0usize && !self.failed {
-      let top = open.len() - 1usize;
-      let cur = open[top];
-      let i = next[top];
-      if i >= cur.children.len() {
+  // Walks by the tree's links, with no recursion and no list, so a tree as deep as the reader allows
+  // costs nothing extra
+  fn tree(self: &uni, doc: &MarkupDocument, root: u32) {
+    var i = root;
+    while !self.failed {
+      let e = doc.tree[usize.from(i)];
+      match e.kind {
+        case is Element { self.openWithAttrs(doc, i); }
+        case is Text { self.text(doc.span(e.start, e.stop)); }
+        case is Comment { self.comment(doc.span(e.start, e.stop)); }
+        case is Doctype { self.doctypeNode(doc.span(e.start, e.stop)); }
+        case is Instruction { self.instructionNode(doc.span(e.start, e.stop)); }
+        case is Document { }
+      }
+      if e.first != 0u32 { i = e.first; continue; }
+      if e.kind == MarkupNodeKind.Element { self.close(); }
+      while i != root && doc.tree[usize.from(i)].next == 0u32 {
+        i = doc.tree[usize.from(i)].parent;
         self.close();
-        open.pop();
-        next.pop();
-        continue;
       }
-      next[top] = i + 1usize;
-      match &cur.children[i] {
-        case let Element(c) {
-          self.openWithAttrs(c);
-          open.push(c);
-          next.push(0usize);
-        }
-        // Each string is copied out first: the compiler refuses to lend 'self' a borrow into the tree
-        // (error 1339) when the tree is reached through 'cur', which is reassigned as the walk goes down
-        case let Text(s) { let t = s.clone(); self.text(t.view()); }
-        case let Comment(s) { let t = s.clone(); self.comment(t.view()); }
-        case let Doctype(s) { let t = s.clone(); self.doctypeNode(t.view()); }
-        case let Instruction(s) { let t = s.clone(); self.instructionNode(t.view()); }
-      }
+      if i == root { break; }
+      i = doc.tree[usize.from(i)].next;
+    }
+  }
+
+  fn openWithAttrs(self: &uni, doc: &MarkupDocument, i: u32) {
+    let e = doc.tree[usize.from(i)];
+    self.open(doc.span(e.start, e.stop));
+    var a = e.extra;
+    while a != 0u32 {
+      let x = doc.attrList[usize.from(a)];
+      self.attr(doc.span(x.nameStart, x.nameStop), doc.span(x.valueStart, x.valueStop));
+      a = x.next;
     }
   }
 
@@ -365,16 +351,12 @@ struct OpenFrame {
 /// The text of every top-level node of doc; mode Html or Xml (Auto is written as Html)
 pub fn writeMarkup(doc: &MarkupDocument, mode: MarkupMode) Result[String, MarkupError] {
   var w = MarkupWriter(mode);
-  var i = 0usize;
-  while i < doc.nodes.len() {
-    w.node(&doc.nodes[i]);
-    i = i + 1usize;
-  }
+  w.node(doc.top());
   w.finish()
 }
 
 /// The text of one node and everything below it
-pub fn writeMarkupNode(node: &MarkupNode, mode: MarkupMode) Result[String, MarkupError] {
+pub fn writeMarkupNode(node: MarkupNode, mode: MarkupMode) Result[String, MarkupError] {
   var w = MarkupWriter(mode);
   w.node(node);
   w.finish()
