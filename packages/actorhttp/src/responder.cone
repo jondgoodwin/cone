@@ -394,46 +394,32 @@ async fn eventPieces(var events: EventGen) yields fn(back: Option[IoBuf]) PieceI
   }
 }
 
-// A request on its way into 'handle', and the answer it is to give
-struct Asking is Move {
-  request: Option[HttpRequest];
-  answer: Option[actors.Future[HttpResponse]];
-}
-
 // FORCE (a test's, '--define=FORCE_ANSWER_READY'): the connection holds its worker while the handler runs on another
 fn holdForAnswer() {
   let until = Instant.now() + Duration.fromMillis(50i64);
   while Instant.now() < until {}
 }
 
-// An empty box for 'askHandler': a connection actor makes one when it begins
-fn newAsking() Arc[Mutex, Asking] {
-  Arc[Mutex, Asking](Asking(None[HttpRequest], None[actors.Future[HttpResponse]]))
-}
-
 // 'handle', sent in the request's cancel group, so that the handler runs in it; its answer is kept for the connection
-// to await in its own group. (What 'withGroup' runs may change nothing it holds, so both pass through a Mutex)
-// The box ('newAsking') is the connection actor's, one kept for its life and reused: it is empty again when this
-// returns, and the use is synchronous inside the actor, so a request makes no box of its own (row 1147)
-fn askHandler(h: HttpHandler, req: HttpRequest, kept: &Arc[Mutex, Asking]) actors.Future[HttpResponse] {
+// to await in its own group. The closure runs inside 'withGroup''s call, so it borrows this frame's request and answer:
+// no box, no lock and no count of the handler's handle for a request
+fn askHandler(h: HttpHandler, req: HttpRequest) actors.Future[HttpResponse] {
   let group = req.group;
-  let box = *kept;
-  {
-    let asking = &uni *box;
-    asking.request = Some[HttpRequest](req);
-  }
-  actors.withGroup(&group, fn() [box, h] {
-    let asking = &uni *box;
-    match asking.request.take() {
+  var request = Some[HttpRequest](req);
+  var answer = None[actors.Future[HttpResponse]];
+  let from = &mut request;
+  let to = &mut answer;
+  let handler = &h;
+  actors.withGroup(&group, fn() [from, to, handler] {
+    match from.take() {
       case var Some(r) {
-        let f: actors.Future[HttpResponse] = h.handle(r);
-        asking.answer = Some[actors.Future[HttpResponse]](f);
+        let f: actors.Future[HttpResponse] = handler.handle(r);
+        *to = Some[actors.Future[HttpResponse]](f);
       }
       else {}
     }
   });
-  let asking = &uni *box;
-  asking.answer.take().unwrap()
+  answer.take().unwrap()
 }
 
 /// Where the response to a request of the queue route goes: `reply.answer(response)`, once. It may be handed to another
