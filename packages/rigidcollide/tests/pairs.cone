@@ -325,11 +325,159 @@ fn testBroadPhase() {
   expectInt(i64.from(lp.len()), 1, "now both accept each other");
 }
 
+// What a world holds of each body, to test every pair of boxes against.
+struct Held {
+  alive: bool;
+  box: Aabb3;
+  layer: u32;
+  mask: u32;
+  isStatic: bool;
+}
+
+fn randomHeld(r: &uni Rng) Held {
+  let c = Vec3(rand(r, -5., 5.), rand(r, -2., 2.), rand(r, -5., 5.));
+  let half = Vec3(rand(r, 0.2, 0.8), rand(r, 0.2, 0.8), rand(r, 0.2, 0.8));
+  // most bodies meet each other; some are on a layer others refuse, some never move
+  let odd = rand(r, 0., 1.) < 0.3;
+  let layer = if odd { 1u32 << u32.from(rand(r, 0., 3.)) } else { 1u32 };
+  let mask = if odd { u32.from(rand(r, 0., 8.)) } else { 7u32 };
+  Held(true, Aabb3.fromCenter(c, half), layer, mask, rand(r, 0., 1.) < 0.15)
+}
+
+fn below(r: &uni Rng, n: usize) usize {
+  r.state = noise.pcg(r.state + 1u32);
+  usize.from(r.state) % n
+}
+
+fn moveHeld(sap: &uni SweepAndPrune, held: &uni List[Held], i: usize, delta: Vec3) {
+  var h = *held[i];
+  h.box = Aabb3(h.box.min + delta, h.box.max + delta);
+  held.set(i, h);
+  sap.update(u32.from(i), h.box);
+}
+
+fn jitter(r: &uni Rng, most: f32) Vec3 { Vec3(rand(r, -most, most), rand(r, -most, most), rand(r, -most, most)) }
+
+// How many places of `got` differ from testing every pair of boxes, in (low, high) order; `total` counts the pairs there are
+fn wrongPairs(held: &List[Held], got: &List[BodyPair], total: &uni i64) i64 {
+  var wrong = 0i64;
+  var n = 0usize;
+  var i = 0usize;
+  while i < held.len() {
+    var j = i + 1usize;
+    while j < held.len() {
+      let a = *held[i];
+      let b = *held[j];
+      if a.alive && b.alive && a.box.overlaps(b.box) && !(a.isStatic && b.isStatic)
+          && (a.layer & b.mask) != 0u32 && (b.layer & a.mask) != 0u32 {
+        if n >= got.len() || got[n].a != u32.from(i) || got[n].b != u32.from(j) { wrong = wrong + 1i64; }
+        n = n + 1usize;
+        *total = *total + 1i64;
+      }
+      j = j + 1usize;
+    }
+    i = i + 1usize;
+  }
+  if got.len() != n { wrong = wrong + 1i64; }
+  wrong
+}
+
+// One broad phase kept through many changes: it remembers what it found, so after each change its pairs are compared
+// with testing every pair of boxes
+fn testKeptBroadPhase() {
+  var r = Rng(31u32);
+  var sap = SweepAndPrune();
+  var held = List[Held]();
+  var i = 0usize;
+  while i < 120usize {
+    var h = randomHeld(&uni r);
+    if i < 90usize { sap.add(u32.from(i), h.box, h.layer, h.mask, h.isStatic); } else { h.alive = false; }
+    held.push(h);
+    i = i + 1usize;
+  }
+  var found = List[BodyPair]();
+  var total = 0i64;
+  var badRounds = 0i64;
+  var round = 0u32;
+  while round < 300u32 {
+    let kind = below(&uni r, 10usize);
+    if kind < 3usize {
+      // moves that stay inside the slack, of every body, so that they add up over the rounds
+      i = 0usize;
+      while i < held.len() {
+        if held[i].alive { moveHeld(&uni sap, &uni held, i, jitter(&uni r, 0.008)); }
+        i = i + 1usize;
+      }
+    } else if kind == 3usize {
+      // a few larger moves
+      var k = 0;
+      while k < 5 {
+        let at = below(&uni r, held.len());
+        if held[at].alive { moveHeld(&uni sap, &uni held, at, jitter(&uni r, 0.4)); }
+        k = k + 1;
+      }
+    } else if kind == 4usize {
+      // one body jumps across the scene
+      let at = below(&uni r, held.len());
+      let to = randomHeld(&uni r).box.center();
+      let from = held[at].box.center();
+      if held[at].alive { moveHeld(&uni sap, &uni held, at, to - from); }
+    } else if kind == 5usize {
+      // add at a dead id, or replace a live one
+      let at = below(&uni r, held.len());
+      let h = randomHeld(&uni r);
+      held.set(at, h);
+      sap.add(u32.from(at), h.box, h.layer, h.mask, h.isStatic);
+    } else if kind == 6usize {
+      let at = below(&uni r, held.len());
+      var h = *held[at];
+      h.alive = false;
+      held.set(at, h);
+      sap.remove(u32.from(at));
+    } else if kind == 7usize {
+      // the id put back with the same box and another layer and mask
+      let at = below(&uni r, held.len());
+      var h = *held[at];
+      if h.alive {
+        let other = randomHeld(&uni r);
+        h.layer = other.layer;
+        h.mask = other.mask;
+        held.set(at, h);
+        sap.add(u32.from(at), h.box, h.layer, h.mask, h.isStatic);
+      }
+    } else if kind == 8usize {
+      // every body goes somewhere else, so the last order is of no use
+      i = 0usize;
+      while i < held.len() {
+        let to = randomHeld(&uni r).box.center();
+        let from = held[i].box.center();
+        if held[i].alive { moveHeld(&uni sap, &uni held, i, to - from); }
+        i = i + 1usize;
+      }
+    } else {
+      // the scene is stretched or squeezed along z, so that the axis of widest spread changes
+      let scale = if rand(&uni r, 0., 1.) < 0.5 { 2.f } else { 0.5f };
+      i = 0usize;
+      while i < held.len() {
+        let z = held[i].box.center().z;
+        if held[i].alive { moveHeld(&uni sap, &uni held, i, Vec3(0., 0., z * (scale - 1.))); }
+        i = i + 1usize;
+      }
+    }
+    sap.pairs(&uni found);
+    if wrongPairs(&held, &found, &uni total) != 0i64 { badRounds = badRounds + 1i64; }
+    round = round + 1u32;
+  }
+  expectInt(badRounds, 0, "a broad phase kept through 300 rounds of changes finds what testing every pair finds");
+  expectBool(total > 3000i64, true, "enough pairs over the rounds");
+}
+
 fn main() i32 {
   testPairTable();
   testBoxBoxRandom();
   testInvariants();
   testHullValid();
   testBroadPhase();
+  testKeptBroadPhase();
   done()
 }
