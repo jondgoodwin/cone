@@ -4,6 +4,9 @@
 // table.cone), with "" escapes written once. 'next' clears the table first, so
 // a pulled Record is its only row, and after the first few records nothing is
 // allocated. 'readAll' clears nothing and answers the table.
+//
+// The text between quoted fields is copied as it stands, delimiters and all, the
+// delimiter after a field being the byte the table holds between two fields.
 
 /// A pull reader over a CSV text held in memory: `next` answers one record at a time.
 ///
@@ -113,12 +116,17 @@ pub struct Reader['a] {
     // Every byte of the fields, or'd together: below 0x80 the record is ASCII, and needs no
     // UTF-8 check. A delimiter or quote past ASCII is in the record's bytes, not the fields'
     var high = delim | quote;
+    // The run of the source not copied yet starts at 'run', and belongs at 'base' in the table's
+    // bytes: a byte of it at 'p' is at 'base + (p - run)'
+    var run = self.pos;
+    var base = self.tbl.bytes.len();
     // Where the scan is, written to 'pos' when the record ends or fails
     var p = self.pos;
     while true {
       if p < n && src[p] == quote {
         // A quoted field
         let open = p;
+        self.tbl.bytes.appendSlice(&src[run..<open]);
         p = open + 1usize;
         var segStart = p;
         var closed = false;
@@ -147,6 +155,9 @@ pub struct Reader['a] {
         self.tbl.quoted.push(u32.from(self.tbl.ends.len()));
         self.tbl.ends.push(u32.from(self.tbl.bytes.len()));
         p = p + 1usize;
+        // What follows the closing quote starts the next run, after the field's bytes
+        run = p;
+        base = self.tbl.bytes.len();
         if p < n {
           let c = src[p];
           let ok = c == delim || c == '\n' || (c == '\r' && p + 1usize < n && src[p + 1usize] == '\n');
@@ -171,13 +182,15 @@ pub struct Reader['a] {
           high = high | c;
           p = p + 1usize;
         }
-        self.tbl.bytes.appendSlice(&src[start..<p]);
-        self.tbl.ends.push(u32.from(self.tbl.bytes.len()));
+        self.tbl.ends.push(u32.from(base + (p - run)));
       }
       // At the end of the text, a delimiter or a line end
       if p >= n || src[p] != delim { break; }
       p = p + 1usize;
     }
+    // The last run, which stops short of the line end, and the byte after the last field
+    self.tbl.bytes.appendSlice(&src[run..<p]);
+    self.tbl.bytes.push(0u8);
     if p < n {
       p = p + (if src[p] == '\n' { 1usize } else { 2usize });
       self.lineNo = self.lineNo + 1u32;
