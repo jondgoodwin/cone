@@ -1,21 +1,23 @@
 // Pose blending: linear, masked, weighted and additive blends of bonepose
 // Poses; keyframed Clips; and a one-dimensional blend space.
 //
-// - LINEAR. Each bone's translation is blended linearly and its rotation by
-//   spherical interpolation along the shortest arc (slerp); a weight of 0
-//   gives the first pose, 1 the second.
+// - LINEAR. Each bone's translation and scale are blended linearly and its
+//   rotation along the shortest arc, within 0.1 degree of spherical
+//   interpolation (bonepose's Pose.blend); a weight of 0 gives the first
+//   pose, 1 the second.
 // - MASKED. A per-bone weight scales the blend, so the arms can play one
 //   thing and the legs another.
 // - WEIGHTED. Several poses with weights, which are normalized to sum to 1
 //   (a pose with all-zero weights is the first). Rotations are summed as
 //   quaternions flipped into the first one's hemisphere and normalized (the
 //   weighted "nlerp" every engine's blend tree uses, whose error is second
-//   order for poses that are near each other); translations are summed
-//   linearly.
+//   order for poses that are near each other); translations and scales are
+//   summed linearly.
 // - ADDITIVE. 'addPose' puts the difference between 'add' and its reference
 //   pose 'ref' (a lean, a breath, a flinch, authored as a pose beside the
 //   pose it leans from) on top of 'base' at a weight: rotation
-//   slerp(identity, add * ref^-1, w) * base, translation base + w (add - ref).
+//   slerp(identity, add * ref^-1, w) * base (as near as Pose.blend is to
+//   slerp), translation base + w (add - ref).
 // - CLIP. Poses at times, looped or not, sampled by blending the two
 //   neighbours. A looped clip's last key blends back to its first over the
 //   remainder of its duration.
@@ -30,84 +32,93 @@
 
 /// The pose `a` blended towards `b` by `t` (0 gives `a`, 1 gives `b`).
 ///
-/// Each bone's translation and scale are blended linearly and its rotation by spherical interpolation along the shortest arc.
+/// Each bone's translation and scale are blended linearly and its rotation along the shortest arc, within 0.1 degree of spherical interpolation (`Pose.blend`). The two poses have the same count.
 pub fn blendPoses(a: &Pose, b: &Pose, t: f32) Pose {
-  var out = Pose();
-  var i = 0usize;
-  while i < a.count() {
-    let ta = *a.locals[i];
-    let tb = *b.locals[i];
-    out.locals.push(Transform3(ta.translation.lerp(tb.translation, t), ta.rotation.slerp(tb.rotation, t).normalize(),
-      ta.scale.lerp(tb.scale, t)));
-    i = i + 1usize;
-  }
+  var out = a.clone();
+  out.blend(b, t);
   out
 }
 
 /// The pose `a` blended towards `b` by `t`, with a weight per bone from `mask` (0 to 1) multiplying `t`.
 ///
-/// Use it so the arms can play one thing and the legs another.
+/// Use it so the arms can play one thing and the legs another. The poses and the mask have the same count.
 pub fn blendMasked(a: &Pose, b: &Pose, t: f32, mask: &List[f32]) Pose {
-  var out = Pose();
-  var i = 0usize;
-  while i < a.count() {
-    let ta = *a.locals[i];
-    let tb = *b.locals[i];
-    let w = t * (*mask[i]);
-    out.locals.push(Transform3(ta.translation.lerp(tb.translation, w), ta.rotation.slerp(tb.rotation, w).normalize(),
-      ta.scale.lerp(tb.scale, w)));
-    i = i + 1usize;
-  }
+  var out = a.clone();
+  out.blendMasked(b, t, mask.view());
   out
 }
 
 /// The weighted blend of `poses`; the weights are normalised to sum to 1.
 ///
-/// A list whose weights are all zero gives the first pose. Rotations are summed as quaternions flipped into the first pose's hemisphere and normalised, which is accurate for poses near each other; translations are summed linearly.
+/// A list whose weights are all zero gives the first pose. Rotations are summed as quaternions flipped into the first pose's hemisphere and normalised, which is accurate for poses near each other; translations and scales are summed linearly. The poses have the same count.
 pub fn blendWeighted(poses: &List[Pose], weights: &List[f32]) Pose {
   var total: f32 = 0.;
   var k = 0usize;
   while k < poses.len() { total = total + (*weights[k]); k = k + 1usize; }
   if total <= 0.000001 { return poses[0].clone(); }
   let first = &poses[0];
-  var out = Pose();
-  var i = 0usize;
-  while i < first.count() {
-    var p = Vec3(0., 0., 0.);
-    var q = Vec4(0., 0., 0., 0.);
-    let ref = (*first.locals[i]).rotation;
+  k = 0usize;
+  while k < poses.len() {
+    if poses[k].count() != first.count() { differentCounts(); }
+    k = k + 1usize;
+  }
+  var out = first.clone();
+  let mine = out.blocks.viewUni();
+  let zero = splat(0.);
+  var g = 0usize;
+  while g < mine.len {
+    let ref = &first.blocks[g];
+    var tx = zero; var ty = zero; var tz = zero;
+    var qx = zero; var qy = zero; var qz = zero; var qw = zero;
+    var sx = zero; var sy = zero; var sz = zero;
     k = 0usize;
     while k < poses.len() {
-      let w = (*weights[k]) / total;
-      let t = *poses[k].locals[i];
-      p = p + t.translation * w;
-      let s = if t.rotation.dot(ref) < 0. { -w } else { w };
-      q = q + Vec4(t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w) * s;
+      let w = splat((*weights[k]) / total);
+      let b = &poses[k].blocks[g];
+      tx = tx + b.tx * w; ty = ty + b.ty * w; tz = tz + b.tz * w;
+      sx = sx + b.sx * w; sy = sy + b.sy * w; sz = sz + b.sz * w;
+      let d = b.qx * ref.qx + b.qy * ref.qy + b.qz * ref.qz + b.qw * ref.qw;
+      let s = (d < zero).select(zero - w, w);
+      qx = qx + b.qx * s; qy = qy + b.qy * s; qz = qz + b.qz * s; qw = qw + b.qw * s;
       k = k + 1usize;
     }
-    let n = q.normalize();
-    out.locals.push(Transform3(p, Quat(n.x, n.y, n.z, n.w), Vec3(1., 1., 1.)));
-    i = i + 1usize;
+    let len = (qx * qx + qy * qy + qz * qz + qw * qw).sqrt();
+    let inv = (len > zero).select(splat(1.) / len, zero);
+    mine[g] = BoneBlock(tx, ty, tz, qx * inv, qy * inv, qz * inv, qw * inv, sx, sy, sz);
+    g = g + 1usize;
   }
   out
 }
 
-/// Puts the difference between `add` and its reference pose `ref` on top of `base`, at `weight`.
+/// Puts the difference between `add` and its reference pose `ref` on top of `base`, at `weight` (0 to 1).
 ///
-/// Use it for a lean, a breath or a flinch authored as a pose beside the pose it leans from.
+/// Use it for a lean, a breath or a flinch authored as a pose beside the pose it leans from. The three poses have the same count.
 pub fn addPose(base: &Pose, ref: &Pose, add: &Pose, weight: f32) Pose {
-  var out = Pose();
-  var i = 0usize;
-  while i < base.count() {
-    let tb = *base.locals[i];
-    let tr = *ref.locals[i];
-    let ta = *add.locals[i];
-    let delta = ta.rotation * tr.rotation.conjugate();
-    let r = Quat.identity().slerp(delta, weight) * tb.rotation;
-    out.locals.push(Transform3(tb.translation + (ta.translation - tr.translation) * weight, r.normalize(), tb.scale));
-    i = i + 1usize;
+  if ref.count() != base.count() || add.count() != base.count() { differentCounts(); }
+  var out = base.clone();
+  let mine = out.blocks.viewUni();
+  let w = splat(weight);
+  var g = 0usize;
+  while g < mine.len {
+    let r = &ref.blocks[g];
+    let a = &add.blocks[g];
+    // add's turn times ref's undone, and add's move less ref's
+    let delta = BoneBlock(a.tx - r.tx, a.ty - r.ty, a.tz - r.tz,
+      a.qx * r.qw - a.qw * r.qx - a.qy * r.qz + a.qz * r.qy,
+      a.qy * r.qw - a.qw * r.qy + a.qx * r.qz - a.qz * r.qx,
+      a.qz * r.qw - a.qw * r.qz - a.qx * r.qy + a.qy * r.qx,
+      a.qw * r.qw + a.qx * r.qx + a.qy * r.qy + a.qz * r.qz,
+      a.sx, a.sy, a.sz);
+    (&uni mine[g]).add(&delta, w);
+    g = g + 1usize;
   }
   out
+}
+
+fn splat(x: f32) Vector[f32, 4] inline { Vector[f32, 4]() <- fill x }
+
+fn differentCounts() {
+  panic("poseik: the poses have different bone counts");
 }
 
 /// Keyframes: poses at increasing times, from time 0, over `duration` seconds.

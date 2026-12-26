@@ -62,15 +62,16 @@ fn testAdditive() {
   let rest = s.restPose();
   var stack = LayerStack.make(&s);
   let li = stack.addAdditive("test", BoneMask.all(s.boneCount(), 1.));
-  var d = zeroPose(s.boneCount());
+  var d = Pose.make(s.boneCount());
   deltaRotate(&uni d, CHEST, Quat.angleAxis(radians(10.), Vec3(1., 0., 0.)));
   deltaTranslate(&uni d, CLAVICLE_L, Vec3(0., 0.01, 0.));
   stack.setPose(li, d);
   stack.setWeight(li, 0.5);
-  let out = stack.compose(&rest);
+  var out = Pose();
+  stack.compose(&rest, &uni out);
   near(angleOf(out.rotation(CHEST)), radians(5.), 0.0001, "10 degrees at weight 0.5 is 5");
   sameRot(out.rotation(CHEST), Quat.angleAxis(radians(5.), Vec3(1., 0., 0.)), "about x");
-  near((*out.locals[CLAVICLE_L]).translation.y - (*rest.locals[CLAVICLE_L]).translation.y, 0.005, 0.00001, "a 0.01 m move at 0.5 is 0.005");
+  near(out[CLAVICLE_L].translation.y - rest[CLAVICLE_L].translation.y, 0.005, 0.00001, "a 0.01 m move at 0.5 is 0.005");
   near(angleOf(out.rotation(SPINE)), 0., 0.00001, "other bones are untouched");
 
   // The mask scales it as the weight does
@@ -78,26 +79,30 @@ fn testAdditive() {
   var mk = BoneMask.all(s.boneCount(), 1.);
   mk.set(CHEST, 0.5);
   stack.setMask(li, mk.clone());
-  let out2 = stack.compose(&rest);
+  var out2 = Pose();
+  stack.compose(&rest, &uni out2);
   near(angleOf(out2.rotation(CHEST)), radians(5.), 0.0001, "mask 0.5 at weight 1 is the same");
   mk.set(CHEST, 0.);
   stack.setMask(li, mk.clone());
-  let out3 = stack.compose(&rest);
+  var out3 = Pose();
+  stack.compose(&rest, &uni out3);
   near(angleOf(out3.rotation(CHEST)), 0., 0.00001, "mask 0 leaves the chest alone");
 
   // On a turned base the delta goes on the parent's side
   var base = s.restPose();
   base.setRotation(CHEST, Quat.angleAxis(radians(30.), Vec3(0., 1., 0.)));
   stack.setMask(li, BoneMask.all(s.boneCount(), 1.));
-  let out4 = stack.compose(&base);
+  var out4 = Pose();
+  stack.compose(&base, &uni out4);
   sameRot(out4.rotation(CHEST), Quat.angleAxis(radians(10.), Vec3(1., 0., 0.)) * Quat.angleAxis(radians(30.), Vec3(0., 1., 0.)), "pitch * yaw");
 
   // Two additive layers add
   let l2 = stack.addAdditive("second", BoneMask.all(s.boneCount(), 1.));
-  var d2 = zeroPose(s.boneCount());
+  var d2 = Pose.make(s.boneCount());
   deltaRotate(&uni d2, CHEST, Quat.angleAxis(radians(20.), Vec3(1., 0., 0.)));
   stack.setPose(l2, d2);
-  let out5 = stack.compose(&rest);
+  var out5 = Pose();
+  stack.compose(&rest, &uni out5);
   near(angleOf(out5.rotation(CHEST)), radians(30.), 0.0001, "10 and 20 degrees about x are 30");
 }
 
@@ -109,13 +114,15 @@ fn testOverride() {
   whole.setRotation(UPPER_ARM_R, Quat.angleAxis(radians(60.), Vec3(0., 0., 1.)));
   let li = stack.addOverride("wave", BoneMask.all(s.boneCount(), 1.), &whole);
   stack.setWeight(li, 0.5);
-  let out = stack.compose(&rest);
+  var out = Pose();
+  stack.compose(&rest, &uni out);
   near(angleOf(out.rotation(UPPER_ARM_R)), radians(37.5), 0.0001, "15 and 60 half way is 37.5");
   // a mask that spares the right arm
   var mk = BoneMask.all(s.boneCount(), 1.);
   mk.setSubtree(&s, CLAVICLE_R, 0.);
   stack.setMask(li, mk);
-  let out2 = stack.compose(&rest);
+  var out2 = Pose();
+  stack.compose(&rest, &uni out2);
   near(angleOf(out2.rotation(UPPER_ARM_R)), radians(15.), 0.0001, "masked out: still 15");
 }
 
@@ -149,10 +156,11 @@ fn testPins() {
   let rotR = (*models[FOOT_R]).rotation;
   var stack = LayerStack.make(&s);
   let li = stack.addAdditive("sway", BoneMask.all(s.boneCount(), 1.));
-  var d = zeroPose(s.boneCount());
+  var d = Pose.make(s.boneCount());
   deltaTranslate(&uni d, PELVIS, Vec3(0.03, -0.04, 0.));
   stack.setPose(li, d);
-  var swayed = stack.compose(&pose);
+  var swayed = Pose();
+  stack.compose(&pose, &uni swayed);
   s.modelTransforms(&swayed, &uni models);
   near((*models[FOOT_L]).translation.x - ankleL.x, 0.03, 0.0001, "the layer carried the left ankle 3 cm");
   var pins = List[LimbPin]();
@@ -172,7 +180,8 @@ fn testPins() {
   near(pin.target.x, ankleL.x, 0.0001, "a pin from the world, back in the model: x");
   near(pin.target.z, ankleL.z, 0.0001, "and z");
   // half weight: half way
-  var half = stack.compose(&pose);
+  var half = Pose();
+  stack.compose(&pose, &uni half);
   s.modelTransforms(&half, &uni models);
   var hp = LimbPin(THIGH_L, ankleL, rotL, Vec3(0., 0., -1.), 0.5236, 0.5);
   applyPin(&s, &uni half, &uni models, &hp);
@@ -234,7 +243,7 @@ fn testComposeMatchesChain() {
   let n = s.boneCount();
   var base = s.restPose();
   var over = s.restPose();
-  var delta = zeroPose(n);
+  var delta = Pose.make(n);
   var mk = BoneMask.all(n, 1.);
   var i = 0usize;
   while i < n {
@@ -243,7 +252,7 @@ fn testComposeMatchesChain() {
     // every third bone's override is close to the base (0.01 rad), the others turn 0.2 to 1.5 rad
     let turn = if i % 3usize == 0usize { 0.01 } else { 0.2 + 0.1 * f };
     over.setRotation(i, Quat.angleAxis(turn, Vec3(1., 0., 0.)) * base.rotation(i));
-    over.setTranslation(i, (*base.locals[i]).translation + Vec3(0., 0.01 * f, 0.));
+    over.setTranslation(i, base[i].translation + Vec3(0., 0.01 * f, 0.));
     deltaRotate(&uni delta, i, Quat.angleAxis(0.02 * f, Vec3(0., 0., 1.)));
     mk.set(i, if i % 4usize == 3usize { 0. } else { 0.25 + 0.25 * f32.from(i % 4usize) });
     i = i + 1usize;
@@ -256,9 +265,10 @@ fn testComposeMatchesChain() {
   stack.setWeight(la, 0.7);
   let lo2 = stack.addOverride("over2", BoneMask.all(n, 1.), &base);
   stack.setWeight(lo2, 0.3);
-  let got = stack.compose(&base);
+  var got = Pose();
+  stack.compose(&base, &uni got);
   // the chain, as compose did it before: a new pose at each layer
-  let zero = zeroPose(n);
+  let zero = Pose.make(n);
   var want = base.clone();
   want = blendMasked(&want, &over, 0.6, &mk.w);
   let added = addPose(&want, &zero, &delta, 1.);
@@ -269,7 +279,7 @@ fn testComposeMatchesChain() {
   i = 0usize;
   while i < n {
     worstR = worstR.max(farOf(got.rotation(i), want.rotation(i)));
-    worstP = worstP.max((*got.locals[i]).translation.distance((*want.locals[i]).translation));
+    worstP = worstP.max(got[i].translation.distance(want[i].translation));
     i = i + 1usize;
   }
   near(worstR, 0., 0.00001, "compose: every bone's rotation is the chain's, to 1e-5");
@@ -291,28 +301,29 @@ fn testBlendLanes() {
   var i = 0usize;
   while i < n {
     let ax = Vec3(0.3 + 0.1 * f32.from(i), 0.8, 0.5 - 0.05 * f32.from(i)).normalize();
-    let bt = *base.locals[i];
-    base.locals.set(i, Transform3(bt.translation + Vec3(0.01 * f32.from(i), 0., 0.), Quat.angleAxis(0.5 + 0.1 * f32.from(i), ax), Vec3(1., 1.1, 0.9)));
+    let bt = base[i];
+    base.set(i, Transform3(bt.translation + Vec3(0.01 * f32.from(i), 0., 0.), Quat.angleAxis(0.5 + 0.1 * f32.from(i), ax), Vec3(1., 1.1, 0.9)));
     // bone i%4: 0 near (a degree off), 1 far (2 radians), 2 opposite hemisphere (the same turn negated), 3 half a turn
     let near4 = i % 4usize;
     var turn = 0.5 + 0.1 * f32.from(i);
     if near4 == 0usize { turn = turn + 0.02; } else if near4 == 1usize { turn = turn + 2.; } else if near4 == 3usize { turn = turn + 3.; }
     var q = Quat.angleAxis(turn, ax);
     if near4 == 2usize { q = Quat(-q.x, -q.y, -q.z, -q.w); }
-    layer.locals.set(i, Transform3(bt.translation + Vec3(0., 0.02, 0.), q, Vec3(0.8, 1., 1.2)));
+    layer.set(i, Transform3(bt.translation + Vec3(0., 0.02, 0.), q, Vec3(0.8, 1., 1.2)));
     if i % 5usize == 3usize { mk.w.set(i, 0.); } else { mk.w.set(i, 0.25 + 0.15 * f32.from(i % 4usize)); }
     i = i + 1usize;
   }
   var stack = LayerStack.make(&s);
   let li = stack.addOverride("lanes", mk.clone(), &layer);
   stack.setWeight(li, 0.37);
-  let out = stack.compose(&base);
+  var out = Pose();
+  stack.compose(&base, &uni out);
   let want = blendMasked(&base, &layer, 0.37, &mk.w);
   var worst: f32 = 0.;
   i = 0usize;
   while i < n {
-    let g = *out.locals[i];
-    let e = *want.locals[i];
+    let g = out[i];
+    let e = want[i];
     // a rotation and its negation are one turn: compare component by component after turning `e` to g's side
     let sg: f32 = if g.rotation.dot(e.rotation) < 0. { -1. } else { 1. };
     var d = (g.rotation.x - sg * e.rotation.x).abs();

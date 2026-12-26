@@ -1,0 +1,236 @@
+// BoneBlock and Pose: a pose stored four bones to a block, and the blends that work a block at a time.
+
+/// The local transforms of four bones, component by component: lane `l` of each field belongs to one bone.
+///
+/// A `Pose` holds its bones in these, bone `i` in lane `i % 4` of block `i / 4`. Code that works on many bones can work on the four lanes of a block at once.
+pub struct BoneBlock {
+  /// the translations' x
+  pub tx: Vector[f32, 4];
+  /// the translations' y
+  pub ty: Vector[f32, 4];
+  /// the translations' z
+  pub tz: Vector[f32, 4];
+  /// the rotations' x
+  pub qx: Vector[f32, 4];
+  /// the rotations' y
+  pub qy: Vector[f32, 4];
+  /// the rotations' z
+  pub qz: Vector[f32, 4];
+  /// the rotations' w
+  pub qw: Vector[f32, 4];
+  /// the scales' x
+  pub sx: Vector[f32, 4];
+  /// the scales' y
+  pub sy: Vector[f32, 4];
+  /// the scales' z
+  pub sz: Vector[f32, 4];
+
+  /// Blends each bone towards its place in `to`, in place, by its own weight `w` (0 keeps the bone, 1 gives `to`'s).
+  ///
+  /// Translation and scale go in a straight line. A rotation goes along the shorter arc: the straight blend, its weight first corrected so that it keeps within 0.1 degree of the spherical one, then made unit length. A bone whose weight is 0 keeps its exact bits. The accuracy holds for weights from 0 to 1.
+  pub fn blend(self: &uni, to: &BoneBlock, w: Vector[f32, 4]) inline {
+    let keep = w == splat(0.);
+    let r = turnTowards(Turns(qx, qy, qz, qw), Turns(to.qx, to.qy, to.qz, to.qw), w);
+    qx = keep.select(qx, r.x); qy = keep.select(qy, r.y); qz = keep.select(qz, r.z); qw = keep.select(qw, r.w);
+    let s = splat(1.) - w;
+    tx = keep.select(tx, s * tx + w * to.tx); ty = keep.select(ty, s * ty + w * to.ty); tz = keep.select(tz, s * tz + w * to.tz);
+    sx = keep.select(sx, s * sx + w * to.sx); sy = keep.select(sy, s * sy + w * to.sy); sz = keep.select(sz, s * sz + w * to.sz);
+  }
+
+  /// Adds `delta` to each bone, in place, by its own weight `w`.
+  ///
+  /// `delta`'s turn, scaled by `w` as `blend` scales it from no turn, is put before the bone's own (in its parent's frame), and `delta`'s move times `w` is added. Scale is left alone. A bone whose weight is 0 keeps its exact bits.
+  pub fn add(self: &uni, delta: &BoneBlock, w: Vector[f32, 4]) inline {
+    let keep = w == splat(0.);
+    let z = splat(0.);
+    let d = turnTowards(Turns(z, z, z, splat(1.)), Turns(delta.qx, delta.qy, delta.qz, delta.qw), w);
+    let x = d.w * qx + d.x * qw + d.y * qz - d.z * qy;
+    let y = d.w * qy - d.x * qz + d.y * qw + d.z * qx;
+    let zz = d.w * qz + d.x * qy - d.y * qx + d.z * qw;
+    let ww = d.w * qw - d.x * qx - d.y * qy - d.z * qz;
+    let r = unit(x, y, zz, ww);
+    qx = keep.select(qx, r.x); qy = keep.select(qy, r.y); qz = keep.select(qz, r.z); qw = keep.select(qw, r.w);
+    tx = keep.select(tx, tx + delta.tx * w); ty = keep.select(ty, ty + delta.ty * w); tz = keep.select(tz, tz + delta.tz * w);
+  }
+}
+
+fn splat(x: f32) Vector[f32, 4] inline { Vector[f32, 4]() <- fill x }
+
+// Four rotations, component by component
+struct Turns {
+  x: Vector[f32, 4];
+  y: Vector[f32, 4];
+  z: Vector[f32, 4];
+  w: Vector[f32, 4];
+}
+
+// Each of the four made unit length (a zero one stays zero)
+fn unit(x: Vector[f32, 4], y: Vector[f32, 4], z: Vector[f32, 4], w: Vector[f32, 4]) Turns inline {
+  let len = (x * x + y * y + z * z + w * w).sqrt();
+  let inv = (len > splat(0.)).select(splat(1.) / len, splat(0.));
+  Turns(x * inv, y * inv, z * inv, w * inv)
+}
+
+// `a` towards `b` by `t`, along the shorter arc: the straight blend, its pace corrected towards the spherical one by a
+// cubic in the weight (Kapoulkine's fit of the straight blend's error), then made unit length
+fn turnTowards(a: Turns, b: Turns, t: Vector[f32, 4]) Turns inline {
+  let d = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+  let sg = (d < splat(0.)).select(splat(-1.), splat(1.));
+  let ad = d * sg;
+  let h = t - splat(0.5);
+  let ka = splat(1.0904) + ad * (splat(-3.2452) + ad * (splat(3.55645) - ad * splat(1.43519)));
+  let kb = splat(0.848013) + ad * (splat(-1.06021) + ad * splat(0.215638));
+  let u = t + t * h * (t - splat(1.)) * (ka * h * h + kb);
+  let v = u * sg;
+  let c = splat(1.) - u;
+  unit(a.x * c + b.x * v, a.y * c + b.y * v, a.z * c + b.z * v, a.w * c + b.w * v)
+}
+
+// Four bones at the identity
+fn identityBlock() BoneBlock {
+  let z = splat(0.);
+  let o = splat(1.);
+  BoneBlock(z, z, z, z, z, z, o, o, o, o)
+}
+
+// The weights of block `g`'s four bones: `mask` from bone `4 g` on, times `t`, with 0 past the mask's end
+fn maskWeights(mask: &Array[f32], g: usize, t: f32) Vector[f32, 4] inline {
+  let at = g * 4usize;
+  if at + 4usize <= mask.len { return splat(t) * Vector[f32, 4].load(mask, at); }
+  var w = splat(0.);
+  var l = 0usize;
+  while at + l < mask.len {
+    w[l] = mask[at + l];
+    l = l + 1usize;
+  }
+  splat(t) * w
+}
+
+/// A pose: one local transform per bone, relative to its parent, stored four bones to a block.
+///
+/// `pose[i]` gives bone `i`'s transform and `set` replaces it. Code that works on many bones can work on `blocks`; the lanes past the last bone hold the identity and are not bones. A pose made with `Pose()` has no bones.
+pub struct Pose is Default {
+  /// the bones' transforms, bone `i` in lane `i % 4` of block `i / 4`, in the skeleton's bone order
+  pub blocks: List[BoneBlock];
+  used: usize;
+
+  /// A pose of `count` bones, every one at the identity
+  pub fn make(count: usize) Pose {
+    var blocks = List[BoneBlock].withCapacity((count + 3usize) / 4usize);
+    var g = 0usize;
+    while g < (count + 3usize) / 4usize { blocks.push(identityBlock()); g = g + 1usize; }
+    Pose(blocks, count)
+  }
+
+  /// How many bones the pose has
+  pub fn count(self: &) usize inline { used }
+
+  /// Bone `i`'s local transform. Panics when the pose has no bone `i`.
+  pub fn `[]`(self: &, i: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Transform3 inline {
+    if i >= used { noSuchBone(file, line); }
+    let b = &blocks[i / 4usize];
+    let l = i % 4usize;
+    Transform3(Vec3(b.tx[l], b.ty[l], b.tz[l]), Quat(b.qx[l], b.qy[l], b.qz[l], b.qw[l]), Vec3(b.sx[l], b.sy[l], b.sz[l]))
+  }
+
+  /// Bone `i`'s local transform replaced. Panics when the pose has no bone `i`.
+  pub fn set(self: &uni, i: usize, t: Transform3, file: &Array[u8] = srcFile(), line: u32 = srcLine()) inline {
+    if i >= used { noSuchBone(file, line); }
+    let b = &uni blocks.viewUni()[i / 4usize];
+    let l = i % 4usize;
+    b.tx[l] = t.translation.x; b.ty[l] = t.translation.y; b.tz[l] = t.translation.z;
+    b.qx[l] = t.rotation.x; b.qy[l] = t.rotation.y; b.qz[l] = t.rotation.z; b.qw[l] = t.rotation.w;
+    b.sx[l] = t.scale.x; b.sy[l] = t.scale.y; b.sz[l] = t.scale.z;
+  }
+
+  /// Bone `i`'s local rotation. Panics when the pose has no bone `i`.
+  pub fn rotation(self: &, i: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Quat inline {
+    if i >= used { noSuchBone(file, line); }
+    let b = &blocks[i / 4usize];
+    let l = i % 4usize;
+    Quat(b.qx[l], b.qy[l], b.qz[l], b.qw[l])
+  }
+
+  /// Bone `i`'s local rotation replaced (its translation and scale kept). Panics when the pose has no bone `i`.
+  pub fn setRotation(self: &uni, i: usize, q: Quat, file: &Array[u8] = srcFile(), line: u32 = srcLine()) inline {
+    if i >= used { noSuchBone(file, line); }
+    let b = &uni blocks.viewUni()[i / 4usize];
+    let l = i % 4usize;
+    b.qx[l] = q.x; b.qy[l] = q.y; b.qz[l] = q.z; b.qw[l] = q.w;
+  }
+
+  /// Bone `i`'s local translation replaced (its rotation and scale kept). Panics when the pose has no bone `i`.
+  pub fn setTranslation(self: &uni, i: usize, p: Vec3, file: &Array[u8] = srcFile(), line: u32 = srcLine()) inline {
+    if i >= used { noSuchBone(file, line); }
+    let b = &uni blocks.viewUni()[i / 4usize];
+    let l = i % 4usize;
+    b.tx[l] = p.x; b.ty[l] = p.y; b.tz[l] = p.z;
+  }
+
+  /// A copy of the pose
+  pub fn clone(self: &) Pose {
+    var out = Pose();
+    out.copyFrom(self);
+    out
+  }
+
+  /// Makes this pose a copy of `other`, taking its count. Nothing is allocated when the counts already match.
+  pub fn copyFrom(self: &uni, other: &Pose) {
+    if used != other.used {
+      blocks.clear();
+      var g = 0usize;
+      while g < other.blocks.len() { blocks.push(*other.blocks[g]); g = g + 1usize; }
+      used = other.used;
+      return;
+    }
+    let mine = blocks.viewUni();
+    let theirs = other.blocks.view();
+    var g = 0usize;
+    while g < mine.len { mine[g] = theirs[g]; g = g + 1usize; }
+  }
+
+  /// Blends every bone towards `to`'s by `t` (0 to 1), in place, as `BoneBlock.blend` does. Panics when the two counts differ.
+  pub fn blend(self: &uni, to: &Pose, t: f32) {
+    if to.used != used { otherCount(); }
+    if t == 0. { return; }
+    let mine = blocks.viewUni();
+    let theirs = to.blocks.view();
+    let w = splat(t);
+    var g = 0usize;
+    while g < mine.len { (&uni mine[g]).blend(&theirs[g], w); g = g + 1usize; }
+  }
+
+  /// Blends each bone towards `to`'s by `t` times its number in `mask` (0 to 1), in place. `mask` has one number a bone. Panics when the counts differ.
+  pub fn blendMasked(self: &uni, to: &Pose, t: f32, mask: &Array[f32]) {
+    if to.used != used || mask.len != used { otherCount(); }
+    let mine = blocks.viewUni();
+    let theirs = to.blocks.view();
+    var g = 0usize;
+    while g < mine.len {
+      let w = maskWeights(mask, g, t);
+      if (w != splat(0.)).any() { (&uni mine[g]).blend(&theirs[g], w); }
+      g = g + 1usize;
+    }
+  }
+
+  /// Adds the pose `delta` to each bone by `t` times its number in `mask` (0 to 1), in place, as `BoneBlock.add` does. `mask` has one number a bone. Panics when the counts differ.
+  pub fn addMasked(self: &uni, delta: &Pose, t: f32, mask: &Array[f32]) {
+    if delta.used != used || mask.len != used { otherCount(); }
+    let mine = blocks.viewUni();
+    let theirs = delta.blocks.view();
+    var g = 0usize;
+    while g < mine.len {
+      let w = maskWeights(mask, g, t);
+      if (w != splat(0.)).any() { (&uni mine[g]).add(&theirs[g], w); }
+      g = g + 1usize;
+    }
+  }
+}
+
+fn noSuchBone(file: &Array[u8], line: u32) {
+  panic("bonepose: Pose has no bone of that number", file, line);
+}
+
+fn otherCount() {
+  panic("bonepose: the poses, or the pose and the mask, have different bone counts");
+}
