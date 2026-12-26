@@ -1,10 +1,11 @@
 //! URLs as data, per RFC 3986: read from text, resolved against a base, and written back.
 //!
-//! A [`Url`] is its parts: a scheme, an authority (user information, a host, a port), a path, a query
-//! and a fragment, each kept as the text it is on the wire (percent-encoded), with the few
-//! normalizations every reader agrees on. It knows nothing of HTTP: httpclient takes a Url's origin,
-//! authority and target from it, and a Location header's reference is resolved against the URL it
-//! answered.
+//! A [`Url`] keeps its normal text in one String, with where each part of it ends: a scheme, an authority
+//! (user information, a host, a port), a path, a query and a fragment, each as it is on the wire
+//! (percent-encoded), with the few normalizations every reader agrees on. The parts are methods that borrow
+//! from the text, so reading one costs nothing and none can disagree with it. It knows nothing of HTTP:
+//! httpclient takes a Url's origin, authority and target from it, and a Location header's reference is
+//! resolved against the URL it answered.
 //!
 //! ```cone
 //! mod show;
@@ -15,6 +16,9 @@
 //!   match Url.parse("HTTPS://Example.com:443/a/./b/../c?x=1#top") {
 //!     case let Ok(u) {
 //!       let a = u.text();               // "https://example.com/a/c?x=1#top"
+//!       let h = u.host();               // "example.com"
+//!       let p = u.port();               // None: 443 is https's own, so it is not in the text
+//!       let q = u.query();              // Some("x=1")
 //!       let b = u.origin();             // "https://example.com:443"
 //!       let c = u.authority();          // "example.com"   (as Host is written)
 //!       let d = u.target();             // "/a/c?x=1"      (as a request's target)
@@ -32,8 +36,9 @@
 //!
 //! - Reading: `Url.parse(text)`, `u.resolve(ref)` and [`resolveRef`]`(base, ref)`.
 //! - Writing: `u.text()`, `u.toText(out)`, `u.origin()`, `u.authority()`, `u.target()` and `u.clone()`.
-//! - The parts, public fields: `scheme`, `userinfo`, `host`, `hostKind`, `port`, `hasPort`, `path`,
-//!   `query`, `hasQuery`, `fragment`, `hasFragment` and `hasAuthority`.
+//! - The parts: `u.scheme()`, `u.userinfo()`, `u.host()` and `u.path()` give a `&str`, empty when there is
+//!   none; `u.query()` and `u.fragment()` an `Option[&str]`; `u.port()` an `Option[u16]`; and `u.hostKind()`
+//!   and `u.hasAuthority()` answer about the authority.
 //! - Questions: `u.effectivePort()`, `u.isHttp()`, `u.isSecure()`, `u.sameOrigin(o)` and
 //!   [`defaultPort`]`(scheme)`.
 //! - [`HostKind`]: `Empty`, `Name`, `Ipv4`, `Ipv6`.
@@ -58,13 +63,14 @@
 //! `u.resolve(ref)` is RFC 3986's reference resolution (5.2), with `u` as the base: `ref` may be
 //! absolute, network-path (`//host/p`), absolute-path (`/p`), relative-path (`p`, `../p`), a query alone
 //! (`?q`), a fragment alone (`#f`) or empty, and is read with the same rules. This is what a Location
-//! header needs.
+//! header needs. A Url is absolute, or the empty one `Url()` makes: against the empty one only an empty
+//! reference resolves (to itself), and any other is refused.
 //!
 //! # Hosts
 //!
 //! A host is a registered name (`example.com`, lower-cased), an IPv4 address written as one
 //! (`127.0.0.1`: to RFC 3986 a name too, and kept as written), or an IPv6 address in brackets (`[::1]`:
-//! kept without its brackets in `host`, lower-cased, and checked as RFC 4291 writes one, an IPv4 tail
+//! kept without its brackets in `host()`, lower-cased, and checked as RFC 4291 writes one, an IPv4 tail
 //! included). Not read yet, and refused by name: a name holding bytes past ASCII (an internationalized
 //! name, which IDNA's Punycode would turn into `xn--` labels), a percent-encoded name, an IPv6 zone
 //! (`%25eth0`) and RFC 3986's IPvFuture (`[v1.x]`).
@@ -76,9 +82,12 @@
 //!
 //! # Writing
 //!
-//! `text()` writes the URL back: scheme, `//`, the authority, the path, `?` and the query, `#` and the
+//! `text()` is the URL written back: scheme, `//`, the authority, the path, `?` and the query, `#` and the
 //! fragment, each only if it is there, and the port only when it is not the scheme's default (80 for
-//! http, 443 for https). `toText(out)` sends the same text, so `$"{u}"` and `print <- u` take a URL.
+//! http, 443 for https). So `port()` is None for a default port, written or not, and `effectivePort()` is
+//! the number to connect to. `text()` answers a borrow of what the Url holds (copy it with
+//! `String.from(u.text())` to keep it), and `toText(out)` sends the same text, so `$"{u}"` and `print <- u`
+//! take a URL.
 //! `origin()` is scheme, host and port, the port always written (the default when none was): the key a
 //! client pools connections under, and the boundary credentials do not cross. `authority()` is what
 //! HTTP writes as Host: the host (in brackets when IPv6) and its port unless the default. `target()` is
@@ -328,79 +337,118 @@ pub fn defaultPort(scheme: &str) u16 {
   if scheme == "http" {80u16} else if scheme == "https" {443u16} else {0u16}
 }
 
-/// A URL, or during resolution a reference, as its parts (see the package guide).
+/// A URL: its normal text, and where each part of it ends (see the package guide).
+///
+/// `Url.parse` and `resolve` make one; `Url()` is the empty one. The parts are methods, each a borrow of the text the
+/// Url holds: nothing is copied, and no part can disagree with the text.
 pub struct Url is Default {
-  /// The scheme, lower case; empty in a reference that has none.
-  pub scheme: String;        // lower case; empty in a reference that has none
-  /// Whether `//` was there.
-  pub hasAuthority: bool;    // '//' was there
-  /// The text before `@`, as written (httpclient sends none of it).
-  pub userinfo: String;      // before '@', as written (httpclient sends none of it)
-  /// The host, lower case; an IPv6 address without its brackets.
-  pub host: String;          // lower case; an IPv6 address without its brackets
-  /// What kind of host `host` is.
-  pub hostKind: HostKind;
-  /// The port written; meaningful only when `hasPort`.
-  pub port: u16;
-  /// Whether a port was written.
-  pub hasPort: bool;         // a port was written
-  /// The path, percent-encoded, with its `.` and `..` segments removed.
-  pub path: String;
-  /// The query without its `?`, percent-encoded.
-  pub query: String;
-  /// Whether `?` was there (the query may be empty).
-  pub hasQuery: bool;        // '?' was there (the query may be empty)
-  /// The fragment without its `#`, percent-encoded.
-  pub fragment: String;
-  /// Whether `#` was there.
-  pub hasFragment: bool;
+  normal: String;            // the normal text: every part is a range of it
+  schemeEnd: usize;          // where the scheme ends, at its ':'
+  hostStart: usize;          // past '//', any user information and '@', and '['; 0 without '//'
+  hostEnd: usize;            // before any ']'
+  pathStart: usize;          // past any port
+  pathEnd: usize;            // at the '?', when there is a query
+  queryEnd: usize;           // at the '#', when there is a fragment
+  portNum: u16;              // the port, when one stands in the text
+  kind: HostKind;
 
-  /// No parts: a reference that is empty
+  /// The empty Url: no part at all
   pub fn init(self: &new) {
-    *self = Url(scheme: String(), hasAuthority: false, userinfo: String(), host: String(),
-      hostKind: HostKind.Empty, port: 0u16, hasPort: false, path: String(), query: String(),
-      hasQuery: false, fragment: String(), hasFragment: false);
+    *self = Url(normal: String(), schemeEnd: 0usize, hostStart: 0usize, hostEnd: 0usize, pathStart: 0usize,
+      pathEnd: 0usize, queryEnd: 0usize, portNum: 0u16, kind: HostKind.Empty);
   }
 
   /// An absolute URL read from text, or why not (see Reading in the package guide).
   pub fn parse(text: &str) Result[Url, UrlError] {
-    var u = Url();
-    let t = trimEnds(text);
-    let e = parseInto(t, &uni u, "");
-    if !e.isNone() {return Err[Url, UrlError](e);}
-    if u.scheme.len() == 0usize {return Err[Url, UrlError](UrlError.make(0usize, "a URL starts with its scheme, as 'https:'"));}
-    let f = finish(&uni u);
-    if !f.isNone() {return Err[Url, UrlError](f);}
-    Ok[Url, UrlError](u)
+    match split(trimEnds(text)) {
+      case let Ok(p) {
+        if p.scheme.len == 0usize {
+          Err[Url, UrlError](UrlError.make(0usize, "a URL starts with its scheme, as 'https:'"))
+        } else {
+          compose(&p)
+        }
+      }
+      case let Err(e) {Err[Url, UrlError](e)}
+    }
   }
 
   /// The reference ref resolved against this URL (RFC 3986, 5.2)
   pub fn resolve(self: &, ref: &str) Result[Url, UrlError] {resolveRef(self, ref)}
 
-  /// Another Url with the same parts
+  /// Another Url with the same text
   pub fn clone(self: &) Url {
-    Url(scheme: scheme.clone(), hasAuthority: hasAuthority, userinfo: userinfo.clone(), host: host.clone(),
-      hostKind: hostKind, port: port, hasPort: hasPort, path: path.clone(), query: query.clone(),
-      hasQuery: hasQuery, fragment: fragment.clone(), hasFragment: hasFragment)
+    Url(normal: normal.clone(), schemeEnd: schemeEnd, hostStart: hostStart, hostEnd: hostEnd, pathStart: pathStart,
+      pathEnd: pathEnd, queryEnd: queryEnd, portNum: portNum, kind: kind)
+  }
+
+  /// The URL as text, as `toText` writes it
+  pub fn text(self: &) &str inline {normal.view()}
+
+  /// The scheme, lower case
+  pub fn scheme(self: &) &str inline {normal.view().slice(0usize, schemeEnd)}
+
+  /// Whether `//` was there
+  pub fn hasAuthority(self: &) bool inline {hostStart > 0usize}
+
+  /// The text before `@`, as written (httpclient sends none of it); empty when there is none
+  pub fn userinfo(self: &) &str {
+    // Before the host stand '//', the user information and its '@', and '['
+    let start = schemeEnd + 3usize;
+    let end = if hostStart == 0usize {0usize} else if kind == HostKind.Ipv6 {hostStart - 1usize} else {hostStart};
+    if end <= start {""} else {normal.view().slice(start, end - 1usize)}
+  }
+
+  /// The host, lower case, an IPv6 address without its brackets; empty when there is none
+  pub fn host(self: &) &str inline {normal.view().slice(hostStart, hostEnd)}
+
+  /// What kind of host `host` is
+  pub fn hostKind(self: &) HostKind inline {kind}
+
+  /// The port in the text, None when there is none: a port that is the scheme's default is not written, so it is None
+  /// too (`effectivePort` gives the number either way)
+  pub fn port(self: &) Option[u16] inline {
+    let end = if kind == HostKind.Ipv6 {hostEnd + 1usize} else {hostEnd};
+    if hostStart > 0usize && pathStart > end {Some[u16](portNum)} else {None[u16]}
+  }
+
+  /// The path, percent-encoded, with its `.` and `..` segments removed; empty when there is none
+  pub fn path(self: &) &str inline {normal.view().slice(pathStart, pathEnd)}
+
+  /// The query without its `?`, percent-encoded; None without a `?` (a query after one may be empty)
+  pub fn query(self: &) Option[&str] inline {
+    if queryEnd > pathEnd {Some[&str](normal.view().slice(pathEnd + 1usize, queryEnd))} else {None[&str]}
+  }
+
+  /// The fragment without its `#`, percent-encoded; None without a `#`
+  pub fn fragment(self: &) Option[&str] inline {
+    if normal.len() > queryEnd {Some[&str](normal.view().slice(queryEnd + 1usize, normal.len()))} else {None[&str]}
   }
 
   /// Whether the scheme is http or https
-  pub fn isHttp(self: &) bool {scheme.view() == "http" || scheme.view() == "https"}
+  pub fn isHttp(self: &) bool {defaultPort(self.scheme()) != 0u16}
 
   /// Whether the scheme is https
-  pub fn isSecure(self: &) bool {scheme.view() == "https"}
+  pub fn isSecure(self: &) bool {self.scheme() == "https"}
 
   /// The port written, or the scheme's default
-  pub fn effectivePort(self: &) u16 {if hasPort {port} else {defaultPort(scheme.view())}}
+  pub fn effectivePort(self: &) u16 {
+    match self.port() {
+      case let Some(p) {p}
+      else {defaultPort(self.scheme())}
+    }
+  }
 
   /// Host and port as HTTP writes them in Host: the port only when it is not
   /// the scheme's default
   pub fn authority(self: &) String {
-    var out = String();
-    appendHost(&uni out, host.view(), hostKind == HostKind.Ipv6);
-    if hasPort && port != defaultPort(scheme.view()) {
-      out.append(":");
-      out.appendUInt(u64.from(port));
+    var out = String.withCapacity(self.host().len + 8usize);
+    appendHost(&uni out, self.host(), kind == HostKind.Ipv6);
+    match self.port() {
+      case let Some(p) {
+        out.append(":");
+        out.appendUInt(u64.from(p));
+      }
+      else {}
     }
     out
   }
@@ -408,9 +456,10 @@ pub struct Url is Default {
   /// 'https://example.com:443': scheme, host and port, the port always
   /// written
   pub fn origin(self: &) String {
-    var out = scheme.clone();
+    var out = String.withCapacity(schemeEnd + self.host().len + 11usize);
+    out.append(self.scheme());
     out.append("://");
-    appendHost(&uni out, host.view(), hostKind == HostKind.Ipv6);
+    appendHost(&uni out, self.host(), kind == HostKind.Ipv6);
     out.append(":");
     out.appendUInt(u64.from(self.effectivePort()));
     out
@@ -418,7 +467,7 @@ pub struct Url is Default {
 
   /// The first query field named `name` (percent-decoded, '+' a space), None when there is none
   pub fn queryValue(self: &, name: &str) Option[String] {
-    let pairs = queryPairs(query.view());
+    let pairs = queryPairs(self.query() || "");
     var i = 0usize;
     while i < pairs.len() {
       if pairs[i].0.view() == name {return Some[String](pairs[i].1.clone());}
@@ -429,58 +478,48 @@ pub struct Url is Default {
 
   /// Whether `o` has the same scheme, host and port (the default port counted when none is written).
   pub fn sameOrigin(self: &, o: &Url) bool {
-    scheme.view() == o.scheme.view() && host.view() == o.host.view() &&
-      self.effectivePort() == o.effectivePort()
+    self.scheme() == o.scheme() && self.host() == o.host() && self.effectivePort() == o.effectivePort()
   }
 
   /// The request target: the path (at least '/') and the query
   pub fn target(self: &) String {
-    var out = if path.len() == 0usize {String.from("/")} else {path.clone()};
-    if hasQuery {
+    let p = self.path();
+    let q = self.query() || "";
+    var out = String.withCapacity(p.len + q.len + 2usize);
+    out.append(if p.len == 0usize {"/"} else {p});
+    if queryEnd > pathEnd {
       out.append("?");
-      out.append(query.view());
+      out.append(q);
     }
     out
   }
 
   /// Sends the URL's text, so `$"{u}"` and `print <- u` take a URL (see Writing in the package guide).
-  pub fn toText(self: &, out: &uni TextOut) { out <- self.text().view(); }
-  /// The URL as text, as `toText` writes it.
-  pub fn text(self: &) String {
-    // Room for every part and its marks, so the text is built with no growth
-    var out = String.withCapacity(scheme.len() + userinfo.len() + host.len() + path.len() + query.len() + fragment.len() + 32usize);
-    if scheme.len() > 0usize {
-      out.append(scheme.view());
-      out.append(":");
-    }
-    if hasAuthority {
-      out.append("//");
-      if userinfo.len() > 0usize {
-        out.append(userinfo.view());
-        out.append("@");
-      }
-      appendHost(&uni out, host.view(), hostKind == HostKind.Ipv6);
-      if hasPort && port != defaultPort(scheme.view()) {
-        out.append(":");
-        out.appendUInt(u64.from(port));
-      }
-    }
-    out.append(path.view());
-    if hasQuery {
-      out.append("?");
-      out.append(query.view());
-    }
-    if hasFragment {
-      out.append("#");
-      out.append(fragment.view());
-    }
-    out
-  }
+  pub fn toText(self: &, out: &uni TextOut) { out <- self.text(); }
 }
 
 // ---------------------------------------------------------------------------
 // Reading
 // ---------------------------------------------------------------------------
+
+// A URL's or a reference's pieces before the text is written: each as it was read, borrowed from
+// the text or, in resolution, from the base
+struct Pieces['a] is Copy {
+  scheme: &'a Array[u8];     // empty when there is none
+  userinfo: &'a Array[u8];
+  host: &'a Array[u8];       // without brackets
+  dir: &'a Array[u8];        // what a relative path is merged onto (RFC 3986, 5.2.3)
+  path: &'a Array[u8];
+  query: &'a Array[u8];
+  fragment: &'a Array[u8];
+  kind: HostKind;
+  port: u16;
+  hasAuthority: bool;
+  hasPort: bool;
+  hasQuery: bool;
+  hasFragment: bool;
+  extra: usize;              // the bytes percent-encoding adds
+}
 
 // text without the spaces and C0 controls at either end
 fn trimEnds(text: &Array[u8]) &Array[u8] {
@@ -503,90 +542,76 @@ fn isScheme(s: &Array[u8]) bool {
   true
 }
 
-// A path, query or fragment's text, made tidy (see READING): its error, or
-// none
-fn tidy(s: &Array[u8], base: usize, out: &uni String) UrlError {
-  // Room made once, and a run of bytes that stay as they are moves in one block copy
-  // (a byte at a time grew the text again and again from nothing)
-  if s.len == 0usize {return UrlError.none();}
-  if out.len() == 0usize {*out = String.withCapacity(s.len + 8usize);}
+// A path, query or fragment's bytes, checked: a control character refuses it, and 'extra' gains
+// what encoding the rest will add (see READING)
+fn check(s: &Array[u8], base: usize, extra: &uni usize) UrlError {
   var i = 0usize;
-  var run = 0usize;
+  var more = 0usize;
   while i < s.len {
     let c = s[i];
     if isControl(c) {return UrlError.make(base + i, "a URL holds a control character");}
-    if needsEncoding(c) {
-      out.appendBytes(&s[run ..< i]);
-      appendEncoded(out, c);
-      run = i + 1usize;
-    }
+    if needsEncoding(c) {more = more + 2usize;}
     i = i + 1usize;
   }
-  out.appendBytes(&s[run ..< s.len]);
+  *extra = *extra + more;
   UrlError.none()
 }
 
-// A reference's parts, read from t into u by RFC 3986's appendix B: its
-// error, or none. Nothing is required: Url.parse and resolution check what
-// they need
-fn parseInto(t: &Array[u8], u: &uni Url, pre: &Array[u8]) UrlError {
+// The pieces of t by RFC 3986's appendix B, each checked, or why not. Nothing is required:
+// Url.parse and resolution check what they need
+fn split(t: &Array[u8]) Result[Pieces, UrlError] {
+  let no: &Array[u8] = "";
+  var p = Pieces(scheme: no, userinfo: no, host: no, dir: no, path: no, query: no, fragment: no,
+    kind: HostKind.Empty, port: 0u16, hasAuthority: false, hasPort: false, hasQuery: false,
+    hasFragment: false, extra: 0usize);
   // The scheme: before a ':' that comes before any '/', '?' or '#'
   var i = 0usize;
   while i < t.len && t[i] != ':' && t[i] != '/' && t[i] != '?' && t[i] != '#' {i = i + 1usize;}
   var pos = 0usize;
   if i < t.len && t[i] == ':' {
-    let s = &t[0usize ..< i];
-    if !isScheme(s) {return UrlError.make(0usize, "a scheme is a letter, then letters, digits, '+', '-' and '.'");}
-    var k = 0usize;
-    u.scheme = String.withCapacity(s.len);
-    while k < s.len {
-      u.scheme.appendByte(lower(s[k]));
-      k = k + 1usize;
-    }
+    p.scheme = &t[0usize ..< i];
+    if !isScheme(p.scheme) {return Err[Pieces, UrlError](UrlError.make(0usize, "a scheme is a letter, then letters, digits, '+', '-' and '.'"));}
     pos = i + 1usize;
   }
   // The authority: after '//', up to '/', '?' or '#'
   if pos + 1usize < t.len && t[pos] == '/' && t[pos + 1usize] == '/' {
-    u.hasAuthority = true;
+    p.hasAuthority = true;
     let start = pos + 2usize;
     var end = start;
     while end < t.len && t[end] != '/' && t[end] != '?' && t[end] != '#' {end = end + 1usize;}
-    let e = parseAuthority(&t[start ..< end], start, u);
-    if !e.isNone() {return e;}
+    let e = splitAuthority(&t[start ..< end], start, &uni p);
+    if !e.isNone() {return Err[Pieces, UrlError](e);}
     pos = end;
   }
   // The path, up to '?' or '#'
   var end = pos;
   while end < t.len && t[end] != '?' && t[end] != '#' {end = end + 1usize;}
-  // A relative path, with no scheme or authority before it, starts from 'pre' (the base's directory,
-  // RFC 3986's merge), so the merged path is written once, with no second String
-  if end > pos && pre.len > 0usize && u.scheme.len() == 0usize && !u.hasAuthority && t[pos] != '/' {
-    u.path = String.withCapacity(pre.len + (end - pos) + 8usize);
-    u.path.appendBytes(pre);
-  }
-  let pe = tidy(&t[pos ..< end], pos, &uni u.path);
-  if !pe.isNone() {return pe;}
+  p.path = &t[pos ..< end];
+  let pe = check(p.path, pos, &uni p.extra);
+  if !pe.isNone() {return Err[Pieces, UrlError](pe);}
   pos = end;
   // The query, up to '#'
   if pos < t.len && t[pos] == '?' {
-    u.hasQuery = true;
+    p.hasQuery = true;
     end = pos + 1usize;
     while end < t.len && t[end] != '#' {end = end + 1usize;}
-    let qe = tidy(&t[pos + 1usize ..< end], pos + 1usize, &uni u.query);
-    if !qe.isNone() {return qe;}
+    p.query = &t[pos + 1usize ..< end];
+    let qe = check(p.query, pos + 1usize, &uni p.extra);
+    if !qe.isNone() {return Err[Pieces, UrlError](qe);}
     pos = end;
   }
   // The fragment: the rest
   if pos < t.len && t[pos] == '#' {
-    u.hasFragment = true;
-    let fe = tidy(&t[pos + 1usize ..], pos + 1usize, &uni u.fragment);
-    if !fe.isNone() {return fe;}
+    p.hasFragment = true;
+    p.fragment = &t[pos + 1usize ..];
+    let fe = check(p.fragment, pos + 1usize, &uni p.extra);
+    if !fe.isNone() {return Err[Pieces, UrlError](fe);}
   }
-  UrlError.none()
+  Ok[Pieces, UrlError](p)
 }
 
 // '[userinfo@]host[:port]', a at offset base of the text
-fn parseAuthority(a: &Array[u8], base: usize, u: &uni Url) UrlError {
+fn splitAuthority(a: &'a Array[u8], base: usize, p: &uni Pieces['a]) UrlError {
   // The user information: before the last '@'
   var at = a.len;
   var k = 0usize;
@@ -602,7 +627,7 @@ fn parseAuthority(a: &Array[u8], base: usize, u: &uni Url) UrlError {
       if isControl(ui[k]) {return UrlError.make(base + k, "a URL holds a control character");}
       k = k + 1usize;
     }
-    u.userinfo = String.fromBytes(ui);
+    p.userinfo = ui;
     hostStart = at + 1usize;
   }
   let hp = &a[hostStart ..];
@@ -623,46 +648,123 @@ fn parseAuthority(a: &Array[u8], base: usize, u: &uni Url) UrlError {
       k = k + 1usize;
     }
     if !isIpv6(v6) {return UrlError.make(hb + 1usize, "an IPv6 address is eight groups of up to four hex digits, '::' standing for the zeros left out");}
-    k = 0usize;
-    while k < v6.len {
-      u.host.appendByte(lower(v6[k]));
-      k = k + 1usize;
-    }
-    u.hostKind = HostKind.Ipv6;
+    p.host = v6;
+    p.kind = HostKind.Ipv6;
     hostEnd = close + 1usize;
     if hostEnd < hp.len && hp[hostEnd] != ':' {return UrlError.make(hb + hostEnd, "an IPv6 address in brackets is followed by ':' and its port, or nothing");}
   } else {
     while hostEnd < hp.len && hp[hostEnd] != ':' {hostEnd = hostEnd + 1usize;}
     let h = &hp[0usize ..< hostEnd];
-    u.host = String.withCapacity(h.len);
     k = 0usize;
     while k < h.len {
       let c = h[k];
       if c >= 0x80u8 {return UrlError.make(hb + k, "an internationalized host name is not read yet (IDNA)");}
       if c == '%' {return UrlError.make(hb + k, "a percent-encoded host name is not read yet");}
       if !(isUnreserved(c) || isSubDelim(c)) {return UrlError.make(hb + k, "a host name holds a character no host may");}
-      u.host.appendByte(lower(c));
       k = k + 1usize;
     }
-    u.hostKind = if h.len == 0usize {HostKind.Empty} else if isIpv4(h) {HostKind.Ipv4} else {HostKind.Name};
+    p.host = h;
+    p.kind = if h.len == 0usize {HostKind.Empty} else if isIpv4(h) {HostKind.Ipv4} else {HostKind.Name};
   }
   // The port: decimal, at most 65535; empty is no port
   if hostEnd < hp.len {
-    let p = &hp[hostEnd + 1usize ..];
+    let digits = &hp[hostEnd + 1usize ..];
     var v = 0u32;
     k = 0usize;
-    while k < p.len {
-      if !isDigit(p[k]) {return UrlError.make(hb + hostEnd + 1usize + k, "a port is written in decimal digits");}
-      v = v * 10u32 + u32.from(p[k] - '0');
+    while k < digits.len {
+      if !isDigit(digits[k]) {return UrlError.make(hb + hostEnd + 1usize + k, "a port is written in decimal digits");}
+      v = v * 10u32 + u32.from(digits[k] - '0');
       if v > 65535u32 {return UrlError.make(hb + hostEnd + 1usize, "a port is 0 to 65535");}
       k = k + 1usize;
     }
-    if p.len > 0usize {
-      u.port = u16.from(v);
-      u.hasPort = true;
+    if digits.len > 0usize {
+      p.port = u16.from(v);
+      p.hasPort = true;
     }
   }
   UrlError.none()
+}
+
+// ---------------------------------------------------------------------------
+// Writing the normal text
+// ---------------------------------------------------------------------------
+
+fn appendLower(out: &uni String, s: &Array[u8]) {
+  var i = 0usize;
+  while i < s.len {
+    out.appendByte(lower(s[i]));
+    i = i + 1usize;
+  }
+}
+
+// s with the bytes a path, query or fragment has encoded encoded; a run of bytes that stay as they
+// are moves in one block copy. 'extra' is 0 when there is nothing to encode anywhere
+fn appendTidy(out: &uni String, s: &Array[u8], extra: usize) {
+  var run = 0usize;
+  if extra > 0usize {
+    var i = 0usize;
+    while i < s.len {
+      if needsEncoding(s[i]) {
+        out.appendBytes(&s[run ..< i]);
+        appendEncoded(out, s[i]);
+        run = i + 1usize;
+      }
+      i = i + 1usize;
+    }
+  }
+  out.appendBytes(&s[run ..< s.len]);
+}
+
+// The one writer of the normal text: every Url but the empty one is made here, its parts' ends
+// noted as they are written. The text takes one allocation
+fn compose(p: &Pieces) Result[Url, UrlError] {
+  // Every piece, the bytes encoding adds, and at most 15 bytes of marks and port
+  var out = String.withCapacity(p.scheme.len + p.userinfo.len + p.host.len + p.dir.len + p.path.len +
+    p.query.len + p.fragment.len + p.extra + 16usize);
+  appendLower(&uni out, p.scheme);
+  let schemeEnd = out.len();
+  let dflt = defaultPort(out.view());
+  // An http or https URL (only they have a default port) has a host
+  if dflt != 0u16 && (!p.hasAuthority || p.host.len == 0usize) {
+    return Err[Url, UrlError](UrlError.make(0usize, "an http or https URL has a host"));
+  }
+  if schemeEnd > 0usize {out.appendByte(':');}
+  var hostStart = 0usize;
+  var hostEnd = 0usize;
+  if p.hasAuthority {
+    out.append("//");
+    if p.userinfo.len > 0usize {
+      out.appendBytes(p.userinfo);
+      out.appendByte('@');
+    }
+    let v6 = p.kind == HostKind.Ipv6;
+    if v6 {out.appendByte('[');}
+    hostStart = out.len();
+    appendLower(&uni out, p.host);
+    hostEnd = out.len();
+    if v6 {out.appendByte(']');}
+    if p.hasPort && p.port != dflt {
+      out.appendByte(':');
+      out.appendUInt(u64.from(p.port));
+    }
+  }
+  let pathStart = out.len();
+  out.appendBytes(p.dir);
+  appendTidy(&uni out, p.path, p.extra);
+  dropDots(&uni out, pathStart);
+  if dflt != 0u16 && out.len() == pathStart {out.appendByte('/');}
+  let pathEnd = out.len();
+  if p.hasQuery {
+    out.appendByte('?');
+    appendTidy(&uni out, p.query, p.extra);
+  }
+  let queryEnd = out.len();
+  if p.hasFragment {
+    out.appendByte('#');
+    appendTidy(&uni out, p.fragment, p.extra);
+  }
+  Ok[Url, UrlError](Url(normal: out, schemeEnd: schemeEnd, hostStart: hostStart, hostEnd: hostEnd,
+    pathStart: pathStart, pathEnd: pathEnd, queryEnd: queryEnd, portNum: p.port, kind: p.kind))
 }
 
 // Whether s is an IPv4 address in dotted decimal: four numbers, 0 to 255
@@ -729,26 +831,13 @@ fn isIpv6(s: &Array[u8]) bool {
 }
 
 // Whether text holds a '.', which a dot segment needs
-fn hasDot(text: &str) bool {
-  let p: &Array[u8] = text;
+fn hasDot(p: &Array[u8]) bool {
   var i = 0usize;
   while i < p.len {
     if p[i] == '.' {return true;}
     i = i + 1usize;
   }
   false
-}
-
-// The checks and tidying an absolute URL takes once read: its error, or
-// none
-fn finish(u: &uni Url) UrlError {
-  if u.isHttp() {
-    if !u.hasAuthority || u.host.len() == 0usize {return UrlError.make(0usize, "an http or https URL has a host");}
-  }
-  // A dot segment needs a '.', so a path without one is left as it is, with no copy
-  if u.path.len() > 0usize && hasDot(u.path.view()) {dotsInPlace(&mut u.path);}
-  if u.isHttp() && u.path.len() == 0usize {u.path = String.from("/");}
-  UrlError.none()
 }
 
 // ---------------------------------------------------------------------------
@@ -792,12 +881,16 @@ pub fn removeDotSegments(text: &str) String {
   out
 }
 
-// removeDotSegments done inside the String: the output is never longer than the input read so far
-// (each step writes at most what it consumes), so it is written behind the read position
-fn dotsInPlace(s: &mut String) {
-  let n = s.len();
-  let w = dotsBytes(s.viewMut(), n);
-  s.truncate(w);
+// The path written in out from start on, without its dot segments (which need a '.', so a path
+// without one is left as it is). The result is never longer, so it is written where it stands
+fn dropDots(out: &uni String, start: usize) {
+  let n = out.len();
+  var w = n - start;
+  {
+    let path = &mut out.viewMut()[start ..];
+    if hasDot(path) {w = dotsBytes(path, n - start);}
+  }
+  out.truncate(start + w);
 }
 
 // The bytes of b[0..n] without their dot segments, moved to the front: how many remain
@@ -870,59 +963,51 @@ fn dropLastSegment(s: &mut String) {
 /// The reference ref resolved against base, an absolute URL (RFC 3986,
 /// 5.2.2), and checked as Url.parse checks one
 pub fn resolveRef(base: &Url, ref: &str) Result[Url, UrlError] {
-  var r = Url();
-  // Where a relative path starts from: the base's directory (merge, RFC 3986 5.2.3)
-  let bp: &Array[u8] = base.path.view();
-  var k = bp.len;
-  while k > 0usize && bp[k - 1usize] != '/' {k = k - 1usize;}
-  let slash: &Array[u8] = "/";
-  let pre: &Array[u8] = if base.hasAuthority && bp.len == 0usize {slash} else {&bp[0usize ..< k]};
-  let e = parseInto(trimEnds(ref), &uni r, pre);
-  if !e.isNone() {return Err[Url, UrlError](e);}
-  var t = Url();
-  if r.scheme.len() > 0usize {
-    t = r;
-  } else {
-    let hasAuthority, userinfo, host, hostKind, port, hasPort, path, query, hasQuery, fragment, hasFragment =
-      r.(hasAuthority, userinfo, host, hostKind, port, hasPort, path, query, hasQuery, fragment, hasFragment);
-    if hasAuthority {
-      t.hasAuthority = true;
-      t.userinfo = userinfo;
-      t.host = host;
-      t.hostKind = hostKind;
-      t.port = port;
-      t.hasPort = hasPort;
-      t.path = path;
-      t.query = query;
-      t.hasQuery = hasQuery;
-    } else {
-      if path.len() == 0usize {
-        t.path = base.path.clone();
-        if hasQuery {
-          t.query = query;
-          t.hasQuery = true;
-        } else {
-          t.query = base.query.clone();
-          t.hasQuery = base.hasQuery;
+  match split(trimEnds(ref)) {
+    case let Err(e) {Err[Url, UrlError](e)}
+    case var Ok(t) {
+      // What the reference leaves out comes from the base
+      if t.scheme.len == 0usize {
+        if !t.hasAuthority {
+          t.hasAuthority = base.hasAuthority();
+          t.userinfo = base.userinfo();
+          t.host = base.host();
+          t.kind = base.hostKind();
+          match base.port() {
+            case let Some(n) {
+              t.hasPort = true;
+              t.port = n;
+            }
+            else {}
+          }
+          let bp: &Array[u8] = base.path();
+          if t.path.len == 0usize {
+            t.path = bp;
+            if !t.hasQuery {
+              match base.query() {
+                case let Some(q) {
+                  t.hasQuery = true;
+                  t.query = q;
+                }
+                else {}
+              }
+            }
+          } else if t.path[0usize] != '/' {
+            // A relative path starts from the base's directory (merge, RFC 3986 5.2.3)
+            var k = bp.len;
+            while k > 0usize && bp[k - 1usize] != '/' {k = k - 1usize;}
+            let slash: &Array[u8] = "/";
+            t.dir = if base.hasAuthority() && bp.len == 0usize {slash} else {&bp[0usize ..< k]};
+          }
         }
-      } else {
-        // 'path' is already the merged path when the reference's was relative (parseInto seeded it)
-        t.path = path;
-        t.query = query;
-        t.hasQuery = hasQuery;
+        t.scheme = base.scheme();
+        // Only the empty Url has no scheme: nothing but an empty reference resolves against it, since a Url
+        // is absolute or empty
+        if t.scheme.len == 0usize && (t.hasAuthority || t.path.len > 0usize || t.hasQuery || t.hasFragment) {
+          return Err[Url, UrlError](UrlError.make(0usize, "a URL starts with its scheme, as 'https:'"));
+        }
       }
-      t.hasAuthority = base.hasAuthority;
-      t.userinfo = base.userinfo.clone();
-      t.host = base.host.clone();
-      t.hostKind = base.hostKind;
-      t.port = base.port;
-      t.hasPort = base.hasPort;
+      compose(&t)
     }
-    t.scheme = base.scheme.clone();
-    t.fragment = fragment;
-    t.hasFragment = hasFragment;
   }
-  let f = finish(&uni t);
-  if !f.isNone() {return Err[Url, UrlError](f);}
-  Ok[Url, UrlError](t)
 }
