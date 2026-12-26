@@ -352,6 +352,14 @@ alias AttrEntries = List[AttrEntry];
 // The most bytes of text, and the most entries of a list: indexes and ranges are u32
 const markupLimit = 0xFFFFFFF0usize;
 
+// The panics, apart, so the calls that check stay small enough to inline
+fn noSuchNode() { panic("markup: a MarkupId that names no node of this document"); }
+fn holdsNoNodes() { panic("markup: only an element or the document holds nodes"); }
+fn notAnElement() { panic("markup: setAttr needs the id of an element"); }
+fn textTooLong() { panic("markup: the document's text is past 4 GB"); }
+fn tooManyNodes() { panic("markup: the document has too many nodes"); }
+fn tooManyAttrs() { panic("markup: the document has too many attributes"); }
+
 /// What a read gives, and what is built: the tree, what was forgiven, and the mode used. The
 /// document owns every node; a `MarkupNode` is a view of one.
 pub struct MarkupDocument {
@@ -382,7 +390,7 @@ pub struct MarkupDocument {
 
   /// The node of this id. An id that is not of this document's nodes is a program error.
   pub fn node(self: &, id: MarkupId) MarkupNode inline {
-    if usize.from(id.index) >= self.tree.len() { panic("markup: a MarkupId that names no node of this document"); }
+    if usize.from(id.index) >= self.tree.len() { noSuchNode(); }
     MarkupNode(self, id.index)
   }
 
@@ -403,7 +411,7 @@ pub struct MarkupDocument {
 
   /// A new element named `name` (kept as given), the last child of `under`, which is an element or
   /// the document's own node; answers its id.
-  pub fn addElement(self: &uni, under: MarkupId, name: &str) MarkupId {
+  pub fn addElement(self: &uni, under: MarkupId, name: &str) MarkupId inline {
     self.needsParent(under.index);
     let from = self.keep(name);
     let to = from + u32.from(name.len);
@@ -412,33 +420,31 @@ pub struct MarkupDocument {
 
   /// Adds text at the end of `under`, joining a Text node already last there. Empty text adds
   /// nothing.
-  pub fn addText(self: &uni, under: MarkupId, s: &str) {
+  pub fn addText(self: &uni, under: MarkupId, s: &str) inline {
     self.needsParent(under.index);
     self.joinText(under.index, s);
   }
 
   /// A comment holding s, the last child of `under`.
-  pub fn addComment(self: &uni, under: MarkupId, s: &str) {
+  pub fn addComment(self: &uni, under: MarkupId, s: &str) inline {
     self.addLeaf(MarkupNodeKind.Comment, under.index, s);
   }
 
   /// A doctype holding s (what follows `<!DOCTYPE`), the last child of `under`.
-  pub fn addDoctype(self: &uni, under: MarkupId, s: &str) {
+  pub fn addDoctype(self: &uni, under: MarkupId, s: &str) inline {
     self.addLeaf(MarkupNodeKind.Doctype, under.index, s);
   }
 
   /// A processing instruction holding s (what is between `<?` and `?>`), the last child of `under`.
-  pub fn addInstruction(self: &uni, under: MarkupId, s: &str) {
+  pub fn addInstruction(self: &uni, under: MarkupId, s: &str) inline {
     self.addLeaf(MarkupNodeKind.Instruction, under.index, s);
   }
 
   /// Sets the attribute of that name on an element: replaces the value of the first of that name,
   /// else adds it after the others.
-  pub fn setAttr(self: &uni, id: MarkupId, name: &str, value: &str) {
+  pub fn setAttr(self: &uni, id: MarkupId, name: &str, value: &str) inline {
     let e = usize.from(id.index);
-    if e >= self.tree.len() || self.tree[e].kind != MarkupNodeKind.Element {
-      panic("markup: setAttr needs the id of an element");
-    }
+    if e >= self.tree.len() || self.tree[e].kind != MarkupNodeKind.Element { notAnElement(); }
     var a = self.tree[e].extra;
     var before = 0u32;
     while a != 0u32 {
@@ -481,18 +487,16 @@ pub struct MarkupDocument {
     &b[usize.from(from)..<usize.from(to)] as &str
   }
 
-  fn needsParent(self: &, i: u32) {
-    if usize.from(i) >= self.tree.len() { panic("markup: a MarkupId that names no node of this document"); }
+  fn needsParent(self: &, i: u32) inline {
+    if usize.from(i) >= self.tree.len() { noSuchNode(); }
     let k = self.tree[usize.from(i)].kind;
-    if k != MarkupNodeKind.Element && k != MarkupNodeKind.Document {
-      panic("markup: only an element or the document holds nodes");
-    }
+    if k != MarkupNodeKind.Element && k != MarkupNodeKind.Document { holdsNoNodes(); }
   }
 
   // Appends s to the text; answers where it starts
-  fn keep(self: &uni, s: &Array[u8]) u32 {
+  fn keep(self: &uni, s: &Array[u8]) u32 inline {
     let at = self.chars.len();
-    if at + s.len > markupLimit { panic("markup: the document's text is past 4 GB"); }
+    if at + s.len > markupLimit { textTooLong(); }
     self.chars.appendBytes(s);
     u32.from(at)
   }
@@ -500,7 +504,7 @@ pub struct MarkupDocument {
   // A new node, linked as the last child of parent; answers its index
   fn addNode(self: &uni, kind: MarkupNodeKind, parent: u32, from: u32, to: u32, line: u32, column: u32) u32 inline {
     let n = self.tree.len();
-    if n >= markupLimit { panic("markup: the document has too many nodes"); }
+    if n >= markupLimit { tooManyNodes(); }
     let i = u32.from(n);
     self.tree.push(TreeEntry(kind, parent, 0u32, 0u32, 0u32, from, to, 0u32, line, column));
     let p = usize.from(parent);
@@ -514,12 +518,12 @@ pub struct MarkupDocument {
   // A new attribute entry, linked to nothing yet; answers its index
   fn addAttr(self: &uni, nameStart: u32, nameStop: u32, valueStart: u32, valueStop: u32) u32 inline {
     let n = self.attrList.len();
-    if n >= markupLimit { panic("markup: the document has too many attributes"); }
+    if n >= markupLimit { tooManyAttrs(); }
     self.attrList.push(AttrEntry(nameStart, nameStop, valueStart, valueStop, 0u32));
     u32.from(n)
   }
 
-  fn addLeaf(self: &uni, kind: MarkupNodeKind, under: u32, s: &str) {
+  fn addLeaf(self: &uni, kind: MarkupNodeKind, under: u32, s: &str) inline {
     self.needsParent(under);
     let from = self.keep(s);
     self.addNode(kind, under, from, from + u32.from(s.len), 0u32, 0u32);
@@ -568,13 +572,15 @@ pub struct MarkupDocument {
       self.keep(s);
     }
     else {
-      var moved = String.withCapacity(2usize * want);
-      moved.append(self.span(u32.from(start), u32.from(stop)));
-      moved.appendBytes(s);
-      while moved.len() < 2usize * want { moved.appendByte(0u8); }
-      let from = self.keep(moved.view());
-      self.tree[l].start = from;
-      self.tree[l].stop = from + u32.from(want);
+      let from = self.chars.len();
+      if from + 2usize * want > markupLimit { textTooLong(); }
+      var k = start;
+      while k < stop { self.chars.appendByte(self.chars[k]); k = k + 1usize; }
+      self.chars.appendBytes(s);
+      // The free part is bytes of the text, so that what is kept next goes after it
+      self.chars.padEnd(from + 2usize * want, 0u8);
+      self.tree[l].start = u32.from(from);
+      self.tree[l].stop = u32.from(from + want);
       self.tree[l].extra = u32.from(2usize * want);
       return;
     }
