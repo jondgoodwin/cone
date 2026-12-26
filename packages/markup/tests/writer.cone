@@ -42,11 +42,17 @@ fn withByte(pre: &str, b: u8, post: &str) String {
 }
 
 // The element has no first child, or it is text
-fn firstIsText(p: &MarkupElement) bool {
+fn firstIsText(p: MarkupNode) bool {
   match p.at(0usize) {
     case let Some(n) { n.isText() }
     case is None { true }
   }
+}
+
+fn attrCount(n: MarkupNode) usize {
+  var count = 0usize;
+  each a in n.attrs() { count = count + 1usize; }
+  count
 }
 
 // -------- the injection test --------
@@ -69,11 +75,11 @@ fn textHolds(s: &str, xml: bool) bool {
       match parseMarkupWith(written.view(), &o) {
         case let Err(e) { false }
         case let Ok(doc) {
-          if doc.nodes.len() != 1usize || doc.hasNotes() { return false; }
+          if doc.top().len() != 1usize || doc.hasNotes() { return false; }
           match doc.root() {
             case is None { false }
             case let Some(p) {
-              p.name.view() == "p" && p.attrs.len() == 0usize && p.len() <= 1usize && p.text().view() == s
+              p.name() == "p" && attrCount(p) == 0usize && p.len() <= 1usize && p.text().view() == s
                 && firstIsText(p)
             }
           }
@@ -97,11 +103,11 @@ fn attrHolds(s: &str, xml: bool) bool {
       match parseMarkupWith(written.view(), &o) {
         case let Err(e) { false }
         case let Ok(doc) {
-          if doc.nodes.len() != 1usize || doc.hasNotes() { return false; }
+          if doc.top().len() != 1usize || doc.hasNotes() { return false; }
           match doc.root() {
             case is None { false }
             case let Some(a) {
-              if a.attrs.len() != 1usize || a.len() != 0usize { return false; }
+              if attrCount(a) != 1usize || a.len() != 0usize { return false; }
               match a.attr("t") {
                 case let Some(v) { v == s }
                 case is None { false }
@@ -124,10 +130,10 @@ fn commentHolds(s: &str) bool {
       match parseMarkup(written.view()) {
         case let Err(e) { false }
         case let Ok(doc) {
-          if doc.nodes.len() != 1usize { return false; }
-          match &doc.nodes[0usize] {
-            case let Comment(c) { c.view() == s }
-            else { false }
+          if doc.top().len() != 1usize { return false; }
+          match doc.top().at(0usize) {
+            case let Some(c) { c.isComment() && c.content() == s }
+            case is None { false }
           }
         }
       }
@@ -351,33 +357,37 @@ fn main() i32 {
   }
   // ---- a tree ----
   {
-    var root = MarkupElement.make("ul");
-    root.setAttr("class", "a\"b");
-    var li = MarkupElement.make("li");
-    li.addText("1 < 2 & ");
-    li.add(MarkupNode.fromComment("c"));
-    root.add(MarkupNode.fromElement(li));
-    root.add(MarkupNode.fromElement(MarkupElement.make("li")));
-    let node = MarkupNode.fromElement(root);
-    expectStr(res(writeMarkupNode(&node, MarkupMode.Html)).view(),
+    var doc = MarkupDocument();
+    let root = doc.addElement(doc.top().id(), "ul");
+    doc.setAttr(root, "class", "a\"b");
+    let li = doc.addElement(root, "li");
+    doc.addText(li, "1 < 2 & ");
+    doc.addComment(li, "c");
+    doc.addElement(root, "li");
+    expectStr(res(writeMarkupNode(doc.node(root), MarkupMode.Html)).view(),
               "<ul class=\"a&quot;b\"><li>1 &lt; 2 &amp; <!--c--></li><li></li></ul>", "tree html");
-    expectStr(res(writeMarkupNode(&node, MarkupMode.Xml)).view(),
+    expectStr(res(writeMarkupNode(doc.node(root), MarkupMode.Xml)).view(),
               "<ul class=\"a&quot;b\"><li>1 &lt; 2 &amp; <!--c--></li><li/></ul>", "tree xml");
+    var other = MarkupDocument();
+    other.addText(other.top().id(), "<x>");
     var w = MarkupWriter(MarkupMode.Html);
     w.open("body");
-    w.node(&node);
-    w.node(&MarkupNode.fromText("<x>"));
+    w.node(doc.node(root));
+    match other.top().at(0usize) {
+      case let Some(text) { w.node(text); }
+      case is None { expect(false, "the text node"); }
+    }
     w.close();
     expectStr(res(w.finish()).view(),
               "<body><ul class=\"a&quot;b\"><li>1 &lt; 2 &amp; <!--c--></li><li></li></ul>&lt;x&gt;</body>", "node in writer");
   }
   {
-    var bad = MarkupElement.make("a b");
-    let node = MarkupNode.fromElement(bad);
-    expect(isErr(writeMarkupNode(&node, MarkupMode.Html)), "tree with a bad name");
-    var el = MarkupElement.make("p");
-    el.setAttr("x y", "1");
-    expect(isErr(writeMarkupNode(&MarkupNode.fromElement(el), MarkupMode.Html)), "tree with a bad attribute name");
+    var doc = MarkupDocument();
+    let bad = doc.addElement(doc.top().id(), "a b");
+    expect(isErr(writeMarkupNode(doc.node(bad), MarkupMode.Html)), "tree with a bad name");
+    let p = doc.addElement(doc.top().id(), "p");
+    doc.setAttr(p, "x y", "1");
+    expect(isErr(writeMarkupNode(doc.node(p), MarkupMode.Html)), "tree with a bad attribute name");
   }
   // ---- a document read, then written ----
   match parseMarkup("<!DOCTYPE html><html><body><p class=a>x &amp; y<br></p><?pi z?></body></html>") {
