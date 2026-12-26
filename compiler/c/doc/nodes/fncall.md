@@ -342,7 +342,8 @@ number of values, or `parse` named without a call, is `ErrorNbrParse` (1597)
 or `ErrorNbrTryFrom` (1598); a wrong argument type is the ordinary
 `ErrorInvType` (parse) or `ErrorWhereUnmet` (tryFrom). The float reader behind
 `f64.parse` and `f32.parse` is conestd's `cone_parseF64` and `cone_parseF32`
-(floatfmt.cone), the exact decimal method, with no C library.
+(floatfmt.cone), which check the text and round it in one walk, with no C library
+(Clinger or Eisel-Lemire, and the exact decimal when those are not certain).
 
 **Stage 2 — make the callee knowable.**
 Check `objfn`, *unless* it names an overload set — that one path deliberately
