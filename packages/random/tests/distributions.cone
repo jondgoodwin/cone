@@ -1,4 +1,4 @@
-// Normal (Marsaglia polar) and exponential (inversion) numbers, and the
+// Normal (ziggurat) and exponential (inversion) numbers, and the
 // logarithm they are made with.
 //
 // The pins are BIT PATTERNS from an independent Python transcription of the
@@ -41,12 +41,23 @@ fn main() i32 {
 
   // Normal numbers from seed 11
   var r = random.Rng.fromSeed(11u64);
-  expectUInt((r.normal()).bits(), 0xbfb6539cafab4c81u64, "normal 1 bits");
-  expectUInt((r.normal()).bits(), 0xbfc0a6b7d8b68811u64, "normal 2 bits");
-  expectUInt((r.normal()).bits(), 0xbff93446ac0afd85u64, "normal 3 bits");
-  expectUInt((r.normal()).bits(), 0xbfd6407b1dc54509u64, "normal 4 bits");
-  expectUInt((r.normal()).bits(), 0xbfe144de0c3c9a4cu64, "normal 5 bits");
-  expectUInt((r.normal()).bits(), 0xbfd0196fb1c2115au64, "normal 6 bits");
+  expectUInt((r.normal()).bits(), 0xbfdd8f8a2a0d51f5u64, "normal 1 bits");
+  expectUInt((r.normal()).bits(), 0xbff430a973a4fa5du64, "normal 2 bits");
+  expectUInt((r.normal()).bits(), 0xbfe415e53587436eu64, "normal 3 bits");
+  expectUInt((r.normal()).bits(), 0xbfce46cda3f3347bu64, "normal 4 bits");
+  expectUInt((r.normal()).bits(), 0xbff865545a90890cu64, "normal 5 bits");
+  expectUInt((r.normal()).bits(), 0xbfe1bfcec8a498e8u64, "normal 6 bits");
+
+  // A fixed seed gives a fixed sequence: 100000 draws folded into one word, which the
+  // same transcription gives. 1494 of them go through a wedge and 22 through the tail.
+  r = random.Rng.fromSeed(11u64);
+  var folded = 0u64;
+  var k = 0i64;
+  while k < 100000i64 {
+    folded = folded.rotateLeft(1u32) ^ r.normal().bits();
+    k = k + 1i64;
+  }
+  expectUInt(folded, 0xfc24a50f7180f6c2u64, "100000 normals from seed 11");
 
   // 100000 normals: mean, variance and the share within one deviation
   // (expected 0, 1 and 0.6827; the standard errors are 0.003, 0.0045 and 0.0015)
@@ -66,7 +77,7 @@ fn main() i32 {
   expectFloat(mean, 0.0, 0.015, "normal mean");
   expectFloat(sumSq / 100000.0 - mean * mean, 1.0, 0.025, "normal variance");
   expectFloat(f64.from(within) / 100000.0, 0.6827, 0.008, "normal share within one deviation");
-  expectInt(within, 68163i64, "normal share, pinned");
+  expectInt(within, 68702i64, "normal share, pinned");
 
   // normalWith and exponentialWith are the standard ones, scaled
   var a = random.Rng.fromSeed(12u64);
@@ -78,20 +89,44 @@ fn main() i32 {
   let unitRate = b.exponential();
   expectUInt(rate.bits(), (unitRate / 4.0).bits(), "exponentialWith is exponential / rate");
 
-  // The spare half of a pair: a copy taken between the two calls goes on to
-  // give the same second number, and 'jump' drops it
+  // A copy goes on as the original does
   var c = random.Rng.fromSeed(14u64);
   c.normal();
   var d = c.copyOf();
-  expectUInt((c.normal()).bits(), (d.normal()).bits(), "a copy keeps the spare");
-  c = random.Rng.fromSeed(14u64);
-  c.normal();
-  c.jump();
-  d = random.Rng.fromSeed(14u64);
-  d.normal();
-  d.normal();
-  d.jump();
-  expectUInt((c.normal()).bits(), (d.normal()).bits(), "jump drops the spare, so the next normal is a fresh pair");
+  expectUInt((c.normal()).bits(), (d.normal()).bits(), "a copy gives the same next normal");
+
+  // 10 million draws against the standard normal: mean 0, variance 1, fourth moment 3 and the
+  // shares beyond 1, 2, 3 and 4 deviations. Each limit is about 4 standard errors at that many
+  // draws (3.2e-4, 4.5e-4, 3.1e-3, 1.5e-4, 6.6e-5, 1.6e-5 and 2.5e-6).
+  r = random.Rng.fromSeed(15u64);
+  var s1 = 0.0;
+  var s2 = 0.0;
+  var s4 = 0.0;
+  var beyond1 = 0i64;
+  var beyond2 = 0i64;
+  var beyond3 = 0i64;
+  var beyond4 = 0i64;
+  k = 0i64;
+  while k < 10000000i64 {
+    let x = r.normal();
+    let q = x * x;
+    s1 = s1 + x;
+    s2 = s2 + q;
+    s4 = s4 + q * q;
+    if q > 1.0 { beyond1 = beyond1 + 1i64; }
+    if q > 4.0 { beyond2 = beyond2 + 1i64; }
+    if q > 9.0 { beyond3 = beyond3 + 1i64; }
+    if q > 16.0 { beyond4 = beyond4 + 1i64; }
+    k = k + 1i64;
+  }
+  let m = s1 / 10000000.0;
+  expectFloat(m, 0.0, 0.0013, "10M mean");
+  expectFloat(s2 / 10000000.0 - m * m, 1.0, 0.0018, "10M variance");
+  expectFloat(s4 / 10000000.0, 3.0, 0.0125, "10M fourth moment");
+  expectFloat(f64.from(beyond1) / 10000000.0, 0.3173105, 0.0006, "10M share beyond 1");
+  expectFloat(f64.from(beyond2) / 10000000.0, 0.0455003, 0.00027, "10M share beyond 2");
+  expectFloat(f64.from(beyond3) / 10000000.0, 0.0026998, 0.000066, "10M share beyond 3");
+  expectFloat(f64.from(beyond4) / 10000000.0, 0.0000633, 0.00001, "10M share beyond 4");
 
   // Exponential numbers from seed 13
   r = random.Rng.fromSeed(13u64);
