@@ -1,19 +1,24 @@
 //! Reads HTML and XML text into a tree, and writes a tree or built-up markup back to text, in Cone
 //! with no C library.
 //!
-//! `parseMarkup` and `parseMarkupWith` read text into a `MarkupDocument`: its `nodes` are the
-//! top-level `MarkupNode`s (text, comment, doctype, instruction, or a `MarkupElement` with
-//! `attrs` and `children`), its `notes` are what the reader forgave, and its `mode` is the mode
-//! used. `MarkupOptions` chooses the mode (`MarkupMode`) and the limits. `MarkupWriter` builds
-//! markup text call by call, escaping everything it is given; `writeMarkup` and `writeMarkupNode`
-//! write a tree.
+//! `parseMarkup` and `parseMarkupWith` read text into a `MarkupDocument`. The document owns the whole
+//! tree; a `MarkupNode` is a small view of one node of it (the document and where the node is), passed
+//! by value and only as long-lived as the document is unchanged. A node is the document's own node
+//! (`top`), an element, a text, a comment, a doctype or an instruction: `kind` says which. The
+//! document's `notes` are what the reader forgave and its `mode` is the mode used. `MarkupOptions`
+//! chooses the mode (`MarkupMode`) and the limits. `MarkupWriter` builds markup text call by call,
+//! escaping everything it is given; `writeMarkup` and `writeMarkupNode` write a tree.
 //!
 //! What it has:
 //!
 //! - `parseMarkup(text)` and `parseMarkupWith(text, &opts)`: text to a `MarkupDocument`, in HTML or
 //!   XML mode, forgiving or (with `strict`) failing on the first oddity.
-//! - `MarkupElement`: `make`, `setAttr`, `add`, `addText` to build; `attr`, `hasAttr`, `len`, `at`,
-//!   `first`, `findAll` (a `MarkupFind` iterator), `text`, `isVoid` to ask.
+//! - `MarkupNode`: `kind`, `name`, `content`, `attr`, `hasAttr`, `attrs`, `children`, `len`, `at`,
+//!   `first`, `findAll` (a `MarkupFind` iterator), `text`, `asText`, `isElement`, `isText`,
+//!   `isComment`, `isVoid`, `line`, `column`, `id`.
+//! - `MarkupDocument`: `root`, `top` and `node(id)` to look; `addElement`, `addText`, `addComment`,
+//!   `addDoctype`, `addInstruction`, `addCopy`, `setAttr` to build; `remove`, `moveInto`,
+//!   `moveBefore`, `setName`, `setContent`, `removeAttr` to change what is there.
 //! - `MarkupNote` and `MarkupNoteKind`: each thing forgiven, with offset, line and column.
 //! - `MarkupWriter`, `writeMarkup`, `writeMarkupNode`: text out, escaped by construction.
 //!
@@ -46,6 +51,7 @@
 //!       return 1i32;
 //!     }
 //!   }
+//!   // writing call by call, no tree needed
 //!   var w = MarkupWriter(MarkupMode.Html);
 //!   w.doctype();
 //!   w.open("p");
@@ -53,6 +59,34 @@
 //!   w.text("Fish & chips <3");               // written as `Fish &amp; chips &lt;3`
 //!   w.close();
 //!   match w.finish() {
+//!     case let Ok(s) { printStr(s.view()); printStr("\n"); }
+//!     case let Err(e) {
+//!       let m = String() <- e;
+//!       printStr(m.view());
+//!       return 1i32;
+//!     }
+//!   }
+//!   // building: the document makes the nodes, and each is named by its id
+//!   var page = MarkupDocument();
+//!   let list = page.addElement(page.top().id(), "ul");
+//!   page.setAttr(list, "class", "intro");
+//!   let item = page.addElement(list, "li");
+//!   page.addText(item, "Fish & chips <3");     // written as `Fish &amp; chips &lt;3`
+//!   // editing in place: a text changed, a node moved, renamed and taken out
+//!   let note = page.addElement(list, "li");
+//!   page.addText(note, "soon");
+//!   var noteText = note;
+//!   match page.node(note).at(0usize) {
+//!     case let Some(t) { noteText = t.id(); }
+//!     case is None { }
+//!   }
+//!   page.setContent(noteText, "now");
+//!   page.moveBefore(item, note);               // note is now the first item
+//!   page.setName(list, "ol");
+//!   page.removeAttr(list, "class");
+//!   page.remove(item);                         // out of the tree; `node(item)` still reads it
+//!   page.moveInto(list, item);                 // and back, as the last item
+//!   match writeMarkupNode(page.node(list), MarkupMode.Html) {
 //!     case let Ok(s) { printStr(s.view()); printStr("\n"); }
 //!     case let Err(e) {
 //!       let m = String() <- e;
@@ -70,8 +104,11 @@
 //!   answers a MarkupDocument whose `notes` say everything it forgave (an
 //!   element never closed, a stray end tag, an entity it does not know, ...),
 //!   each with its kind, offset, line and column. A MarkupError is answered for
-//!   a text nested deeper than `MarkupOptions.maxDepth`, and, with `strict` set,
-//!   for the first note: that is how an XML caller asks for well-formedness.
+//!   a text nested deeper than `MarkupOptions.maxDepth`, for one too long for
+//!   the document (near 4 GB), and, with `strict` set, for the first note: that
+//!   is how an XML caller asks for well-formedness.
+//! - A document counts its text, nodes and attributes in a `u32`. Past what that
+//!   counts, reading answers a `MarkupError`, and building or editing panics.
 //! - A MarkupMode says how the text is read, because HTML and XML disagree on
 //!   the same text: `<br>` is void in HTML and an unclosed element in XML, `<P>`
 //!   is `p` in HTML and `P` in XML, `<script>` is raw text in HTML and an
@@ -84,27 +121,46 @@
 //!   out (`<li>a<li>b`, `<p>a<p>b`, table cells and rows, `dt` and `dd`,
 //!   `option`): the next start tag that cannot be inside the open element, or the
 //!   end tag of its parent, closes it, and no note is made.
-//! - The tree is plain data: text, comment, doctype and instruction nodes, and
-//!   elements with attributes and children. Adjacent text is one Text node
-//!   (CDATA is text). An element holds the line and column of its start tag.
-//!   A valueless attribute has the value "". Names keep their namespace prefix
-//!   (`svg:rect`); nothing resolves `xmlns`.
+//! - Text next to text is one Text node (CDATA is text). An element holds the
+//!   line and column of its start tag. A valueless attribute has the value "".
+//!   Names keep their namespace prefix (`svg:rect`); nothing resolves `xmlns`.
 //! - Only the HTML 4 named entities (and `apos`) are known, in Html mode, and
 //!   the five XML ones in Xml mode, plus the numeric forms. An unknown name stays
 //!   as written, with a note.
-//! - A tree of any depth the reader allows is safe to walk with `text` and to drop: both are iterative
-//!   (a 20000-deep tree needs `maxDepth` raised, as the default is 256).
 //! - Written in Cone with no C call, no global that changes and no thread-local.
 //!
+//! THE TREE. The document keeps its own copy of the text read, one list of nodes and one of
+//! attributes, so a node costs no allocation of its own and the views answer borrows of the text.
+//!
+//! - A `MarkupNode` holds a borrow of the document, so it, and every `&str` it answers, is good
+//!   while the document is not changed. To keep a node across a change (to build on it), keep its
+//!   `id()`, a `MarkupId`, which is plain data, and ask `node(id)` again.
+//! - Walking (`findAll`, `text`, the writer), copying (`addCopy`, of one node or, from `top`, of a
+//!   whole document) and dropping never recurse, so a tree of any depth the reader allows is safe
+//!   (a 20000-deep one needs `maxDepth` raised, as the default is 256). A whole document copied
+//!   into an empty one copies the document's text and two lists, not node by node.
+//! - `remove`, `moveInto`, `moveBefore`, `setName`, `setContent` and `removeAttr` change a document
+//!   in place, each by `MarkupId`. A removed node keeps its id and all below it: `node(id)` reads it,
+//!   and `moveInto` or `moveBefore` puts it back. Two texts left side by side stay two nodes, and
+//!   are written as one run of text.
+//! - New text goes at the end of the document's own copy of the text (`setAttr` writes a value that
+//!   fits over the old one), and what is replaced or removed stays there unused. Copying the whole
+//!   document into an empty one keeps it as it is, unused parts included.
+//! - A misuse of these calls panics: the document's own node removed or moved, a node moved into or
+//!   before itself or anything below itself, or before a removed node (which has no place), `setName`
+//!   or `removeAttr` on a node that is not an element, `setContent` on an element or the document.
+//! - `len` and `at` walk the children from the first; to visit each, use `children`.
+//! - A `MarkupId` of another document is not noticed; it names whatever node has its place.
+//!
 //! WRITING. `MarkupWriter` writes markup text: `open`, `attr`, `text`, `close`, `comment`,
-//! `doctype`, `xmlDeclaration`, `element`, `node` (a tree read earlier), `unescaped`, then `finish`, which
-//! answers the text or the first failure. Every string the caller gives is escaped by construction, so a
-//! page built from untrusted text cannot be broken out of; only `unescaped` (grep for it) writes a string
-//! as it is. What to expect:
+//! `doctype`, `xmlDeclaration`, `element`, `node` (a node of a tree and all below it), `unescaped`,
+//! then `finish`, which answers the text or the first failure. Every string the caller gives is
+//! escaped by construction, so a page built from untrusted text cannot be broken out of; only
+//! `unescaped` (grep for it) writes a string as it is. What to expect:
 //!
 //! - A name (element or attribute) must be letters, digits, `-`, `_`, `.`, `:` and start with a letter,
 //!   `_` or `:`; a byte of 0x80 or more counts as a letter, as the reader reads it. Any other name is a
-//!   failure, not an escape.
+//!   failure, not an escape. The document takes any name; the writer refuses it.
 //! - A comment may not hold `--`, start with `-` or `>`, or end with `-`. A doctype node's text may hold
 //!   no `>` outside `[...]`. Control characters other than tab, line feed and carriage return are refused.
 //! - In Html mode `script` and `style` hold text only, written as it is (escaping would corrupt code), and
@@ -120,15 +176,21 @@
 
 // Implementation notes (how the package is written; the guide above says what it does).
 //
-// This file holds the tree, the notes, the errors and the options. The reader (reader.cone) is one
-// pass over the bytes with an explicit stack of open elements, and the entity table (entities.cone) is
-// a sorted string searched by bisection; the writer (writer.cone) funnels every byte through four
-// private functions. Walking (`text`, `findAll`) and dropping a tree use lists, not recursion, so
-// depth costs memory and not the stack.
+// This file holds the document and its views, the notes, the errors and the options. The reader
+// (reader.cone) is one pass over the bytes with a stack of the open elements' indexes, and the entity
+// table (entities.cone) is a sorted string searched by bisection; the writer (writer.cone) funnels
+// every byte through four private functions.
+//
+// THE DOCUMENT'S STORE. `chars` is the text read, followed by what differs from it: a decoded entity,
+// a name put in lower case, text built. A name or a text is a range of it. `tree` holds one TreeEntry
+// per node, linked by index; entry 0 is the document's own node, so 0 also means "no node" in first,
+// last and next. A node taken out of the tree has the parent `detached` and no next. `attrList`
+// holds the attributes, each linked to the next of its element; entry 0 is never used, so 0 means
+// "none". Every walk follows the parent, first and next links, so none needs a stack or a list.
 
 mod markup;
 
-import collections use String, List, ListIter;
+import collections use String, List;
 
 // -------- how a text is read --------
 
@@ -260,324 +322,707 @@ pub struct MarkupError is Error {
 
 // -------- the tree --------
 
-/// One attribute; a valueless one has the value ""
-pub struct MarkupAttr {
-  /// The attribute's name, as written.
-  pub name: String;
-  /// The attribute's value, with entities decoded.
-  pub value: String;
-
-  /// A copy of the attribute.
-  pub fn clone(self: &) MarkupAttr { MarkupAttr(name.clone(), value.clone()) }
+/// What a `MarkupNode` is.
+pub enum MarkupNodeKind {
+  /// The document's own node, whose children are its top-level nodes.
+  Document;
+  /// An element, with a name, attributes and children.
+  Element;
+  /// Character data, entities decoded (CDATA is text too).
+  Text;
+  /// The text between `<!--` and `-->`.
+  Comment;
+  /// What follows `<!DOCTYPE`, without the `>` or the white space around it.
+  Doctype;
+  /// What is between `<?` and `?>`.
+  Instruction;
 }
 
-/// The attributes of an element, in the order written.
-pub alias MarkupAttrs = List[MarkupAttr];
+/// Names one node of one document, holding no borrow of it, so it can be kept while the document
+/// is changed. `MarkupNode.id()` answers it and `MarkupDocument.node(id)` gives the node back.
+pub struct MarkupId is Copy {
+  index: u32;
+}
+
 /// The notes of a document, in the order met.
 pub alias MarkupNotes = List[MarkupNote];
 
-/// A piece of a document.
-pub enum MarkupNode {
-  /// Character data, entities decoded (CDATA is text too).
-  Text(String);
-  /// The text between `<!--` and `-->`.
-  Comment(String);
-  /// What follows `<!DOCTYPE`, without the `>` or the white space around it.
-  Doctype(String);
-  /// What is between `<?` and `?>`.
-  Instruction(String);
-  /// An element with its attributes and children.
-  Element(MarkupElement);
-
-  /// A Text node holding a copy of s.
-  pub fn fromText(s: &str) MarkupNode { MarkupNode.Text(String.from(s)) }
-  /// A Comment node holding a copy of s.
-  pub fn fromComment(s: &str) MarkupNode { MarkupNode.Comment(String.from(s)) }
-  /// An Element node that takes e.
-  pub fn fromElement(e: MarkupElement) MarkupNode { MarkupNode.Element(e) }
-
-  /// Whether this is a Text node.
-  pub fn isText(self: &MarkupNode) bool { self is Text }
-  /// Whether this is an Element node.
-  pub fn isElement(self: &MarkupNode) bool { self is Element }
-  /// Whether this is a Comment node.
-  pub fn isComment(self: &MarkupNode) bool { self is Comment }
-
-  /// The text of a Text node, borrowed from the node; None for any other kind.
-  pub fn asText(self: &MarkupNode) Option[&str] {
-    match self {
-      case let Text(s) { Some[&str](s.view()) }
-      else { None }
-    }
-  }
-
-  /// The element of an Element node, borrowed from the node; None for any other kind.
-  pub fn asElement(self: &MarkupNode) Option[&MarkupElement] {
-    match self {
-      case let Element(e) { Some[&MarkupElement](e) }
-      else { None }
-    }
-  }
-
-  /// A deep copy of the node and everything below it.
-  pub fn clone(self: &MarkupNode) MarkupNode {
-    match self {
-      case let Text(s) { MarkupNode.Text(s.clone()) }
-      case let Comment(s) { MarkupNode.Comment(s.clone()) }
-      case let Doctype(s) { MarkupNode.Doctype(s.clone()) }
-      case let Instruction(s) { MarkupNode.Instruction(s.clone()) }
-      case let Element(e) { MarkupNode.Element(e.clone()) }
-    }
-  }
+// One node. A name (of an element) or a text (of the others) is the range start to stop of the
+// document's text. 'extra' is an element's first attribute, and, for a Text node that was moved to
+// the end of the text to be added to, the room it has from 'start', 0 for one where it was read
+struct TreeEntry is Copy {
+  kind: MarkupNodeKind;
+  parent: u32;
+  first: u32;
+  last: u32;
+  next: u32;
+  start: u32;
+  stop: u32;
+  extra: u32;
+  line: u32;
+  column: u32;
 }
 
-/// The children of an element, or the top-level nodes of a document.
-pub alias MarkupNodes = List[MarkupNode];
-
-/// An element: its name, attributes, children, and where its start tag is.
-pub struct MarkupElement {
-  /// The tag name, with any namespace prefix; lower case when read in Html mode.
-  pub name: String;
-  /// The attributes, in the order written.
-  pub attrs: MarkupAttrs;
-  /// The content, in document order.
-  pub children: MarkupNodes;
-  /// Line of the start tag, from 1; 0 for an element built by hand.
-  pub line: u32;
-  /// Column of the start tag in bytes, from 1; 0 for an element built by hand.
-  pub column: u32;
-
-  // -------- building --------
-
-  /// An element with no attributes or children
-  pub fn make(name: &str) MarkupElement {
-    MarkupElement(String.from(name), MarkupAttrs(), MarkupNodes(), 0u32, 0u32)
-  }
-
-  /// Replaces the attribute of that name, else adds it
-  pub fn setAttr(self: &uni, name: &str, value: &str) {
-    var i = 0usize;
-    while i < attrs.len() {
-      if attrs[i].name.view() == name {
-        attrs.set(i, MarkupAttr(String.from(name), String.from(value)));
-        return;
-      }
-      i = i + 1usize;
-    }
-    attrs.push(MarkupAttr(String.from(name), String.from(value)));
-  }
-
-  /// Adds a child at the end
-  pub fn add(self: &uni, node: MarkupNode) { children.push(node); }
-
-  /// Adds text at the end, joining a Text node already last
-  pub fn addText(self: &uni, s: &str) { addTextTo(&uni children, s); }
-
-  // -------- asking --------
-
-  /// The value of the first attribute of that name
-  pub fn attr(self: &'a, name: &str) Option[&'a str] {
-    var i = 0usize;
-    while i < attrs.len() {
-      if attrs[i].name.view() == name { return Some[&str](attrs[i].value.view()); }
-      i = i + 1usize;
-    }
-    None
-  }
-
-  /// Whether the element has an attribute of that name.
-  pub fn hasAttr(self: &, name: &str) bool {
-    var i = 0usize;
-    while i < attrs.len() {
-      if attrs[i].name.view() == name { return true; }
-      i = i + 1usize;
-    }
-    false
-  }
-
-  /// How many children
-  pub fn len(self: &) usize { children.len() }
-
-  /// The child at index i, borrowed; None past the end.
-  pub fn at(self: &, i: usize) Option[&MarkupNode] { children.get(i) }
-
-  /// The elements below this one named name, in document order, depth first,
-  /// each answered as a borrow of the tree
-  pub fn findAll(self: &, name: &str) MarkupFind {
-    var path = List[usize]();
-    path.push(0usize);
-    MarkupFind(self, path, String.from(name))
-  }
-
-  /// The first element below this one named name, in document order
-  pub fn first(self: &, name: &str) Option[&MarkupElement] {
-    var it = self.findAll(name);
-    it.next()
-  }
-
-  /// All the text below this element, joined, in document order
-  pub fn text(self: &) String {
-    collectText(self)
-  }
-
-  /// Whether this element is one of HTML's void elements (no content, no end
-  /// tag): never in Xml mode
-  pub fn isVoid(self: &, mode: MarkupMode) bool {
-    if mode == MarkupMode.Xml { return false; }
-    isVoidName(name.view())
-  }
-
-  // Its death: the elements below it are taken apart from a list, nearest first, each one's children
-  // moved to the list before it goes, so a tree nested as deep as 'maxDepth' allows is freed without a
-  // call for each level (the stack would overflow at some thousands of levels in a debug build)
-  fn final(self: &uni) {
-    if self.children.len() == 0usize { return; }
-    var work = MarkupNodes();
-    work <-> self.children;
-    while work.len() > 0usize {
-      match work.pop() {
-        case var Some(n) {
-          match &uni n {
-            case var &uni Element(e) {
-              var kids = MarkupNodes();
-              kids <-> e.children;
-              work.appendList(kids);
-            }
-            else { }
-          }
-        }
-        case is None { }
-      }
-    }
-  }
-
-  /// A deep copy of the element and everything below it.
-  pub fn clone(self: &) MarkupElement {
-    var a = MarkupAttrs();
-    var i = 0usize;
-    while i < attrs.len() { a.push(attrs[i].clone()); i = i + 1usize; }
-    var c = MarkupNodes();
-    i = 0usize;
-    while i < children.len() { c.push(children[i].clone()); i = i + 1usize; }
-    MarkupElement(name.clone(), a, c, line, column)
-  }
+// One attribute: the ranges of its name and value, and the next of the same element
+struct AttrEntry is Copy {
+  nameStart: u32;
+  nameStop: u32;
+  valueStart: u32;
+  valueStop: u32;
+  next: u32;
 }
 
-/// The elements below an element that have a name, one at a time, in document
-/// order; what `MarkupElement.findAll` answers
-pub struct MarkupFind['a] is Iterator[&MarkupElement] {
-  root: &'a MarkupElement;
-  // For each level of the walk, the index of the child to look at next; the
-  // element a level is in is found again from the root through the children
-  // before it, so no borrow is held in the list
-  path: List[usize];
-  name: String;
+alias TreeEntries = List[TreeEntry];
+alias AttrEntries = List[AttrEntry];
 
-  /// The next matching element, borrowed from the tree; None when there are no more.
-  pub fn next(self: &mut) Option[&'a MarkupElement] {
-    while self.path.len() > 0usize {
-      let top = self.path.len() - 1usize;
-      var cur = self.root;
-      var j = 0usize;
-      while j < top {
-        match &cur.children[self.path[j] - 1usize] {
-          case let Element(e) { cur = e; }
-          else { return None; }
-        }
-        j = j + 1usize;
-      }
-      let i = self.path[top];
-      if i >= cur.children.len() {
-        self.path.pop();
-        continue;
-      }
-      self.path[top] = i + 1usize;
-      match &cur.children[i] {
-        case let Element(e) {
-          self.path.push(0usize);
-          if e.name.view() == self.name.view() { return Some[&MarkupElement](e); }
-        }
-        else { }
-      }
-    }
-    None
-  }
-}
+// The most bytes of text, and the most entries of a list: indexes and ranges are u32
+const markupLimit = 0xFFFFFFF0usize;
 
-/// What a read gives: the top-level nodes, what was forgiven, and the mode used
+// The parent of a node taken out of the tree: past markupLimit, so it names no node
+const detached = 0xFFFFFFFFu32;
+
+// The panics, apart, so the calls that check stay small enough to inline
+fn noSuchNode() { panic("markup: a MarkupId that names no node of this document"); }
+fn holdsNoNodes() { panic("markup: only an element or the document holds nodes"); }
+fn notAnElement() { panic("markup: setAttr, setName and removeAttr need the id of an element"); }
+fn holdsNoContent() { panic("markup: setContent needs a text, comment, doctype or instruction"); }
+fn documentNodeFixed() { panic("markup: the document's own node is not removed or moved"); }
+fn movedIntoItself() { panic("markup: a node cannot be moved into or before itself or anything below it"); }
+fn noPlaceBefore() { panic("markup: nothing goes before the document's own node or a removed node"); }
+fn textTooLong() { panic("markup: the document's text is past 4 GB"); }
+fn tooManyNodes() { panic("markup: the document has too many nodes"); }
+fn tooManyAttrs() { panic("markup: the document has too many attributes"); }
+
+/// What a read gives, and what is built: the tree, what was forgiven, and the mode used. The
+/// document owns every node; a `MarkupNode` is a view of one.
 pub struct MarkupDocument {
-  /// The top-level nodes, in document order.
-  pub nodes: MarkupNodes;
+  // The text read, then what differs from it
+  chars: String;
+  // Entry 0 is the document's own node
+  tree: TreeEntries;
+  // Entry 0 is not used
+  attrList: AttrEntries;
   /// Everything the reader forgave; empty for well-formed text.
   pub notes: MarkupNotes;
   /// Html or Xml: what Auto came to
   pub mode: MarkupMode;
 
+  /// An empty document, in Html mode, to build in.
+  pub fn init(self: &new) {
+    var tree = TreeEntries();
+    tree.push(TreeEntry(MarkupNodeKind.Document, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32));
+    var attrList = AttrEntries();
+    attrList.push(AttrEntry(0u32, 0u32, 0u32, 0u32, 0u32));
+    *self = MarkupDocument(String(), tree, attrList, MarkupNotes(), MarkupMode.Html);
+  }
+
+  // -------- looking --------
+
+  /// The document's own node, whose children are the top-level nodes, in document order.
+  pub fn top(self: &) MarkupNode inline { MarkupNode(self, 0u32) }
+
+  /// The node of this id. An id that is not of this document's nodes is a program error.
+  pub fn node(self: &, id: MarkupId) MarkupNode inline {
+    if usize.from(id.index) >= self.tree.len() { noSuchNode(); }
+    MarkupNode(self, id.index)
+  }
+
   /// The first top-level element
-  pub fn root(self: &) Option[&MarkupElement] {
-    var i = 0usize;
-    while i < nodes.len() {
-      match &nodes[i] {
-        case let Element(e) { return Some[&MarkupElement](e); }
-        else { }
-      }
-      i = i + 1usize;
+  pub fn root(self: &) Option[MarkupNode] {
+    var i = self.tree[0usize].first;
+    while i != 0u32 {
+      if self.tree[usize.from(i)].kind == MarkupNodeKind.Element { return Some[MarkupNode](MarkupNode(self, i)); }
+      i = self.tree[usize.from(i)].next;
     }
     None
   }
 
   /// Whether the reader forgave anything.
   pub fn hasNotes(self: &) bool { notes.len() > 0usize }
+
+  // -------- building --------
+
+  /// A new element named `name` (kept as given), the last child of `under`, which is an element or
+  /// the document's own node; answers its id.
+  pub fn addElement(self: &uni, under: MarkupId, name: &str) MarkupId inline {
+    self.needsParent(under.index);
+    let from = self.keep(name);
+    let to = from + u32.from(name.len);
+    MarkupId(self.addNode(MarkupNodeKind.Element, under.index, from, to, 0u32, 0u32))
+  }
+
+  /// Adds text at the end of `under`, joining a Text node already last there. Empty text adds
+  /// nothing.
+  pub fn addText(self: &uni, under: MarkupId, s: &str) inline {
+    self.needsParent(under.index);
+    self.joinText(under.index, s);
+  }
+
+  /// A comment holding s, the last child of `under`.
+  pub fn addComment(self: &uni, under: MarkupId, s: &str) inline {
+    self.addLeaf(MarkupNodeKind.Comment, under.index, s);
+  }
+
+  /// A doctype holding s (what follows `<!DOCTYPE`), the last child of `under`.
+  pub fn addDoctype(self: &uni, under: MarkupId, s: &str) inline {
+    self.addLeaf(MarkupNodeKind.Doctype, under.index, s);
+  }
+
+  /// A processing instruction holding s (what is between `<?` and `?>`), the last child of `under`.
+  pub fn addInstruction(self: &uni, under: MarkupId, s: &str) inline {
+    self.addLeaf(MarkupNodeKind.Instruction, under.index, s);
+  }
+
+  /// Sets the attribute of that name on an element: replaces the value of the first of that name,
+  /// else adds it after the others.
+  pub fn setAttr(self: &uni, id: MarkupId, name: &str, value: &str) inline {
+    self.needsElement(id.index);
+    let e = usize.from(id.index);
+    var a = self.tree[e].extra;
+    var before = 0u32;
+    while a != 0u32 {
+      let x = self.attrList[usize.from(a)];
+      if self.span(x.nameStart, x.nameStop) == name {
+        self.setValue(a, value);
+        return;
+      }
+      before = a;
+      a = x.next;
+    }
+    let nameFrom = self.keep(name);
+    let valueFrom = self.keep(value);
+    let made = self.addAttr(nameFrom, nameFrom + u32.from(name.len), valueFrom, valueFrom + u32.from(value.len));
+    if before == 0u32 { self.tree[e].extra = made; }
+    else { self.attrList[usize.from(before)].next = made; }
+  }
+
+  // -------- changing --------
+
+  /// Takes the node and all below it out of the tree. The id stays good: `node(id)` still reads it,
+  /// and `moveBefore` or `moveInto` can put it back. Removing a node already out does nothing. The
+  /// document's own node cannot be removed. Walks the parent's children to find the one before.
+  pub fn remove(self: &uni, id: MarkupId) inline {
+    self.needsMovable(id.index);
+    self.unlink(id.index);
+  }
+
+  /// Takes the node from where it is and makes it the last child of `under`, which is an element or
+  /// the document's own node, and not the node itself nor anything below it.
+  pub fn moveInto(self: &uni, under: MarkupId, id: MarkupId) inline {
+    self.needsMovable(id.index);
+    self.needsParent(under.index);
+    self.needsOutside(id.index, under.index);
+    self.unlink(id.index);
+    self.linkLast(under.index, id.index);
+  }
+
+  /// Takes the node from where it is and puts it just before `sibling`, a node that has a parent.
+  /// Neither the node itself nor anything below it can be `sibling`.
+  pub fn moveBefore(self: &uni, sibling: MarkupId, id: MarkupId) inline {
+    self.needsMovable(id.index);
+    let s = usize.from(sibling.index);
+    if s >= self.tree.len() { noSuchNode(); }
+    let parent = self.tree[s].parent;
+    if sibling.index == 0u32 || parent == detached { noPlaceBefore(); }
+    self.needsOutside(id.index, sibling.index);
+    self.unlink(id.index);
+    // found after the unlink, which may have changed what comes before sibling
+    let prev = self.previous(parent, sibling.index);
+    let n = usize.from(id.index);
+    self.tree[n].parent = parent;
+    self.tree[n].next = sibling.index;
+    if prev == 0u32 { self.tree[usize.from(parent)].first = id.index; }
+    else { self.tree[usize.from(prev)].next = id.index; }
+  }
+
+  /// Gives an element another name, kept as given. Its attributes and children stay.
+  pub fn setName(self: &uni, id: MarkupId, name: &str) inline {
+    self.needsElement(id.index);
+    let from = self.keep(name);
+    let i = usize.from(id.index);
+    self.tree[i].start = from;
+    self.tree[i].stop = from + u32.from(name.len);
+  }
+
+  /// Gives a text, comment, doctype or instruction node another text, kept as given. A text set to
+  /// "" stays a node.
+  pub fn setContent(self: &uni, id: MarkupId, text: &str) inline {
+    let i = usize.from(id.index);
+    if i >= self.tree.len() { noSuchNode(); }
+    let k = self.tree[i].kind;
+    if k == MarkupNodeKind.Element || k == MarkupNodeKind.Document { holdsNoContent(); }
+    let from = self.keep(text);
+    self.tree[i].start = from;
+    self.tree[i].stop = from + u32.from(text.len);
+    // a Text node's spare room was at the old place
+    self.tree[i].extra = 0u32;
+  }
+
+  /// Takes the attribute of that name off an element; does nothing when there is none.
+  pub fn removeAttr(self: &uni, id: MarkupId, name: &str) inline {
+    self.needsElement(id.index);
+    let e = usize.from(id.index);
+    var a = self.tree[e].extra;
+    var before = 0u32;
+    while a != 0u32 {
+      let x = self.attrList[usize.from(a)];
+      if self.span(x.nameStart, x.nameStop) == name {
+        if before == 0u32 { self.tree[e].extra = x.next; }
+        else { self.attrList[usize.from(before)].next = x.next; }
+        return;
+      }
+      before = a;
+      a = x.next;
+    }
+  }
+
+  /// Copies `node` and all below it, from any document, to be the last child of `under`, and
+  /// answers the copy's id. A document's own node is copied as its children, each added under
+  /// `under`, whose id is answered. To copy within one document, copy into another and back.
+  pub fn addCopy(self: &uni, under: MarkupId, node: MarkupNode) MarkupId {
+    self.needsParent(under.index);
+    if node.index == 0u32 {
+      // A whole document into an empty one is its text and its two lists, copied
+      if self.tree.len() == 1usize {
+        self.chars = node.doc.chars.clone();
+        self.tree = node.doc.tree.clone();
+        self.attrList = node.doc.attrList.clone();
+        return under;
+      }
+      var c = node.doc.tree[0usize].first;
+      while c != 0u32 {
+        self.copyTree(under.index, node.doc, c);
+        c = node.doc.tree[usize.from(c)].next;
+      }
+      return under;
+    }
+    MarkupId(self.copyTree(under.index, node.doc, node.index))
+  }
+
+  // -------- the store --------
+
+  // The text of a range
+  fn span(self: &'a, from: u32, to: u32) &'a str inline {
+    let b: &Array[u8] = self.chars.view();
+    &b[usize.from(from)..<usize.from(to)] as &str
+  }
+
+  fn needsParent(self: &, i: u32) inline {
+    if usize.from(i) >= self.tree.len() { noSuchNode(); }
+    let k = self.tree[usize.from(i)].kind;
+    if k != MarkupNodeKind.Element && k != MarkupNodeKind.Document { holdsNoNodes(); }
+  }
+
+  fn needsElement(self: &, i: u32) inline {
+    if usize.from(i) >= self.tree.len() || self.tree[usize.from(i)].kind != MarkupNodeKind.Element { notAnElement(); }
+  }
+
+  fn needsMovable(self: &, i: u32) inline {
+    if usize.from(i) >= self.tree.len() { noSuchNode(); }
+    if i == 0u32 { documentNodeFixed(); }
+  }
+
+  // Panics when 'at' is the node i or anything below it
+  fn needsOutside(self: &, i: u32, at: u32) {
+    var up = at;
+    while up != 0u32 && up != detached {
+      if up == i { movedIntoItself(); }
+      up = self.tree[usize.from(up)].parent;
+    }
+  }
+
+  // The child of parent just before its child i; 0 when i is the first
+  fn previous(self: &, parent: u32, i: u32) u32 {
+    var prev = 0u32;
+    var c = self.tree[usize.from(parent)].first;
+    while c != i {
+      prev = c;
+      c = self.tree[usize.from(c)].next;
+    }
+    prev
+  }
+
+  // Takes node i, not the document's, out of its parent's children; nothing when it is out already
+  fn unlink(self: &uni, i: u32) {
+    let n = usize.from(i);
+    let parent = self.tree[n].parent;
+    if parent == detached { return; }
+    let prev = self.previous(parent, i);
+    let next = self.tree[n].next;
+    let p = usize.from(parent);
+    if prev == 0u32 { self.tree[p].first = next; }
+    else { self.tree[usize.from(prev)].next = next; }
+    if next == 0u32 { self.tree[p].last = prev; }
+    self.tree[n].parent = detached;
+    self.tree[n].next = 0u32;
+  }
+
+  // Makes node i, which is in no list of children, the last child of parent
+  fn linkLast(self: &uni, parent: u32, i: u32) inline {
+    let p = usize.from(parent);
+    let last = self.tree[p].last;
+    if last == 0u32 { self.tree[p].first = i; }
+    else { self.tree[usize.from(last)].next = i; }
+    self.tree[p].last = i;
+    self.tree[usize.from(i)].parent = parent;
+  }
+
+  // Appends s to the text; answers where it starts
+  fn keep(self: &uni, s: &Array[u8]) u32 inline {
+    let at = self.chars.len();
+    if at + s.len > markupLimit { textTooLong(); }
+    self.chars.appendBytes(s);
+    u32.from(at)
+  }
+
+  // A new node, linked as the last child of parent; answers its index
+  fn addNode(self: &uni, kind: MarkupNodeKind, parent: u32, from: u32, to: u32, line: u32, column: u32) u32 inline {
+    let n = self.tree.len();
+    if n >= markupLimit { tooManyNodes(); }
+    let i = u32.from(n);
+    self.tree.push(TreeEntry(kind, parent, 0u32, 0u32, 0u32, from, to, 0u32, line, column));
+    self.linkLast(parent, i);
+    i
+  }
+
+  // A new attribute entry, linked to nothing yet; answers its index
+  fn addAttr(self: &uni, nameStart: u32, nameStop: u32, valueStart: u32, valueStop: u32) u32 inline {
+    let n = self.attrList.len();
+    if n >= markupLimit { tooManyAttrs(); }
+    self.attrList.push(AttrEntry(nameStart, nameStop, valueStart, valueStop, 0u32));
+    u32.from(n)
+  }
+
+  fn addLeaf(self: &uni, kind: MarkupNodeKind, under: u32, s: &str) inline {
+    self.needsParent(under);
+    let from = self.keep(s);
+    self.addNode(kind, under, from, from + u32.from(s.len), 0u32, 0u32);
+  }
+
+  // Writes value over the old one of attribute a when it fits there, else at the end of the text
+  fn setValue(self: &uni, a: u32, value: &str) {
+    let i = usize.from(a);
+    let x = self.attrList[i];
+    let v: &Array[u8] = value;
+    if v.len <= usize.from(x.valueStop - x.valueStart) {
+      let w = (&uni self.chars).viewUni();
+      var k = 0usize;
+      while k < v.len { w[usize.from(x.valueStart) + k] = v[k]; k = k + 1usize; }
+      self.attrList[i].valueStop = x.valueStart + u32.from(v.len);
+    }
+    else {
+      let from = self.keep(value);
+      self.attrList[i].valueStart = from;
+      self.attrList[i].valueStop = from + u32.from(v.len);
+    }
+  }
+
+  // Adds the bytes s, which are not in the text, under parent, to the Text node already last there
+  // if there is one. A Text node at the end of the text grows in place; one that is not is moved
+  // there once with room for as much again, so adding by turns to two nodes stays linear
+  fn joinText(self: &uni, parent: u32, s: &Array[u8]) {
+    if s.len == 0usize { return; }
+    let last = self.tree[usize.from(parent)].last;
+    if last == 0u32 || self.tree[usize.from(last)].kind != MarkupNodeKind.Text {
+      let from = self.keep(s);
+      self.addNode(MarkupNodeKind.Text, parent, from, from + u32.from(s.len), 0u32, 0u32);
+      return;
+    }
+    let l = usize.from(last);
+    let start = usize.from(self.tree[l].start);
+    let stop = usize.from(self.tree[l].stop);
+    let room = usize.from(self.tree[l].extra);
+    let want = stop - start + s.len;
+    if want <= room {
+      let w = (&uni self.chars).viewUni();
+      var k = 0usize;
+      while k < s.len { w[stop + k] = s[k]; k = k + 1usize; }
+    }
+    else if room == 0usize && stop == self.chars.len() {
+      self.keep(s);
+    }
+    else {
+      let from = self.chars.len();
+      if from + 2usize * want > markupLimit { textTooLong(); }
+      var k = start;
+      while k < stop { self.chars.appendByte(self.chars[k]); k = k + 1usize; }
+      self.chars.appendBytes(s);
+      // The free part is bytes of the text, so that what is kept next goes after it
+      self.chars.padEnd(from + 2usize * want, 0u8);
+      self.tree[l].start = u32.from(from);
+      self.tree[l].stop = u32.from(from + want);
+      self.tree[l].extra = u32.from(2usize * want);
+      return;
+    }
+    self.tree[l].stop = u32.from(stop + s.len);
+  }
+
+  // A copy of one node of 'from' (not of its children), the last child of parent
+  fn copyNode(self: &uni, parent: u32, from: &MarkupDocument, i: u32) u32 {
+    let e = from.tree[usize.from(i)];
+    let at = self.keep(from.span(e.start, e.stop));
+    let made = self.addNode(e.kind, parent, at, at + (e.stop - e.start), e.line, e.column);
+    if e.kind != MarkupNodeKind.Element { return made; }
+    var a = e.extra;
+    var before = 0u32;
+    while a != 0u32 {
+      let x = from.attrList[usize.from(a)];
+      let nameFrom = self.keep(from.span(x.nameStart, x.nameStop));
+      let valueFrom = self.keep(from.span(x.valueStart, x.valueStop));
+      let copied = self.addAttr(nameFrom, nameFrom + (x.nameStop - x.nameStart), valueFrom,
+                                valueFrom + (x.valueStop - x.valueStart));
+      if before == 0u32 { self.tree[usize.from(made)].extra = copied; }
+      else { self.attrList[usize.from(before)].next = copied; }
+      before = copied;
+      a = x.next;
+    }
+    made
+  }
+
+  // A copy of the node 'root' of 'from' and all below it, the last child of parent. Walks the source
+  // by its links, keeping the copy of the parent of the node at hand
+  fn copyTree(self: &uni, parent: u32, from: &MarkupDocument, root: u32) u32 {
+    let top = self.copyNode(parent, from, root);
+    var src = from.following(root, root);
+    var srcParent = root;
+    var dest = top;
+    if from.tree[usize.from(root)].first == 0u32 { return top; }
+    while src != 0u32 {
+      let p = from.tree[usize.from(src)].parent;
+      while srcParent != p {
+        srcParent = from.tree[usize.from(srcParent)].parent;
+        dest = self.tree[usize.from(dest)].parent;
+      }
+      let made = self.copyNode(dest, from, src);
+      if from.tree[usize.from(src)].first != 0u32 {
+        srcParent = src;
+        dest = made;
+      }
+      src = from.following(root, src);
+    }
+    top
+  }
+
+  // The node after 'at' in document order among those below 'root'; 0 when there are no more
+  fn following(self: &, root: u32, at: u32) u32 inline {
+    let first = self.tree[usize.from(at)].first;
+    if first != 0u32 { return first; }
+    var i = at;
+    while i != root {
+      let next = self.tree[usize.from(i)].next;
+      if next != 0u32 { return next; }
+      i = self.tree[usize.from(i)].parent;
+    }
+    0u32
+  }
+}
+
+// -------- views --------
+
+/// One attribute, borrowed from its document; a valueless one has the value ""
+pub struct MarkupAttr['a] is Copy {
+  /// The attribute's name, as written.
+  pub name: &'a str;
+  /// The attribute's value, with entities decoded.
+  pub value: &'a str;
+}
+
+/// The attributes of an element, one at a time, in the order written; what `MarkupNode.attrs` answers.
+pub struct MarkupAttrs['a] is Iterator[MarkupAttr] {
+  doc: &'a MarkupDocument;
+  at: u32;
+
+  /// The next attribute; None when there are no more.
+  pub fn next(self: &mut) Option[MarkupAttr['a]] inline {
+    if self.at == 0u32 { return None; }
+    let x = self.doc.attrList[usize.from(self.at)];
+    self.at = x.next;
+    Some[MarkupAttr](MarkupAttr(self.doc.span(x.nameStart, x.nameStop), self.doc.span(x.valueStart, x.valueStop)))
+  }
+}
+
+/// The children of a node, one at a time, in document order; what `MarkupNode.children` answers.
+pub struct MarkupNodes['a] is Iterator[MarkupNode] {
+  doc: &'a MarkupDocument;
+  at: u32;
+
+  /// The next child; None when there are no more.
+  pub fn next(self: &mut) Option[MarkupNode['a]] inline {
+    if self.at == 0u32 { return None; }
+    let i = self.at;
+    self.at = self.doc.tree[usize.from(i)].next;
+    Some[MarkupNode](MarkupNode(self.doc, i))
+  }
+}
+
+/// One node of a document: a small value that borrows the document. Copy it and pass it as it is.
+pub struct MarkupNode['a] is Copy {
+  doc: &'a MarkupDocument;
+  index: u32;
+
+  /// What the node is.
+  pub fn kind(self: &) MarkupNodeKind inline { self.doc.tree[usize.from(self.index)].kind }
+
+  /// Whether this is a Text node.
+  pub fn isText(self: &) bool inline { self.kind() == MarkupNodeKind.Text }
+  /// Whether this is an Element node.
+  pub fn isElement(self: &) bool inline { self.kind() == MarkupNodeKind.Element }
+  /// Whether this is a Comment node.
+  pub fn isComment(self: &) bool inline { self.kind() == MarkupNodeKind.Comment }
+
+  /// The node's id, which holds no borrow, for building on the document.
+  pub fn id(self: &) MarkupId inline { MarkupId(self.index) }
+
+  /// The text of a Text node; None for any other kind.
+  pub fn asText(self: &) Option[&'a str] inline {
+    let e = self.doc.tree[usize.from(self.index)];
+    if e.kind != MarkupNodeKind.Text { return None; }
+    Some[&str](self.doc.span(e.start, e.stop))
+  }
+
+  /// An element's tag name, with any namespace prefix, lower case when read in Html mode; "" for
+  /// any other kind.
+  pub fn name(self: &) &'a str inline {
+    let e = self.doc.tree[usize.from(self.index)];
+    if e.kind != MarkupNodeKind.Element { return ""; }
+    self.doc.span(e.start, e.stop)
+  }
+
+  /// The text of a comment, doctype or instruction node; "" for any other kind (a Text node's is
+  /// `asText`).
+  pub fn content(self: &) &'a str inline {
+    let e = self.doc.tree[usize.from(self.index)];
+    if e.kind != MarkupNodeKind.Comment && e.kind != MarkupNodeKind.Doctype &&
+       e.kind != MarkupNodeKind.Instruction { return ""; }
+    self.doc.span(e.start, e.stop)
+  }
+
+  /// The value of the first attribute of that name; None when there is none, and for a node that
+  /// is not an element.
+  pub fn attr(self: &, name: &str) Option[&'a str] inline {
+    var it = self.attrs();
+    while true {
+      match it.next() {
+        case let Some(a) { if a.name == name { return Some[&str](a.value); } }
+        case is None { break; }
+      }
+    }
+    None
+  }
+
+  /// Whether the element has an attribute of that name.
+  pub fn hasAttr(self: &, name: &str) bool inline {
+    var it = self.attrs();
+    while true {
+      match it.next() {
+        case let Some(a) { if a.name == name { return true; } }
+        case is None { break; }
+      }
+    }
+    false
+  }
+
+  /// The attributes, in the order written; none for a node that is not an element.
+  pub fn attrs(self: &) MarkupAttrs['a] inline {
+    let e = self.doc.tree[usize.from(self.index)];
+    MarkupAttrs(self.doc, if e.kind == MarkupNodeKind.Element {e.extra} else {0u32})
+  }
+
+  /// The children, in document order.
+  pub fn children(self: &) MarkupNodes['a] inline {
+    MarkupNodes(self.doc, self.doc.tree[usize.from(self.index)].first)
+  }
+
+  /// How many children; counted each time asked
+  pub fn len(self: &) usize inline {
+    var count = 0usize;
+    var i = self.doc.tree[usize.from(self.index)].first;
+    while i != 0u32 {
+      count = count + 1usize;
+      i = self.doc.tree[usize.from(i)].next;
+    }
+    count
+  }
+
+  /// The child at index i; None past the end.
+  pub fn at(self: &, i: usize) Option[MarkupNode['a]] inline {
+    var c = self.doc.tree[usize.from(self.index)].first;
+    var k = 0usize;
+    while c != 0u32 {
+      if k == i { return Some[MarkupNode](MarkupNode(self.doc, c)); }
+      c = self.doc.tree[usize.from(c)].next;
+      k = k + 1usize;
+    }
+    None
+  }
+
+  /// The elements below this node named name, in document order, depth first
+  pub fn findAll(self: &, name: &str) MarkupFind['a] {
+    MarkupFind(self.doc, self.index, self.index, false, String.from(name))
+  }
+
+  /// The first element below this node named name, in document order
+  pub fn first(self: &, name: &str) Option[MarkupNode['a]] {
+    var it = self.findAll(name);
+    it.next()
+  }
+
+  /// All the text at and below this node, joined, in document order
+  pub fn text(self: &) String {
+    var out = String();
+    match self.asText() {
+      case let Some(s) { out.append(s); }
+      case is None { }
+    }
+    var i = self.doc.following(self.index, self.index);
+    while i != 0u32 {
+      let e = self.doc.tree[usize.from(i)];
+      if e.kind == MarkupNodeKind.Text { out.append(self.doc.span(e.start, e.stop)); }
+      i = self.doc.following(self.index, i);
+    }
+    out
+  }
+
+  /// Whether this is one of HTML's void elements (no content, no end tag): never in Xml mode
+  pub fn isVoid(self: &, mode: MarkupMode) bool {
+    if mode == MarkupMode.Xml { return false; }
+    isVoidName(self.name())
+  }
+
+  /// Line of an element's start tag, from 1; 0 for a node built by hand, and for one that is not
+  /// an element.
+  pub fn line(self: &) u32 inline { self.doc.tree[usize.from(self.index)].line }
+
+  /// Column of an element's start tag in bytes, from 1; 0 as for `line`.
+  pub fn column(self: &) u32 inline { self.doc.tree[usize.from(self.index)].column }
+}
+
+/// The elements below a node that have a name, one at a time, in document
+/// order; what `MarkupNode.findAll` answers
+pub struct MarkupFind['a] is Iterator[MarkupNode] {
+  doc: &'a MarkupDocument;
+  root: u32;
+  // The last node looked at
+  at: u32;
+  done: bool;
+  name: String;
+
+  /// The next matching element; None when there are no more.
+  pub fn next(self: &mut) Option[MarkupNode['a]] inline {
+    while !self.done {
+      let n = self.doc.following(self.root, self.at);
+      if n == 0u32 { self.done = true; return None; }
+      self.at = n;
+      let e = self.doc.tree[usize.from(n)];
+      if e.kind == MarkupNodeKind.Element && self.doc.span(e.start, e.stop) == self.name.view() {
+        return Some[MarkupNode](MarkupNode(self.doc, n));
+      }
+    }
+    None
+  }
 }
 
 // -------- helpers --------
-
-// Adds text to the end of a list of nodes, joining it to a Text node already last. The bytes are text
-// (a '&str' goes in as it is): a run of the input is copied once into the tree, with no String made first
-fn addTextTo(nodes: &uni MarkupNodes, s: &Array[u8]) {
-  if s.len == 0usize { return; }
-  if nodes.len() > 0usize {
-    let last = nodes.len() - 1usize;
-    match &uni nodes[last] {
-      case var Text(t) {
-        t.appendBytes(s);
-        return;
-      }
-      else { }
-    }
-  }
-  nodes.push(MarkupNode.Text(String.fromBytes(s)));
-}
-
-// The text below an element, in document order. No recursion, so a tree nested as deep as 'maxDepth'
-// allows costs memory, not the stack: a list of the elements being walked and the next child of each.
-fn collectText(root: &MarkupElement) String {
-  var out = String();
-  var open = List[&MarkupElement]();
-  var next = List[usize]();
-  open.push(root);
-  next.push(0usize);
-  while open.len() > 0usize {
-    let top = open.len() - 1usize;
-    let cur = open[top];
-    let i = next[top];
-    if i >= cur.children.len() {
-      open.pop();
-      next.pop();
-      continue;
-    }
-    next[top] = i + 1usize;
-    match &cur.children[i] {
-      case let Text(s) { out.append(s.view()); }
-      case let Element(c) {
-        open.push(c);
-        next.push(0usize);
-      }
-      else { }
-    }
-  }
-  out
-}
 
 // HTML's void elements, which have no content and no end tag
 fn isVoidName(n: &str) bool {

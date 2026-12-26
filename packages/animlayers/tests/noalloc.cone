@@ -1,0 +1,71 @@
+// LayerStack.compose allocates nothing once 'out' has the base's count: the C allocator counted across the calls.
+
+mod noalloc;
+
+import testing use *;
+import libc;
+import collections use *;
+import geomath use *;
+import bonepose use *;
+import animlayers use *;
+
+var mallocs: Atomic[u64];
+
+fn @initpure init() {
+  mallocs = Atomic[u64].of(0u64);
+}
+
+extern {
+  #if #os == .windows {
+    fn @c("_malloc_base") winMalloc(size: usize) *u8;
+    fn @c("_calloc_base") winCalloc(n: usize, size: usize) *u8;
+    fn @c("_realloc_base") winRealloc(p: *u8, size: usize) *u8;
+  }
+  #elif #os == .macos {
+    fn @c("malloc_default_zone") macZone() *u8;
+    fn @c("malloc_zone_malloc") macMalloc(zone: *u8, size: usize) *u8;
+    fn @c("malloc_zone_calloc") macCalloc(zone: *u8, n: usize, size: usize) *u8;
+    fn @c("malloc_zone_realloc") macRealloc(zone: *u8, p: *u8, size: usize) *u8;
+  }
+  #else {
+    fn @c("__libc_malloc") lxMalloc(size: usize) *u8;
+    fn @c("__libc_calloc") lxCalloc(n: usize, size: usize) *u8;
+    fn @c("__libc_realloc") lxRealloc(p: *u8, size: usize) *u8;
+  }
+}
+
+pub fn @c("malloc") countMalloc(size: usize) *u8 trust {
+  mallocs.add(1u64);
+  #if #os == .windows {winMalloc(size)} #elif #os == .macos {macMalloc(macZone(), size)} #else {lxMalloc(size)}
+}
+
+pub fn @c("calloc") countCalloc(n: usize, size: usize) *u8 trust {
+  mallocs.add(1u64);
+  #if #os == .windows {winCalloc(n, size)} #elif #os == .macos {macCalloc(macZone(), n, size)} #else {lxCalloc(n, size)}
+}
+
+pub fn @c("realloc") countRealloc(p: *u8, size: usize) *u8 trust {
+  mallocs.add(1u64);
+  #if #os == .windows {winRealloc(p, size)} #elif #os == .macos {macRealloc(macZone(), p, size)} #else {lxRealloc(p, size)}
+}
+
+fn main() i32 {
+  let s = humanoid(1.75);
+  let base = s.restPose();
+  var stack = LayerStack.make(&s);
+  let lean = stack.addAdditive("lean", BoneMask.all(s.boneCount(), 1.));
+  let wave = stack.addOverride("wave", BoneMask.all(s.boneCount(), 0.5), &base);
+  var delta = Pose.make(s.boneCount());
+  deltaRotate(&uni delta, CHEST, Quat.angleAxis(0.2, Vec3(1., 0., 0.)));
+  stack.setPose(lean, delta);
+  var out = Pose();
+  let before = mallocs.load();
+  stack.compose(&base, &uni out);
+  let first = mallocs.load();
+  stack.compose(&base, &uni out);
+  stack.compose(&base, &uni out);
+  let later = mallocs.load();
+  expectBool(first > before, true, "the counter sees the first compose make out's blocks");
+  expectInt(i64.from(later - first), 0, "compose allocates nothing once out has the count");
+  done()
+}
