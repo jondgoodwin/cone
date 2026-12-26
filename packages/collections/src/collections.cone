@@ -425,7 +425,8 @@ pub struct List[T] is trust Default, ShapeChanging, Sendable, Hash if T is Eq &&
     if n > 0usize {
       let room = blockRoom[T](region, n);
       #if #defined("MEMSTATS") { msAsk(msListKind(), mem.sizeof[T]()); }
-      ptr = blockGrow[T](region, ptr, 0usize, n);
+      // Its first block is asked for as one ('allocate'), not as a resize of nothing
+      ptr = blockNew[T](region, n);
       #if #defined("MEMSTATS") { msAsk(0u32, 0usize); }
       cap = room;
       #if #defined("MEMSTATS") { memListMake(mem.sizeof[T](), room, ptr as usize); }
@@ -2544,39 +2545,15 @@ pub struct String is Default, ShapeChanging, Hash, CarriesRegion, Serialize, Des
 
   /// Add an unsigned integer in decimal, as `appendInt` adds a signed one
   pub fn appendUInt(self: &mut, n: u64) {
-    // The length from the highest set bit (1233/4096 of a digit per bit, one less where n is under the
-    // power of ten that names), so no loop and no divide comes before the digits are written.
-    // (n | 1 for the length of 0, which is one digit; it never moves n over a power of ten, which is even.)
-    let m = n | 1u64;
-    let bits = 64u32 - m.leadingZeros();
-    let guess = usize.from((bits * 1233u32) >> 12u32);
-    let count = guess + 1usize - usize.from(m < powersOfTen[guess]);
-    // One reserve: room for the digits and the NUL. Every store below is inside it: the digits
-    // fill exactly buf.used .. buf.used + count. (Not a flat 21: a reserve past what is needed
-    // doubles a buffer that has just filled to its brim.)
+    // The digits and their count are core's (decimalLen, writeDecimal).
+    let count = decimalLen(n);
+    // One reserve: room for the digits and the NUL. The digits fill exactly buf.used .. buf.used + count.
+    // (Not a flat 21: a reserve past what is needed doubles a buffer that has just filled to its brim.)
     // (Room already there, the usual case, costs one comparison and no call.)
     if buf.cap - buf.used <= count { strOn(); buf.reserve(count + 1usize); strOff(); }
-    var at = buf.ptr + buf.used + count;
-    let nul = at;
-    var rest = n;
-    // Eight digits to a step, last first: the remainder of a divide by 10^8 is written while the quotient goes on
-    while rest >= 100000000u64 {
-      let q = rest / 100000000u64;
-      at = at - 8usize;
-      digits8(at, u32.from(rest - q * 100000000u64));
-      rest = q;
-    }
-    // Under eight digits left, two to a step
-    var low = u32.from(rest);
-    while low >= 100u32 {
-      let q = low / 100u32;
-      at = at - 2usize;
-      storeWord2(at, digitPairs[usize.from(low - q * 100u32)]);
-      low = q;
-    }
-    if low >= 10u32 { storeWord2(at - 2usize, digitPairs[usize.from(low)]); }
-    else { trust mem.writeRaw(at - 1usize, u8.from(low) + '0'); }
-    trust mem.writeRaw(nul, 0u8);
+    let at = buf.ptr + buf.used;
+    trust writeDecimal(at, n, count);
+    trust mem.writeRaw(at + count, 0u8);
     buf.used = buf.used + count;
   }
 
@@ -2899,39 +2876,6 @@ fn loadWord2(p: *u8) u16 inline {
 fn storeWord2(p: *u8, v: u16) inline {
   var g = v;
   trust mem.moveRaw[u8](p, (&uni g) as *u8, 2usize);
-}
-
-// The two digit characters of each number 0..99 as one little-endian u16 (the tens character in the low byte), so
-// `appendUInt` writes two digits with one store: entry i is (48 + i / 10) | ((48 + i % 10) << 8)
-let digitPairs: Array[u16, 100] = [
-  0x3030u16, 0x3130u16, 0x3230u16, 0x3330u16, 0x3430u16, 0x3530u16, 0x3630u16, 0x3730u16, 0x3830u16, 0x3930u16,
-  0x3031u16, 0x3131u16, 0x3231u16, 0x3331u16, 0x3431u16, 0x3531u16, 0x3631u16, 0x3731u16, 0x3831u16, 0x3931u16,
-  0x3032u16, 0x3132u16, 0x3232u16, 0x3332u16, 0x3432u16, 0x3532u16, 0x3632u16, 0x3732u16, 0x3832u16, 0x3932u16,
-  0x3033u16, 0x3133u16, 0x3233u16, 0x3333u16, 0x3433u16, 0x3533u16, 0x3633u16, 0x3733u16, 0x3833u16, 0x3933u16,
-  0x3034u16, 0x3134u16, 0x3234u16, 0x3334u16, 0x3434u16, 0x3534u16, 0x3634u16, 0x3734u16, 0x3834u16, 0x3934u16,
-  0x3035u16, 0x3135u16, 0x3235u16, 0x3335u16, 0x3435u16, 0x3535u16, 0x3635u16, 0x3735u16, 0x3835u16, 0x3935u16,
-  0x3036u16, 0x3136u16, 0x3236u16, 0x3336u16, 0x3436u16, 0x3536u16, 0x3636u16, 0x3736u16, 0x3836u16, 0x3936u16,
-  0x3037u16, 0x3137u16, 0x3237u16, 0x3337u16, 0x3437u16, 0x3537u16, 0x3637u16, 0x3737u16, 0x3837u16, 0x3937u16,
-  0x3038u16, 0x3138u16, 0x3238u16, 0x3338u16, 0x3438u16, 0x3538u16, 0x3638u16, 0x3738u16, 0x3838u16, 0x3938u16,
-  0x3039u16, 0x3139u16, 0x3239u16, 0x3339u16, 0x3439u16, 0x3539u16, 0x3639u16, 0x3739u16, 0x3839u16, 0x3939u16
-];
-// 10^i for i from 0 to 19, for the digit count of a u64
-let powersOfTen: Array[u64, 20] = [
-  1u64, 10u64, 100u64, 1000u64, 10000u64, 100000u64, 1000000u64, 10000000u64, 100000000u64, 1000000000u64,
-  10000000000u64, 100000000000u64, 1000000000000u64, 10000000000000u64, 100000000000000u64, 1000000000000000u64,
-  10000000000000000u64, 100000000000000000u64, 1000000000000000000u64, 10000000000000000000u64
-];
-
-// Eight decimal digits of v (under 10^8, with its leading zeros) at p .. p + 8, as four pair stores
-fn digits8(p: *u8, v: u32) inline {
-  let hi = v / 10000u32;
-  let lo = v - hi * 10000u32;
-  let h1 = hi / 100u32;
-  let l1 = lo / 100u32;
-  storeWord2(p, digitPairs[usize.from(h1)]);
-  storeWord2(p + 2usize, digitPairs[usize.from(hi - h1 * 100u32)]);
-  storeWord2(p + 4usize, digitPairs[usize.from(l1)]);
-  storeWord2(p + 6usize, digitPairs[usize.from(lo - l1 * 100u32)]);
 }
 
 // Set bucket i's control byte, and its copy past the end if it is among the first 8.
