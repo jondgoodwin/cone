@@ -1,0 +1,103 @@
+// decodePng works while the buffers a peer's bytes may take are all held, for
+// a PNG that is interlaced and one that is not, and for one whose data is
+// longer than a piece of the decoder's input. The pictures of
+// tests/data/pngzoo.bin (see pngzoo.cone) are each half plain, half Adam7.
+
+mod netfull;
+
+import testing use *;
+import collections use *;
+import imagedecode use *;
+import iobuf use IoBuf;
+import fs;
+import path use Path;
+
+// Every buffer the pool will lend for a peer's bytes
+fn holdNetwork(held: &uni List[IoBuf]) {
+  while true {
+    match IoBuf.tryMake(65536usize) {
+      case var Some(b) { held.push(b); }
+      case is None[IoBuf] { return; }
+    }
+  }
+}
+
+fn le16(s: &String, at: usize) usize { usize.from(s[at]) + usize.from(s[at + 1usize]) * 256usize }
+
+// Decodes the records of the zoo whose PNG has the given interlace method
+fn zoo(data: &String, interlaced: u8) {
+  let count = le16(data, 0usize);
+  var at = 4usize;
+  var r = 0usize;
+  var seen = 0usize;
+  var wrong = 0usize;
+  while r < count {
+    let w = le16(data, at);
+    let h = le16(data, at + 2usize);
+    let depth = usize.from(data[at + 4usize]);
+    let pngLen = le16(data, at + 6usize) + le16(data, at + 8usize) * 65536usize;
+    at += 10usize;
+    let png = &data.view().bytes()[at..<at + pngLen];
+    at += pngLen;
+    let expected = at;
+    at += w * h * 4usize * (depth / 8usize);
+    r += 1usize;
+    // IHDR's last byte, after the signature (8), the chunk's length and tag (8) and 12 bytes of IHDR
+    if png[28usize] != interlaced { continue; }
+    seen += 1usize;
+    match decodePng(png) {
+      case let Ok(ok) {
+        var i = 0usize;
+        while i < w * h * 4usize {
+          let want = if depth == 16usize {u32.from(data[expected + i * 2usize]) * 256u32 + u32.from(data[expected + i * 2usize + 1usize])}
+            else {u32.from(data[expected + i])};
+          let got = if depth == 16usize {u32.from(*ok.pixels16[i])} else {u32.from(*ok.pixels8[i])};
+          if want != got { wrong += 1usize; break; }
+          i += 1usize;
+        }
+      }
+      case let Err(e) { wrong += 1usize; }
+    }
+  }
+  expect(seen > 0usize, "the zoo has such pictures");
+  expectInt(i64.from(wrong), 0i64, "pictures refused or decoded to other pixels");
+}
+
+// A picture of noise, whose compressed data is several pieces long
+fn noise() Raster {
+  var r = Raster();
+  r.width = 300;
+  r.height = 300;
+  r.depth = 8;
+  r.hasAlpha = true;
+  var seed = 7u64;
+  var i = 0usize;
+  while i < 360000usize {
+    seed = (seed * 1103515245u64 + 12345u64) & 0x7FFFFFFFu64;
+    r.pixels8.push(u8.from((seed >> 16u64) & 255u64));
+    i += 1usize;
+  }
+  r
+}
+
+fn main() i32 {
+  let path = Path.from("../../../../tests/data/pngzoo.bin");
+  var data = String();
+  match fs.readFile(&path) {
+    case var Ok(ok) { data <-> ok; }
+    case let Err(e) { expect(false, "the data file is there"); return done(); }
+  }
+  let r = noise();
+  let png = encodePng(&r, 6);
+  expect(png.len() > 131072usize, "the data is several pieces long");
+  var held = List[IoBuf]();
+  holdNetwork(&uni held);
+  expect(held.len() > 0usize, "the network's part is held");
+  zoo(&data, 0u8);
+  zoo(&data, 1u8);
+  match decodePng(png.view()) {
+    case let Ok(got) { expect(got.pixels8.view() == r.pixels8.view(), "the long picture's pixels"); }
+    case let Err(e) { expect(false, "the long picture decodes"); }
+  }
+  done()
+}

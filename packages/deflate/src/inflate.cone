@@ -346,8 +346,9 @@ pub struct Inflater {
   /// input past about the pool's bound fails the stream with TooLarge rather
   /// than panicking; feeding in pieces and pulling between
   /// keeps the held input small. After a failure, feed does nothing.
-  pub fn feed(self: &uni, chunk: &Array[u8]) {
+  pub fn feedSlice overload feed(self: &uni, chunk: &Array[u8]) {
     if failed { return; }
+    // Not IoBuf(n): a server's streams depend on the refusal
     // The room left in the last segment first, then buffers of at most 1 MiB for the rest
     var at = bi.rd.appendLast(chunk);
     while at < chunk.len {
@@ -364,6 +365,19 @@ pub struct Inflater {
         }
       }
     }
+  }
+
+  /// Appends the bytes a buffer holds, taking the buffer: nothing is copied,
+  /// except that a small one may be joined to the input already held.
+  ///
+  /// The caller chose which part of the buffer pool it came from, so this is
+  /// never refused: a program's own bytes go in an `IoBuf(n)`, which does not
+  /// depend on what a peer's buffers have used. Otherwise as `feed` of a
+  /// slice; after a failure it does nothing.
+  pub fn feedBuf overload feed(self: &uni, buf: IoBuf) {
+    if failed { return; }
+    // The Reader was made with no bound, so it takes every buffer
+    _ = bi.rd.push(buf);
   }
 
   /// Says that no more input will come: what is still waiting in the decoder
