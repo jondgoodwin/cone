@@ -62,43 +62,44 @@ fn leaf(tag: &str, s: &str) String {
   out
 }
 
-fn dumpNode(n: &MarkupNode, depth: usize) String {
+fn dumpNode(n: MarkupNode, depth: usize) String {
   var out = spaces(depth);
-  match n {
-    case let Text(s) { let t = leaf("T", s.view()); out.append(t.view()); }
-    case let Comment(s) { let t = leaf("C", s.view()); out.append(t.view()); }
-    case let Doctype(s) { let t = leaf("D", s.view()); out.append(t.view()); }
-    case let Instruction(s) { let t = leaf("I", s.view()); out.append(t.view()); }
-    case let Element(e) {
+  match n.kind() {
+    case is Text {
+      match n.asText() {
+        case let Some(s) { let t = leaf("T", s); out.append(t.view()); }
+        case is None { out.append("?text\n"); }
+      }
+    }
+    case is Comment { let t = leaf("C", n.content()); out.append(t.view()); }
+    case is Doctype { let t = leaf("D", n.content()); out.append(t.view()); }
+    case is Instruction { let t = leaf("I", n.content()); out.append(t.view()); }
+    case is Element {
       out.append("<");
-      out.append(e.name.view());
-      var a = 0usize;
-      while a < e.attrs.len() {
-        let ev = esc(e.attrs[a].value.view());
+      out.append(n.name());
+      each a in n.attrs() {
+        let ev = esc(a.value);
         out.append(" ");
-        out.append(e.attrs[a].name.view());
+        out.append(a.name);
         out.append("=[");
         out.append(ev.view());
         out.append("]");
-        a = a + 1usize;
       }
       out.append(">\n");
-      var c = 0usize;
-      while c < e.children.len() {
-        let sub = dumpNode(&e.children[c], depth + 1usize);
+      each c in n.children() {
+        let sub = dumpNode(c, depth + 1usize);
         out.append(sub.view());
-        c = c + 1usize;
       }
     }
+    case is Document { out.append("?document\n"); }
   }
   out
 }
 
 fn dumpDoc(doc: &MarkupDocument) String {
   var out = String();
+  each n in doc.top().children() { let t = dumpNode(n, 0usize); out.append(t.view()); }
   var i = 0usize;
-  while i < doc.nodes.len() { let t = dumpNode(&doc.nodes[i], 0usize); out.append(t.view()); i = i + 1usize; }
-  i = 0usize;
   while i < doc.notes.len() {
     let nt = &doc.notes[i];
     out.append("! ");
@@ -249,6 +250,12 @@ fn main() i32 {
   html("dup attr", "<a id=1 id=2></a>", "<a id=[1]>\n! DuplicateAttribute 1:9 id\n");
   html("equals first", "<a =x></a>", "<a x=[]>\n! BadName 1:4\n");
 
+  // ---- decoded pieces joined into one Text, and a name put in lower case ----
+  html("joined pieces", "<p>a&amp;b</x>c</y>d<![CDATA[e]]>&lt;f< g</p>",
+       "<p>\n  T[a&bcde<f< g]\n! StrayEndTag 1:11 x\n! StrayEndTag 1:16 y\n! StrayLessThan 1:39\n");
+  html("dup attr upper", "<A HREF=1 href=2 Title='&lt;'>x</a>",
+       "<a href=[1] title=[<]>\n  T[x]\n! DuplicateAttribute 1:11 href\n");
+
   // ---- Xml ----
   xml("xml basic", "<?xml version=\"1.0\"?><root a='1'><item/><item>x</item><br></root>",
       "I[xml version=\"1.0\"]\n<root a=[1]>\n  <item>\n  <item>\n    T[x]\n  <br>\n! Unclosed 1:59 br\n");
@@ -291,12 +298,12 @@ fn main() i32 {
     case let Ok(doc) {
       match doc.root() {
         case let Some(r) {
-          expectInt(i64.from(r.line), 1i64, "root line");
-          expectInt(i64.from(r.column), 1i64, "root col");
+          expectInt(i64.from(r.line()), 1i64, "root line");
+          expectInt(i64.from(r.column()), 1i64, "root col");
           match r.first("i") {
             case let Some(i) {
-              expectInt(i64.from(i.line), 3i64, "i line");
-              expectInt(i64.from(i.column), 3i64, "i col");
+              expectInt(i64.from(i.line()), 3i64, "i line");
+              expectInt(i64.from(i.column()), 3i64, "i col");
             }
             case is None { expect(false, "i missing"); }
           }
