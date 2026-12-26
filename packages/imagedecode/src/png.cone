@@ -564,16 +564,23 @@ fn pngStream(data: &Array[u8], chunks: &Array[IdatChunk], idatLen: usize, info: 
   var status = flate.Status.NeedInput;
   while true {
     if status == flate.Status.NeedInput {
-      while c < chunks.len && used >= chunks[c].len {
-        c += 1usize;
-        used = 0usize;
-      }
-      if c < chunks.len {
+      // A piece gathers as many chunks, or as much of one, as it holds. It is a buffer of the program's own,
+      // which the pool does not refuse while a peer's bytes hold all of theirs
+      var piece = IoBuf(pngPiece);
+      while c < chunks.len && piece.len() < pngPiece {
+        if used >= chunks[c].len {
+          c += 1usize;
+          used = 0usize;
+          continue;
+        }
         let left = chunks[c].len - used;
-        let n = if left < pngPiece {left} else {pngPiece};
+        let room = pngPiece - piece.len();
+        let n = if left < room {left} else {room};
         let at = chunks[c].at + used;
-        inf.feed(&data[at ..< at + n]);
-        used += n;
+        used += piece.append(&data[at ..< at + n]);
+      }
+      if piece.len() > 0usize {
+        inf.feedBuf(piece);
       } else {
         inf.finish();
       }

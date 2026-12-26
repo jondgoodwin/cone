@@ -528,12 +528,20 @@ pub struct Deflater {
   /// Appends input. It is copied, so the caller's bytes are its own again at
   /// once. Feed in pieces of any size; pull until NeedInput before feeding the
   /// next, or the input piles up. Bytes fed after `finish` are ignored.
-  pub fn feed(self: &uni, chunk: &Array[u8]) {
+  pub fn feedSlice overload feed(self: &uni, chunk: &Array[u8]) {
     if finishing || failed { return; }
     if format == Format.Zlib { adler.update(chunk, 0usize, chunk.len); }
     else if format == Format.Gzip { crcv = crc.update(crcv, chunk, 0usize, chunk.len); }
     inTotal = inTotal + u64.from(chunk.len);
     buf.appendSlice(chunk);
+  }
+
+  /// Appends the bytes a buffer holds, taking the buffer, as `Inflater.feed`
+  /// of one does. The matcher needs its input in one block, so the bytes are
+  /// copied there and the buffer goes back to the pool at once; nothing can
+  /// be refused.
+  pub fn feedBuf overload feed(self: &uni, buf: IoBuf) {
+    self.feed(buf.view());
   }
 
   /// Says that no more input will come; the stream is then completed by
@@ -659,6 +667,12 @@ pub struct Deflater {
     false
   }
 
+  // For a one-shot call: the output goes in plain buffers, from the part of the pool kept for the program,
+  // not in ones the pool may refuse. Call it before anything is written
+  fn keepOwnBuffers(self: &uni) {
+    bw.out = streams.Writer.make(65536usize);
+  }
+
   // The one-shot path of levels 1 to 9 in the Raw format: 'data' is the whole input, matched where it lies
   // (not copied into 'buf'), and the stream is appended to 'out' a block at a time as the writer fills,
   // so the output never sits in the buffer pool. The bytes are the ones feed, finish and pull make.
@@ -677,7 +691,6 @@ pub struct Deflater {
           if level == 1 {fixedFlushTokens()} else {blockTokens()}, true)
       };
       if full { self.flushTokens(); } else { self.endStream(); }
-      if bw.out.starved() { failed = true; break; }
       var more = true;
       while more {
         match bw.out.popFull() {
