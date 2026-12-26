@@ -68,13 +68,14 @@
 //! Streaming:
 //!
 //! - [`Inflater`]`.make(format)`, `format` being `Format.Raw`, `Format.Zlib` or `Format.Gzip`:
-//!   `feed(&Array[u8])` takes input, any size, split anywhere (it is copied); `finish()` says no
-//!   more will come; `pull(&uni IoBuf)` appends into the buffer's spare room, at most its room,
-//!   and answers a `Status`. Also `setLimit(bytes)`, `setUnlimited()` (no 1 GiB cap),
+//!   `feed(&Array[u8])` takes input, any size, split anywhere (it is copied), and `feed(IoBuf)`
+//!   takes a buffer the caller made; `finish()` says no more will come; `pull(&uni IoBuf)`
+//!   appends into the buffer's spare room, at most its room, and answers a `Status`. Also
+//!   `setLimit(bytes)`, `setUnlimited()` (no 1 GiB cap),
 //!   `setMultiMember(bool)`, `error()`, `gzipHeader()`, `memberCount()`, `totalIn()`,
 //!   `totalOut()`, `isDone()`, `takeRest()`
 //! - [`Deflater`]`.make(format, level)`, and `Deflater.makeWindow(format, level, windowBits)` with
-//!   a window of 9 to 15 bits (smaller tables): `feed`, `finish` and `pull` as above;
+//!   a window of 9 to 15 bits (smaller tables): `feed` (of a slice only), `finish` and `pull` as above;
 //!   `setGzipHeader(&header)`, `totalIn()`, `totalOut()`, `isDone()`
 //! - `Status` (package streams', one for every transform): NeedInput (use up what you have: feed
 //!   more or finish), MoreOutput (pull again), Done, Failed (`error()` of an Inflater says why;
@@ -121,9 +122,11 @@
 //!   is never more than 64 MiB on a header's word.
 //! - The input an Inflater holds is in pool buffers; held input past about the pool's bound
 //!   (64 MiB) fails the stream with TooLarge rather than panicking: feed in pieces, pull between.
-//!   The one-shot helpers feed the input 1 MiB at a time; at the pool's bound, they panic with
-//!   iobuf's out-of-memory message (raise it with `iobuf.setLimits`) and never return a stream
-//!   cut short.
+//!   `feed` of a slice takes its buffers from the part of the pool a peer's bytes may use
+//!   (`IoBuf.tryMake`); `feed` of an `IoBuf` takes the caller's own buffer and is never refused.
+//!   The one-shot helpers use plain buffers, a piece of 64 KiB at a time, so they work while the
+//!   peers' part is used up; when the program's own part is gone too they panic with iobuf's
+//!   out-of-memory message (raise it with `iobuf.setLimits`) and never return a stream cut short.
 //! - A streaming Deflater cannot fall back to stored blocks when the data does not compress (it
 //!   does not know the end when it writes a block); random data grows a little through it (70000
 //!   random bytes make 70154 as a zlib stream, 0.2 per cent). The one-shot helpers store the
