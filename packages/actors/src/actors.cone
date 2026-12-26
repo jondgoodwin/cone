@@ -1110,10 +1110,12 @@
 // better), and the share of a queue's turns that start with a long queue, a stream (`many` with no
 // work 1.2 to 1.6 s at 8 cores: its 100 hot cells are streams too). What does tell them apart is the
 // program's own throughput. So the workers that look for work cut the run into epochs
-// of steerEpochMicros and count the messages handled (the stats slots): an epoch with the rule, an
+// of steerEpochMicros and count the messages handled and the workers awake (the stats slots, which each
+// worker's sleeps are timed into): an epoch with the rule, an
 // epoch with every queue open to thieves (steerOn 1: ageOk says yes to every non-empty queue, as
 // before the rule), and an epoch with the rule again; the open setting is kept for steerHoldEpochs
-// epochs if its rate is above the mean of the two rule epochs by steerGainPercent (and it handled
+// epochs if its rate is above the mean of the two rule epochs by steerGainPercent, and by
+// steerWorkerPercent for each worker more it kept awake than they did (and it handled
 // steerMinMessages), else the rule keeps the program for steerBack epochs (steerHoldMin, doubling
 // at each loss up to steerHoldEpochs) before the next probe, so that a program the rule suits (`many`)
 // pays one open epoch in 16 to 128. An epoch that ran past 4 epochs (nobody looked: the program was idle
@@ -5562,6 +5564,7 @@ const steerHoldEpochs = 128u32;
 const steerHoldMin = 16u32;
 const steerMinMessages = 2000u64;
 const steerGainPercent = 15u64;
+const steerWorkerPercent = 18u64;
 
 // THE STEAL RULE. Whether v's queue, seen holding hd..t at the clock's `now`, is worth a thief's trouble.
 // A thief's first sight of a queue only starts a watch (obsHead, obsAt: thieves write them, the owner never
@@ -5930,11 +5933,12 @@ fn stealActor(w: *Worker) *Header {
 let seemWork: Atomic[u32];
 
 // THE STEAL RULE's check on itself. The workers that look for work (spin) cut the run into epochs of
-// steerEpochMicros and count the messages handled in each. One epoch runs with the rule (steerOn 0), the
-// next with every queue open to thieves, as before the rule (1); the setting that handled more messages
-// holds for steerHoldEpochs, then the two are tried again. The rule loses only where stealing pays and the
-// rate cannot see it (a pipeline of short turns, chain); a program the rule suits (many) runs at the rule's
-// rate for all but one epoch in steerHoldEpochs + 2
+// steerEpochMicros and count the messages handled and the workers awake in each. One epoch runs with the rule
+// (steerOn 0), the next with every queue open to thieves, as before the rule (1); the open setting holds for
+// steerHoldEpochs if it handled enough more messages to pay for the workers it kept awake (steerPays), else the
+// rule does, then the two are tried again. The rule loses only where stealing pays and the rate cannot see it
+// (a pipeline of short turns, chain); a program the rule suits (many) runs at the rule's rate for all but one
+// epoch in steerHoldEpochs + 2
 let steerOn: Atomic[u32];       // 1: ageOk says yes to every queue
 let steerAt: Atomic[u64];       // the clock when the epoch ends
 let steerLast: Atomic[u64];     // the clock when it began
@@ -5946,6 +5950,46 @@ let steerHold: Atomic[u32];     // epochs left of the verdict
 let steerOpenRate: Atomic[u64]; // messages per million ticks in the epoch run with every queue open
 let steerOpenMsgs: Atomic[u64]; // the messages it handled
 let steerBack: Atomic[u32];     // epochs the rule holds after the next probe it wins
+// What an epoch cost: the workers awake in it, in thousandths of a worker
+let steerParked: Atomic[u64];   // the ticks all workers had slept by the end of the last epoch
+let steerBusy: Atomic[u64];     // workers awake in the epoch run with the rule
+let steerOpenBusy: Atomic[u64]; // workers awake in the epoch run with every queue open
+
+// The ticks all workers have slept so far, the sleeps under way counted up to `now` (the stats slots, Relaxed:
+// a sleep that ends between the two reads of a slot is counted twice or not at all, once)
+fn sumParked(now: u64) u64 trust {
+  let n = statWorkers.load();
+  let slots = statSlots.load();
+  var p = 0u64;
+  var i = 0u32;
+  while i < n {
+    let slot = (slots + usize.from(i) * mem.sizeof[StatSlot]()) as *StatSlot;
+    let at = (*slot).parkedAt.loadOrdered(MemOrder.Relaxed);
+    p = p + (*slot).parkedTicks.loadOrdered(MemOrder.Relaxed);
+    if at != 0u64 && now > at {
+      p = p + (now - at);
+    }
+    i = i + 1u32;
+  }
+  p
+}
+
+// The workers awake over an epoch of dt ticks in which dp ticks were slept, in thousandths: one at least, since
+// the caller is awake
+fn busyWorkers(dp: u64, dt: u64) u64 {
+  let all = u64.from(statWorkers.load()) * dt;
+  let awake = if dp >= all {0u64} else {all - dp};
+  let b = awake * 1000u64 / dt;
+  if b < 1000u64 {1000u64} else {b}
+}
+
+// Whether the open queues' gain in rate pays for the workers they keep awake: the rate must be above the rule's by
+// steerGainPercent, and by steerWorkerPercent for each worker more they keep awake than the rule does
+fn steerPays(openRate: u64, base: u64, openBusy: u64, baseBusy: u64) bool {
+  openRate * 100u64 > base * (100u64 + steerGainPercent)
+    && (openBusy <= baseBusy
+      || (openRate - base) * 100000u64 >= (openBusy - baseBusy) * base * steerWorkerPercent)
+}
 
 // The messages handled so far, all workers (the stats slots, Relaxed)
 fn sumMessages() u64 trust {
@@ -5962,8 +6006,8 @@ fn sumMessages() u64 trust {
 }
 
 // Called by a worker that looks for work, with the clock. At the end of an epoch one of them (the compare)
-// reads the messages handled and moves the setting on: after the epoch with the rule, open every queue; after
-// that one, keep what was faster; after steerHoldEpochs, back to the rule. An epoch that ran longer than 4
+// reads the messages handled and the time slept and moves the setting on: after the epoch with the rule, open
+// every queue; after that one, keep the open queues if they pay (steerPays); after steerHoldEpochs, back to the rule. An epoch that ran longer than 4
 // (nobody looked: the program was busy or idle) says nothing and starts again with the rule
 fn steerTick(now: u64) {
   let at = steerAt.loadOrdered(MemOrder.Relaxed);
@@ -5982,6 +6026,10 @@ fn steerTick(now: u64) {
   let dt = now - steerLast.loadOrdered(MemOrder.Relaxed);
   steerMsgs.storeOrdered(msgs, MemOrder.Relaxed);
   steerLast.storeOrdered(now, MemOrder.Relaxed);
+  let parked = sumParked(now);
+  let was = steerParked.loadOrdered(MemOrder.Relaxed);
+  let dp = if parked > was {parked - was} else {0u64};
+  steerParked.storeOrdered(parked, MemOrder.Relaxed);
   let phase = steerPhase.loadOrdered(MemOrder.Relaxed);
   if dt == 0u64 || dt > 4u64 * epoch {
     steerOn.storeOrdered(0u32, MemOrder.Relaxed);
@@ -5990,13 +6038,16 @@ fn steerTick(now: u64) {
     return;
   }
   let rate = dm * 1000000u64 / dt;
+  let busy = busyWorkers(dp, dt);
   if phase == 0u32 {
     steerRate.storeOrdered(rate, MemOrder.Relaxed);
+    steerBusy.storeOrdered(busy, MemOrder.Relaxed);
     steerOn.storeOrdered(1u32, MemOrder.Relaxed);
     steerPhase.storeOrdered(1u32, MemOrder.Relaxed);
   } else if phase == 1u32 {
     steerOpenRate.storeOrdered(rate, MemOrder.Relaxed);
     steerOpenMsgs.storeOrdered(dm, MemOrder.Relaxed);
+    steerOpenBusy.storeOrdered(busy, MemOrder.Relaxed);
     steerOn.storeOrdered(0u32, MemOrder.Relaxed);
     steerPhase.storeOrdered(3u32, MemOrder.Relaxed);
   } else if phase == 3u32 {
@@ -6004,8 +6055,11 @@ fn steerTick(now: u64) {
     // starting runs faster in each epoch than the one before, which is no gain of the open queues
     let base = (steerRate.loadOrdered(MemOrder.Relaxed) + rate) / 2u64;
     var left = steerBack.loadOrdered(MemOrder.Relaxed);
-    if steerOpenMsgs.loadOrdered(MemOrder.Relaxed) >= steerMinMessages
-        && steerOpenRate.loadOrdered(MemOrder.Relaxed) * 100u64 > base * (100u64 + steerGainPercent) {
+    let baseBusy = (steerBusy.loadOrdered(MemOrder.Relaxed) + busy) / 2u64;
+    let openRate = steerOpenRate.loadOrdered(MemOrder.Relaxed);
+    let openBusy = steerOpenBusy.loadOrdered(MemOrder.Relaxed);
+    let pays = steerOpenMsgs.loadOrdered(MemOrder.Relaxed) >= steerMinMessages && steerPays(openRate, base, openBusy, baseBusy);
+    if pays {
       steerOn.storeOrdered(1u32, MemOrder.Relaxed);
       left = steerHoldEpochs;
       steerBack.storeOrdered(steerHoldMin, MemOrder.Relaxed);
@@ -6471,9 +6525,18 @@ fn idle(w: *Worker) bool trust {
     cnWorkerPark();
   }
   let watch = watchDue();
-  if poller {
-    return pollerPark(s, w, port, parkMs, watch);
-  }
+  // The time asleep, in the worker's slot, for steerTick's count of busy workers
+  let stat = (*w).stat;
+  (*stat).parkedAt.store(clockTicks());
+  let more = if poller {pollerPark(s, w, port, parkMs, watch)} else {sleepOnWord(s, w, port, parkMs, watch, due)};
+  let slept = clockTicks() - (*stat).parkedAt.loadOrdered(MemOrder.Relaxed);
+  (*stat).parkedAt.store(0u64);
+  tally(&(*stat).parkedTicks, slept);
+  more
+}
+
+// idle's sleep when the worker is not the poller, published: the bound and cnmalloc's give-back, then futexPark
+fn sleepOnWord(s: *Sched, w: *Worker, port: *WorkerPort,parkMs: u32, watch: i64, due: i64) bool trust {
   let timed = parkMs != 0u32;
   let cnUntil = if timed {time.Instant.now().nanos() + i64.from(parkMs) * 1000000i64} else {0i64};
   // With a port the poller keeps this worker's time (KEEPING TIME); without
@@ -7114,8 +7177,12 @@ struct StatSlot {
   pub reparks: Atomic[u64];
   /// parks left with work seen after a notify had marked the worker
   pub marksSpent: Atomic[u64];
+  /// the clock when the sleep now under way began, or 0 while the worker is awake (read by steerTick)
+  parkedAt: Atomic[u64];
+  /// the clock's ticks spent asleep in the sleeps already over
+  parkedTicks: Atomic[u64];
   /// a slot is two cache lines, so that no two workers' slots share one (startWorkers checks)
-  pub gap: Array[u8, 56];
+  pub gap: Array[u8, 40];
 }
 
 let statSlots: Atomic[usize];   // the address of the first slot, or 0 before the workers have started
@@ -7177,6 +7244,9 @@ fn @initpure init() {
   steerAt = Atomic[u64].of(0u64);
   steerLast = Atomic[u64].of(0u64);
   steerMsgs = Atomic[u64].of(0u64);
+  steerParked = Atomic[u64].of(0u64);
+  steerBusy = Atomic[u64].of(0u64);
+  steerOpenBusy = Atomic[u64].of(0u64);
   steerRate = Atomic[u64].of(0u64);
   steerPhase = Atomic[u32].of(0u32);
   steerHold = Atomic[u32].of(0u32);
@@ -7332,6 +7402,7 @@ fn startWorkers() trust {
   steerPhase.store(0u32);
   steerBack.store(steerHoldMin);
   steerMsgs.store(0u64);
+  steerParked.store(0u64);
   steerLast.store(clockTicks());
   steerAt.store(clockTicks() + clockFrequency() * steerEpochMicros / 1000000u64);
   let chosenIE = chosenInjectEvery.load();
