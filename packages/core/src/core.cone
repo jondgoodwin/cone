@@ -6753,6 +6753,13 @@ pub trait Serializer {
   pub fn text(self: &uni, s: &str);
   /// Write bytes.
   pub fn bytes(self: &uni, b: &Array[u8]);
+  /// Writes these floats as they lie in memory, or answers false and writes nothing.
+  ///
+  /// The walk calls this once for a float record: one whose fields are all `f32` or `f64`, or such records
+  /// themselves, with no padding between or after them. On a little-endian machine its bytes are what a format
+  /// writes that puts nothing around a record or between its fields, so such a format may answer true and write
+  /// them in one piece. The default answers false, and the walk writes the record field by field.
+  pub fn floatBlock(self: &uni, bytes: &Array[u8]) bool { false }
   /// Write a 32-bit float; the walk calls this for an `f32`.
   ///
   /// The default writes it as `float`, so a format with one float kind needs nothing; a binary format overrides it to keep the width.
@@ -6914,6 +6921,13 @@ pub trait Deserializer {
       case let Err(e) { Err[f32, DataError](e) }
     }
   }
+  /// Fills `out` with a float record's floats as they lie in memory (see `Serializer.floatBlock`) and answers
+  /// true, or answers false and reads nothing.
+  ///
+  /// The walk calls this once for a float record, before anything else of it is read. The default answers false,
+  /// and the walk reads the record field by field. A format that finds too few bytes may answer false and leave
+  /// the walk to report where they end.
+  pub fn floatBlockInto(self: &uni, out: &uni Array[u8]) Result[bool, DataError] { Ok[bool, DataError](false) }
   /// The text, written into `out` (a String's `textOut()`).
   ///
   /// The result borrows nothing, so a caller that
@@ -7035,6 +7049,15 @@ pub fn serializeRecord[T](v: &T, s: &<uni Serializer + ShapeKeeping) inline {
   s.endRecord();
 }
 
+/// The `serialize` the compiler supplies for a float record (compiler/c/ir/types/struct.c decides which is one):
+/// the format is offered its memory once, and where it declines, the record is walked.
+///
+/// Public for the reason serializeRecord is; call serializeValue, not this.
+pub fn serializeFloatRecord[T](v: &T, s: &<uni Serializer + ShapeKeeping) inline {
+  let p = v as *T;
+  if !s.floatBlock(trust mem.sliceFromParts[u8](p as *u8, mem.sizeof[T]())) { serializeRecord[T](v, s); }
+}
+
 /// Writes a value through a serializer: a bool, a number, or a type that is Serialize (a type is
 /// refused here, naming it, if it is not).
 pub fn serializeValue[T](v: &T, s: &<uni Serializer + ShapeKeeping) where T is Serialize {
@@ -7096,6 +7119,15 @@ pub fn deserializeValue[T](d: &<uni Deserializer + ShapeKeeping, r: *MemRegion) 
   }
 }
 
+// A float record of zeros, for a reader to fill: each field is a number or such a record, so it makes itself
+fn zeroRecord[T]() T inline {
+  #if T is Float {
+    T.from(0.0f32)
+  } #else {
+    T(#each #f in #fields(T) { #f: zeroRecord[#f.type]() })
+  }
+}
+
 // What a record read asks of a member the document never gave: the field's own type reads from this, so the type
 // decides, by what it asks for. 'readNone' answers true, which an Option reads as None; every other read answers
 // the member-is-missing error naming the field. No field type is tested by name.
@@ -7138,6 +7170,20 @@ struct MissingField[F] is Deserializer {
   pub fn endVariant(self: &uni) Result[void, DataError] { self.gone[void]() }
   /// Answers the missing-member error naming the field.
   pub fn skipValue(self: &uni) Result[void, DataError] { self.gone[void]() }
+}
+
+/// The `deserialize` the compiler supplies for a float record: the format is offered the record's memory once, and
+/// where it declines, the record is read field by field.
+///
+/// Public for the reason serializeRecord is; call deserializeValue, not this.
+pub fn deserializeFloatRecord[T](d: &<uni Deserializer + ShapeKeeping, r: *MemRegion) Result[T, DataError] inline {
+  var v = zeroRecord[T]();
+  let p = (&uni v) as *T;
+  match d.floatBlockInto(trust mem.sliceFromPartsUni[u8](p as *u8, mem.sizeof[T]())) {
+    case let Ok(taken) { if taken { return Ok[T, DataError](v); } }
+    case let Err(e) { return Err[T, DataError](e); }
+  }
+  deserializeRecord[T](d, r)
 }
 
 /// Reads the record, as the compiler supplies the `deserialize` of a struct that declares Deserialize[Self] and writes none

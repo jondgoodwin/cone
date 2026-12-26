@@ -1597,6 +1597,18 @@ method, so `structInheritTrait` makes the exception for this trait.) A field tha
 bool) is refused at the field, `ErrorSerializeField`, naming it and its type, and the struct gets
 an empty body. `Deserialize[X]` with X not the struct, and no `deserialize` written, is
 `ErrorDeserializeSelf`. A type that declares neither lacks the method.
+
+**A float record takes the block** (`structFloatRecordCheck`, the one place that decides). It is a
+struct with at least one field, every field an `f32`, an `f64` or a float record itself, laid out with
+no padding between or after them, and not a variant or a `unionc`; its supplied `serialize` calls core's
+`serializeFloatRecord`, which offers the format the record's memory (`Serializer.floatBlock`) and walks
+it where that answers false. Its supplied `deserialize` calls `deserializeFloatRecord`
+(`Deserializer.floatBlockInto`) where the same holds and it declares no `init`, which a value read into
+memory would not have been through. The two uses are kept apart (`StructNode.floatrecord`): a field
+whose struct writes its own `serialize` leaves the holder walked when written, and still a block when
+read. A field's struct not yet checked counts as none, so the holder is walked. Every other struct's
+body is the walk. A list's elements each ask for themselves.
+
 Core's `Option[T]` declares both under `if T is Serialize` / `Deserialize[T]`, with bodies of its
 own (`inline`: an enum's non-inline generic method is not emitted for another module's instance).
 **An enum that declares them and writes no body is given one as source text** (design chat's
