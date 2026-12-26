@@ -5955,8 +5955,9 @@ let steerParked: Atomic[u64];   // the ticks all workers had slept by the end of
 let steerBusy: Atomic[u64];     // workers awake in the epoch run with the rule
 let steerOpenBusy: Atomic[u64]; // workers awake in the epoch run with every queue open
 
-// The ticks all workers have slept so far, the sleeps under way counted up to `now` (the stats slots, Relaxed:
-// a sleep that ends between the two reads of a slot is counted twice or not at all, once)
+// The ticks all workers have slept so far, the sleeps under way counted up to `now` (the stats slots, Relaxed).
+// A slot's time asleep is one word, so that a sleep ending while this reads it is counted as under way or as
+// over, never twice or not at all
 fn sumParked(now: u64) u64 trust {
   let n = statWorkers.load();
   let slots = statSlots.load();
@@ -5964,10 +5965,12 @@ fn sumParked(now: u64) u64 trust {
   var i = 0u32;
   while i < n {
     let slot = (slots + usize.from(i) * mem.sizeof[StatSlot]()) as *StatSlot;
-    let at = (*slot).parkedAt.loadOrdered(MemOrder.Relaxed);
-    p = p + (*slot).parkedTicks.loadOrdered(MemOrder.Relaxed);
-    if at != 0u64 && now > at {
-      p = p + (now - at);
+    let word = (*slot).asleep.loadOrdered(MemOrder.Relaxed);
+    let v = word / 2u64;
+    if word % 2u64 == 0u64 {
+      p = p + v;
+    } else if now > v {
+      p = p + (now - v);
     }
     i = i + 1u32;
   }
@@ -6525,18 +6528,19 @@ fn idle(w: *Worker) bool trust {
     cnWorkerPark();
   }
   let watch = watchDue();
-  // The time asleep, in the worker's slot, for steerTick's count of busy workers
+  // The time asleep, in the worker's slot, for steerTick's count of busy workers (StatSlot.asleep). The clock is
+  // never behind the ticks slept before, so the subtraction cannot go below zero
   let stat = (*w).stat;
-  (*stat).parkedAt.store(clockTicks());
+  let total = (*stat).asleep.loadOrdered(MemOrder.Relaxed) / 2u64;
+  let from = clockTicks();
+  (*stat).asleep.store((from - total) * 2u64 + 1u64);
   let more = if poller {pollerPark(s, w, port, parkMs, watch)} else {sleepOnWord(s, w, port, parkMs, watch, due)};
-  let slept = clockTicks() - (*stat).parkedAt.loadOrdered(MemOrder.Relaxed);
-  (*stat).parkedAt.store(0u64);
-  tally(&(*stat).parkedTicks, slept);
+  (*stat).asleep.store((total + (clockTicks() - from)) * 2u64);
   more
 }
 
 // idle's sleep when the worker is not the poller, published: the bound and cnmalloc's give-back, then futexPark
-fn sleepOnWord(s: *Sched, w: *Worker, port: *WorkerPort,parkMs: u32, watch: i64, due: i64) bool trust {
+fn sleepOnWord(s: *Sched, w: *Worker, port: *WorkerPort, parkMs: u32, watch: i64, due: i64) bool trust {
   let timed = parkMs != 0u32;
   let cnUntil = if timed {time.Instant.now().nanos() + i64.from(parkMs) * 1000000i64} else {0i64};
   // With a port the poller keeps this worker's time (KEEPING TIME); without
@@ -7177,12 +7181,11 @@ struct StatSlot {
   pub reparks: Atomic[u64];
   /// parks left with work seen after a notify had marked the worker
   pub marksSpent: Atomic[u64];
-  /// the clock when the sleep now under way began, or 0 while the worker is awake (read by steerTick)
-  parkedAt: Atomic[u64];
-  /// the clock's ticks spent asleep in the sleeps already over
-  parkedTicks: Atomic[u64];
+  /// the clock's ticks spent asleep, read by steerTick. Awake: twice the ticks slept. Asleep: twice (the clock
+  /// when this sleep began, less the ticks slept before it), plus one
+  asleep: Atomic[u64];
   /// a slot is two cache lines, so that no two workers' slots share one (startWorkers checks)
-  pub gap: Array[u8, 40];
+  pub gap: Array[u8, 48];
 }
 
 let statSlots: Atomic[usize];   // the address of the first slot, or 0 before the workers have started
