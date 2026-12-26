@@ -115,13 +115,15 @@ pub struct Reader['a] {
     // bytes: a byte of it at 'p' is at 'base + (p - run)'
     var run = self.pos;
     var base = self.tbl.bytes.len();
+    // Where the scan is, written to 'pos' when the record ends or fails
+    var p = self.pos;
     while true {
-      if self.pos < n && src[self.pos] == quote {
+      if p < n && src[p] == quote {
         // A quoted field
-        let open = self.pos;
-        var p = open + 1usize;
-        var segStart = p;
+        let open = p;
         self.tbl.bytes.appendSlice(&src[run..<open]);
+        p = open + 1usize;
+        var segStart = p;
         var closed = false;
         while p < n {
           let c = src[p];
@@ -140,32 +142,35 @@ pub struct Reader['a] {
           p = p + 1usize;
         }
         if !closed {
+          self.pos = open;
           self.fail(ErrorKind.UnexpectedEnd, open, "the text ends inside a quoted field");
           return 2u8;
         }
         self.tbl.bytes.appendSlice(&src[segStart..<p]);
         self.tbl.quoted.push(u32.from(self.tbl.ends.len()));
         self.tbl.ends.push(u32.from(self.tbl.bytes.len()));
-        self.pos = p + 1usize;
+        p = p + 1usize;
         // What follows the closing quote starts the next run, after the field's bytes
-        run = self.pos;
+        run = p;
         base = self.tbl.bytes.len();
-        if self.pos < n {
-          let c = src[self.pos];
-          let ok = c == delim || c == '\n' || (c == '\r' && self.pos + 1usize < n && src[self.pos + 1usize] == '\n');
+        if p < n {
+          let c = src[p];
+          let ok = c == delim || c == '\n' || (c == '\r' && p + 1usize < n && src[p + 1usize] == '\n');
           if !ok {
-            self.fail(ErrorKind.QuoteThenText, self.pos, "text after the closing quote of a quoted field: expected the delimiter or a line end");
+            self.pos = p;
+            self.fail(ErrorKind.QuoteThenText, p, "text after the closing quote of a quoted field: expected the delimiter or a line end");
             return 2u8;
           }
         }
       }
       else {
-        var p = self.pos;
+        let start = p;
         while p < n {
           let c = src[p];
           if c == delim || c == '\n' { break; }
           if c == '\r' && p + 1usize < n && src[p + 1usize] == '\n' { break; }
           if c == quote {
+            self.pos = start;
             self.fail(ErrorKind.BareQuote, p, "a quote inside an unquoted field: quote the whole field and write the quote twice");
             return 2u8;
           }
@@ -173,23 +178,22 @@ pub struct Reader['a] {
           p = p + 1usize;
         }
         self.tbl.ends.push(u32.from(base + (p - run)));
-        self.pos = p;
       }
-      if self.pos >= n { break; }
-      let c = src[self.pos];
-      if c == delim { self.pos = self.pos + 1usize; }
-      else { break; }
+      // At the end of the text, a delimiter or a line end
+      if p >= n || src[p] != delim { break; }
+      p = p + 1usize;
     }
     // The last run, which stops short of the line end, and the byte after the last field
-    self.tbl.bytes.appendSlice(&src[run..<self.pos]);
+    self.tbl.bytes.appendSlice(&src[run..<p]);
     self.tbl.bytes.push(0u8);
-    if self.pos < n {
-      self.pos = self.pos + (if src[self.pos] == '\n' { 1usize } else { 2usize });
+    if p < n {
+      p = p + (if src[p] == '\n' { 1usize } else { 2usize });
       self.lineNo = self.lineNo + 1u32;
     }
+    self.pos = p;
     if high >= 0x80u8 && self.checkUtf8 {
       var i = recStart;
-      while i < self.pos {
+      while i < p {
         // An ASCII byte is its own width: no call for it
         if src[i] < 0x80u8 { i = i + 1usize; continue; }
         let k = str.utf8Width(src, i);
