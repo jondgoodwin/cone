@@ -1,0 +1,98 @@
+// The whole-data calls work while the buffers a peer's bytes may take are all
+// held: they draw on the part of the buffer pool kept for the program. Each
+// compressing call makes the bytes it made before the part was taken, and each
+// decompressing call gives back the data.
+
+mod netfull;
+
+import testing use *;
+import collections use *;
+import deflate use *;
+import iobuf use IoBuf;
+
+// Every buffer the pool will lend for a peer's bytes
+fn holdNetwork(held: &uni List[IoBuf]) {
+  while true {
+    match IoBuf.tryMake(65536usize) {
+      case var Some(b) { held.push(b); }
+      case is None[IoBuf] { return; }
+    }
+  }
+}
+
+// Bytes that compress to about half, so the stream is several 64 KiB pieces long
+fn sample() List[u8] {
+  var data = List[u8]();
+  var seed = 7u64;
+  var i = 0usize;
+  while i < 400000usize {
+    seed = (seed * 1103515245u64 + 12345u64) & 0x7FFFFFFFu64;
+    data.push(u8.from((seed >> 16u64) & 15u64));
+    i += 1usize;
+  }
+  data
+}
+
+// What the compressing calls make of 'data' at 'level', in the order: raw, zlib, gzip, gzip with a header
+fn compressed(data: &Array[u8], level: i32) List[List[u8]] {
+  var out = List[List[u8]]();
+  out.push(rawDeflate(data, level));
+  out.push(zlibCompress(data, level));
+  out.push(gzipCompress(data, level));
+  let h = GzipHeader.plain();
+  out.push(gzipCompressWith(data, level, &h));
+  out
+}
+
+fn checkCompress(data: &Array[u8], level: i32, before: &List[List[u8]]) {
+  let now = compressed(data, level);
+  var i = 0usize;
+  while i < 4usize {
+    expect(now[i].view() == before[i].view(), "compressed: the same bytes");
+    i += 1usize;
+  }
+}
+
+fn checkInflate(data: &Array[u8], made: &List[List[u8]]) {
+  var used = 0usize;
+  match inflate(made[0usize].view(), 0usize, 0usize, &uni used) {
+    case let Ok(out) {
+      expect(out.view() == data, "inflate: the data");
+      expectInt(i64.from(used), i64.from(made[0usize].len()), "inflate: used");
+    }
+    case let Err(e) { expect(false, "inflate"); }
+  }
+}
+
+fn checkZlib(data: &Array[u8], made: &List[List[u8]]) {
+  match zlibDecompress(made[1usize].view(), data.len) {
+    case let Ok(out) { expect(out.view() == data, "zlibDecompress: the data"); }
+    case let Err(e) { expect(false, "zlibDecompress"); }
+  }
+}
+
+fn checkGzip(data: &Array[u8], made: &List[List[u8]]) {
+  match gzipDecompress(made[2usize].view(), 0usize) {
+    case let Ok(out) { expect(out.view() == data, "gzipDecompress: the data"); }
+    case let Err(e) { expect(false, "gzipDecompress"); }
+  }
+}
+
+fn main() i32 {
+  let data = sample();
+  let at0 = compressed(data.view(), 0);
+  let at1 = compressed(data.view(), 1);
+  let at6 = compressed(data.view(), 6);
+  expect(at6[2usize].len() > 131072usize, "the stream is several pieces long");
+  var held = List[IoBuf]();
+  holdNetwork(&uni held);
+  expect(held.len() > 0usize, "the network's part is held");
+  checkInflate(data.view(), &at6);
+  checkZlib(data.view(), &at6);
+  checkGzip(data.view(), &at6);
+  checkInflate(data.view(), &at0);
+  checkCompress(data.view(), 0, &at0);
+  checkCompress(data.view(), 1, &at1);
+  checkCompress(data.view(), 6, &at6);
+  done()
+}

@@ -1,0 +1,94 @@
+// 'Inflater.feed' of a buffer the caller made: fed pieces of several sizes, some as buffers and some as
+// slices, it makes the same bytes as when fed slices only; an empty buffer adds nothing; after a failure it
+// does nothing.
+
+mod feedbuf;
+
+import testing use *;
+import collections use *;
+import deflate use *;
+import iobuf use IoBuf;
+
+// The k'th piece's size
+fn pieceSize(k: usize) usize {
+  let sizes: Array[usize, 8] = [1usize, 7usize, 100usize, 4096usize, 5000usize, 65536usize, 70000usize, 200000usize];
+  sizes[k % 8usize]
+}
+
+fn sample() List[u8] {
+  var data = List[u8]();
+  var seed = 7u64;
+  var i = 0usize;
+  while i < 700000usize {
+    seed = (seed * 1103515245u64 + 12345u64) & 0x7FFFFFFFu64;
+    data.push(u8.from((seed >> 16u64) & 15u64));
+    i += 1usize;
+  }
+  data
+}
+
+fn buffer(bytes: &Array[u8]) IoBuf {
+  var b = IoBuf(bytes.len);
+  _ = b.append(bytes);
+  b
+}
+
+fn inflatePull(x: &uni Inflater, out: &uni List[u8]) Status {
+  var s = Status.MoreOutput;
+  while s == Status.MoreOutput {
+    var buf = IoBuf(65536usize);
+    s = x.pull(&uni buf);
+    out.appendSlice(buf.view());
+  }
+  s
+}
+
+// Inflates 'z' fed in pieces: every piece a buffer when 'every' is 1, every other one when it is 2
+fn inflated(z: &Array[u8], every: usize, size: usize) List[u8] {
+  var x = Inflater.make(Format.Gzip);
+  var out = List[u8]();
+  var at = 0usize;
+  var k = 0usize;
+  var s = Status.NeedInput;
+  while s == Status.NeedInput && at < z.len {
+    let want = if size == 0usize {pieceSize(k)} else {size};
+    let n = if z.len - at < want {z.len - at} else {want};
+    if k % every == 0usize {
+      x.feed(buffer(&z[at ..< at + n]));
+      x.feed(IoBuf(4096usize));
+    } else {
+      x.feed(&z[at ..< at + n]);
+    }
+    at += n;
+    k += 1usize;
+    s = inflatePull(&uni x, &uni out);
+  }
+  // A gzip stream may have another member: only 'finish' says there is none
+  x.finish();
+  s = inflatePull(&uni x, &uni out);
+  expect(s == Status.Done, "inflated to the end");
+  out
+}
+
+fn main() i32 {
+  let data = sample();
+  let z = gzipCompress(data.view(), 6);
+  var every = 1usize;
+  while every <= 2usize {
+    expect(inflated(z.view(), every, 0usize).view() == data.view(), "inflate: mixed sizes");
+    expect(inflated(z.view(), every, 1000usize).view() == data.view(), "inflate: 1000 at a time");
+    expect(inflated(z.view(), every, z.len()).view() == data.view(), "inflate: all at once");
+    every += 1usize;
+  }
+
+  // After a failure
+  var bad = Inflater.make(Format.Gzip);
+  var out = List[u8]();
+  bad.feed(buffer("not a gzip stream".bytes()));
+  expect(inflatePull(&uni bad, &uni out) == Status.Failed, "a bad stream fails");
+  let used = bad.totalIn();
+  bad.feed(buffer(z.view()));
+  expect(inflatePull(&uni bad, &uni out) == Status.Failed, "and stays failed");
+  expect(bad.totalIn() == used && out.len() == 0usize, "the buffer fed after is not read");
+  done()
+}
