@@ -1093,11 +1093,17 @@
 // just under the cost). It is the intended trade, the same bound as case 3, and the lone searcher
 // burns about one core while only such work is queued. Fitted on `many` (one driver, 100 hot cells)
 // and checked on skew, fan-in, burst, parbench and pingpong; not on many producers with long
-// queues. On one core (16 workers time-sliced) the watcher and the controller cost nothing that shows
-// (`many` with no work: 0.50 s against master's 0.51, 21 rounds, 16-core VM). On Windows (24-processor
-// laptop, against master 184ebaa09) no row is more than 5% slower in wall time: chain at 4 and 8 workers
-// is 20% and 34% faster, `many` and skew at 8 and 16 within -7% to +4% (skew at 16 by 21 rounds). Chain at
-// 16 workers is 5% faster there but costs 6.8 s of CPU against 1.1 s, which the VM does not show (below, the epoch).
+// queues. On one CPU (16 workers time-sliced) the watcher costs 3 to 6% in rows with steals (`many`
+// with no work: +5.7%, 0.56 against 0.53 s, 21 rounds); the controller costs nothing that shows there
+// (the same row: 0.53 s before its check on itself and with it, 7 rounds, 16-core VM). On Windows
+// (24-processor laptop) a gain in rate alone kept the queues open at 16 workers, about 15 of them awake
+// for chain against 4 with the rule, on 6 times the CPU. With the price per worker awake (steerWorkerPercent; 21 rounds, against the
+// runtime without the price) chain at 16 workers takes 0.555 s of wall on 1.86 s of CPU against 0.498 on 6.20
+// (before the rule's check on itself: 0.563 on 1.12), and at 8 workers 0.436 on 2.62 against 0.380 on 2.38
+// (before: 0.598 on 1.20): the two are slower than without the price, by 11.5% and 14.9% of wall time, and
+// faster than before the check. Chain at 4, and `many` and skew at 8 workers, are no more than 5% slower at
+// 7 rounds; skew at 16 read 37.9% slower at 7 rounds and 13.0% faster at 21. (Those Windows times were taken at a price of
+// 12; at 10 the counts keep the same settings: the open queues are kept at 4 and 8 workers, seldom at 16.)
 //
 // THE STEAL RULE'S CHECK ON ITSELF (row 1646, steerTick). The rate rule loses on a pipeline of short
 // turns (chain: 8 stages, 64 messages in flight, 1,000,000 messages; 72 stage actors): a queue is a
@@ -1110,28 +1116,26 @@
 // better), and the share of a queue's turns that start with a long queue, a stream (`many` with no
 // work 1.2 to 1.6 s at 8 cores: its 100 hot cells are streams too). What does tell them apart is the
 // program's own throughput. So the workers that look for work cut the run into epochs
-// of steerEpochMicros and count the messages handled (the stats slots): an epoch with the rule, an
+// of steerEpochMicros and count the messages handled and the workers awake (the stats slots, which each
+// worker's sleeps are timed into): an epoch with the rule, an
 // epoch with every queue open to thieves (steerOn 1: ageOk says yes to every non-empty queue, as
 // before the rule), and an epoch with the rule again; the open setting is kept for steerHoldEpochs
-// epochs if its rate is above the mean of the two rule epochs by steerGainPercent (and it handled
-// steerMinMessages), else the rule keeps the program for steerBack epochs (steerHoldMin, doubling
+// epochs if its rate is above the mean of the two rule epochs by steerGainPercent, and by
+// steerWorkerPercent for each worker more it kept awake than they did, counting no more awake than the CPUs
+// the process may use (a worker waiting for one costs nothing), and it handled
+// steerMinMessages; else the rule keeps the program for steerBack epochs (steerHoldMin, doubling
 // at each loss up to steerHoldEpochs) before the next probe, so that a program the rule suits (`many`)
 // pays one open epoch in 16 to 128. An epoch that ran past 4 epochs (nobody looked: the program was idle
 // or busy) says nothing and the rule starts again. All of it is atomics, written by the worker that
 // wins the epoch's compare; the owner's push and turn cost nothing.
 // What it does to THE SEARCH INVARIANT: steerOn only adds yes to ageOk (every non-empty queue is taken, as
-// before the rule), so no case above gets a no where it had a yes. Measured on the 16-core VM at the epoch of
-// 0.5 ms (7 rounds, 21 on the rows marked *; medians; master / this): chain 4 cores 0.42 / 0.38*, 8 cores
-// 0.42 / 0.26*, 16 cores 0.44 / 0.45* on 0.88 / 0.96 s of CPU (at the epoch of 1 ms it was 0.49 s on 2.85 s);
-// `many` with no work 1 core 0.51 / 0.50*, 4 and 8 cores 0.42 and 0.41 / 0.42 and 0.42, 16 cores 0.42 / 0.44*
-// (+4.8%); `many` with 1 us of work 1.22, 0.20 and 0.62 / 1.20, 0.20 and 0.64 at 1, 8 and 16 cores; skew
-// 16 cores 0.41 / 0.41; fan-in and `many` with 10 and 100 us within 5% of master at 7
-// rounds (the slowest +4.8%, fan-in at 8 cores, one tick of the 0.01 s clock); burst at 16 cores handles 8051
-// messages by its own timer against master's 9309 (-13.5%, 21 rounds; the head before the sweep 8078; before
-// the rule 7637 on an earlier run), the same 10 ms of wall. With the controller off (the mutant, 21 rounds)
-// chain takes 0.43 / 0.42 / 0.44 s at 4, 8 and 16 cores, master's time. The test
-// `steerchain` runs a pipeline across about a hundred epochs and checks that every message passes every
-// stage in order.
+// before the rule), so no case above gets a no where it had a yes. Measured on the 16-core VM with the program
+// held to some of its CPUs and a worker for each of the 16 (row 1739; 7 rounds, medians; before the check /
+// with the check but no price / with the price and the CPU count): chain at 4 CPUs 0.45 / 0.41 / 0.39 s, at 8
+// 0.45 / 0.28 / 0.29 s on 0.89 / 1.88 / 1.82 s of CPU, at 16 0.47 / 0.47 / 0.47 s; `many` with no work at 1, 8
+// and 16 CPUs 0.53 / 0.52 / 0.53, 0.43 / 0.44 / 0.44 and 0.45 / 0.46 / 0.46 s. Without the CPU count, and at a
+// price of 12, chain at 8 CPUs took 0.30 s (7.6% over the check with no price). The test `steerchain`
+// runs a pipeline across about a hundred epochs and checks that every message passes every stage in order.
 //
 // The constants of the spin, the cap, the inject look and duty 3 are settings
 // (Options: spinMicros, spinCap, injectEvery, wakeOnPush, monitorMicros), so that a benchmark
@@ -1321,6 +1325,17 @@ extern {
   fn @c(system) SwitchToThread() i32;
 }
 extern fn @c sched_yield() i32;
+
+// The process's affinity, for usableCpus
+#if #os == .windows {
+  extern {
+    fn @c(system) GetCurrentProcess() usize trust;
+    fn @c(system) GetProcessAffinityMask(process: usize, own: *usize, all: *usize) i32;
+  }
+}
+#if #os == .linux {
+  extern fn @c sched_getaffinity(pid: i32, size: usize, set: *u64) i32;
+}
 
 // conestd's flag for the collector package (row 993): this thread is a worker, on which a
 // 'Gc' may not be made, since every actor that runs here would share its heap
@@ -5547,21 +5562,25 @@ const stealOpenMicros = 200u64;
 // and how much faster (percent) the program must run with every queue open for the rule to be set aside.
 // What set them (row 1646, 16-core VM, 7 rounds, medians): chain runs 1.6 times as fast with every queue
 // open (0.27 against 0.45 s), so 15% is far from it and above the epoch-to-epoch noise, and `many` never
-// reached it. A sweep of the epoch (0.5, 1, 2 ms) against the gain (10, 15, 25%): chain at 4 and 8 cores was
-// 0.35 to 0.40 and 0.25 to 0.26 s with every pair (master 0.43 and 0.42 s); `many` with no work at 1 and 16
+// reached it (15% gave chain at 4 cores 0.37 s, between 10% at 0.38 and 25% at 0.40). A sweep of the epoch
+// (0.5, 1, 2 ms) against the gain (10, 15, 25%): chain at 4 and 8 cores was
+// 0.35 to 0.40 and 0.25 to 0.26 s with every pair (before the check 0.43 and 0.42 s); `many` with no work at 1 and 16
 // cores and burst did not tell them apart. They differ at 16 cores: 0.5 ms with any gain 0.44 to 0.45 s on
-// 0.95 s of CPU (master 0.44 s on 0.88 s), 1 ms 0.49 s on 2.85 s, 2 ms 0.54 s on 4.7 s. On that VM, at 0.5 ms
+// 0.95 s of CPU (before the check 0.44 s on 0.88 s), 1 ms 0.49 s on 2.85 s, 2 ms 0.54 s on 4.7 s. On that VM, at 0.5 ms
 // an epoch of chain with 16 workers probably handles fewer than steerMinMessages (not counted), so the open
-// setting is not kept there and the rule stays as it was on master. Not so on the Windows laptop: chain at 16
-// workers takes 6.8 s of CPU there against master's 1.1 (wall 0.54 against 0.57 s, 7 rounds), probably with the
-// queues kept open (not counted). 15% gave chain at 4 cores 0.37 s, between 10% (0.38) and 25% (0.40). A
-// verdict of 128 epochs is about 64 ms. The Windows clock is QPC, so an epoch is
-// clockFrequency * steerEpochMicros / 10^6 ticks there too
+// setting is not kept there and the rule stays as it was before the check. Not so on the Windows laptop (row 1739,
+// counted): an epoch of chain holds 10,000 to 12,000 messages at 4, 8 and 16 workers, and the open queues
+// run 1.4 to 2.1 times as fast while keeping 1.5, 4.5 and 10 more workers awake, a gain for each of 30 to 50%,
+// 19 to 25% and 5 to 9%. So steerWorkerPercent is 10: under what 8 workers gain and above what 16 do. At
+// 18 chain at 8 workers lost most of its verdicts, and on the VM held to 8 CPUs chain took 0.30 s at 12
+// against 0.29 at 10 (row 1739). A verdict of 128 epochs is about 64 ms. The Windows clock is QPC, so an
+// epoch is clockFrequency * steerEpochMicros / 10^6 ticks there too
 const steerEpochMicros = 500u64;
 const steerHoldEpochs = 128u32;
 const steerHoldMin = 16u32;
 const steerMinMessages = 2000u64;
 const steerGainPercent = 15u64;
+const steerWorkerPercent = 10u64;
 
 // THE STEAL RULE. Whether v's queue, seen holding hd..t at the clock's `now`, is worth a thief's trouble.
 // A thief's first sight of a queue only starts a watch (obsHead, obsAt: thieves write them, the owner never
@@ -5930,11 +5949,13 @@ fn stealActor(w: *Worker) *Header {
 let seemWork: Atomic[u32];
 
 // THE STEAL RULE's check on itself. The workers that look for work (spin) cut the run into epochs of
-// steerEpochMicros and count the messages handled in each. One epoch runs with the rule (steerOn 0), the
-// next with every queue open to thieves, as before the rule (1); the setting that handled more messages
-// holds for steerHoldEpochs, then the two are tried again. The rule loses only where stealing pays and the
-// rate cannot see it (a pipeline of short turns, chain); a program the rule suits (many) runs at the rule's
-// rate for all but one epoch in steerHoldEpochs + 2
+// steerEpochMicros and count the messages handled and the workers awake in each. One epoch runs with the rule
+// (steerOn 0), the next with every queue open to thieves, as before the rule (1); the open setting holds for
+// steerHoldEpochs if it handled enough more messages to pay for the workers it kept awake (steerPays), else the
+// rule does, then the two are tried again. The rule loses only where stealing pays and the rate cannot see it
+// (a pipeline of short turns, chain); a program the rule suits (many) runs at the rule's rate for all but one
+// epoch in steerHoldEpochs + 2
+let steerCpus: Atomic[u32];     // usableCpus, set before the workers start
 let steerOn: Atomic[u32];       // 1: ageOk says yes to every queue
 let steerAt: Atomic[u64];       // the clock when the epoch ends
 let steerLast: Atomic[u64];     // the clock when it began
@@ -5946,6 +5967,86 @@ let steerHold: Atomic[u32];     // epochs left of the verdict
 let steerOpenRate: Atomic[u64]; // messages per million ticks in the epoch run with every queue open
 let steerOpenMsgs: Atomic[u64]; // the messages it handled
 let steerBack: Atomic[u32];     // epochs the rule holds after the next probe it wins
+// What an epoch cost: the workers awake in it, in thousandths of a worker
+let steerParked: Atomic[u64];   // the ticks all workers had slept by the end of the last epoch
+let steerBusy: Atomic[u64];     // workers awake in the epoch run with the rule
+let steerOpenBusy: Atomic[u64]; // workers awake in the epoch run with every queue open
+
+// The ticks all workers have slept so far, the sleeps under way counted up to `now` (the stats slots, Relaxed).
+// A slot's time asleep is one word, so that a sleep ending while this reads it is counted as under way or as
+// over, never twice or not at all
+fn sumParked(now: u64) u64 trust {
+  let n = statWorkers.load();
+  let slots = statSlots.load();
+  var p = 0u64;
+  var i = 0u32;
+  while i < n {
+    let slot = (slots + usize.from(i) * mem.sizeof[StatSlot]()) as *StatSlot;
+    let word = (*slot).asleep.loadOrdered(MemOrder.Relaxed);
+    let v = word / 2u64;
+    if word % 2u64 == 0u64 {
+      p = p + v;
+    } else if now > v {
+      p = p + (now - v);
+    }
+    i = i + 1u32;
+  }
+  p
+}
+
+// The CPUs this process may run on (its affinity), read once at the start; `n`, one for each worker, where the
+// system does not say
+fn usableCpus(n: u32) u32 trust {
+  var count = 0u32;
+  #if #os == .windows {
+    var own = 0usize;
+    var all = 0usize;
+    if GetProcessAffinityMask(GetCurrentProcess(), &own as *usize, &all as *usize) != 0i32 {
+      var bits = own;
+      while bits != 0usize {
+        count = count + 1u32;
+        bits = bits & (bits - 1usize);
+      }
+    }
+  }
+  #if #os == .linux {
+    // A cpu_set_t: 1024 bits
+    let set = libc.calloc(16usize, 8usize) as *u64;
+    if set as usize != 0usize && sched_getaffinity(0i32, 128usize, set) == 0i32 {
+      var i = 0usize;
+      while i < 16usize {
+        var bits = *(set + i);
+        while bits != 0u64 {
+          count = count + 1u32;
+          bits = bits & (bits - 1u64);
+        }
+        i = i + 1usize;
+      }
+    }
+    if set as usize != 0usize {
+      libc.free(set as *u8);
+    }
+  }
+  if count == 0u32 {n} else {count}
+}
+
+// The workers awake over an epoch of dt ticks in which dp ticks were slept, in thousandths: one at least, since
+// the caller is awake, and no more than the CPUs the process may use, since a worker waiting for one costs nothing
+fn busyWorkers(dp: u64, dt: u64) u64 {
+  let all = u64.from(statWorkers.load()) * dt;
+  let awake = if dp >= all {0u64} else {all - dp};
+  let b = awake * 1000u64 / dt;
+  let most = u64.from(steerCpus.load()) * 1000u64;
+  if b < 1000u64 {1000u64} else if b > most {most} else {b}
+}
+
+// Whether the open queues' gain in rate pays for the workers they keep awake: the rate must be above the rule's by
+// steerGainPercent, and by steerWorkerPercent for each worker more they keep awake than the rule does
+fn steerPays(openRate: u64, base: u64, openBusy: u64, baseBusy: u64) bool {
+  openRate * 100u64 > base * (100u64 + steerGainPercent)
+    && (openBusy <= baseBusy
+      || (openRate - base) * 100000u64 >= (openBusy - baseBusy) * base * steerWorkerPercent)
+}
 
 // The messages handled so far, all workers (the stats slots, Relaxed)
 fn sumMessages() u64 trust {
@@ -5962,8 +6063,9 @@ fn sumMessages() u64 trust {
 }
 
 // Called by a worker that looks for work, with the clock. At the end of an epoch one of them (the compare)
-// reads the messages handled and moves the setting on: after the epoch with the rule, open every queue; after
-// that one, keep what was faster; after steerHoldEpochs, back to the rule. An epoch that ran longer than 4
+// reads the messages handled and the time slept and moves the setting on: after the epoch with the rule, open
+// every queue; after that one, keep the open queues if they pay (steerPays); after steerHoldEpochs, back to the
+// rule. An epoch that ran longer than 4
 // (nobody looked: the program was busy or idle) says nothing and starts again with the rule
 fn steerTick(now: u64) {
   let at = steerAt.loadOrdered(MemOrder.Relaxed);
@@ -5982,6 +6084,10 @@ fn steerTick(now: u64) {
   let dt = now - steerLast.loadOrdered(MemOrder.Relaxed);
   steerMsgs.storeOrdered(msgs, MemOrder.Relaxed);
   steerLast.storeOrdered(now, MemOrder.Relaxed);
+  let parked = sumParked(now);
+  let was = steerParked.loadOrdered(MemOrder.Relaxed);
+  let dp = if parked > was {parked - was} else {0u64};
+  steerParked.storeOrdered(parked, MemOrder.Relaxed);
   let phase = steerPhase.loadOrdered(MemOrder.Relaxed);
   if dt == 0u64 || dt > 4u64 * epoch {
     steerOn.storeOrdered(0u32, MemOrder.Relaxed);
@@ -5990,13 +6096,16 @@ fn steerTick(now: u64) {
     return;
   }
   let rate = dm * 1000000u64 / dt;
+  let busy = busyWorkers(dp, dt);
   if phase == 0u32 {
     steerRate.storeOrdered(rate, MemOrder.Relaxed);
+    steerBusy.storeOrdered(busy, MemOrder.Relaxed);
     steerOn.storeOrdered(1u32, MemOrder.Relaxed);
     steerPhase.storeOrdered(1u32, MemOrder.Relaxed);
   } else if phase == 1u32 {
     steerOpenRate.storeOrdered(rate, MemOrder.Relaxed);
     steerOpenMsgs.storeOrdered(dm, MemOrder.Relaxed);
+    steerOpenBusy.storeOrdered(busy, MemOrder.Relaxed);
     steerOn.storeOrdered(0u32, MemOrder.Relaxed);
     steerPhase.storeOrdered(3u32, MemOrder.Relaxed);
   } else if phase == 3u32 {
@@ -6004,8 +6113,12 @@ fn steerTick(now: u64) {
     // starting runs faster in each epoch than the one before, which is no gain of the open queues
     let base = (steerRate.loadOrdered(MemOrder.Relaxed) + rate) / 2u64;
     var left = steerBack.loadOrdered(MemOrder.Relaxed);
-    if steerOpenMsgs.loadOrdered(MemOrder.Relaxed) >= steerMinMessages
-        && steerOpenRate.loadOrdered(MemOrder.Relaxed) * 100u64 > base * (100u64 + steerGainPercent) {
+    let baseBusy = (steerBusy.loadOrdered(MemOrder.Relaxed) + busy) / 2u64;
+    let openRate = steerOpenRate.loadOrdered(MemOrder.Relaxed);
+    let openBusy = steerOpenBusy.loadOrdered(MemOrder.Relaxed);
+    let pays = steerOpenMsgs.loadOrdered(MemOrder.Relaxed) >= steerMinMessages
+        && steerPays(openRate, base, openBusy, baseBusy);
+    if pays {
       steerOn.storeOrdered(1u32, MemOrder.Relaxed);
       left = steerHoldEpochs;
       steerBack.storeOrdered(steerHoldMin, MemOrder.Relaxed);
@@ -6471,9 +6584,19 @@ fn idle(w: *Worker) bool trust {
     cnWorkerPark();
   }
   let watch = watchDue();
-  if poller {
-    return pollerPark(s, w, port, parkMs, watch);
-  }
+  // The time asleep, in the worker's slot, for steerTick's count of busy workers (StatSlot.asleep). The clock is
+  // never behind the ticks slept before, so the subtraction cannot go below zero
+  let stat = (*w).stat;
+  let total = (*stat).asleep.loadOrdered(MemOrder.Relaxed) / 2u64;
+  let from = clockTicks();
+  (*stat).asleep.store((from - total) * 2u64 + 1u64);
+  let more = if poller {pollerPark(s, w, port, parkMs, watch)} else {sleepOnWord(s, w, port, parkMs, watch, due)};
+  (*stat).asleep.store((total + (clockTicks() - from)) * 2u64);
+  more
+}
+
+// idle's sleep when the worker is not the poller, published: the bound and cnmalloc's give-back, then futexPark
+fn sleepOnWord(s: *Sched, w: *Worker, port: *WorkerPort, parkMs: u32, watch: i64, due: i64) bool trust {
   let timed = parkMs != 0u32;
   let cnUntil = if timed {time.Instant.now().nanos() + i64.from(parkMs) * 1000000i64} else {0i64};
   // With a port the poller keeps this worker's time (KEEPING TIME); without
@@ -7114,8 +7237,11 @@ struct StatSlot {
   pub reparks: Atomic[u64];
   /// parks left with work seen after a notify had marked the worker
   pub marksSpent: Atomic[u64];
+  // the clock's ticks spent asleep, read by steerTick. Awake: twice the ticks slept. Asleep: twice (the clock
+  // when this sleep began, less the ticks slept before it), plus one
+  asleep: Atomic[u64];
   /// a slot is two cache lines, so that no two workers' slots share one (startWorkers checks)
-  pub gap: Array[u8, 56];
+  pub gap: Array[u8, 48];
 }
 
 let statSlots: Atomic[usize];   // the address of the first slot, or 0 before the workers have started
@@ -7173,10 +7299,14 @@ fn @initpure init() {
   monitorTickNow = Atomic[u32].of(0u32);
   statSlots = Atomic[usize].of(0usize);
   statWorkers = Atomic[u32].of(0u32);
+  steerCpus = Atomic[u32].of(0u32);
   steerOn = Atomic[u32].of(0u32);
   steerAt = Atomic[u64].of(0u64);
   steerLast = Atomic[u64].of(0u64);
   steerMsgs = Atomic[u64].of(0u64);
+  steerParked = Atomic[u64].of(0u64);
+  steerBusy = Atomic[u64].of(0u64);
+  steerOpenBusy = Atomic[u64].of(0u64);
   steerRate = Atomic[u64].of(0u64);
   steerPhase = Atomic[u32].of(0u32);
   steerHold = Atomic[u32].of(0u32);
@@ -7332,6 +7462,7 @@ fn startWorkers() trust {
   steerPhase.store(0u32);
   steerBack.store(steerHoldMin);
   steerMsgs.store(0u64);
+  steerParked.store(0u64);
   steerLast.store(clockTicks());
   steerAt.store(clockTicks() + clockFrequency() * steerEpochMicros / 1000000u64);
   let chosenIE = chosenInjectEvery.load();
@@ -7358,6 +7489,7 @@ fn startWorkers() trust {
   (*s).threads = ts;
   statSlots.store(slots);
   statWorkers.store(n);
+  steerCpus.store(usableCpus(n));
   running.store(s as usize);
   var i = 0u32;
   while i < n {
