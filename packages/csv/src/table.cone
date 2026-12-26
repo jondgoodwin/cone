@@ -14,7 +14,7 @@ const tableMost = 0xFFFFFFFFusize;
 /// A table of records, every field's text held in one buffer.
 ///
 /// `readAll` answers one. `Rows()` makes an empty one to build by hand: `field` adds a field and
-/// `endRecord` closes the row. `rows[i]` is a `Record`, so `rows[i][j]` is a `&str`.
+/// `endRecord` closes the row. `rows[i]` is a `Record`, so `rows[i][j]` is its field `j`.
 pub struct Rows {
   bytes: List[u8];
   ends: List[u32];      // where each field ends in 'bytes'; the next starts one byte on
@@ -47,10 +47,8 @@ pub struct Rows {
   /// Adds a field to the row being built. The row is not one of the table's until `endRecord`.
   /// More than a u32 counts (4 GiB of text, or that many fields) is a program error, a panic at
   /// the line of the caller.
-  pub fn field(self: &uni, s: &str, file: &Array[u8] = srcFile(), line: u32 = srcLine()) {
-    if s.len >= tableMost - self.bytes.len() || self.ends.len() >= tableMost {
-      panic("csv.Rows.field: the table is past what a u32 counts", file, line);
-    }
+  pub fn field(self: &uni, s: &str, file: &Array[u8] = srcFile(), line: u32 = srcLine()) inline {
+    if s.len >= tableMost - self.bytes.len() || self.ends.len() >= tableMost { tableFull(file, line); }
     self.bytes.appendSlice(s as &Array[u8]);
     self.ends.push(u32.from(self.bytes.len()));
     self.bytes.push(0u8);
@@ -58,7 +56,7 @@ pub struct Rows {
 
   /// Closes the row of the fields given since the last one. With none it is a row of no fields.
   /// Its `line` is 0, there being no text it was read from.
-  pub fn endRecord(self: &uni) {
+  pub fn endRecord(self: &uni) inline {
     self.rowEnds.push(u32.from(self.ends.len()));
     self.lines.push(0u32);
   }
@@ -121,10 +119,10 @@ pub struct Record['a] is Copy {
   }
 
   /// The line the record started on (from 1); 0 in a table built by hand.
-  pub fn line(self: &) u32 { self.table.lines[self.index] }
+  pub fn line(self: &) u32 inline { self.table.lines[self.index] }
 
   /// The record's number (from 1; a header is record 1).
-  pub fn number(self: &) u32 { self.table.first + u32.from(self.index) }
+  pub fn number(self: &) u32 inline { self.table.first + u32.from(self.index) }
 
   /// The fields as owned Strings.
   pub fn toList(self: &) List[String] {
@@ -148,6 +146,11 @@ pub struct Record['a] is Copy {
     let end = usize.from(self.table.ends[f]);
     trust (&self.table.bytes.view()[start ..< end]) as &str
   }
+}
+
+// The panic for a field more than a table can hold
+fn tableFull(file: &Array[u8], line: u32) {
+  panic("csv.Rows.field: the table is past what a u32 counts", file, line);
 }
 
 // The panic for an index past the end, out of the way of the callers that inline
