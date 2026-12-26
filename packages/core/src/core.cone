@@ -5832,6 +5832,92 @@ pub alias TextSpill = &fn(out: &uni TextOut, need: usize);
 /// The function called with each run of a record's text: its address and length, and a context.
 pub alias TextVisit = &fn @c(p: *u8, n: usize, ctx: *u8);
 
+// -------- whole numbers as decimal digits --------
+//
+// TextOut.putU64, collections' String.appendUInt and calendar's RFC 3339 text write them with these.
+// Public only so that other packages can call them. Both tables are locals, which conec makes private
+// constants of whatever module the function is inlined into, so core's object still defines nothing.
+
+/// THE RUNTIME'S, not for programs: how many decimal digits `n` has, 1 for 0.
+///
+/// It is for the code that writes whole numbers as text.
+pub fn decimalLen(n: u64) usize inline {
+  // From the highest set bit (1233/4096 of a digit per bit, one less where n is under the power of ten
+  // that names), so no loop and no divide. (n | 1 for the length of 0; it never moves n over a power of
+  // ten, which is even.)
+  let powersOfTen: Array[u64, 20] = [
+    1u64, 10u64, 100u64, 1000u64, 10000u64, 100000u64, 1000000u64, 10000000u64, 100000000u64, 1000000000u64,
+    10000000000u64, 100000000000u64, 1000000000000u64, 10000000000000u64, 100000000000000u64, 1000000000000000u64,
+    10000000000000000u64, 100000000000000000u64, 1000000000000000000u64, 10000000000000000000u64
+  ];
+  let m = n | 1u64;
+  let bits = 64u32 - m.leadingZeros();
+  let guess = usize.from((bits * 1233u32) >> 12u32);
+  guess + 1usize - usize.from(m < powersOfTen[guess])
+}
+
+/// THE RUNTIME'S, not for programs: writes `n` in decimal at `at` in exactly `count` bytes, the most
+/// significant digit first, with zeros in front where `n` has fewer digits.
+///
+/// The caller promises that `at` points at `count` writable bytes and that `count` is at least
+/// `decimalLen(n)`.
+pub fn @needstrust writeDecimal(at: *u8, n: u64, count: usize) inline {
+  // The two digit characters of each number 0..99 as one little-endian u16 (the tens character in the low
+  // byte), so two digits are one store: entry i is (48 + i / 10) | ((48 + i % 10) << 8)
+  let digitPairs: Array[u16, 100] = [
+    0x3030u16, 0x3130u16, 0x3230u16, 0x3330u16, 0x3430u16, 0x3530u16, 0x3630u16, 0x3730u16, 0x3830u16, 0x3930u16,
+    0x3031u16, 0x3131u16, 0x3231u16, 0x3331u16, 0x3431u16, 0x3531u16, 0x3631u16, 0x3731u16, 0x3831u16, 0x3931u16,
+    0x3032u16, 0x3132u16, 0x3232u16, 0x3332u16, 0x3432u16, 0x3532u16, 0x3632u16, 0x3732u16, 0x3832u16, 0x3932u16,
+    0x3033u16, 0x3133u16, 0x3233u16, 0x3333u16, 0x3433u16, 0x3533u16, 0x3633u16, 0x3733u16, 0x3833u16, 0x3933u16,
+    0x3034u16, 0x3134u16, 0x3234u16, 0x3334u16, 0x3434u16, 0x3534u16, 0x3634u16, 0x3734u16, 0x3834u16, 0x3934u16,
+    0x3035u16, 0x3135u16, 0x3235u16, 0x3335u16, 0x3435u16, 0x3535u16, 0x3635u16, 0x3735u16, 0x3835u16, 0x3935u16,
+    0x3036u16, 0x3136u16, 0x3236u16, 0x3336u16, 0x3436u16, 0x3536u16, 0x3636u16, 0x3736u16, 0x3836u16, 0x3936u16,
+    0x3037u16, 0x3137u16, 0x3237u16, 0x3337u16, 0x3437u16, 0x3537u16, 0x3637u16, 0x3737u16, 0x3837u16, 0x3937u16,
+    0x3038u16, 0x3138u16, 0x3238u16, 0x3338u16, 0x3438u16, 0x3538u16, 0x3638u16, 0x3738u16, 0x3838u16, 0x3938u16,
+    0x3039u16, 0x3139u16, 0x3239u16, 0x3339u16, 0x3439u16, 0x3539u16, 0x3639u16, 0x3739u16, 0x3839u16, 0x3939u16
+  ];
+  // Written last first; 'left' is how many bytes are still to write, in front of those written
+  var left = count;
+  var rest = n;
+  // Remainders are taken with '%', not by multiply and subtract, so that the indexes are seen to be under 100
+  // and go unchecked.
+  // Eight digits to a step: the remainder of a divide by 10^8 is written while the quotient goes on
+  while rest >= 100000000u64 {
+    let v = u32.from(rest % 100000000u64);
+    rest = rest / 100000000u64;
+    left = left - 8usize;
+    let hi = v / 10000u32;
+    let lo = v % 10000u32;
+    storePair(at + left, digitPairs[usize.from(hi / 100u32)]);
+    storePair(at + left + 2usize, digitPairs[usize.from(hi % 100u32)]);
+    storePair(at + left + 4usize, digitPairs[usize.from(lo / 100u32)]);
+    storePair(at + left + 6usize, digitPairs[usize.from(lo % 100u32)]);
+  }
+  // Under eight digits left: four to a step while more than four are left, then two if more than two are,
+  // then the last two or one, which need no divide
+  var low = u32.from(rest);
+  while left > 4usize {
+    let v = low % 10000u32;
+    low = low / 10000u32;
+    left = left - 4usize;
+    storePair(at + left, digitPairs[usize.from(v / 100u32)]);
+    storePair(at + left + 2usize, digitPairs[usize.from(v % 100u32)]);
+  }
+  if left > 2usize {
+    left = left - 2usize;
+    storePair(at + left, digitPairs[usize.from(low % 100u32)]);
+    low = low / 100u32;
+  }
+  if left == 2usize { storePair(at, digitPairs[usize.from(low)]); }
+  else if left == 1usize { trust mem.writeRaw(at, u8.from(low) + '0'); }
+}
+
+// Two bytes at p, at any alignment
+fn storePair(p: *u8, v: u16) inline {
+  var g = v;
+  trust mem.moveRaw[u8](p, (&uni g) as *u8, 2usize);
+}
+
 /// A writer: where text is made.
 ///
 /// `toText(self: &, out: &uni TextOut)` writes a
@@ -6027,21 +6113,10 @@ pub struct TextOut {
 
   /// Writes n in decimal.
   pub fn putU64(self: &uni, n: u64) inline {
-    var count = 1usize;
-    var t = n;
-    while t >= 10u64 {
-      t = t / 10u64;
-      count = count + 1usize;
-    }
+    let count = decimalLen(n);
     if !self.room(count) {return;}
     let at = self.dest() + len;
-    var i = count;
-    var rest = n;
-    while i > 0usize {
-      i = i - 1usize;
-      trust mem.writeRaw[u8](at + i, u8.from(rest % 10u64) + '0');
-      rest = rest / 10u64;
-    }
+    trust writeDecimal(at, n, count);
     len = len + count;
   }
 
