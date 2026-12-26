@@ -5879,30 +5879,37 @@ pub fn @needstrust writeDecimal(at: *u8, n: u64, count: usize) inline {
   // Written last first; 'left' is how many bytes are still to write, in front of those written
   var left = count;
   var rest = n;
+  // Remainders are taken with '%', not by multiply and subtract, so that the indexes are seen to be under 100
+  // and go unchecked.
   // Eight digits to a step: the remainder of a divide by 10^8 is written while the quotient goes on
   while rest >= 100000000u64 {
-    let q = rest / 100000000u64;
-    let v = u32.from(rest - q * 100000000u64);
-    rest = q;
+    let v = u32.from(rest % 100000000u64);
+    rest = rest / 100000000u64;
     left = left - 8usize;
     let hi = v / 10000u32;
-    let lo = v - hi * 10000u32;
-    let h1 = hi / 100u32;
-    let l1 = lo / 100u32;
-    storePair(at + left, digitPairs[usize.from(h1)]);
-    storePair(at + left + 2usize, digitPairs[usize.from(hi - h1 * 100u32)]);
-    storePair(at + left + 4usize, digitPairs[usize.from(l1)]);
-    storePair(at + left + 6usize, digitPairs[usize.from(lo - l1 * 100u32)]);
+    let lo = v % 10000u32;
+    storePair(at + left, digitPairs[usize.from(hi / 100u32)]);
+    storePair(at + left + 2usize, digitPairs[usize.from(hi % 100u32)]);
+    storePair(at + left + 4usize, digitPairs[usize.from(lo / 100u32)]);
+    storePair(at + left + 6usize, digitPairs[usize.from(lo % 100u32)]);
   }
-  // Under eight digits left, two to a step, and one more when what is left is odd
+  // Under eight digits left: four to a step while more than four are left, then two if more than two are,
+  // then the last two or one, which need no divide
   var low = u32.from(rest);
-  while left >= 2usize {
-    let q = low / 100u32;
-    left = left - 2usize;
-    storePair(at + left, digitPairs[usize.from(low - q * 100u32)]);
-    low = q;
+  while left > 4usize {
+    let v = low % 10000u32;
+    low = low / 10000u32;
+    left = left - 4usize;
+    storePair(at + left, digitPairs[usize.from(v / 100u32)]);
+    storePair(at + left + 2usize, digitPairs[usize.from(v % 100u32)]);
   }
-  if left != 0usize { trust mem.writeRaw(at, u8.from(low) + '0'); }
+  if left > 2usize {
+    left = left - 2usize;
+    storePair(at + left, digitPairs[usize.from(low % 100u32)]);
+    low = low / 100u32;
+  }
+  if left == 2usize { storePair(at, digitPairs[usize.from(low)]); }
+  else if left == 1usize { trust mem.writeRaw(at, u8.from(low) + '0'); }
 }
 
 // Two bytes at p, at any alignment
