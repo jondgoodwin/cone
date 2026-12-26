@@ -257,7 +257,8 @@ static FnDclNode *iNsTypeFindMethodPass(INode *binding, INode **self, Nodes *arg
 // (slitBorrowFallback): the conversion never competes with a candidate that
 // takes the literal as it is. The same holds for a plain value wrapped into an
 // Option's 'Some' (iexpOptWrapOff): the first look has the wrap off, and the wrap
-// joins only when no candidate took the call as written. This is overload
+// joins only when no candidate took the call as written. Last of all, a plain
+// value is lent to a '&T' parameter (borrowLendMatches). This is overload
 // resolution's one ranking rule.
 FnDclNode *iNsTypeFindMethod(INode *binding, INode **self, Nodes *args, enum OverloadMatch *status) {
     int wrapwas = iexpOptWrapOff;

@@ -4800,7 +4800,9 @@ static FnDclNode *fnCallClosureOverload(TypeCheckState *pstate, FnCallNode *node
             if (callable == NULL || callable->parms->used != nclo)
                 continue;
             // A generic is judged by what its other arguments give its type parameters
+            borrowLendSelecting(lend);
             int fits = !cand->genericinfo || genericOverloadViable(cand, NULL, node->args, firstparm);
+            borrowLendSelecting(0);
             for (j = 0; j < node->args->used && !cand->genericinfo; ++j) {
                 INode **argp = &nodesGet(node->args, j);
                 if (j == argi || (*argp)->tag == ClosureTag || !isExpNode(*argp))
