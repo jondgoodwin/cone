@@ -60,6 +60,7 @@ StructNode *newStructNode(Name *namesym) {
     snode->instdepth = 0;
     snode->memlazy = 0;
     snode->memerrbase = -1;
+    snode->floatrecord = 0;
     return snode;
 }
 
@@ -285,6 +286,7 @@ INode *cloneStructNode(CloneState *cstate, StructNode *node) {
     newnode->threadbound = CarriesBorrowUnknown;
     newnode->shapeinf = ShapeUnknown;
     newnode->writersmade = 0;
+    newnode->floatrecord = 0;
 
     // Within the copy, 'Self' is the copy. A method's self parameter is declared
     // as a use of 'Self' (parsetype.c), and name resolution has already pointed
@@ -5049,6 +5051,46 @@ static int structTemplateWrites(StructNode *node, const char *name) {
     return binding && binding->tag == FnDclTag && ((FnDclNode*)binding)->value != NULL;
 }
 
+// Is this struct a float record for the 'use' asked: at least one field, each an f32, an f64 or a float record
+// for that use, with no padding between or after them? Then its memory is what a format writes that puts nothing
+// around a record or between its fields. A variant keeps the walk (parsetype.c writes its enum's), as does a
+// 'unionc'. Answered from the fields alone: a field's struct was checked before the one holding it, and one
+// not yet checked counts as none, which only costs the block. Records the answer and the layout on the node.
+static int structFloatRecordCheck(StructNode *node, uint8_t use) {
+    if (node->isunionc || (node->basetrait && (structBaseTraitDcl(node)->flags & EnumType)))
+        return 0;
+    uint32_t size = 0;
+    uint32_t align = 1;
+    INode **nodesp;
+    uint32_t cnt;
+    for (nodelistFor(&node->fields, cnt, nodesp)) {
+        FieldDclNode *field = (FieldDclNode*)*nodesp;
+        if (field->flags & IsMixin)
+            continue;
+        INode *dcl = itypeGetTypeDcl(field->vtype);
+        uint32_t fieldsize, fieldalign;
+        if (dcl->tag == FloatNbrTag)
+            fieldsize = fieldalign = ((NbrNode*)dcl)->bits / 8;
+        else if (dcl->tag == StructTag && (((StructNode*)dcl)->floatrecord & use)) {
+            fieldsize = ((StructNode*)dcl)->floatsize;
+            fieldalign = ((StructNode*)dcl)->floatalign;
+        }
+        else
+            return 0;
+        if (size % fieldalign)
+            return 0;
+        size += fieldsize;
+        if (fieldalign > align)
+            align = fieldalign;
+    }
+    if (size == 0 || size % align)
+        return 0;
+    node->floatrecord |= use;
+    node->floatsize = size;
+    node->floatalign = (uint8_t)align;
+    return 1;
+}
+
 static void structSerializeCheck(StructNode *node) {
     if ((node->flags & (TraitType | EnumType)) || node->traits == NULL)
         return;
@@ -5092,7 +5134,10 @@ static void structSerializeCheck(StructNode *node) {
             inodeLexCopy((INode*)block, (INode*)node);
             serfn->value = (INode*)block;
             if (!refused) {
-                // serializeRecord(self, s)
+                // serializeRecord(self, s), or, of a float record, serializeFloatRecord(self, s)
+                INode *floatfn = structCoreFn((INode*)sertrait, "serializeFloatRecord");
+                if (floatfn && structFloatRecordCheck(node, FloatRecordWrite))
+                    recfn = floatfn;
                 FnSigNode *sig = (FnSigNode*)serfn->vtype;
                 FnCallNode *call = newFnCallNode(newNameUseFromDclNode(recfn, (INode*)node), 0);
                 inodeLexCopy((INode*)call, (INode*)node);
@@ -5139,7 +5184,13 @@ static void structSerializeCheck(StructNode *node) {
             if (refused)
                 result = (INode*)newULitNodeTC(0, (INode*)errorType);
             else {
-                // deserializeRecord[Self](d, r): the type argument is spelled as the parser spells 'f[T]'
+                // deserializeRecord[Self](d, r): the type argument is spelled as the parser spells 'f[T]'.
+                // Of a float record, deserializeFloatRecord, unless it has an 'init' of its own, which a
+                // value read into its memory would never have been through
+                INode *floatfn = structCoreFn((INode*)desertrait, "deserializeFloatRecord");
+                if (floatfn && namespaceFind(&node->namespace, initName) == NULL
+                    && structFloatRecordCheck(node, FloatRecordRead))
+                    recfn = floatfn;
                 FnSigNode *sig = (FnSigNode*)desfn->vtype;
                 FnCallNode *inst = newFnCallNode(newNameUseFromDclNode(recfn, (INode*)node), 0);
                 inodeLexCopy((INode*)inst, (INode*)node);
