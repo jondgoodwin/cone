@@ -17,7 +17,8 @@
 //!   `first`, `findAll` (a `MarkupFind` iterator), `text`, `asText`, `isElement`, `isText`,
 //!   `isComment`, `isVoid`, `line`, `column`, `id`.
 //! - `MarkupDocument`: `root`, `top` and `node(id)` to look; `addElement`, `addText`, `addComment`,
-//!   `addDoctype`, `addInstruction`, `addCopy`, `setAttr` to build.
+//!   `addDoctype`, `addInstruction`, `addCopy`, `setAttr` to build; `remove`, `moveInto`,
+//!   `moveBefore`, `setName`, `setContent`, `removeAttr` to change what is there.
 //! - `MarkupNote` and `MarkupNoteKind`: each thing forgiven, with offset, line and column.
 //! - `MarkupWriter`, `writeMarkup`, `writeMarkupNode`: text out, escaped by construction.
 //!
@@ -71,6 +72,19 @@
 //!   page.setAttr(list, "class", "intro");
 //!   let item = page.addElement(list, "li");
 //!   page.addText(item, "Fish & chips <3");     // written as `Fish &amp; chips &lt;3`
+//!   // editing in place: a text changed, a node moved, renamed and taken out
+//!   let note = page.addElement(list, "li");
+//!   page.addText(note, "soon");
+//!   var noteText = note;
+//!   match page.node(note).at(0usize) {
+//!     case let Some(t) { noteText = t.id(); }
+//!     case is None { }
+//!   }
+//!   page.setContent(noteText, "now");
+//!   page.moveBefore(item, note);               // note is now the first item
+//!   page.setName(list, "ol");
+//!   page.removeAttr(list, "class");
+//!   page.remove(item);                         // out of the tree; `node(item)` still reads it
 //!   match writeMarkupNode(page.node(list), MarkupMode.Html) {
 //!     case let Ok(s) { printStr(s.view()); printStr("\n"); }
 //!     case let Err(e) {
@@ -92,6 +106,8 @@
 //!   a text nested deeper than `MarkupOptions.maxDepth`, for one too long for
 //!   the document (near 4 GB), and, with `strict` set, for the first note: that
 //!   is how an XML caller asks for well-formedness.
+//! - A document counts its text, nodes and attributes in a `u32`. Past what that
+//!   counts, reading answers a `MarkupError`, and building or editing panics.
 //! - A MarkupMode says how the text is read, because HTML and XML disagree on
 //!   the same text: `<br>` is void in HTML and an unclosed element in XML, `<P>`
 //!   is `p` in HTML and `P` in XML, `<script>` is raw text in HTML and an
@@ -122,8 +138,16 @@
 //!   whole document) and dropping never recurse, so a tree of any depth the reader allows is safe
 //!   (a 20000-deep one needs `maxDepth` raised, as the default is 256). A whole document copied
 //!   into an empty one copies the document's text and two lists, not node by node.
-//! - Nothing removes, renames or reorders a node or an attribute. To do that, build a new
-//!   document, with `addElement` and `addCopy` for what stays.
+//! - `remove`, `moveInto`, `moveBefore`, `setName`, `setContent` and `removeAttr` change a document
+//!   in place, each by `MarkupId`. A removed node keeps its id and all below it: `node(id)` reads it,
+//!   and `moveInto` or `moveBefore` puts it back. Two texts left side by side stay two nodes, and
+//!   are written as one run of text.
+//! - New text goes at the end of the document's own copy of the text (`setAttr` writes a value that
+//!   fits over the old one), and what is replaced or removed stays there unused. Copying the whole
+//!   document into an empty one keeps it as it is, unused parts included.
+//! - A misuse of these calls panics: the document's own node removed or moved, a node moved into or
+//!   before itself or anything below itself, or before a removed node (which has no place), `setName`
+//!   or `removeAttr` on a node that is not an element, `setContent` on an element or the document.
 //! - `len` and `at` walk the children from the first; to visit each, use `children`.
 //! - A `MarkupId` of another document is not noticed; it names whatever node has its place.
 //!
@@ -159,7 +183,7 @@
 // THE DOCUMENT'S STORE. `chars` is the text read, followed by what differs from it: a decoded entity,
 // a name put in lower case, text built. A name or a text is a range of it. `tree` holds one TreeEntry
 // per node, linked by index; entry 0 is the document's own node, so 0 also means "no node" in first,
-// last and next. `attrList` holds the attributes, each linked to the next of its element; entry 0 is
+// last and next. A node taken out of the tree has the parent `detached` and no next. `attrList` holds the attributes, each linked to the next of its element; entry 0 is
 // never used, so 0 means "none". Every walk follows the parent, first and next links, so none needs a
 // stack or a list.
 
@@ -353,10 +377,17 @@ alias AttrEntries = List[AttrEntry];
 // The most bytes of text, and the most entries of a list: indexes and ranges are u32
 const markupLimit = 0xFFFFFFF0usize;
 
+// The parent of a node taken out of the tree: past markupLimit, so it names no node
+const detached = 0xFFFFFFFFu32;
+
 // The panics, apart, so the calls that check stay small enough to inline
 fn noSuchNode() { panic("markup: a MarkupId that names no node of this document"); }
 fn holdsNoNodes() { panic("markup: only an element or the document holds nodes"); }
-fn notAnElement() { panic("markup: setAttr needs the id of an element"); }
+fn notAnElement() { panic("markup: setAttr, setName and removeAttr need the id of an element"); }
+fn holdsNoContent() { panic("markup: setContent needs a text, comment, doctype or instruction"); }
+fn documentNodeFixed() { panic("markup: the document's own node is not removed or moved"); }
+fn movedIntoItself() { panic("markup: a node cannot be moved into or before itself or anything below it"); }
+fn noPlaceBefore() { panic("markup: nothing goes before the document's own node or a removed node"); }
 fn textTooLong() { panic("markup: the document's text is past 4 GB"); }
 fn tooManyNodes() { panic("markup: the document has too many nodes"); }
 fn tooManyAttrs() { panic("markup: the document has too many attributes"); }
@@ -444,8 +475,8 @@ pub struct MarkupDocument {
   /// Sets the attribute of that name on an element: replaces the value of the first of that name,
   /// else adds it after the others.
   pub fn setAttr(self: &uni, id: MarkupId, name: &str, value: &str) inline {
+    self.needsElement(id.index);
     let e = usize.from(id.index);
-    if e >= self.tree.len() || self.tree[e].kind != MarkupNodeKind.Element { notAnElement(); }
     var a = self.tree[e].extra;
     var before = 0u32;
     while a != 0u32 {
@@ -462,6 +493,86 @@ pub struct MarkupDocument {
     let made = self.addAttr(nameFrom, nameFrom + u32.from(name.len), valueFrom, valueFrom + u32.from(value.len));
     if before == 0u32 { self.tree[e].extra = made; }
     else { self.attrList[usize.from(before)].next = made; }
+  }
+
+  // -------- changing --------
+
+  /// Takes the node and all below it out of the tree. The id stays good: `node(id)` still reads it,
+  /// and `moveBefore` or `moveInto` can put it back. Removing a node already out does nothing. The
+  /// document's own node cannot be removed. Walks the parent's children to find the one before.
+  pub fn remove(self: &uni, id: MarkupId) {
+    self.needsMovable(id.index);
+    self.unlink(id.index);
+  }
+
+  /// Takes the node from where it is and makes it the last child of `under`, which is an element or
+  /// the document's own node, and not the node itself nor anything below it.
+  pub fn moveInto(self: &uni, under: MarkupId, id: MarkupId) {
+    self.needsMovable(id.index);
+    self.needsParent(under.index);
+    self.needsOutside(id.index, under.index);
+    self.unlink(id.index);
+    self.linkLast(under.index, id.index);
+  }
+
+  /// Takes the node from where it is and puts it just before `sibling`, a node that has a parent.
+  /// Neither the node itself nor anything below it can be `sibling`.
+  pub fn moveBefore(self: &uni, sibling: MarkupId, id: MarkupId) {
+    self.needsMovable(id.index);
+    let s = usize.from(sibling.index);
+    if s >= self.tree.len() { noSuchNode(); }
+    let parent = self.tree[s].parent;
+    if sibling.index == 0u32 || parent == detached { noPlaceBefore(); }
+    self.needsOutside(id.index, sibling.index);
+    self.unlink(id.index);
+    // found after the unlink, which may have changed what comes before sibling
+    let prev = self.previous(parent, sibling.index);
+    let n = usize.from(id.index);
+    self.tree[n].parent = parent;
+    self.tree[n].next = sibling.index;
+    if prev == 0u32 { self.tree[usize.from(parent)].first = id.index; }
+    else { self.tree[usize.from(prev)].next = id.index; }
+  }
+
+  /// Gives an element another name, kept as given. Its attributes and children stay.
+  pub fn setName(self: &uni, id: MarkupId, name: &str) {
+    self.needsElement(id.index);
+    let from = self.keep(name);
+    let i = usize.from(id.index);
+    self.tree[i].start = from;
+    self.tree[i].stop = from + u32.from(name.len);
+  }
+
+  /// Gives a text, comment, doctype or instruction node another text, kept as given. A text set to
+  /// "" stays a node.
+  pub fn setContent(self: &uni, id: MarkupId, text: &str) {
+    let i = usize.from(id.index);
+    if i >= self.tree.len() { noSuchNode(); }
+    let k = self.tree[i].kind;
+    if k == MarkupNodeKind.Element || k == MarkupNodeKind.Document { holdsNoContent(); }
+    let from = self.keep(text);
+    self.tree[i].start = from;
+    self.tree[i].stop = from + u32.from(text.len);
+    // a Text node's spare room was at the old place
+    self.tree[i].extra = 0u32;
+  }
+
+  /// Takes the attribute of that name off an element; does nothing when there is none.
+  pub fn removeAttr(self: &uni, id: MarkupId, name: &str) {
+    self.needsElement(id.index);
+    let e = usize.from(id.index);
+    var a = self.tree[e].extra;
+    var before = 0u32;
+    while a != 0u32 {
+      let x = self.attrList[usize.from(a)];
+      if self.span(x.nameStart, x.nameStop) == name {
+        if before == 0u32 { self.tree[e].extra = x.next; }
+        else { self.attrList[usize.from(before)].next = x.next; }
+        return;
+      }
+      before = a;
+      a = x.next;
+    }
   }
 
   /// Copies `node` and all below it, from any document, to be the last child of `under`, and
@@ -501,6 +612,60 @@ pub struct MarkupDocument {
     if k != MarkupNodeKind.Element && k != MarkupNodeKind.Document { holdsNoNodes(); }
   }
 
+  fn needsElement(self: &, i: u32) inline {
+    if usize.from(i) >= self.tree.len() || self.tree[usize.from(i)].kind != MarkupNodeKind.Element { notAnElement(); }
+  }
+
+  fn needsMovable(self: &, i: u32) inline {
+    if usize.from(i) >= self.tree.len() { noSuchNode(); }
+    if i == 0u32 { documentNodeFixed(); }
+  }
+
+  // Panics when 'at' is the node i or anything below it
+  fn needsOutside(self: &, i: u32, at: u32) {
+    var up = at;
+    while up != 0u32 && up != detached {
+      if up == i { movedIntoItself(); }
+      up = self.tree[usize.from(up)].parent;
+    }
+  }
+
+  // The child of parent just before its child i; 0 when i is the first
+  fn previous(self: &, parent: u32, i: u32) u32 {
+    var prev = 0u32;
+    var c = self.tree[usize.from(parent)].first;
+    while c != i {
+      prev = c;
+      c = self.tree[usize.from(c)].next;
+    }
+    prev
+  }
+
+  // Takes node i, not the document's, out of its parent's children; nothing when it is out already
+  fn unlink(self: &uni, i: u32) {
+    let n = usize.from(i);
+    let parent = self.tree[n].parent;
+    if parent == detached { return; }
+    let prev = self.previous(parent, i);
+    let next = self.tree[n].next;
+    let p = usize.from(parent);
+    if prev == 0u32 { self.tree[p].first = next; }
+    else { self.tree[usize.from(prev)].next = next; }
+    if next == 0u32 { self.tree[p].last = prev; }
+    self.tree[n].parent = detached;
+    self.tree[n].next = 0u32;
+  }
+
+  // Makes node i, which is in no list of children, the last child of parent
+  fn linkLast(self: &uni, parent: u32, i: u32) inline {
+    let p = usize.from(parent);
+    let last = self.tree[p].last;
+    if last == 0u32 { self.tree[p].first = i; }
+    else { self.tree[usize.from(last)].next = i; }
+    self.tree[p].last = i;
+    self.tree[usize.from(i)].parent = parent;
+  }
+
   // Appends s to the text; answers where it starts
   fn keep(self: &uni, s: &Array[u8]) u32 inline {
     let at = self.chars.len();
@@ -515,11 +680,7 @@ pub struct MarkupDocument {
     if n >= markupLimit { tooManyNodes(); }
     let i = u32.from(n);
     self.tree.push(TreeEntry(kind, parent, 0u32, 0u32, 0u32, from, to, 0u32, line, column));
-    let p = usize.from(parent);
-    let last = self.tree[p].last;
-    if last == 0u32 { self.tree[p].first = i; }
-    else { self.tree[usize.from(last)].next = i; }
-    self.tree[p].last = i;
+    self.linkLast(parent, i);
     i
   }
 
