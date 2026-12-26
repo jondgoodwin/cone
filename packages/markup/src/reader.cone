@@ -113,7 +113,7 @@ fn locate(b: &Array[u8], r: &uni Rd, at: usize) {
 }
 
 // The column of byte 'at', which 'locate' has been asked for
-fn columnOf(r: &Rd, at: usize) u32 { (at - r.lineStart) as u32 + 1u32 }
+fn columnOf(r: &Rd, at: usize) u32 { u32.from(at - r.lineStart) + 1u32 }
 
 fn failAt(b: &Array[u8], r: &uni Rd, at: usize, reason: &str) {
   if r.failed { return; }
@@ -148,7 +148,8 @@ fn note(b: &Array[u8], r: &uni Rd, kind: MarkupNoteKind, at: usize, detail: &str
 fn full(b: &Array[u8], r: &uni Rd, more: usize) bool {
   if r.doc.chars.len() + more <= markupLimit && r.doc.tree.len() < markupLimit
      && r.doc.attrList.len() < markupLimit { return false; }
-  failAt(b, r, r.pos, "the text is too long for a markup document");
+  let at = r.pos;
+  failAt(b, r, at, "the text is too long for a markup document");
   true
 }
 
@@ -230,11 +231,11 @@ fn keepName(b: &Array[u8], r: &uni Rd, from: usize, to: usize) u32 {
   else {
     while k < to && (b[k] < 'A' || b[k] > 'Z') { k = k + 1usize; }
   }
-  if k == to || full(b, r, to - from) { return from as u32; }
+  if k == to || full(b, r, to - from) { return u32.from(from); }
   let at = r.doc.chars.len();
   var i = from;
   while i < to { r.doc.chars.appendByte(lowerByte(b[i])); i = i + 1usize; }
-  at as u32
+  u32.from(at)
 }
 
 // The input's run [from, to) is text in the innermost open element
@@ -246,7 +247,7 @@ fn addRun(b: &Array[u8], r: &uni Rd, from: usize, to: usize) {
     let l = usize.from(last);
     // Read straight on from where the text stopped: the same run of the input
     if r.doc.tree[l].extra == 0u32 && usize.from(r.doc.tree[l].stop) == from {
-      r.doc.tree[l].stop = to as u32;
+      r.doc.tree[l].stop = u32.from(to);
       return;
     }
     let len = usize.from(r.doc.tree[l].stop - r.doc.tree[l].start);
@@ -255,7 +256,7 @@ fn addRun(b: &Array[u8], r: &uni Rd, from: usize, to: usize) {
     return;
   }
   if full(b, r, 0usize) { return; }
-  r.doc.addNode(MarkupNodeKind.Text, parent, from as u32, to as u32, 0u32, 0u32);
+  r.doc.addNode(MarkupNodeKind.Text, parent, u32.from(from), u32.from(to), 0u32, 0u32);
 }
 
 // Text that is not a run of the input (decoded) goes into the innermost open element
@@ -273,7 +274,7 @@ fn addDecoded(b: &Array[u8], r: &uni Rd, s: &Array[u8]) {
 fn addLeafRun(b: &Array[u8], r: &uni Rd, kind: MarkupNodeKind, from: usize, to: usize) {
   if full(b, r, 0usize) { return; }
   let stop = if to < from {from} else {to};
-  r.doc.addNode(kind, parentOf(r), from as u32, stop as u32, 0u32, 0u32);
+  r.doc.addNode(kind, parentOf(r), u32.from(from), u32.from(stop), 0u32, 0u32);
 }
 
 // An element, its attributes from 'attr' on. An open one is not closed: it goes on the stack
@@ -379,7 +380,8 @@ fn readContent(b: &Array[u8], r: &uni Rd) {
     if raw != 0u32 {
       let k = rawEnd(b, r.pos, nameAt(&r.doc, parentOf(r)));
       if raw == 1u32 {
-        addRun(b, r, r.pos, k);
+        let at = r.pos;
+        addRun(b, r, at, k);
         r.pos = k;
       }
       else {
@@ -673,7 +675,7 @@ fn readStartTag(b: &Array[u8], r: &uni Rd) {
   let line = r.line;
   let column = columnOf(r, at);
   let from = keepName(b, r, ns, p);
-  let to = from + ((p - ns) as u32);
+  let to = from + u32.from(p - ns);
   r.pos = p;
   var selfClose = false;
   var attr = 0u32;
@@ -726,7 +728,7 @@ fn readAttrs(b: &Array[u8], r: &uni Rd, first: &uni u32) bool {
       continue;
     }
     let nameFrom = keepName(b, r, s, e);
-    let nameTo = nameFrom + ((e - s) as u32);
+    let nameTo = nameFrom + u32.from(e - s);
     r.pos = e;
     while r.pos < n && isSpace(b[r.pos]) { r.pos = r.pos + 1usize; }
     var valueFrom = 0u32;
@@ -772,8 +774,8 @@ fn readAttrValue(b: &Array[u8], r: &uni Rd, from: &uni u32, to: &uni u32) {
   }
   // The usual value has no entity, so it is a range of the input
   if ampFrom(b, r, s0) >= end {
-    *from = s0 as u32;
-    *to = end as u32;
+    *from = u32.from(s0);
+    *to = u32.from(end);
     r.pos = end;
   }
   else {
@@ -792,7 +794,7 @@ fn readAttrValue(b: &Array[u8], r: &uni Rd, from: &uni u32, to: &uni u32) {
     }
     if !full(b, r, out.len()) {
       *from = r.doc.keep(out.view());
-      *to = *from + (out.len() as u32);
+      *to = *from + u32.from(out.len());
     }
     out <-> r.scratch;
   }
