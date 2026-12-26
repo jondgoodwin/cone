@@ -5898,7 +5898,7 @@ pub fn @needstrust writeDecimal(at: *u8, n: u64, count: usize) inline {
     storePair(at + left + 6usize, digitPairs[usize.from(lo % 100u32)]);
   }
   // Under eight digits left: four to a step while more than four are left, then two if more than two are,
-  // then the last two or one, which need no divide
+  // then the last one or two, which need no divide
   var low = u32.from(rest);
   while left > 4usize {
     let v = low % 10000u32;
@@ -5912,8 +5912,13 @@ pub fn @needstrust writeDecimal(at: *u8, n: u64, count: usize) inline {
     storePair(at + left, digitPairs[usize.from(low % 100u32)]);
     low = low / 100u32;
   }
-  if left == 2usize { storePair(at, digitPairs[usize.from(low)]); }
-  else if left == 1usize { trust mem.writeRaw(at, u8.from(low) + '0'); }
+  // Whether one digit or two are left follows the number's length, which a branch predictor cannot foresee
+  // where lengths vary (random u64s: 19 or 20 digits), so no branch asks. The pair's low byte is the tens
+  // digit and its high byte the units: with two left the two stores write both, and with one both write the
+  // units, at 'at'. ('left' is never 0: 'count' is at least the digits of n.)
+  let pair = u32.from(digitPairs[usize.from(low)]);
+  trust mem.writeRaw(at, u8.from(pair >> u32.from((2usize - left) * 8usize)));
+  trust mem.writeRaw(at + left - 1usize, u8.from(pair >> 8u32));
 }
 
 // Two bytes at p, at any alignment
