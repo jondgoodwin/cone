@@ -48,7 +48,8 @@
 //! Every decoder takes bytes (an `&Array[u8]`, which a `&str` also is) and answers a core `Result`: `Ok` or an `Err`
 //! holding a `reason`. A damaged or hostile file is refused, never a panic: the fuzz test damages valid files tens of
 //! thousands of ways. A picture over 2^28 pixels, and an ask to inflate more than 1 GiB, are refused, and no
-//! allocation is made on a header's word before the data to fill it is seen.
+//! memory is filled on a header's word before the data to fill it is seen (a PNG that is not interlaced takes
+//! room for its picture from the header, at most 64 MiB, and fills it a row at a time).
 //!
 //! ## Not here
 //!
@@ -68,8 +69,9 @@
 //   deflate (writing)          zlib's design for decoding, a greedy LZ77 with
 //                              a three-byte hash chain for writing.
 //   PNG                       the W3C specification, filters and Adam7 as
-//                              written there; one pass over the inflated
-//                              data in place.
+//                              written there; each scanline is unfiltered and
+//                              converted as it comes out of the inflater (an
+//                              interlaced picture is inflated whole first).
 //   JPEG                       libjpeg's: the "islow" integer IDCT, "fancy"
 //                              (triangle) chroma upsampling and its 16-bit
 //                              fixed-point YCbCr table, decoded
@@ -95,5 +97,5 @@ mod imagedecode;
 
 import collections use *;
 import streams;
-import iobuf use Chain;
+import iobuf use Chain, IoBuf;
 pub import deflate as flate use inflate, zlibDecompress, zlibCompress, adler32, Crc32;

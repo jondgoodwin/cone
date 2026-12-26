@@ -1,0 +1,55 @@
+// mem.clmul against known products, one for each choice of halves, and on all
+// ones. The products were computed outside Cone, by shifting and XORing: for
+// each set bit i of one operand, the other shifted left i places is XORed in.
+// Lane 0 of a result is the low 64 bits. The calls are guarded by
+// cpuHas("pclmul"), so the test prints the same on a processor without the
+// instruction, where nothing is checked.
+
+mod intrinsic_clmul_run;
+
+import stdio use *;
+
+const HighHigh = 0x11u32;
+
+fn lanesAre(v: Vector[u64, 2], e0: u64, e1: u64) bool {
+  v[0usize] == e0 && v[1usize] == e1
+}
+
+fn @target("pclmul") clmulChecks() i32 {
+  let a = Vector[u64, 2]() <- 0x0123456789abcdefu64, 0xfedcba9876543210u64;
+  let b = Vector[u64, 2]() <- 0x1b00000000000087u64, 0x8000000000000001u64;
+  let ones = Vector[u64, 2]() <- 0xffffffffffffffffu64, 0xffffffffffffffffu64;
+  var bad = 0i32;
+  if !lanesAre(mem.clmul(a, b, 0x00u32), 0x2f4a69f269b5960du64, 0x00184bb2ec4d1ee7u64) {
+    printStr("clmul 0x00 wrong\n");
+    bad = bad + 1i32;
+  }
+  if !lanesAre(mem.clmul(a, b, 0x01), 0x264a69f269b59670u64, 0x09184bb2ec4d1e9au64) {
+    printStr("clmul 0x01 wrong\n");
+    bad = bad + 1i32;
+  }
+  if !lanesAre(mem.clmul(a, b, 0x10u32), 0x8123456789abcdefu64, 0x0091a2b3c4d5e6f7u64) {
+    printStr("clmul 0x10 wrong\n");
+    bad = bad + 1i32;
+  }
+  if !lanesAre(mem.clmul(a, b, HighHigh), 0xfedcba9876543210u64, 0x7f6e5d4c3b2a1908u64) {
+    printStr("clmul 0x11 wrong\n");
+    bad = bad + 1i32;
+  }
+  if !lanesAre(mem.clmul(ones, ones, 0x00u32), 0x5555555555555555u64, 0x5555555555555555u64) {
+    printStr("clmul of ones wrong\n");
+    bad = bad + 1i32;
+  }
+  bad
+}
+
+fn main() i32 {
+  var bad = 0i32;
+  if mem.cpuHas("pclmul") {
+    bad = clmulChecks();
+  }
+  if bad == 0i32 {
+    printStr("clmul-checked\n");
+  }
+  bad
+}

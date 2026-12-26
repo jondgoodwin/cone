@@ -360,12 +360,14 @@ package, and `sliceEqDclNameRes` holds the declaration to that one signature
 Declared in `mem` beside the others, with no fallback body, lowered in `genlDeclaredIntrinsic`
 (`genllvm/genlexpr.c`). `@target("...")` on a function (`parseTargetAttr`, `FnDclNode.target`) gives it
 LLVM's `target-features` string (`genlFn`); the names are `targetFeatureKnown`'s: `sse4.1`, `ssse3`,
-`sse4.2`, `aes`, `pclmul`, `sha`, `fma` and `avx2`. LLVM's `+fma` and `+avx2` imply `avx`, so a function with `@target("fma")`
-or `@target("avx2")` is VEX encoded and is called only after the same `cpuHas` (which also asks the OS for
-the YMM state; `avx2` is leaf 7 ebx bit 5). conestd's `cone_powf` is such a pair of
-functions (`math32pow.cone`).
+`sse4.2`, `aes`, `pclmul`, `sha`, `fma`, `avx2`, `vpclmulqdq` and `avx512f`. LLVM's `+fma`, `+avx2`, `+vpclmulqdq`
+and `+avx512f` imply `avx`, so a function naming one of them is VEX or EVEX encoded and is called only after the same
+`cpuHas` (which also asks the OS for the register state: the YMM state for `fma`, `avx2` and `vpclmulqdq`; for
+`avx512f` the opmask and ZMM state too, XCR0 bits 1, 2, 5, 6 and 7). `avx2` is leaf 7 ebx bit 5, `avx512f` ebx bit
+16, `vpclmulqdq` ecx bit 10. conestd's `cone_powf` is such a pair of functions (`math32pow.cone`).
 
 | Intrinsic | Phase | Lowering |
 |---|---|---|
 | `sha256rnds2[T]`, `sha256msg1[T]`, `sha256msg2[T]` | operation | a call of `llvm.x86.sha256rnds2` / `msg1` / `msg2` on `<4 x i32>`; T is `Vector[u32, 4]` only (`ClassVecU32x4`). A call outside a function whose `@target` names `sha` is `ErrorTargetNeeded` (`intrinsicTargetCheck`, from `fnCallFinalizeArgs`); on a target that is not x86, generation reports `ErrorTargetNeeded` too |
-| `cpuHas(feature: &str)` | operation | the argument must be a string literal naming a known feature (`ErrorTargetFeature`). On x86 a call of the internal function `cone.cpufeatures`, which asks `cpuid` (leaf 1 ecx, leaf 7 ebx, inline asm one register at a time, since the C ABI pass rewrites a struct-returning asm call) once and caches a mask in an internal global (`fma` also needs OSXSAVE, AVX and XCR0's XMM and YMM bits, read with `xgetbv`); constant false on any other target, a GPU or WebAssembly |
+| `clmul[T]` | operation | a call of `llvm.x86.pclmulqdq`, `.256` or `.512` on `<2 x i64>`, `<4 x i64>` or `<8 x i64>` by T's lane count, the carry-less product of one lane of each operand in every 128-bit part; T is `Vector[u64, 2]`, `[u64, 4]` or `[u64, 8]` only (`ClassVecU64Parts`). The third argument, `halves: u32`, is the instruction's immediate (bit 0 takes `a`'s upper lane, bit 4 `b`'s, the same in every part): a literal or a const holding one, 0x00, 0x01, 0x10 or 0x11, else `ErrorClmulHalves` (`intrinsicCallCheck`). A call outside a function whose `@target` names what T's width needs (`pclmul`; `vpclmulqdq`; `vpclmulqdq` and `avx512f`) is `ErrorTargetNeeded`; on a target that is not x86, generation reports it too |
+| `cpuHas(feature: &str)` | operation | the argument must be a string literal naming a known feature (`ErrorTargetFeature`). On x86 a call of the internal function `cone.cpufeatures`, which is `alwaysinline`, so each use loads the cached mask (the internal global `cone.cpufeatures.cache`) and tests it where it stands; only while the mask is 0 does it call `cone.cpufeatures.ask` (`noinline`, `cold`), which asks `cpuid` (leaf 1 ecx, leaf 7 ebx and ecx, inline asm one register at a time, since the C ABI pass rewrites a struct-returning asm call) once and caches a mask in an internal global (`fma`, `avx2` and `vpclmulqdq` also need OSXSAVE, AVX and XCR0's XMM and YMM bits, `avx512f` XCR0's bits 1, 2, 5, 6 and 7, read with `xgetbv`); constant false on any other target, a GPU or WebAssembly |

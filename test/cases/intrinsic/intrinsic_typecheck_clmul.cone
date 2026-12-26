@@ -1,0 +1,53 @@
+// mem.clmul is a CPU feature's instruction, so a call is allowed only in a
+// function whose '@target' names it: 'pclmul' for a Vector[u64, 2],
+// 'vpclmulqdq' for a Vector[u64, 4], and 'vpclmulqdq' with 'avx512f' for a
+// Vector[u64, 8]. It acts on those and on nothing else, and which halves it
+// multiplies is a constant, 0x00, 0x01, 0x10 or 0x11.
+
+mod intrinsic_typecheck_clmul;
+
+fn plain(a: Vector[u64, 2], b: Vector[u64, 2]) Vector[u64, 2] {
+  mem.clmul(a, b, 0x00u32)                               //~ ErrorTargetNeeded:6 "mem.clmul is an instruction of the 'pclmul' CPU feature"
+}
+
+fn @target("sse4.1,sha") wrongFeatures(a: Vector[u64, 2], b: Vector[u64, 2]) Vector[u64, 2] {
+  mem.clmul(a, b, 0x00u32)                               //~ ErrorTargetNeeded:6 "mem.clmul is an instruction of the 'pclmul' CPU feature"
+}
+
+fn @target("vpclmulqdq") onlyWide(a: Vector[u64, 2], b: Vector[u64, 2]) Vector[u64, 2] {
+  mem.clmul(a, b, 0x00u32)                               //~ ErrorTargetNeeded:6 "mem.clmul is an instruction of the 'pclmul' CPU feature"
+}
+
+fn @target("pclmul,avx2") four(a: Vector[u64, 4], b: Vector[u64, 4]) {
+  mem.clmul(a, b, 0x00u32);                              //~ ErrorTargetNeeded:6 "this function does not name 'vpclmulqdq'"
+}
+
+fn @target("vpclmulqdq") eightNoAvx512(a: Vector[u64, 8], b: Vector[u64, 8]) {
+  mem.clmul(a, b, 0x00u32);                              //~ ErrorTargetNeeded:6 "this function does not name 'avx512f'"
+}
+
+fn @target("avx512f") eightNoClmul(a: Vector[u64, 8], b: Vector[u64, 8]) {
+  mem.clmul(a, b, 0x00u32);                              //~ ErrorTargetNeeded:6 "this function does not name 'vpclmulqdq'"
+}
+
+fn eightNothing(a: Vector[u64, 8], b: Vector[u64, 8]) {
+  mem.clmul(a, b, 0x00u32);                              //~ ErrorTargetNeeded:6 "this function does not name 'vpclmulqdq' or 'avx512f'"
+}
+
+fn @target("pclmul") wrongType(a: Vector[u32, 4], b: Vector[u32, 4]) {
+  mem.clmul(a, b, 0x00u32);                              //~ ErrorIntrinsicType:6 "The intrinsic clmul acts on a T that is a Vector[u64, 2], Vector[u64, 4] or Vector[u64, 8]"
+}
+
+fn @target("vpclmulqdq,avx512f") tooWide(a: Vector[u64, 16], b: Vector[u64, 16]) {
+  mem.clmul(a, b, 0x00u32);                              //~ ErrorIntrinsicType:6 "The intrinsic clmul acts on a T that is a Vector[u64, 2], Vector[u64, 4] or Vector[u64, 8]"
+}
+
+fn @target("pclmul") notConstant(a: Vector[u64, 2], b: Vector[u64, 2], halves: u32) {
+  mem.clmul(a, b, halves);                               //~ ErrorClmulHalves:19 "mem.clmul takes its halves as a constant"
+}
+
+fn @target("pclmul") noSuchHalves(a: Vector[u64, 2], b: Vector[u64, 2]) {
+  mem.clmul(a, b, 0x02u32);                              //~ ErrorClmulHalves:19 "mem.clmul takes its halves as a constant"
+}
+
+fn main() {}

@@ -303,6 +303,14 @@ fn unfilterFast(buf: &uni Array[u8], ft: u8, start: usize, len: usize, prev: usi
   }
 }
 
+// Where one IDAT chunk's bytes lie in the file
+struct IdatChunk {
+  at: usize;
+  len: usize;
+}
+
+alias IdatChunks = List[IdatChunk];
+
 // What the header and ancillary chunks say
 struct PngInfo {
   /// Width in pixels
@@ -361,7 +369,8 @@ pub fn decodePng(data: &Array[u8]) Result[Raster, DecodeError] {
   }
   let crc = Crc32.make();
   var info = PngInfo(0u32, 0u32, 0u8, 0u8, 0u8, List[u8](), List[u8](), false, 0u16, 0u16, 0u16, 0., false);
-  var idat = List[u8]();
+  var chunks = IdatChunks();
+  var idatLen = 0usize;
   var sawHeader = false;
   var sawEnd = false;
   var sawPlte = false;
@@ -405,8 +414,8 @@ pub fn decodePng(data: &Array[u8]) Result[Raster, DecodeError] {
       sawPlte = true;
     } else if tag == 0x49444154u32 {
       // IDAT
-      idat.reserve(len);
-      idat.appendSlice(&data[body..<body + len]);
+      chunks.push(IdatChunk(body, len));
+      idatLen += len;
     } else if tag == 0x49454E44u32 {
       sawEnd = true;
     } else if tag == 0x74524E53u32 {
@@ -438,7 +447,7 @@ pub fn decodePng(data: &Array[u8]) Result[Raster, DecodeError] {
     pos = pos + 12usize + len;
   }
   if !sawHeader { return pngFail("png: no IHDR"); }
-  if idat.len() == 0usize { return pngFail("png: no image data"); }
+  if idatLen == 0usize { return pngFail("png: no image data"); }
   if info.colorType == PngPalette && !sawPlte { return pngFail("png: a palette picture with no palette"); }
 
   let w = usize.from(info.width);
@@ -460,9 +469,6 @@ pub fn decodePng(data: &Array[u8]) Result[Raster, DecodeError] {
     }
   }
 
-  var raw = zlibDecompress(idat.view(), total)?;
-  if raw.len() != total { return pngFail("png: the image data is the wrong size"); }
-
   // Output
   let sixteen = info.depth == 16u8;
   var out = Raster();
@@ -474,13 +480,24 @@ pub fn decodePng(data: &Array[u8]) Result[Raster, DecodeError] {
   out.gamma = info.gamma;
   out.colorSpace = if info.srgb {ColorSpace.Srgb} else if info.gamma == 1. {ColorSpace.Linear}
     else if info.gamma > 0. {ColorSpace.Gamma} else {ColorSpace.Unspecified};
-  if sixteen { out.pixels16.resize(w * h * 4usize, 0u16); } else { out.pixels8.resize(w * h * 4usize, 0u8); }
 
   if info.interlace == 0u8 {
-    if !pngPass(raw.viewUni(), 0usize, &info, w, h, 0usize, 1usize, 0usize, 1usize, w, &uni out) {
-      return pngFail("png: bad scanline filter");
+    match pngStream(data, chunks.view(), idatLen, &info, total, &uni out) {
+      case let Some(why) { return Err[Raster, DecodeError](DecodeError(why.clone())); }
+      case is None[String] {}
     }
   } else {
+    // Interlaced: the passes' pixels land all over the picture, so the whole of it is inflated first
+    var idat = List[u8].withCapacity(idatLen);
+    var c = 0usize;
+    while c < chunks.len() {
+      let at = chunks[c].at;
+      idat.appendSlice(&data[at ..< at + chunks[c].len]);
+      c += 1usize;
+    }
+    var raw = zlibDecompress(idat.view(), total)?;
+    if raw.len() != total { return pngFail("png: the image data is the wrong size"); }
+    if sixteen { out.pixels16.resize(w * h * 4usize, 0u16); } else { out.pixels8.resize(w * h * 4usize, 0u8); }
     var off = 0usize;
     var p = 0usize;
     while p < 7usize {
@@ -499,13 +516,115 @@ pub fn decodePng(data: &Array[u8]) Result[Raster, DecodeError] {
   Ok[Raster, DecodeError](out)
 }
 
+// The compressed data is fed to the inflater, and taken from it, in pieces of this size
+const pngPiece = 65536usize;
+// The most room taken for a picture before its data has been seen to fill it: a header can claim anything
+const pngRoom = 67108864usize;
+
+// Decodes a picture that is not interlaced into 'out' as its data comes out of the inflater: the IDAT chunks
+// are fed a piece at a time, what the inflater gives is appended to a window of scanlines, and each scanline
+// is unfiltered and converted as soon as it is whole, so only the picture and a few buffers are held. A row is
+// converted into one row's worth of samples, which stays in the cache, and appended to the picture: the picture
+// is written once (no zero fill first) and grows a row at a time, so a cut-off file does not touch the memory
+// its header asks for. A damaged file answers what inflating all of it first would answer: the inflater's
+// failure, then the wrong size, then a bad filter.
+fn pngStream(data: &Array[u8], chunks: &Array[IdatChunk], idatLen: usize, info: &PngInfo, total: usize,
+  out: &uni Raster) Option[String] {
+  if idatLen < 6usize { return Some[String](String.from("zlib: the stream is too short")); }
+  let w = usize.from(info.width);
+  let h = usize.from(info.height);
+  let rb = rowBytes(info, w);
+  let bitsPerPixel = pngChannels(info.colorType) * usize.from(info.depth);
+  let bpp = if bitsPerPixel >= 8usize {bitsPerPixel / 8usize} else {1usize};
+  let samples = w * h * 4usize;
+  if info.depth == 16u8 {
+    out.pixels16.reserve(if samples < pngRoom / 2usize {samples} else {pngRoom / 2usize});
+  } else {
+    out.pixels8.reserve(if samples < pngRoom {samples} else {pngRoom});
+  }
+
+  var inf = flate.Inflater.make(flate.Format.Zlib);
+  inf.setLimit(u64.from(total));
+  var buf = IoBuf(pngPiece);
+  // The scanline last done, the one coming in and a piece. A scanline's room is taken up to a piece's size only:
+  // its width is on the header's word
+  let scanRoom = if rb < pngPiece {rb + 1usize} else {pngPiece};
+  var window = List[u8].withCapacity(pngPiece + 2usize * scanRoom);
+  // One row of the picture's samples, at its depth: sized at the first whole scanline, not on the header's word
+  let rowSamples = w * 4usize;
+  var row8 = List[u8]();
+  var row16 = List[u16]();
+  // In 'window': where the next scanline (its filter byte) starts, and the previous one's data, below it
+  var next = 0usize;
+  var prev = noRow;
+  var y = 0usize;          // scanlines done
+  var badFilter = false;
+  var c = 0usize;          // the chunk being fed
+  var used = 0usize;       // and how much of it has gone
+  var status = flate.Status.NeedInput;
+  while true {
+    if status == flate.Status.NeedInput {
+      while c < chunks.len && used >= chunks[c].len {
+        c += 1usize;
+        used = 0usize;
+      }
+      if c < chunks.len {
+        let left = chunks[c].len - used;
+        let n = if left < pngPiece {left} else {pngPiece};
+        let at = chunks[c].at + used;
+        inf.feed(&data[at ..< at + n]);
+        used += n;
+      } else {
+        inf.finish();
+      }
+    }
+    buf.clear();
+    status = inf.pull(&uni buf);
+    // Past a bad filter the rest is still inflated: its failure, or a wrong size, is what the file answers
+    if !badFilter {
+      window.appendSlice(buf.view());
+      while y < h && next + rb + 1usize <= window.len() {
+        if !unfilterRow(window.viewUni(), next, rb, prev, bpp) {
+          badFilter = true;
+          break;
+        }
+        if info.depth == 16u8 {
+          if row16.len() != rowSamples { row16.resize(rowSamples, 0u16); }
+          convertRow16(window.view(), next + 1usize, info, w, 0usize, 4usize, row16.viewUni());
+          out.pixels16.appendSlice(row16.view());
+        } else {
+          if row8.len() != rowSamples { row8.resize(rowSamples, 0u8); }
+          convertRow8(window.view(), next + 1usize, info, w, 0usize, 4usize, row8.viewUni());
+          out.pixels8.appendSlice(row8.view());
+        }
+        prev = next + 1usize;
+        next += rb + 1usize;
+        y += 1usize;
+      }
+      // The last scanline done, and what follows it, move to the front
+      if next > rb + 1usize {
+        let drop = next - (rb + 1usize);
+        window.copyWithin(drop, window.len(), 0usize);
+        window.truncate(window.len() - drop);
+        next = rb + 1usize;
+        prev = 1usize;
+      }
+    }
+    if status == flate.Status.Done || status == flate.Status.Failed { break; }
+  }
+  if status == flate.Status.Failed { return Some[String](inf.error().reason.clone()); }
+  if inf.totalOut() != u64.from(total) { return Some[String](String.from("png: the image data is the wrong size")); }
+  if badFilter { return Some[String](String.from("png: bad scanline filter")); }
+  None[String]
+}
+
 // How many pixels of a side of 'n' a pass reaches: from 'start' every 'step'
 fn passSize(n: u32, start: u32, step: u32) usize {
   if n <= start { return 0usize; }
   usize.from((n - start + step - 1u32) / step)
 }
 
-// Unfilter and convert one pass (the whole picture when not interlaced):
+// Unfilter and convert one Adam7 pass of an interlaced picture:
 // 'pw' by 'ph' pixels whose filtered scanlines start at 'off' in 'buf'; pixel
 // (x, y) of the pass lands at column x0 + x * dx, row y0 + y * dy of the
 // picture, which is 'w' wide.

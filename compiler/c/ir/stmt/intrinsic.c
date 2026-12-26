@@ -8,6 +8,7 @@
 #include "../ir.h"
 #include "../../coneopts.h"
 
+#include <stdio.h>
 #include <string.h>
 
 int intrinsicForceFallback = 0;
@@ -72,7 +73,8 @@ typedef enum {
     ClassPtr = 4,       // a raw pointer, to anything
     ClassFloat = 8,     // f32 or f64
     ClassSigned = 16,   // a signed integer type of 8 to 64 bits (also ClassInt)
-    ClassVecU32x4 = 32  // Vector[u32, 4]
+    ClassVecU32x4 = 32, // Vector[u32, 4]
+    ClassVecU64Parts = 64  // Vector[u64, 2], [u64, 4] or [u64, 8]: 128-bit parts of two u64
 } IntrinsicClass;
 
 // Where the compiler answers an intrinsic: every one built so far is answered
@@ -230,6 +232,13 @@ static IntrinsicSpec intrinsicRegistry[] = {
         1, 2, {ShapeT, ShapeT}, ShapeT, 0, 0, PhaseOperation, 1, ClassVecU32x4},
     {"sha256msg2", Sha256Msg2Intrinsic, "sha256msg2[T](a: T, b: T) T",
         1, 2, {ShapeT, ShapeT}, ShapeT, 0, 0, PhaseOperation, 1, ClassVecU32x4},
+    // The x86 carry-less multiply over a Vector[u64, 2], [u64, 4] or [u64, 8],
+    // the same product in each 128-bit part, callable only in a function whose
+    // '@target' names the features of that width (intrinsicTargetCheck).
+    // 'halves' is the instruction's immediate, a constant (intrinsicCallCheck).
+    // No fallback body
+    {"clmul", ClmulIntrinsic, "clmul[T](a: T, b: T, halves: u32) T",
+        1, 3, {ShapeT, ShapeT, ShapeU32}, ShapeT, 0, 0, PhaseOperation, 1, ClassVecU64Parts},
     // Whether the processor has a CPU feature, named by a constant string
     // from '@target''s list; false where the target has none. No fallback body
     {"cpuHas", CpuHasIntrinsic, "cpuHas(feature: &str) bool",
@@ -803,6 +812,9 @@ static int intrinsicClassOf(INode *type) {
     if (dcl->tag == VectorTag && vectorLanes(dcl) == 4
         && itypeGetTypeDcl(vectorElemType(dcl)) == (INode *)u32Type)
         return ClassVecU32x4;
+    if (dcl->tag == VectorTag && (vectorLanes(dcl) == 2 || vectorLanes(dcl) == 4 || vectorLanes(dcl) == 8)
+        && itypeGetTypeDcl(vectorElemType(dcl)) == (INode *)u64Type)
+        return ClassVecU64Parts;
     return 0;
 }
 
@@ -815,6 +827,7 @@ static char *intrinsicClassWords(int tclass) {
     case ClassSigned | ClassFloat:          return "a signed integer type of 8 to 64 bits or a float";
     case ClassFloat:                        return "a float type";
     case ClassVecU32x4:                     return "a Vector[u32, 4]";
+    case ClassVecU64Parts:                  return "a Vector[u64, 2], Vector[u64, 4] or Vector[u64, 8]";
     default:                                return "of another class";
     }
 }
@@ -909,37 +922,76 @@ static int memOrderLoadRank(MemOrderKind order) {
     }
 }
 
-// The feature a declared intrinsic needs the function calling it to have in
-// its '@target', or NULL
-static char *intrinsicFeatureNeeded(int16_t kind) {
+// The features a declared intrinsic needs the function calling it to have in
+// its '@target', into 'need' (at most two); answers how many. mem.clmul's are
+// those of the vector it acts on, the instance's type: two lanes are 'pclmul',
+// four 'vpclmulqdq', eight that and 'avx512f'
+static int intrinsicFeaturesNeeded(int16_t kind, FnDclNode *fndcl, char *need[2]) {
     switch (kind) {
     case Sha256Rnds2Intrinsic: case Sha256Msg1Intrinsic: case Sha256Msg2Intrinsic:
-        return "sha";
-    default:
-        return NULL;
+        need[0] = "sha";
+        return 1;
+    case ClmulIntrinsic: {
+        // A type the class check refused has had its error, and asks for nothing
+        INode *type = intrinsicIsDeclared(fndcl) ? ((IntrinsicNode *)fndcl->value)->typearg : NULL;
+        if (type == NULL || intrinsicClassOf(type) != ClassVecU64Parts)
+            return 0;
+        uint64_t lanes = vectorLanes(itypeGetTypeDcl(type));
+        need[0] = lanes == 2 ? "pclmul" : "vpclmulqdq";
+        need[1] = "avx512f";
+        return lanes == 8 ? 2 : 1;
     }
+    default:
+        return 0;
+    }
+}
+
+// Does the "+a,+b" target string name the feature?
+static int targetNames(char *t, char *feature) {
+    size_t len = strlen(feature);
+    while (t && *t) {
+        if (*t == '+' && strncmp(t + 1, feature, len) == 0 && (t[1 + len] == ',' || t[1 + len] == '\0'))
+            return 1;
+        char *comma = strchr(t, ',');
+        t = comma ? comma + 1 : NULL;
+    }
+    return 0;
 }
 
 void intrinsicTargetCheck(FnDclNode *incall, FnCallNode *call, FnDclNode *fndcl) {
     IntrinsicSpec *spec = fndcl->namesym ? intrinsicFind(fndcl->namesym) : NULL;
-    char *need = spec ? intrinsicFeatureNeeded(spec->intrinsicFn) : NULL;
-    if (need == NULL)
+    if (spec == NULL)
         return;
-    // The target is "+a,+b": the feature is one of its names
-    size_t len = strlen(need);
-    char *t = incall ? incall->target : NULL;
-    while (t && *t) {
-        if (*t == '+' && strncmp(t + 1, need, len) == 0 && (t[1 + len] == ',' || t[1 + len] == '\0'))
-            return;
-        char *comma = strchr(t, ',');
-        t = comma ? comma + 1 : NULL;
+    char *need[2];
+    int nneed = intrinsicFeaturesNeeded(spec->intrinsicFn, fndcl, need);
+    char *missing[2];
+    int nmissing = 0;
+    for (int i = 0; i < nneed; ++i)
+        if (!targetNames(incall ? incall->target : NULL, need[i]))
+            missing[nmissing++] = need[i];
+    if (nmissing == 0)
+        return;
+    char features[64];
+    char written[32];
+    char lacks[64];
+    if (nneed == 2) {
+        snprintf(features, sizeof(features), "'%s' and '%s' CPU features", need[0], need[1]);
+        snprintf(written, sizeof(written), "%s,%s", need[0], need[1]);
     }
+    else {
+        snprintf(features, sizeof(features), "'%s' CPU feature", need[0]);
+        snprintf(written, sizeof(written), "%s", need[0]);
+    }
+    if (nmissing == 2)
+        snprintf(lacks, sizeof(lacks), "'%s' or '%s'", missing[0], missing[1]);
+    else
+        snprintf(lacks, sizeof(lacks), "'%s'", missing[0]);
     errorMsgNode((INode *)call, ErrorTargetNeeded,
-        "mem.%s is an instruction of the '%s' CPU feature, so it is called only in a function declared '@target(\"%s\")'; this function does not name it.",
-        &fndcl->namesym->namestr, need, need);
+        "mem.%s is an instruction of the %s, so it is called only in a function declared '@target(\"%s\")'; this function does not name %s.",
+        &fndcl->namesym->namestr, features, written, lacks);
 }
 
-static char *targetFeatureNames[] = {"sse4.1", "ssse3", "sse4.2", "aes", "pclmul", "sha", "fma", "avx2"};
+static char *targetFeatureNames[] = {"sse4.1", "ssse3", "sse4.2", "aes", "pclmul", "sha", "fma", "avx2", "vpclmulqdq", "avx512f"};
 
 int targetFeatureKnown(char *name, size_t len) {
     for (size_t i = 0; i < sizeof(targetFeatureNames) / sizeof(targetFeatureNames[0]); ++i)
@@ -961,6 +1013,24 @@ void intrinsicCallCheck(FnCallNode *call, FnDclNode *fndcl) {
         if (arg->tag != StringLitTag || !targetFeatureKnown(((SLitNode *)arg)->strlit, ((SLitNode *)arg)->strlen))
             errorMsgNode(nodesGet(call->args, 0), ErrorTargetFeature,
                 "mem.cpuHas takes a string literal naming a CPU feature, one of %s.", TargetFeatureWords);
+        return;
+    }
+    // Which halves a carry-less multiply takes is its instruction's immediate:
+    // an integer literal, or a const holding one, with bit 0 for a's lane and
+    // bit 4 for b's
+    if (spec->intrinsicFn == ClmulIntrinsic) {
+        INode *arg = nodesGet(call->args, 2);
+        for (;;) {
+            if (arg->tag == CastTag && !(arg->flags & FlagConvert))
+                arg = ((CastNode *)arg)->exp;
+            else if (nameUseNames(arg, ConstDclTag))
+                arg = ((ConstDclNode *)((NameUseNode *)arg)->dclnode)->value;
+            else
+                break;
+        }
+        if (arg == NULL || arg->tag != ULitTag || (((ULitNode *)arg)->uintlit & ~(uint64_t)0x11) != 0)
+            errorMsgNode(nodesGet(call->args, 2), ErrorClmulHalves,
+                "mem.clmul takes its halves as a constant, 0x00, 0x01, 0x10 or 0x11 (an integer literal or a const holding one): which instruction the call is depends on it.");
         return;
     }
     MemOrderKind orders[2];

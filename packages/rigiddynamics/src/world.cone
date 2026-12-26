@@ -5,7 +5,8 @@
 //   1. refresh each body's step state (world inertia, the pose it starts from)
 //   2. broad phase: the awake bodies' boxes updated, overlapping pairs found
 //   3. narrow phase and the contact cache: each pair that can move collided
-//      (rigidcollide), its manifolds matched to last step's for warm starting,
+//      (rigidcollide), or its manifolds kept if it has barely moved; new
+//      manifolds matched to last step's for warm starting,
 //      sleeping bodies woken that an awake one touches, events emitted
 //   4. the constraint list: contacts of awake bodies, coloured (greedy graph
 //      colouring, so a later parallel solve is a swap and the order is fixed)
@@ -13,6 +14,83 @@
 //      damping, the gyroscopic term), warm start, solve joints and contacts
 //      with their bias, integrate positions, relax; then restitution
 //   6. continuous collision for fast bodies, sleep timers, islands asleep.
+
+// How a pair of bodies with overlapping boxes stood when its contact points were last found. One is kept for each such
+// pair, with contacts or without, and the pair's manifolds in `cache` are those found then.
+struct PairRecord {
+  a: u32;
+  b: u32;
+  pos: Vec3;        // the smaller body's centre of mass, in the larger body's frame
+  rot: Quat;        // the smaller body's orientation, in the larger body's frame
+  limit: f32;       // how far the smaller body may move from there before the points are found again
+  stampA: u32;      // what else must be as it was: each body's count of changes, its shape and whether it is a sensor
+  stampB: u32;
+  shapeA: u32;
+  shapeB: u32;
+  sensorA: bool;
+  sensorB: bool;
+  round: bool;      // whether either shape has a curved surface, over which a contact point moves as it rolls
+}
+
+// The widest gap and the deepest overlap, in metres, at which a manifold is kept
+const keptGap = 0.001f;
+const keptDeep = 0.005f;
+
+// Whether a shape has a curved surface
+fn isRound(s: &Shape) bool {
+  if !s.isCompound() { return isRoundKind(s.prim.kind); }
+  var i = 0usize;
+  while i < s.leaves.len() {
+    if isRoundKind(s.leaves[i].prim.kind) { return true; }
+    i = i + 1usize;
+  }
+  false
+}
+
+fn isRoundKind(kind: i32) bool { kind == KSphere || kind == KCapsule || kind == KCylinder }
+
+// How far a point of the smaller body, at most `radius` from its centre, may have moved relative to the larger since `r`
+fn drift(r: &PairRecord, pos: Vec3, rot: Quat, radius: f32) f32 {
+  // (a point turned through an angle t moves 2 radius sin(t/2), and the vector part of q is sin(t/2) long)
+  let q = r.rot.conjugate() * rot;
+  (pos - r.pos).length() + 2. * radius * Vec3(q.x, q.y, q.z).length()
+}
+
+// Places the points of a manifold found on an earlier step where the two bodies now are, and returns the middle of its
+// first point. `larger` is the orientation of the body whose frame holds the normal. The depth comes from the two points
+// held in the bodies' frames. So do the arms, from the middle of the two, when both shapes are flat-faced. On a round
+// shape the held points stay behind a contact that rolls on, and arms to them would drive the body on: there the arms
+// are those found, turned with the larger body.
+fn keepPoints(c: &uni Contact, r: &PairRecord, aLarger: bool, xfA: Rigid, xfB: Rigid, larger: Quat,
+    posA: Vec3, posB: Vec3, comA: Vec3, comB: Vec3) Vec3 {
+  c.normal = larger * c.keptNormal;
+  var first = zero3();
+  var k = 0usize;
+  while k < c.count {
+    let spotA = c.pts[k].spot;
+    let spotB = c.pts[k].spotB;
+    let onA = xfA.apply(spotA);
+    let onB = xfB.apply(spotB);
+    c.pts[k].depth = (onA - onB).dot(c.normal);
+    let pnt = (onA + onB) * 0.5;
+    if r.round {
+      // the middle of the two points as they were found, from the larger body's centre of mass, in its frame
+      let largeArm = if aLarger { spotA - comA } else { spotB - comB };
+      let smallArm = if aLarger { spotB - comB } else { spotA - comA };
+      let mid = (largeArm + r.pos + r.rot * smallArm) * 0.5;
+      let fromLarge = larger * mid;
+      let fromSmall = larger * (mid - r.pos);
+      c.pts[k].rA = if aLarger { fromLarge } else { fromSmall };
+      c.pts[k].rB = if aLarger { fromSmall } else { fromLarge };
+    } else {
+      c.pts[k].rA = pnt - posA;
+      c.pts[k].rB = pnt - posB;
+    }
+    if k == 0usize { first = pnt; }
+    k = k + 1usize;
+  }
+  first
+}
 
 /// The simulated world: its bodies, shapes and joints, and the step that moves them.
 ///
@@ -58,6 +136,8 @@ pub struct World {
   pub lastContacts: usize;
   /// The number of broad-phase pairs in the last step, for statistics.
   pub lastPairs: usize;
+  /// The number of those pairs whose contact points were kept rather than found again, for statistics.
+  pub lastRecycled: usize;
   /// The number of constraint colours in the last step, for statistics.
   pub lastColors: i32;
   /// Whether some joint stops its two bodies colliding with each other.
@@ -69,12 +149,18 @@ pub struct World {
   // Scratch for matching a pair's new points to its old ones in updateContacts, kept so no pair makes a list.
   usedMask: List[u32];
   votes: List[i32];
+  // Last step's pair records and this step's, sorted as the pairs are, and for each body cell a count of the changes
+  // (a new body, a setter, a joint) after which its pairs' points must be found again.
+  records: List[PairRecord];
+  recordsNext: List[PairRecord];
+  stamps: List[u32];
 
   /// Returns an empty world with gravity of 9.81 m/s^2 down and the standard settings.
   pub fn make() World {
     World(Vec3(0., -9.81, 0.), Settings.standard(), List[Shape](), Bodies(),
       Joints(), List[List[u32]](), SweepAndPrune(), List[Contact](), List[Contact](), List[BodyPair](),
-      List[u32](), List[u32](), List[Event](), 0u32, 1u32, 1. / 60., 0., 0usize, 0usize, 0, false, 0., List[u32](), List[u32](), List[i32]())
+      List[u32](), List[u32](), List[Event](), 0u32, 1u32, 1. / 60., 0., 0usize, 0usize, 0usize, 0, false, 0., List[u32](), List[u32](), List[i32](),
+      List[PairRecord](), List[PairRecord](), List[u32]())
   }
 
   // ------------------------------------------------------------------ shapes
@@ -171,10 +257,12 @@ pub struct World {
   /// Changes the body's material.
   pub fn setMaterial(self: &uni, id: BodyId, m: PhysMaterial) {
     match bodies.borrowMut(id) { case var Some(b) { b.material = m; } case is None {} }
+    if self.isAlive(id) { self.changed(id.index); }
   }
   /// Changes the layers the body is on and the layers it collides with, as bits.
   pub fn setLayers(self: &uni, id: BodyId, layer: u32, mask: u32) {
     if !self.isAlive(id) { return; }
+    self.changed(id.index);
     let b = self.bd(usize.from(id.index));
     b.layer = layer;
     b.mask = mask;
@@ -186,6 +274,13 @@ pub struct World {
   /// Makes the body a sensor, which detects overlap without colliding, or an ordinary body.
   pub fn setSensor(self: &uni, id: BodyId, sensor: bool) {
     match bodies.borrowMut(id) { case var Some(b) { b.sensor = sensor; } case is None {} }
+    if self.isAlive(id) { self.changed(id.index); }
+  }
+
+  // The body in cell `i` changed in a way its pairs' records can't see: their points are to be found again
+  fn changed(self: &uni, i: u32) {
+    while stamps.len() <= usize.from(i) { stamps.push(0u32); }
+    stamps.set(usize.from(i), *stamps[usize.from(i)] + 1u32);
   }
 
   /// Makes a body from a definition and returns its id.
@@ -221,6 +316,7 @@ pub struct World {
       false, 0., 0u32, zero3(), Quat.identity(), def.pos, def.rot, 0u32, 0u64);
     let h = bodies.add(body);
     while jointsOf.len() <= usize.from(h.index) { jointsOf.push(List[u32]()); }
+    self.changed(h.index);       // the cell may have been a destroyed body's
     bp.add(h.index, self.bodyBox(usize.from(h.index), 0.), def.layer, def.mask, motion == MotionStatic);
     h
   }
@@ -436,6 +532,8 @@ pub struct World {
     jointsOf[usize.from(a)].push(h.index);
     if b != a { jointsOf[usize.from(b)].push(h.index); }
     noCollideJoints = true;
+    self.changed(a);
+    self.changed(b);
     self.wakeAt(a);
     self.wakeAt(b);
     h
@@ -561,6 +659,10 @@ pub struct World {
   pub fn setJointCollide(self: &uni, j: JointId, collide: bool) {
     if !self.jointLive(j) { return; }
     (self.jr(j)).collide = collide;
+    let ja = (self.jr(j)).a;
+    let jb = (self.jr(j)).b;
+    self.changed(ja);
+    self.changed(jb);
     noCollideJoints = false;
     var k = 0usize;
     let n = usize.from(joints.bound());
@@ -618,6 +720,8 @@ pub struct World {
     self.unindexJoint(a, j.index);
     if b != a { self.unindexJoint(b, j.index); }
     joints.remove(j);
+    self.changed(a);
+    self.changed(b);
   }
 
   // Joint j is dead: drop it from body 'body's list of joints
@@ -673,6 +777,8 @@ pub struct World {
         self.unindexJoint(ja, u32.from(ji));
         if jb != ja { self.unindexJoint(jb, u32.from(ji)); }
         joints.removeAt(u32.from(ji));
+        self.changed(ja);
+        self.changed(jb);
         self.wakeAt(ja);
         self.wakeAt(jb);
       }
@@ -794,11 +900,30 @@ pub struct World {
     isAwakeDynamic(b) || isMovingKinematic(b)
   }
 
-  /// Runs the third phase of a step: finds the contacts of the pairs the broad phase found, matches them to the last step's and makes the events.
+  // Whether every manifold in cache[from..end] has its surfaces closer than keptGap and overlapping by no more than
+  // keptDeep. A manifold across a wider gap took its normal from where the shapes stood, and kept, it would stop a body
+  // at an edge that it has come to pass over. A deeper one is of a pair still settling, which needs fresh points most.
+  fn mayKeep(self: &, from: usize, end: usize) bool {
+    var g = from;
+    while g < end {
+      var deepest = -bigNumber;
+      var k = 0usize;
+      while k < cache[g].count { deepest = deepest.max(cache[g].pts[k].depth); k = k + 1usize; }
+      if deepest < -keptGap || deepest > keptDeep { return false; }
+      g = g + 1usize;
+    }
+    true
+  }
+
+  /// Runs the third phase of a step: finds the contacts of the pairs the broad phase found, matches them to the last step's and makes the events. A pair that has barely moved since its points were found keeps them ([`Settings.recycleDistance`]).
   pub fn updateContacts(self: &uni, dt: f32) {
     bp.pairs(&uni pairs);
     lastPairs = pairs.len();
     next.clear();
+    recordsNext.clear();
+    lastRecycled = 0usize;
+    let recycle = settings.recycleDistance;
+    var ri = 0usize;
     var oldIdx = 0usize;
     var out = List[Manifold]();
     var p = 0usize;
@@ -816,11 +941,15 @@ pub struct World {
       while groupEnd < cache.len() && cache[groupEnd].a == a && cache[groupEnd].b == b { groupEnd = groupEnd + 1usize; }
       let ia = usize.from(a);
       let ib = usize.from(b);
+      // this pair's record, if it has one; records passed over are of pairs that no longer overlap
+      while ri < records.len() && (records[ri].a < a || (records[ri].a == a && records[ri].b < b)) { ri = ri + 1usize; }
+      let recorded = ri < records.len() && records[ri].a == a && records[ri].b == b;
       let moving = self.isMover(ia) || self.isMover(ib);
       if !moving {
         // nothing here is moving: the old manifolds stand
         var g = oldIdx;
         while g < groupEnd { next.push(*cache[g]); g = g + 1usize; }
+        if recorded { recordsNext.push(*records[ri]); }
         oldIdx = groupEnd;
       } else if noCollideJoints && self.jointBlocks(a, b) {
         self.retire(oldIdx, a, b);
@@ -834,8 +963,35 @@ pub struct World {
         let margin = settings.speculativeDistance + self.velMargin(ia, dt) + self.velMargin(ib, dt);
         let xfA = Rigid(bA.pos - bA.rot * bA.comLocal, bA.rot);
         let xfB = Rigid(bB.pos - bB.rot * bB.comLocal, bB.rot);
+        // The points found before are kept if the pair has barely moved since. Its pose is the smaller body's in the
+        // larger's frame, so that turning the larger body under a small one counts by the small one's radius.
+        let aLarger = bA.radius >= bB.radius;
+        let larger = if aLarger { bA.rot } else { bB.rot };
+        let toLarger = larger.conjugate();
+        let relPos = toLarger * (if aLarger { bB.pos - bA.pos } else { bA.pos - bB.pos });
+        let relRot = toLarger * (if aLarger { bB.rot } else { bA.rot });
+        let stampA = *stamps[ia];
+        let stampB = *stamps[ib];
+        var kept = false;
+        if recycle > 0. {
+          if recorded {
+            let r = &records[ri];
+            kept = r.stampA == stampA && r.stampB == stampB && r.shapeA == bA.shape && r.shapeB == bB.shape
+              && r.sensorA == bA.sensor && r.sensorB == bB.sensor
+              && drift(r, relPos, relRot, if aLarger { bB.radius } else { bA.radius }) <= r.limit
+              && self.mayKeep(oldIdx, groupEnd);
+          }
+          if kept {
+            recordsNext.push(*records[ri]);
+            lastRecycled = lastRecycled + 1usize;
+          } else {
+            recordsNext.push(PairRecord(a, b, relPos, relRot, recycle.min(margin), stampA, stampB,
+              bA.shape, bB.shape, bA.sensor, bB.sensor,
+              isRound(&shapes[usize.from(bA.shape)]) || isRound(&shapes[usize.from(bB.shape)])));
+          }
+        }
         out.clear();
-        collide(&shapes[usize.from(bA.shape)], xfA, &shapes[usize.from(bB.shape)], xfB, margin, &uni out);
+        if !kept { collide(&shapes[usize.from(bA.shape)], xfA, &shapes[usize.from(bB.shape)], xfB, margin, &uni out); }
         let sensor = bA.sensor || bB.sensor;
         var anyOldTouching = false;
         var g = oldIdx;
@@ -851,95 +1007,112 @@ pub struct World {
         var m = 0usize;
         // The manifolds are used as the narrow phase gives them: a body on a mesh or heightfield
         // gets one manifold per flat patch with the face's own normal (rigidcollide merges them),
-        // and a depth is never beyond what the two shapes' widths allow
+        // and a depth is never beyond what the two shapes' widths allow.
+        // A kept pair's manifolds are the old ones, their points placed again, each with its own impulses.
         let prep = &out;
-        while m < prep.len() {
-          let mf = &prep[m];
-          if mf.count > 0usize {
+        let found = if kept { groupEnd - oldIdx } else { prep.len() };
+        while m < found {
+          if kept || prep[m].count > 0usize {
             var c = blankContact(a, b);
-            c.partA = mf.partA; c.partB = mf.partB; c.subA = mf.subA; c.subB = mf.subB;
-            c.normal = mf.normal;
-            c.count = mf.count;
+            var first = zero3();                   // the middle of the manifold's first point, for the event
+            if kept {
+              c = *cache[oldIdx + m];
+              first = keepPoints(&uni c, &records[ri], aLarger, xfA, xfB, larger, bA.pos, bB.pos, bA.comLocal, bB.comLocal);
+            } else {
+              let mf = &prep[m];
+              c.partA = mf.partA; c.partB = mf.partB; c.subA = mf.subA; c.subB = mf.subB;
+              c.normal = mf.normal;
+              c.keptNormal = toLarger * mf.normal;
+              c.count = mf.count;
+              first = (mf.points[0usize].onA + mf.points[0usize].onB) * 0.5;
+            }
             c.sensor = sensor;
             c.friction = combineFriction(bA.material.friction, bB.material.friction);
             c.staticFriction = combineFriction(bA.material.staticFriction, bB.material.staticFriction);
             c.restitution = combineRestitution(bA.material.restitution, bB.material.restitution);
             c.rolling = combineFriction(bA.material.rolling, bB.material.rolling);
             c.stamp = stepCount;
-            // Warm starting: each point inherits the normal impulse of the nearest unused old point of the
-            // pair, found by position in A's frame, whichever old manifold it was in. (Matching only within
-            // the manifold of the same triangle or part loses the impulses when a body on a mesh or a
-            // heightfield moves from one triangle to another, and the lost support is felt as a jolt.)
-            // The manifold's friction impulses come from the old manifold that gave it the most points,
-            // or else the one of the same pieces.
-            var inherit = groupEnd;
-            var k = 0usize;
-            if settings.warmStart && groupEnd > oldIdx {
-              votes.clear();
-              var v = oldIdx;
-              while v < groupEnd { votes.push(0); v = v + 1usize; }
-              while k < mf.count {
-                let mp = mf.points[k];
-                let pnt = (mp.onA + mp.onB) * 0.5;
-                c.pts[k].depth = mp.depth;
-                c.pts[k].rA = pnt - bA.pos;
-                c.pts[k].rB = pnt - bB.pos;
-                c.pts[k].spot = xfA.unapply(mp.onA);
-                var best = settings.matchDistance * settings.matchDistance;
-                var bg = groupEnd;
-                var bq = 4usize;
-                var g3 = oldIdx;
-                while g3 < groupEnd {
-                  var q = 0usize;
-                  while q < cache[g3].count {
-                    if (*usedMask[g3 - oldIdx] & (1u32 << u32.from(q))) == 0u32 {
-                      let dd = (cache[g3].pts[q].spot - c.pts[k].spot);
-                      let d2 = dd.dot(dd);
-                      if d2 < best { best = d2; bg = g3; bq = q; }
+            if !kept {
+              let mf = &prep[m];
+              // Warm starting: each point inherits the normal impulse of the nearest unused old point of the
+              // pair, found by position in A's frame, whichever old manifold it was in. (Matching only within
+              // the manifold of the same triangle or part loses the impulses when a body on a mesh or a
+              // heightfield moves from one triangle to another, and the lost support is felt as a jolt.)
+              // The manifold's friction impulses come from the old manifold that gave it the most points,
+              // or else the one of the same pieces.
+              var inherit = groupEnd;
+              var k = 0usize;
+              if settings.warmStart && groupEnd > oldIdx {
+                votes.clear();
+                var v = oldIdx;
+                while v < groupEnd { votes.push(0); v = v + 1usize; }
+                while k < mf.count {
+                  let mp = mf.points[k];
+                  let pnt = (mp.onA + mp.onB) * 0.5;
+                  c.pts[k].depth = mp.depth;
+                  c.pts[k].rA = pnt - bA.pos;
+                  c.pts[k].rB = pnt - bB.pos;
+                  c.pts[k].spot = xfA.unapply(mp.onA);
+                  c.pts[k].spotB = xfB.unapply(mp.onB);
+                  var best = settings.matchDistance * settings.matchDistance;
+                  var bg = groupEnd;
+                  var bq = 4usize;
+                  var g3 = oldIdx;
+                  while g3 < groupEnd {
+                    var q = 0usize;
+                    while q < cache[g3].count {
+                      if (*usedMask[g3 - oldIdx] & (1u32 << u32.from(q))) == 0u32 {
+                        let dd = (cache[g3].pts[q].spot - c.pts[k].spot);
+                        let d2 = dd.dot(dd);
+                        if d2 < best { best = d2; bg = g3; bq = q; }
+                      }
+                      q = q + 1usize;
                     }
-                    q = q + 1usize;
+                    g3 = g3 + 1usize;
                   }
-                  g3 = g3 + 1usize;
+                  if bg < groupEnd {
+                    usedMask.set(bg - oldIdx, *usedMask[bg - oldIdx] | (1u32 << u32.from(bq)));
+                    c.pts[k].nImp = cache[bg].pts[bq].nImp;
+                    votes.set(bg - oldIdx, *votes[bg - oldIdx] + 1);
+                  }
+                  k = k + 1usize;
                 }
-                if bg < groupEnd {
-                  usedMask.set(bg - oldIdx, *usedMask[bg - oldIdx] | (1u32 << u32.from(bq)));
-                  c.pts[k].nImp = cache[bg].pts[bq].nImp;
-                  votes.set(bg - oldIdx, *votes[bg - oldIdx] + 1);
-                }
-                k = k + 1usize;
-              }
-              var topVotes = 0;
-              v = oldIdx;
-              while v < groupEnd {
-                if *votes[v - oldIdx] > topVotes { topVotes = *votes[v - oldIdx]; inherit = v; }
-                v = v + 1usize;
-              }
-              if inherit == groupEnd {
+                var topVotes = 0;
                 v = oldIdx;
                 while v < groupEnd {
-                  if sameKey(&cache[v], a, b, mf.partA, mf.partB, mf.subA, mf.subB) { inherit = v; break; }
+                  if *votes[v - oldIdx] > topVotes { topVotes = *votes[v - oldIdx]; inherit = v; }
                   v = v + 1usize;
                 }
+                if inherit == groupEnd {
+                  v = oldIdx;
+                  while v < groupEnd {
+                    if sameKey(&cache[v], a, b, mf.partA, mf.partB, mf.subA, mf.subB) { inherit = v; break; }
+                    v = v + 1usize;
+                  }
+                }
+              } else {
+                while k < mf.count {
+                  let mp = mf.points[k];
+                  let pnt = (mp.onA + mp.onB) * 0.5;
+                  c.pts[k].depth = mp.depth;
+                  c.pts[k].rA = pnt - bA.pos;
+                  c.pts[k].rB = pnt - bB.pos;
+                  c.pts[k].spot = xfA.unapply(mp.onA);
+                  c.pts[k].spotB = xfB.unapply(mp.onB);
+                  k = k + 1usize;
+                }
               }
-            } else {
-              while k < mf.count {
-                let mp = mf.points[k];
-                let pnt = (mp.onA + mp.onB) * 0.5;
-                c.pts[k].depth = mp.depth;
-                c.pts[k].rA = pnt - bA.pos;
-                c.pts[k].rB = pnt - bB.pos;
-                c.pts[k].spot = xfA.unapply(mp.onA);
-                k = k + 1usize;
+              if inherit < groupEnd {
+                c.f1 = cache[inherit].f1;
+                c.f2 = cache[inherit].f2;
+                c.ft = cache[inherit].ft;
+                c.r1 = cache[inherit].r1;
+                c.r2 = cache[inherit].r2;
               }
             }
-            if inherit < groupEnd {
-              c.f1 = cache[inherit].f1;
-              c.f2 = cache[inherit].f2;
-              c.ft = cache[inherit].ft;
-              c.r1 = cache[inherit].r1;
-              c.r2 = cache[inherit].r2;
-            }
-            let deepest = mf.deepest();
+            var deepest = -bigNumber;
+            var q = 0usize;
+            while q < c.count { deepest = deepest.max(c.pts[q].depth); q = q + 1usize; }
             if sensor {
               c.touching = deepest >= 0.;
             } else if anyOldTouching {
@@ -949,7 +1122,7 @@ pub struct World {
             }
             anyNew = true;
             if c.touching { anyNewTouching = true; }
-            if deepest > bestDepth { bestDepth = deepest; bestPoint = (mf.points[0usize].onA + mf.points[0usize].onB) * 0.5; bestNormal = mf.normal; }
+            if deepest > bestDepth { bestDepth = deepest; bestPoint = first; bestNormal = c.normal; }
             next.push(c);
           }
           m = m + 1usize;
@@ -992,6 +1165,9 @@ pub struct World {
     cache.clear();
     cache.appendSlice(next.view());
     next.clear();
+    records.clear();
+    records.appendSlice(recordsNext.view());
+    recordsNext.clear();
   }
 
   // The manifolds of a pair that no longer exists: say so if they were touching
