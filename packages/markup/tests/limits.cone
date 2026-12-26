@@ -507,6 +507,35 @@ fn main() i32 {
     case let Err(e) { expect(false, "copy err"); }
   }
 
+  // ---- a whole document copied into an empty one: its own buffers ----
+  match parseMarkup("<ul id=u>\n  <li>a &amp; b</li></ul>") {
+    case let Ok(source) {
+      var whole = MarkupDocument();
+      let at = whole.addCopy(whole.top().id(), source.top());
+      expectStr(whole.node(at).name(), "", "a whole copy answers the top");
+      expectStr(markupOf(whole.top()).view(), markupOf(source.top()).view(), "a whole copy writes the same");
+      match whole.root() {
+        case let Some(ul) {
+          match ul.first("li") {
+            case let Some(li) {
+              expectInt(i64.from(li.line()), 2i64, "a whole copy keeps the line");
+              expectInt(i64.from(li.column()), 3i64, "a whole copy keeps the column");
+            }
+            case is None { expect(false, "whole copy li"); }
+          }
+          let ulId = ul.id();
+          whole.setAttr(ulId, "id", "longer than it was");
+          whole.addText(ulId, "!");
+        }
+        case is None { expect(false, "whole copy root"); }
+      }
+      expectStr(markupOf(whole.top()).view(), "<ul id=\"longer than it was\">\n  <li>a &amp; b</li>!</ul>",
+                "a whole copy edited");
+      expectStr(markupOf(source.top()).view(), "<ul id=\"u\">\n  <li>a &amp; b</li></ul>", "the source as it was");
+    }
+    case let Err(e) { expect(false, "whole copy err"); }
+  }
+
   // ---- editing by building anew: an element renamed, one left out, text added ----
   match parseMarkup("<ul><li id=a>1</li><li id=b>2</li></ul>") {
     case let Ok(old) {
