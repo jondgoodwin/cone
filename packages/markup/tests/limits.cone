@@ -105,6 +105,26 @@ fn repeat(out: &uni String, s: &str, n: usize) {
 
 fn kindIs(n: &MarkupNote, k: MarkupNoteKind) bool { n.kind == k }
 
+// The attributes of a node, as 'name=value ' for each
+fn attrLine(n: MarkupNode) String {
+  var out = String();
+  each a in n.attrs() {
+    out.append(a.name);
+    out.append("=");
+    out.append(a.value);
+    out.append(" ");
+  }
+  out
+}
+
+// A node and all below it, written in Html mode
+fn markupOf(n: MarkupNode) String {
+  match writeMarkupNode(n, MarkupMode.Html) {
+    case let Ok(s) { s.clone() }
+    case let Err(e) { String.from("ERR") }
+  }
+}
+
 fn main() i32 {
   // ---- one text per kind (Html mode) ----
   expectStr(noteText("<p>a</p><b>").view(), "markup: line 1, column 12: unclosed element: b", "note unclosed");
@@ -299,9 +319,15 @@ fn main() i32 {
   // ---- the tree ----
   match parseMarkup("<div id=d><a href=x>1</a><p><a>2</a><span><a href=y>3</a></span></p><b>4</b></div>") {
     case let Ok(doc) {
+      let top = doc.top();
+      expect(top.kind() == MarkupNodeKind.Document, "top kind");
+      expect(!top.isElement(), "top is not an element");
+      expectInt(i64.from(top.len()), 1i64, "top len");
+      expectStr(top.name(), "", "top name");
       match doc.root() {
         case let Some(r) {
-          expectStr(r.name.view(), "div", "root name");
+          expect(r.kind() == MarkupNodeKind.Element, "root kind");
+          expectStr(r.name(), "div", "root name");
           expectInt(i64.from(r.len()), 3i64, "children");
           expect(r.hasAttr("id"), "hasAttr");
           expect(!r.hasAttr("ID"), "hasAttr case");
@@ -326,64 +352,181 @@ fn main() i32 {
           expect(r.first("zz") is None, "first missing");
           expect(r.first("div") is None, "first excludes itself");
           expectStr(r.text().view(), "1234", "text");
+          var kids = String();
+          each c in r.children() { kids.append(c.name()); kids.append(" "); }
+          expectStr(kids.view(), "a p b ", "children order");
           match r.at(0usize) {
-            case let Some(n) { expect(n.isElement(), "at 0 element"); expect(!n.isText(), "at 0 not text"); }
+            case let Some(n) {
+              expect(n.isElement(), "at 0 element");
+              expect(!n.isText(), "at 0 not text");
+              expect(n.asText() is None, "asText of element");
+              expectStr(n.content(), "", "content of element");
+              expect(n.first("a") is None, "first stays inside the node");
+            }
             case is None { expect(false, "at 0"); }
           }
           expect(r.at(3usize) is None, "at 3");
           expect(!r.isVoid(MarkupMode.Html), "div not void");
-          let c = r.clone();
-          expectStr(c.text().view(), "1234", "clone text");
-          expectInt(i64.from(c.len()), 3i64, "clone len");
+          var c = doc.clone();
+          let under = c.addElement(c.top().id(), "x");
+          expectInt(i64.from(c.top().len()), 2i64, "clone takes building");
+          expectInt(i64.from(doc.top().len()), 1i64, "the original does not change");
+          match c.root() {
+            case let Some(cr) {
+              expectStr(cr.text().view(), "1234", "clone text");
+              expectInt(i64.from(cr.len()), 3i64, "clone len");
+            }
+            case is None { expect(false, "clone root"); }
+          }
         }
         case is None { expect(false, "tree root"); }
       }
     }
     case let Err(e) { expect(false, "tree err"); }
   }
-  var el = MarkupElement.make("br");
-  expect(el.isVoid(MarkupMode.Html), "br void");
-  expect(!el.isVoid(MarkupMode.Xml), "br not void in xml");
-  el.setAttr("a", "1");
-  el.setAttr("b", "2");
-  el.setAttr("a", "3");
-  expectInt(i64.from(el.attrs.len()), 2i64, "setAttr count");
-  match el.attr("a") {
-    case let Some(v) { expectStr(v, "3", "setAttr replace"); }
-    case is None { expect(false, "setAttr none"); }
-  }
-  el.addText("x");
-  el.addText("y");
-  expectInt(i64.from(el.len()), 1i64, "addText joins");
-  expectStr(el.text().view(), "xy", "addText text");
-  el.add(MarkupNode.fromComment("c"));
-  match el.at(1usize) {
-    case let Some(n) { expect(n.isComment(), "comment node"); }
-    case is None { expect(false, "comment node none"); }
-  }
-  match el.at(0usize) {
+
+  // ---- building ----
+  var built = MarkupDocument();
+  expect(built.mode == MarkupMode.Html, "an empty document is Html");
+  expect(built.root() is None, "an empty document has no root");
+  expectInt(i64.from(built.top().len()), 0i64, "empty top len");
+  let br = built.addElement(built.top().id(), "br");
+  expect(built.node(br).isVoid(MarkupMode.Html), "br void");
+  expect(!built.node(br).isVoid(MarkupMode.Xml), "br not void in xml");
+  built.setAttr(br, "a", "1");
+  built.setAttr(br, "b", "2");
+  built.setAttr(br, "a", "3");
+  expectStr(attrLine(built.node(br)).view(), "a=3 b=2 ", "setAttr replaces in place");
+  built.addText(br, "x");
+  built.addText(br, "y");
+  expectInt(i64.from(built.node(br).len()), 1i64, "addText joins");
+  expectStr(built.node(br).text().view(), "xy", "addText text");
+  built.addText(br, "");
+  expectInt(i64.from(built.node(br).len()), 1i64, "empty text adds nothing");
+  built.addComment(br, "c");
+  built.addInstruction(br, "pi x");
+  built.addDoctype(built.top().id(), "html");
+  match built.node(br).at(0usize) {
     case let Some(n) {
       match n.asText() {
         case let Some(s) { expectStr(s, "xy", "asText"); }
         case is None { expect(false, "asText none"); }
       }
-      expect(n.asElement() is None, "asElement of text");
+      expectStr(n.name(), "", "a text has no name");
+      expect(!n.isElement() && !n.isComment(), "text kind");
     }
     case is None { expect(false, "at 0 none"); }
   }
-  match parseMarkup("<p><i>a</i>b</p>") {
+  match built.node(br).at(1usize) {
+    case let Some(n) {
+      expect(n.isComment(), "comment node");
+      expectStr(n.content(), "c", "comment content");
+      expectInt(i64.from(n.line()), 0i64, "a built node has no line");
+    }
+    case is None { expect(false, "comment node none"); }
+  }
+  match built.node(br).at(2usize) {
+    case let Some(n) { expect(n.kind() == MarkupNodeKind.Instruction, "instruction kind"); expectStr(n.content(), "pi x", "instruction content"); }
+    case is None { expect(false, "instruction none"); }
+  }
+  match built.top().at(1usize) {
+    case let Some(n) { expect(n.kind() == MarkupNodeKind.Doctype, "doctype kind"); expectStr(n.content(), "html", "doctype content"); }
+    case is None { expect(false, "doctype none"); }
+  }
+
+  // ---- text added by turns to two elements stays one node in each ----
+  var turns = MarkupDocument();
+  let e1 = turns.addElement(turns.top().id(), "a");
+  let e2 = turns.addElement(turns.top().id(), "b");
+  var turn = 0usize;
+  while turn < 500usize {
+    turns.addText(e1, "x");
+    turns.addText(e2, "yz");
+    turn = turn + 1usize;
+  }
+  var xs = String();
+  repeat(&uni xs, "x", 500usize);
+  var yzs = String();
+  repeat(&uni yzs, "yz", 500usize);
+  expectInt(i64.from(turns.node(e1).len()), 1i64, "turns a one node");
+  expectInt(i64.from(turns.node(e2).len()), 1i64, "turns b one node");
+  expectStr(turns.node(e1).text().view(), xs.view(), "turns a text");
+  expectStr(turns.node(e2).text().view(), yzs.view(), "turns b text");
+
+  // ---- text added to a document read from text ----
+  match parseMarkup("<p>ab<i>c</i></p><q>ab") {
+    case let Ok(read) {
+      var more = read;
+      var p = more.top().id();
+      var q = more.top().id();
+      match more.root() { case let Some(r) { p = r.id(); } case is None { expect(false, "p missing"); } }
+      match more.top().at(1usize) { case let Some(n) { q = n.id(); } case is None { expect(false, "q missing"); } }
+      more.addText(p, "de");
+      more.addText(p, "f");
+      more.addText(q, "cd");
+      expectStr(more.node(p).text().view(), "abcdef", "added after an element");
+      expectInt(i64.from(more.node(p).len()), 3i64, "added after an element: nodes");
+      expectStr(more.node(q).text().view(), "abcd", "added to a read text");
+      expectInt(i64.from(more.node(q).len()), 1i64, "added to a read text: one node");
+      expectStr(more.node(p).name(), "p", "names unchanged");
+    }
+    case let Err(e) { expect(false, "add to read err"); }
+  }
+
+  // ---- copies, from another document and within one ----
+  match parseMarkup("<ul id=u class='a&amp;b'><li>1</li><!--c--><li><b>2</b></li></ul><!--after-->") {
+    case let Ok(source) {
+      var dest = MarkupDocument();
+      let wrap = dest.addElement(dest.top().id(), "div");
+      var ulId = source.top().id();
+      match source.root() {
+        case let Some(ul) {
+          ulId = ul.id();
+          let copy = dest.addCopy(wrap, ul);
+          expectStr(markupOf(dest.node(copy)).view(),
+                    "<ul id=\"u\" class=\"a&amp;b\"><li>1</li><!--c--><li><b>2</b></li></ul>", "addCopy from another");
+        }
+        case is None { expect(false, "copy source"); }
+      }
+      expect(dest.addCopy(wrap, source.top()) == wrap, "a copied document answers where it went");
+      expectStr(markupOf(dest.top()).view(),
+                "<div><ul id=\"u\" class=\"a&amp;b\"><li>1</li><!--c--><li><b>2</b></li></ul><ul id=\"u\" class=\"a&amp;b\"><li>1</li><!--c--><li><b>2</b></li></ul><!--after--></div>",
+                "addCopy of a document copies its children");
+      var tmp = MarkupDocument();
+      var own = source;
+      let held = tmp.addCopy(tmp.top().id(), own.node(ulId));
+      let again = own.addCopy(ulId, tmp.node(held));
+      expectStr(markupOf(own.node(again)).view(),
+                "<ul id=\"u\" class=\"a&amp;b\"><li>1</li><!--c--><li><b>2</b></li></ul>", "a node copied into itself");
+      expectInt(i64.from(own.node(ulId).len()), 4i64, "copied into itself: children");
+    }
+    case let Err(e) { expect(false, "copy err"); }
+  }
+
+  // ---- 20000 deep: read above; walked, copied and dropped ----
+  match parseMarkupWith(tower.view(), &opts(MarkupMode.Html, 100000usize, false, 1000usize)) {
     case let Ok(doc) {
       match doc.root() {
         case let Some(r) {
-          match r.at(0usize) {
-            case let Some(n) { expect(!(n.asElement() is None), "asElement"); }
-            case is None { expect(false, "asElement none"); }
+          var n = 0usize;
+          var it = r.findAll("a");
+          while true {
+            match it.next() {
+              case let Some(e) { n = n + 1usize; }
+              case is None { break; }
+            }
           }
+          expectInt(i64.from(n), 19999i64, "20000 deep walked");
+          var other = MarkupDocument();
+          let copy = other.addCopy(other.top().id(), r);
+          expectStr(other.node(copy).text().view(), "x", "20000 deep copied");
+          let c = doc.clone();
+          expectStr(markupOf(c.top()).view(), markupOf(other.top()).view(), "20000 deep cloned and written");
         }
-        case is None { expect(false, "asElement root"); }
+        case is None { expect(false, "20000 deep walk root"); }
       }
     }
-    case let Err(e) { expect(false, "asElement err"); }
+    case let Err(e) { expect(false, "20000 deep walk err"); }
   }
 
   // ---- the entities table: some by hand, then the whole table (oracle: Python's html.entities) ----
