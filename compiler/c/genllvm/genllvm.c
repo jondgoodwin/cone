@@ -1709,6 +1709,13 @@ static int genlBorrowFat(INode *parmtype) {
 // the halves after it. Called where the symbol is made (genlGloFnName);
 // 'dereferenceable' needs the pointee's layout and is added with the body
 // (genlFn), since a pointee is generated later than the signature.
+// Not 'noalias' on the 'self' of a 'final' or a drop (genlRunsDeaths): the
+// deaths they run may reach 'self' by another pointer or reference.
+static int genlRunsDeaths(FnDclNode *fnnode) {
+    return fnnode->namesym == finalName || fnnode->overloadsym == finalName
+        || fnnode->namesym == enumFinalName || fnnode->namesym == typeDropName;
+}
+
 static void genlBorrowAttrs(GenState *gen, FnDclNode *glofn, LLVMValueRef fn) {
     if (genlIsCAbiFn(glofn) || glofn->vtype->tag != FnSigTag || awaitSplitOf(glofn))
         return;
@@ -1730,8 +1737,9 @@ static void genlBorrowAttrs(GenState *gen, FnDclNode *glofn, LLVMValueRef fn) {
                     (unsigned)strlen(GenlSliceBorrow), "uni", 3));
         }
         else if (kind) {
-            LLVMAddAttributeAtIndex(fn, idx, LLVMCreateEnumAttribute(gen->context,
-                LLVMGetEnumAttributeKindForName("noalias", 7), 0));
+            if (idx != 1 || !genlRunsDeaths(glofn))
+                LLVMAddAttributeAtIndex(fn, idx, LLVMCreateEnumAttribute(gen->context,
+                    LLVMGetEnumAttributeKindForName("noalias", 7), 0));
             LLVMAddAttributeAtIndex(fn, idx, LLVMCreateEnumAttribute(gen->context,
                 LLVMGetEnumAttributeKindForName("nonnull", 7), 0));
             if (kind == 2)

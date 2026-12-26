@@ -1771,6 +1771,18 @@ and a vtable thunk are made elsewhere and carry none. A method's `self` counts
 as any parameter. `genlAggSigAttrs` copies a pointer parameter's attributes
 across when it rewrites a signature, so they survive "Large aggregates".
 
+**The `self` of a `final` or of a drop gets no `noalias`** (`genlRunsDeaths`:
+a type's `final`, an enum's copy kept in a variant, and the compiler-made
+`-drop`; `nonnull`, `dereferenceable` and `align` stay). The deaths of what the
+value holds run inside them, and a value's `final` may reach its container again
+by a raw pointer made a reference, or by a shared reference (a `Gc` cycle does it
+in safe code), so the promise "no other live reference reaches it" is false
+there. LLVM then kept a pool's counters in registers across the finalizers and
+lost what they added (release only; `packages/pools/tests/reentry.cone`). The
+checker's rules inside `final` are unchanged. A `&uni` method other than these
+that runs a value's `final` in the middle of its own work carries the same risk:
+`DensePool.clear` is one, mended only when a test shows it.
+
 Everything this relies on is the checker's: a `&uni` lent beside a borrow of
 one of its parts, or a `&uni` or `&imm` of a global, is refused (cases
 `ref_noalias_reject`), so a `noalias` cannot meet an alias. If a miscompile
