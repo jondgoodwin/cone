@@ -1527,7 +1527,7 @@ let segBytesLive: Atomic[usize];
 /// reply boxes, future waiters): a send and a reply allocate none of their own
 pub fn messageAllocs() u64 {
   segAllocs.loadOrdered(MemOrder.Relaxed) + boxAllocs.loadOrdered(MemOrder.Relaxed)
-    + waiterAllocs.loadOrdered(MemOrder.Relaxed)
+    + waiterAllocs.loadOrdered(MemOrder.Relaxed) + slotsSum(statWaiters)
 }
 
 /// How many mailbox segments are allocated and not yet freed, for tests and
@@ -2892,7 +2892,7 @@ pub fn checkCancelled() Result[void, Cancelled] trust {
 /// current group is what it was before. g replaces the caller's group, which is
 /// then not cancelled with g unless g descends from it: to name a group inside
 /// the caller's, pass `currentGroup().child()`
-pub fn withGroup[F: fn()](g: &CancelGroup, body: F) {
+pub fn withGroup[F: fn()](g: &CancelGroup, var body: F) {
   let mine = *g;
   let prev = curGroup;
   curGroup = &mine as *CancelGroup as usize;
@@ -7114,8 +7114,46 @@ struct StatSlot {
   pub reparks: Atomic[u64];
   /// parks left with work seen after a notify had marked the worker
   pub marksSpent: Atomic[u64];
+  /// futures this worker has made (THE FUTURES' COUNTS, futures.cone)
+  pub futuresMade: Atomic[u64];
+  /// futures this worker has freed, whoever made them
+  pub futuresFreed: Atomic[u64];
+  /// waiters this worker has allocated
+  pub waiters: Atomic[u64];
+  /// the next request number of the block this worker holds
+  pub idNext: u64;
+  /// the first request number past that block
+  pub idEnd: u64;
   /// a slot is two cache lines, so that no two workers' slots share one (startWorkers checks)
-  pub gap: Array[u8, 56];
+  pub gap: Array[u8, 16];
+}
+
+// Which of a stats slot's counts 'slotsSum' adds up
+const statFuturesMade = 0u32;
+const statFuturesFreed = 1u32;
+const statWaiters = 2u32;
+
+// One count of the stats slots summed over the workers; 0 before they start
+fn slotsSum(which: u32) u64 trust {
+  let n = statWorkers.load();
+  if n == 0u32 {
+    return 0u64;
+  }
+  let slots = statSlots.load();
+  var sum = 0u64;
+  var i = 0u32;
+  while i < n {
+    let slot = (slots + usize.from(i) * mem.sizeof[StatSlot]()) as *StatSlot;
+    if which == statFuturesMade {
+      sum = sum + (*slot).futuresMade.loadOrdered(MemOrder.Acquire);
+    } else if which == statFuturesFreed {
+      sum = sum + (*slot).futuresFreed.loadOrdered(MemOrder.Acquire);
+    } else {
+      sum = sum + (*slot).waiters.loadOrdered(MemOrder.Relaxed);
+    }
+    i = i + 1u32;
+  }
+  sum
 }
 
 let statSlots: Atomic[usize];   // the address of the first slot, or 0 before the workers have started
@@ -7192,8 +7230,9 @@ fn @initpure init() {
   keepsMade = Atomic[u64].of(0u64);
   keepsFreed = Atomic[u64].of(0u64);
   traceActors = Atomic[u32].of(0u32);
-  futuresLive = Atomic[usize].of(0usize);
-  futuresMade = Atomic[u64].of(0u64);
+  futureIds = Atomic[u64].of(0u64);
+  futuresMadeElsewhere = Atomic[u64].of(0u64);
+  futuresFreedElsewhere = Atomic[u64].of(0u64);
   rootAt = Atomic[usize].of(0usize);
   coLock = sync.Mutex.make();
   coWake = sync.Condvar.make();

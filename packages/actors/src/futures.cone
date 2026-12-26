@@ -93,22 +93,71 @@ struct Futures is RegionRef, ThreadSafe {
     last
   }
   fn free(self: &uni Futures) {
-    futuresLive.subOrdered(1usize, MemOrder.Relaxed);
+    futureFreed();
     trust libc.free(self as *u8);
   }
 }
 
-// How many futures are allocated and not yet freed: for tests, and for
-// finding leaks. Futures are made and freed on any worker, so it is an atomic
-// held by a 'let' global, set to 0 in the module's 'init' (actors.cone)
-let futuresLive: Atomic[usize];
+// THE FUTURES' COUNTS. How many futures are made and freed, how many waiters
+// allocated, and the number given each future's request (for 'owes'). Every ask
+// whose answer is kept touches them, and one program-wide word each, which every
+// worker adds to, would move its cache line between the workers at every ask. So
+// a worker counts into its own stats slot, which it alone writes (a load and a
+// store, no locked instruction), and a thread that is no worker into the atomics
+// here, set to 0 in the module's 'init' (actors.cone). 'liveFutures' and
+// 'messageAllocs' add them up. A worker takes request numbers from 'futureIds'
+// in blocks of idBlock: numbers are unique and ascend on each worker, and the
+// first future made is request 1
+let futuresMadeElsewhere: Atomic[u64];
+let futuresFreedElsewhere: Atomic[u64];
+let futureIds: Atomic[u64];
+const idBlock = 1024u64;
 
-// The number given the next future's request, for 'owes': an atomic too
-let futuresMade: Atomic[u64];
+// One more future made: its request's number
+fn futureMade() u64 trust {
+  if me == 0usize {
+    futuresMadeElsewhere.addOrdered(1u64, MemOrder.Relaxed);
+    return futureIds.addOrdered(1u64, MemOrder.Relaxed) + 1u64;
+  }
+  let slot = (*(me as *Worker)).stat;
+  tally(&(*slot).futuresMade, 1u64);
+  if (*slot).idNext == (*slot).idEnd {
+    let first = futureIds.addOrdered(idBlock, MemOrder.Relaxed) + 1u64;
+    (*slot).idNext = first;
+    (*slot).idEnd = first + idBlock;
+  }
+  let id = (*slot).idNext;
+  (*slot).idNext = id + 1u64;
+  id
+}
+
+// One more future freed. Release, so that a reader that sees the free sees the
+// make before it (liveFutures reads the frees first)
+fn futureFreed() trust {
+  if me == 0usize {
+    futuresFreedElsewhere.addOrdered(1u64, MemOrder.Release);
+    return;
+  }
+  let slot = (*(me as *Worker)).stat;
+  let n = (*slot).futuresFreed.loadOrdered(MemOrder.Relaxed);
+  (*slot).futuresFreed.storeOrdered(n + 1u64, MemOrder.Release);
+}
+
+// One more waiter allocated
+fn waiterMade() trust {
+  if me == 0usize {
+    waiterAllocs.addOrdered(1u64, MemOrder.Relaxed);
+    return;
+  }
+  tally(&(*(*(me as *Worker)).stat).waiters, 1u64);
+}
 
 /// How many futures have been made and not yet freed, for tests and for finding leaks.
 pub fn liveFutures() usize {
-  futuresLive.loadOrdered(MemOrder.Acquire)
+  // the frees first: every one read then has its make read after it
+  let freed = futuresFreedElsewhere.loadOrdered(MemOrder.Acquire) + slotsSum(statFuturesFreed);
+  let made = futuresMadeElsewhere.loadOrdered(MemOrder.Acquire) + slotsSum(statFuturesMade);
+  usize.from(made - freed)
 }
 
 // A future's state
@@ -201,14 +250,13 @@ fn futureOwedBy[T](h: *Header) Future[T] trust {
   if block as usize == 0usize {
     die("actors: out of memory for a future");
   }
-  futuresLive.addOrdered(1usize, MemOrder.Relaxed);
   *(block as *usize) = 1usize;
   let c = (block + off) as *FutureCell[T];
   (*c).state = futPending;
   (*c).waiters = null;
   (*c).value = block + off + voff;
   (*c).owesActor = h as usize;
-  (*c).owesId = futuresMade.addOrdered(1u64, MemOrder.Relaxed) + 1u64;
+  (*c).owesId = futureMade();
   (*c).release = &futureRelease[T];
   Future[T]((block as usize + off) as Futures[opaq, FutureCell[T]])
 }
@@ -333,7 +381,7 @@ pub fn futureRegister(fut: *u8, rp: Reply) bool trust {
   if w as usize == 0usize {
     die("actors: out of memory for a waiter");
   }
-  waiterAllocs.addOrdered(1u64, MemOrder.Relaxed);
+  waiterMade();
   (*w).fut = *(fut as **u8);
   (*w).to = rp.to;
   (*w).run = rp.at;
