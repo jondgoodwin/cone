@@ -191,7 +191,7 @@ struct Node is Id {
 			it is given, so <span class="pre">it.zip(other)</span> in <span class="pre">fn f[I: Iterator[T], ...](it: I,
 			...)</span> calls the <span class="pre">Zip</span>'s own when <span class="pre">I</span> is a
 			<span class="pre">Zip</span>); only a type without its own gets the shared one. Behind a virtual reference
-			(<span class="pre">&amp;&lt;mut Iterator[T]</span>) neither is reachable, since a generic default has no
+			(<span class="pre">&amp;&lt;uni Iterator[T]</span>) neither is reachable, since a generic default has no
 			slot. A trait's method named through the trait, <span class="pre">Id.describe</span>, is an error, since
 			the trait keeps no copy of it; only a trait's static functions are reached that way. A trait's
 			<a href="mod-globals.html#static">static variable</a> is likewise the trait's own,
@@ -445,8 +445,8 @@ trait Growable {
   pub fn grow(self: &amp;mut);
 }
 
-fn enlarge(g: &amp;&lt;mut Growable) {
-  g.grow();                       // a mutable virtual reference may
+fn enlarge(g: &amp;&lt;uni Growable) {
+  g.grow();                       // a unique virtual reference may
 }
 fn peek(g: &amp;&lt;Growable) {
   g.grow();                       // ERROR: g grants no mutation
@@ -499,7 +499,7 @@ fn which(shape: &amp;&lt;Shape) i32 {
   }
 }
 
-fn stretch(shape: &amp;&lt;mut Shape) {
+fn stretch(shape: &amp;&lt;uni Shape) {
   if let Rectangle(r) = shape { r.width = r.width * 2.; }   // r is a &amp;uni Rectangle
 }
 </pre>
@@ -507,8 +507,8 @@ fn stretch(shape: &amp;&lt;mut Shape) {
 		true exactly when the value's type is the one named, and a type made from a generic is named with its
 		arguments, <span class="pre">shape is Box[i64]</span>. The reference a pattern binds has the virtual
 		reference's own permission: <span class="pre">&amp;&lt;Shape</span> gives <span class="pre">&amp;Circle</span>,
-		<span class="pre">&amp;&lt;mut Shape</span> a <span class="pre">&amp;mut Circle</span> that writes through, and
-		<span class="pre">&amp;&lt;uni Shape</span> a <span class="pre">&amp;uni Circle</span>. A pattern may also be
+		<span class="pre">&amp;&lt;uni Shape</span> a <span class="pre">&amp;uni Circle</span> that writes through, and
+		<span class="pre">&amp;&lt;mut Shape</span>, for a shape that others share, a <span class="pre">&amp;mut Circle</span>. A pattern may also be
 		written as that reference, <span class="pre">case let &amp;Circle(c)</span>, which checks it. This is what
 		Rust's <span class="pre">is</span>, <span class="pre">downcast_ref</span> and
 		<span class="pre">downcast_mut</span> do.</p>
@@ -627,7 +627,7 @@ own.nearness(p);     // 87
 trait Counter {
   pub fn bump(self: &amp;mut, step: i32) i32;
 }
-fn bumpTwice(c: &amp;&lt;mut Counter) i32 { c.bump(1); c.bump(10) }
+fn bumpTwice(c: &amp;&lt;uni Counter) i32 { c.bump(1); c.bump(10) }
 
 bumpTwice(fn(step: i32) [var n = 5] i32 { n += step; n });    // 6, then 16: 16
 
@@ -879,12 +879,14 @@ fn measure(s: &amp;Shape) i32 {
 	<p>The binding is a virtual reference to the trait, built
 		from the variant the matched reference points at, so a call through it goes through that variant's vtable. As
 		for a binding to a variant (<a href="guide-enums.html#matchvariants">match on variants</a>), the matched value
-		supplies the kind and the permission: on a <span class="pre">&amp;mut Shape</span>, <span class="pre">m</span>
-		is a <span class="pre">&amp;&lt;mut Measured</span> and may call what needs <span class="pre">self: &amp;mut</span>;
+		supplies the kind and the permission: on a <span class="pre">&amp;uni Shape</span>, <span class="pre">m</span>
+		is a <span class="pre">&amp;&lt;uni Measured</span> and may call what needs <span class="pre">self: &amp;mut</span>
+		(on a <span class="pre">&amp;mut Shape</span>, one that others share, it is a
+		<span class="pre">&amp;&lt;mut Measured</span>, which may too);
 		on a <span class="pre">&amp;Shape</span> it is read-only. It is a reference into the variant, so it follows the
 		collection rule as a binding to a variant does, and it may not outlive the value it borrows. Because only a
 		borrowed reference can lend a virtual reference, a pattern that <i>binds</i> a trait needs the matched value to
-		be one (<span class="pre">match &amp;s</span>, <span class="pre">match &amp;mut s</span>); a value or an owner
+		be one (<span class="pre">match &amp;s</span>, <span class="pre">match &amp;uni s</span>); a value or an owner
 		such as an <span class="pre">Rc</span> can be asked, <span class="pre">case is Measured</span>, and not bound. A
 		pattern may not be written as a plain reference to the trait (<span class="pre">&amp;Measured</span>), which has
 		no vtable to carry. The patterns work in a bound <span class="pre">if</span>, <span class="pre">let Measured(m) =
@@ -1385,7 +1387,7 @@ pub trait Iterable[T] {
 </pre>
 	<p>A function asks for one as a <a href="mod-generativity.html#constraints">bound</a>, decided where it is called
 		and compiled for the type's own methods, or as a <a href="#virtref">virtual reference</a>
-		(<span class="pre">&amp;&lt;mut Iterator[i64]</span>), which takes any cursor through one compiled function:</p>
+		(<span class="pre">&amp;&lt;uni Iterator[i64]</span>), which takes any cursor through one compiled function:</p>
 <pre>
 fn count[T, S: Iterator[T]](it: &amp;uni S) usize {
   var n = 0usize;
@@ -1438,7 +1440,7 @@ fn walk[T, C: Iterable[T]](c: &amp;C) usize {
 		answer. A type with a <span class="pre">next</span> that does not declare the trait satisfies a bound on it all the
 		same, and <span class="pre">each</span> walks it, but it has none of the shared methods: asking it for
 		<span class="pre">map</span> is an error that says to declare it. A generic default has no slot behind a virtual
-		reference (<span class="pre">&amp;&lt;mut Iterator[i64]</span> calls <span class="pre">next</span>), and a default
+		reference (<span class="pre">&amp;&lt;uni Iterator[i64]</span> calls <span class="pre">next</span>), and a default
 		that exists only where a condition holds (<span class="pre">sum</span> wants number items) has none either.</p>
 <pre>
 struct Countdown is Iterator[i64] {
@@ -1477,7 +1479,7 @@ cd.map(x =&gt; x * 10).sum();      // 100: 40 + 30 + 20 + 10
 		the function is called, so the call is to the type's own methods. A trait is given all its type arguments
 		(<span class="pre">[S: Stack]</span> is refused), while a trait with none is written alone,
 		<span class="pre">fn count[C: Collection](c: &amp;C)</span>. The other form is a virtual reference,
-		<span class="pre">fn drain(s: &amp;&lt;mut Stack[i64])</span>, which takes the same arguments through one compiled
+		<span class="pre">fn drain(s: &amp;&lt;uni Stack[i64])</span>, which takes the same arguments through one compiled
 		function and a table of methods, for a value whose type is not known where the function is compiled; every
 		trait works either way. The example declares two traits, one with an element type and one without:</p>
 <pre>
@@ -1513,7 +1515,7 @@ fn drainSum[S: Stack[i64]](s: &amp;uni S) i64 {
 }
 
 // The other form: one compiled function, called through a table of methods
-fn peekTop(s: &amp;&lt;mut Stack[i64]) i64 {
+fn peekTop(s: &amp;&lt;uni Stack[i64]) i64 {
   match s.peek() {
     case let Some(v) {*v}
     case is None {-1i64}
