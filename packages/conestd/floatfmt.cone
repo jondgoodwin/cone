@@ -378,24 +378,19 @@ pub fn cone_floatDigits32(out: *u64, x: f32) i64 {
 // A float read from text
 // ---------------------------------------------------------------------------
 //
-// core's 'f64.parse' and 'f32.parse' check the text's grammar, then call
-// these to find the nearest float (the even one on a tie). No C library reads
-// it: the C library's 'strtod' is wrong on a very long near-tie (a 400-digit
-// value a hair above the midpoint of two floats), and 'strtof' has the same
-// weakness. So these use the exact decimal of Go's 'strconv' (its 'decimal'
-// type, written afresh): the digits of the value held exactly in a fixed
-// buffer, moved by powers of two without losing a digit, then rounded. It is
-// slow and right for every input. The quick cases never come to it: up to 15
-// digits (f64), or 7 (f32), with a power of ten the type holds exactly, are one
-// multiply or one divide, each correctly rounded.
+// core's 'f64.parse' and 'f32.parse' call 'cone_parseF64' and 'cone_parseF32'
+// (at the end of this file), which check the text and find the nearest float
+// (the even one on a tie) in one walk. No C library reads it: the C library's
+// 'strtod' is wrong on a very long near-tie (a 400-digit value a hair above the
+// midpoint of two floats), and 'strtof' has the same weakness. What the fast
+// reader below cannot settle goes to the exact decimal of Go's 'strconv' (its
+// 'decimal' type, written afresh): the digits of the value held exactly in a
+// fixed buffer, moved by powers of two without losing a digit, then rounded.
+// It is slow and right for every input.
 //
 // The decimal holds at most 800 digits. That is more than the 767 significant
 // digits any f64 can need, and a digit dropped past it sets 'trunc', which only
 // breaks the tie of a value exactly halfway between two floats.
-//
-// Each reader answers false when the value is past the range of the type, and
-// writes the float, with the text's sign, to 'out'. The words 'inf' and 'nan'
-// (the grammar was checked) are answered without the decimal.
 
 const decMaxDigits = 800usize;
 // The most bits one shift moves: n * 10 + carry stays inside a u64
@@ -635,28 +630,6 @@ fn decToBits(a: &mut Dec, mb: u64, bias: i32, maxBiased: i32, dpHigh: i32, dpLow
   true
 }
 
-// 10^k as an f64, k from 0 to 22, which is exact
-fn pow10Exact(k: i32) f64 {
-  var x = 1.0;
-  var i = k;
-  while i > 0i32 {
-    x = x * 10.0;
-    i = i - 1i32;
-  }
-  x
-}
-
-// 10^k as an f32, k from 0 to 10, which is exact
-fn pow10Exact32(k: i32) f32 {
-  var x = 1.0f32;
-  var i = k;
-  while i > 0i32 {
-    x = x * 10.0f32;
-    i = i - 1i32;
-  }
-  x
-}
-
 // The text's digits as a Dec; 'from' is past the sign. The exponent is held
 // at what no float needs more than, so a huge one is only called too large or
 // too small.
@@ -707,39 +680,176 @@ fn decOfText(text: *u8, len: usize, from: usize, a: &mut Dec) {
   decTrim(a);
 }
 
-// 0: finite text, 1: 'inf' or 'infinity', 2: 'nan'; 'from' is past the sign
-fn wordKind(text: *u8, len: usize, from: usize) i32 {
-  if from >= len { return 0i32; }
-  let c = *(text + from) | 32u8;
-  if c == 'i' { return 1i32; }
-  if c == 'n' { return 2i32; }
-  0i32
+// ---------------------------------------------------------------------------
+// The walk over the text
+//
+// The one place that says what core's 'f64.parse' and 'f32.parse' take as a
+// float's text: an optional sign, then digits with an optional '.', at least
+// one digit in all, and an optional exponent ('e' or 'E', a sign, digits), or
+// all of 'inf', 'infinity' or 'nan' in either case. It reads the digits as it
+// checks them, eight at a time where there are eight, into a u64 'w' and a
+// power of ten 'q', the value being w * 10^q.
+
+// What a reader answers. 'floatUnsure' is the fast reader's own: the exact
+// decimal below then answers
+const floatRead = 0i32;
+const floatTooLarge = 1i32;
+const floatInvalid = 2i32;
+const floatUnsure = 3i32;
+
+// What the walk found: at most 19 digits after the leading zeros, so w * 10^q
+// is the value; or more, so 'w' is the first 19 of them and the value is from
+// w * 10^q to (w + 1) * 10^q; or no digits, so a word or nothing; or digits in
+// a text that is not a float's
+const scanShort = 0i32;
+const scanLong = 1i32;
+const scanNoDigits = 2i32;
+const scanRefused = 3i32;
+
+struct Scan {
+  kind: i32;
+  w: u64;
+  q: i64;
 }
 
-// The digits of the Dec as a whole number (at most 19 of them)
-fn decLeading(a: &Dec) u64 {
-  var m = 0u64;
-  var i = 0usize;
-  while i < a.nd {
-    m = m * 10u64 + u64.from(decDigit(a, i));
+// Eight bytes from 'p' as a u64, the first byte the lowest (every target is
+// little-endian)
+fn load8(p: *u8) u64 inline {
+  var v = 0u64;
+  core.mem.moveRaw[u8]((&uni v as *u64) as *u8, p, 8usize);
+  v
+}
+
+// Whether all eight bytes are '0' to '9': the high half of each is 3, and stays
+// 3 when 6 is added
+fn eightDigits(v: u64) bool inline {
+  ((v & 0xF0F0F0F0F0F0F0F0u64) | (((v + 0x0606060606060606u64) & 0xF0F0F0F0F0F0F0F0u64) >> 4u64))
+    == 0x3333333333333333u64
+}
+
+// Eight digits as their number, the first byte the most significant: pairs, then
+// fours and the eight by two multiplies (Lemire)
+fn eightValue(v: u64) u64 inline {
+  var x = v - 0x3030303030303030u64;
+  x = x * 10u64 + (x >> 8u64);
+  ((x & 0x000000FF000000FFu64) * 0x000F424000000064u64
+    + ((x >> 16u64) & 0x000000FF000000FFu64) * 0x0000271000000001u64) >> 32u64
+}
+
+// Where a run of digits ended, and the number so far
+struct Run {
+  at: usize;
+  w: u64;
+}
+
+// The digits from 'from', added to 'sofar'. 'w' wraps past 19 of them, and the
+// caller then reads them again
+fn digitRun(text: *u8, len: usize, from: usize, sofar: u64) Run inline {
+  var i = from;
+  var w = sofar;
+  while len - i >= 8usize {
+    let v = load8(text + i);
+    if !eightDigits(v) { break; }
+    w = w * 100000000u64 + eightValue(v);
+    i = i + 8usize;
+  }
+  while i < len {
+    let d = *(text + i) - '0';
+    if d > 9u8 { break; }
+    w = w * 10u64 + u64.from(d);
     i = i + 1usize;
   }
-  m
+  Run(i, w)
+}
+
+// One walk over the text after its sign, which is at 'from'. The exponent is
+// held at what no float needs more than
+fn scanFloat(text: *u8, len: usize, from: usize) Scan inline {
+  var run = digitRun(text, len, from, 0u64);
+  var i = run.at;
+  var digits = i - from;
+  var after = 0usize;
+  if i < len && *(text + i) == '.' {
+    run = digitRun(text, len, i + 1usize, run.w);
+    after = run.at - i - 1usize;
+    digits = digits + after;
+    i = run.at;
+  }
+  if digits == 0usize { return Scan(scanNoDigits, 0u64, 0i64); }
+  var e = 0i64;
+  if i < len && (*(text + i) | 32u8) == 'e' {
+    i = i + 1usize;
+    var eneg = false;
+    if i < len && (*(text + i) == '+' || *(text + i) == '-') {
+      eneg = *(text + i) == '-';
+      i = i + 1usize;
+    }
+    let first = i;
+    while i < len {
+      let d = *(text + i) - '0';
+      if d > 9u8 { break; }
+      if e < 100000i64 { e = e * 10i64 + i64.from(d); }
+      i = i + 1usize;
+    }
+    if i == first { return Scan(scanRefused, 0u64, 0i64); }
+    if eneg { e = 0i64 - e; }
+  }
+  if i != len { return Scan(scanRefused, 0u64, 0i64); }
+  let q = e - i64.from(after);
+  if digits <= 19usize { return Scan(scanShort, run.w, q); }
+  scanMany(text, from, digits, q)
+}
+
+// The walk's answer for more than 19 digits, which leading zeros may be why.
+// The text has been checked
+fn scanMany(text: *u8, from: usize, digits: usize, q: i64) Scan {
+  var i = from;
+  var count = digits;
+  while count > 0usize && (*(text + i) == '0' || *(text + i) == '.') {
+    if *(text + i) == '0' { count = count - 1usize; }
+    i = i + 1usize;
+  }
+  var w = 0u64;
+  var taken = 0usize;
+  while taken < count && taken < 19usize {
+    let c = *(text + i);
+    if c != '.' {
+      w = w * 10u64 + u64.from(c - '0');
+      taken = taken + 1usize;
+    }
+    i = i + 1usize;
+  }
+  if count <= 19usize { return Scan(scanShort, w, q); }
+  Scan(scanLong, w, q + i64.from(count - 19usize))
+}
+
+// Whether the text from 'from' is, all of it, the word (in lower case), in
+// either case
+fn wordAt(text: *u8, len: usize, from: usize, word: &str) bool {
+  if len - from != word.len() { return false; }
+  var i = 0usize;
+  while i < word.len() {
+    if (*(text + from + i) | 32u8) != word[i] { return false; }
+    i = i + 1usize;
+  }
+  true
 }
 
 // ---------------------------------------------------------------------------
 // The fast reader: no big numbers, no allocation
 //
-// Most text has at most 19 significant digits. Those are read as a u64 'w' and
-// a power of ten 'q', the value being w * 10^q, and made into the nearest f64
-// in two ways. When w is below 2^53 and q is from -22 to 22 both w and 10^|q|
-// are exact floats, so one multiply or divide, correctly rounded, is the
-// answer (Clinger 1990). Otherwise Eisel-Lemire (Lemire, "Number parsing at a
+// w * 10^q is made into the nearest float in two ways. When w and 10^|q| are
+// both exact floats of the type (w to 2^53 and |q| to 22 for an f64, to 2^24
+// and 10 for an f32), one multiply or divide, correctly rounded, is the answer
+// (Clinger 1990). Otherwise Eisel-Lemire (Lemire, "Number parsing at a
 // gigabyte per second", 2021): w is scaled to 64 bits and multiplied by the
 // 128 bits of 5^q in 'eiselPow5' (floattables.cone), which gives the answer's
-// 53 bits and one more to round on, and says so when the product is too near a
-// halfway point to tell, when the general reader below answers. Text it cannot
-// take (more than 19 digits) goes the same way.
+// mantissa and one bit more to round on, and says so when the product is too
+// near a halfway point to tell, when the exact decimal above answers. Text of
+// more than 19 digits is between w * 10^q and (w + 1) * 10^q, and is that
+// float when both ends round to it. An f32 goes through the same steps with its
+// own mantissa and exponent sizes, 'mb' and 'eb' (52 and 11 for an f64, 23 and
+// 8 for an f32).
 
 let pow10Floats: Array[f64, 23] = [
   1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0, 100000000.0, 1000000000.0,
@@ -749,51 +859,11 @@ let pow10Floats: Array[f64, 23] = [
   10000000000000000000000.0
 ];
 
-// The digits of the text as w * 10^q; false when there are more than 19 after the leading zeros.
-// 'from' is past the sign and the grammar was checked. The exponent is held to what no float needs more than.
-fn fastScan(text: *u8, len: usize, from: usize, mant: &mut u64, exp10: &mut i64) bool {
-  var i = from;
-  var m = 0u64;
-  var sig = 0usize;
-  var after = 0i64;
-  var seenPoint = false;
-  while i < len && *(text + i) != 'e' && *(text + i) != 'E' {
-    let c = *(text + i);
-    if c == '.' { seenPoint = true; }
-    else {
-      if sig > 0usize || c != '0' {
-        sig = sig + 1usize;
-        if sig > 19usize { return false; }
-        m = m * 10u64 + u64.from(c - '0');
-      }
-      if seenPoint { after = after + 1i64; }
-    }
-    i = i + 1usize;
-  }
-  var e = 0i64;
-  if i < len {
-    i = i + 1usize;
-    var eneg = false;
-    if *(text + i) == '+' || *(text + i) == '-' {
-      eneg = *(text + i) == '-';
-      i = i + 1usize;
-    }
-    while i < len {
-      if e < 100000i64 { e = e * 10i64 + i64.from(*(text + i) - '0'); }
-      i = i + 1usize;
-    }
-    if eneg { e = 0i64 - e; }
-  }
-  *mant = m;
-  *exp10 = e - after;
-  true
-}
-
-// w * 10^q (w not zero) as the bits of the nearest f64. 1: the bits are in 'out'; 2: too large for an f64;
-// 0: too near a halfway point to tell here
-fn eiselLemire(q: i64, w: u64, out: &mut u64) i32 {
-  if q < -342i64 { *out = 0u64; return 1i32; }
-  if q > 308i64 { return 2i32; }
+// w * 10^q (w not zero) as the bits of the nearest float, in 'out'. Answers
+// floatRead, floatTooLarge, or floatUnsure
+fn eiselLemire(q: i64, w: u64, mb: u64, eb: u64, out: &uni u64) i32 {
+  if q < -342i64 { *out = 0u64; return floatRead; }
+  if q > 308i64 { return floatTooLarge; }
   let lz = w.leadingZeros();
   let wn = w << u64.from(lz);
   let at = usize.from(q + 342i64) * 2usize;
@@ -801,168 +871,139 @@ fn eiselLemire(q: i64, w: u64, out: &mut u64) i32 {
   let thi = eiselPow5[at + 1usize];
   var lo = wn * thi;
   var hi = mulHigh(wn, thi);
-  // 9 bits beyond the 54 the answer and its rounding need: all ones means the low word could carry in
-  if (hi & 0x1FFu64) == 0x1FFu64 {
+  // The bits beyond the mb + 3 the answer and its rounding need: all ones means the low word could carry in
+  let spare = 0xFFFFFFFFFFFFFFFFu64 >> (mb + 3u64);
+  if (hi & spare) == spare {
     let shi = mulHigh(wn, tlo);
     let lo2 = lo + shi;
     if lo2 < lo { hi = hi + 1u64; }
     lo = lo2;
-    if lo == 0xFFFFFFFFFFFFFFFFu64 && (hi & 0x1FFu64) == 0x1FFu64 { return 0i32; }
+    if lo == 0xFFFFFFFFFFFFFFFFu64 && (hi & spare) == spare { return floatUnsure; }
   }
   let upper = hi >> 63u64;
-  var mant = hi >> (upper + 9u64);
-  // The binary exponent: floor(q * log2(10)) + 63 by a fixed-point multiply, and the bias
-  var p2 = (((152170i64 + 65536i64) * q) >> 16i64) + 63i64 + i64.from(upper) - i64.from(lz) + 1023i64;
+  let below = upper + 61u64 - mb;
+  var mant = hi >> below;
+  // The binary exponent: floor(q * log2(10)) + 63 by a fixed-point multiply, and the type's bias
+  var p2 = (((152170i64 + 65536i64) * q) >> 16i64) + 63i64 + i64.from(upper) - i64.from(lz)
+    + i64.from((1u64 << (eb - 1u64)) - 1u64);
   if p2 <= 0i64 {
     // A denormal, or zero
-    if 1i64 - p2 >= 64i64 { *out = 0u64; return 1i32; }
+    if 1i64 - p2 >= 64i64 { *out = 0u64; return floatRead; }
     mant = mant >> u64.from(1i64 - p2);
     mant = (mant + (mant & 1u64)) >> 1u64;
-    *out = if mant < (1u64 << 52u64) { mant } else { 1u64 << 52u64 };
-    return 1i32;
+    *out = if mant < (1u64 << mb) { mant } else { 1u64 << mb };
+    return floatRead;
   }
   // Exactly halfway between two floats is only possible for these powers, and goes to the even one
-  if lo <= 1u64 && q >= -4i64 && q <= 23i64 && (mant & 3u64) == 1u64 {
-    if (mant << (upper + 9u64)) == hi { mant = mant & 0xFFFFFFFFFFFFFFFEu64; }
+  let leastTie = if mb == 52u64 {-4i64} else {-17i64};
+  let mostTie = if mb == 52u64 {23i64} else {10i64};
+  if lo <= 1u64 && q >= leastTie && q <= mostTie && (mant & 3u64) == 1u64 {
+    if (mant << below) == hi { mant = mant & 0xFFFFFFFFFFFFFFFEu64; }
   }
   mant = (mant + (mant & 1u64)) >> 1u64;
-  if mant >= (2u64 << 52u64) {
-    mant = 1u64 << 52u64;
+  if mant >= (2u64 << mb) {
+    mant = 1u64 << mb;
     p2 = p2 + 1i64;
   }
-  mant = mant & ((1u64 << 52u64) - 1u64);
-  if p2 >= 2047i64 { return 2i32; }
-  *out = mant | (u64.from(p2) << 52u64);
-  1i32
+  mant = mant & ((1u64 << mb) - 1u64);
+  if p2 >= i64.from((1u64 << eb) - 1u64) { return floatTooLarge; }
+  *out = mant | (u64.from(p2) << mb);
+  floatRead
 }
 
-// The fast reader's answer: 1 and the value in 'out' (0.0 and false for one too large, like the general
-// reader), or 0 for text the general reader takes
-fn fastParse(text: *u8, len: usize, from: usize, out: &mut f64, ok: &mut bool) bool {
-  var w = 0u64;
-  var q = 0i64;
-  if !fastScan(text, len, from, &mut w, &mut q) { return false; }
-  *ok = true;
-  if w == 0u64 { *out = 0.0; return true; }
-  if w < 9007199254740992u64 && q >= -22i64 && q <= 22i64 {
-    let f = f64.from(w);
-    *out = if q < 0i64 { f / pow10Floats[usize.from(0i64 - q)] } else { f * pow10Floats[usize.from(q)] };
-    return true;
+// The same for any w, by one multiply or divide where that is exact
+fn decimalBits(w: u64, q: i64, mb: u64, eb: u64, out: &uni u64) i32 inline {
+  if w == 0u64 { *out = 0u64; return floatRead; }
+  if mb == 52u64 {
+    if w < (2u64 << mb) && q >= -22i64 && q <= 22i64 {
+      let f = f64.from(w);
+      let v = if q < 0i64 { f / pow10Floats[usize.from(0i64 - q)] } else { f * pow10Floats[usize.from(q)] };
+      *out = v.bits();
+      return floatRead;
+    }
   }
+  else if w < (2u64 << mb) && q >= -10i64 && q <= 10i64 {
+    let f = f32.from(w);
+    let v = if q < 0i64 { f / f32.from(pow10Floats[usize.from(0i64 - q)]) }
+      else { f * f32.from(pow10Floats[usize.from(q)]) };
+    *out = u64.from(v.bits());
+    return floatRead;
+  }
+  eiselLemire(q, w, mb, eb, out)
+}
+
+// The text's float from its digits held exactly: right for every input, and slow
+fn slowRead(text: *u8, len: usize, from: usize, mb: u64, eb: u64, out: &uni u64) i32 {
+  var a = decNew();
+  decOfText(text, len, from, &mut a);
   var bits = 0u64;
-  let r = eiselLemire(q, w, &mut bits);
-  if r == 0i32 { return false; }
-  if r == 2i32 { *out = 0.0; *ok = false; return true; }
-  *out = f64.fromBits(bits);
-  true
-}
-
-pub fn cone_parseF64(text: *u8, len: usize, out: *f64) bool {
-  var neg = false;
-  var from = 0usize;
-  if len > 0usize && *text == '-' { neg = true; from = 1usize; }
-  else if len > 0usize && *text == '+' { from = 1usize; }
-  let word = wordKind(text, len, from);
-  if word == 1i32 {
-    let inf = f64.fromBits(0x7FF0000000000000u64);
-    *out = if neg { -inf } else { inf };
-    return true;
-  }
-  if word == 2i32 {
-    *out = f64.fromBits(0x7FF8000000000000u64);
-    return true;
-  }
-  var fv = 0.0;
-  var fok = true;
-  if fastParse(text, len, from, &mut fv, &mut fok) {
-    *out = if neg { -fv } else { fv };
-    return fok;
-  }
-  var a = decNew();
-  decOfText(text, len, from, &mut a);
-  var v = 0.0;
-  var ok = true;
+  var answer = floatRead;
   if a.nd > 0usize {
-    var done = false;
-    // Up to 15 digits are exact in an f64, and so is 10^k up to 22: one
-    // multiply or divide, each correctly rounded, is the right answer
-    if !a.trunc && a.nd <= 15usize {
-      let m = decLeading(&a);
-      let e = a.dp - i32.from(a.nd);
-      if e == 0i32 {
-        v = f64.from(m);
-        done = true;
-      }
-      else if e < 0i32 && e >= -22i32 {
-        v = f64.from(m) / pow10Exact(-e);
-        done = true;
-      }
-      else if e > 0i32 && e <= 22i32 {
-        v = f64.from(m) * pow10Exact(e);
-        done = true;
-      }
-      else if e > 22i32 && e - 22i32 <= 15i32 - i32.from(a.nd) {
-        // The digits scaled up to 15 are still exact
-        v = f64.from(m * u64.from(pow10Exact(e - 22i32))) * pow10Exact(22i32);
-        done = true;
-      }
-    }
-    if !done {
-      var bits = 0u64;
-      ok = decToBits(&mut a, 52u64, 1023i32, 2047i32, 310i32, -330i32, &mut bits);
-      v = f64.fromBits(bits);
-    }
+    let bias = i32.from((1u64 << (eb - 1u64)) - 1u64);
+    let maxBiased = i32.from((1u64 << eb) - 1u64);
+    let dpHigh = if mb == 52u64 {310i32} else {40i32};
+    let dpLow = if mb == 52u64 {-330i32} else {-50i32};
+    if !decToBits(&mut a, mb, bias, maxBiased, dpHigh, dpLow, &mut bits) { answer = floatTooLarge; }
   }
   decFree(&mut a);
-  *out = if neg { -v } else { v };
-  ok
+  *out = bits;
+  answer
 }
 
-pub fn cone_parseF32(text: *u8, len: usize, out: *f32) bool {
-  var neg = false;
+// The float the text writes, as the bits of a float of 'mb' mantissa bits and
+// 'eb' exponent bits, in 'out' when floatRead is answered
+fn readFloat(text: *u8, len: usize, mb: u64, eb: u64, out: &uni u64) i32 inline {
   var from = 0usize;
-  if len > 0usize && *text == '-' { neg = true; from = 1usize; }
+  var sign = 0u64;
+  if len > 0usize && *text == '-' { sign = 1u64 << (mb + eb); from = 1usize; }
   else if len > 0usize && *text == '+' { from = 1usize; }
-  let word = wordKind(text, len, from);
-  if word == 1i32 {
-    let inf = f32.fromBits(0x7F800000u32);
-    *out = if neg { -inf } else { inf };
-    return true;
+  let found = scanFloat(text, len, from);
+  var bits = 0u64;
+  var answer = floatUnsure;
+  if found.kind == scanShort { answer = decimalBits(found.w, found.q, mb, eb, &uni bits); }
+  else if found.kind == scanLong {
+    // Rounding keeps order, so where both ends round to one float, the value between them does
+    var above = 0u64;
+    let low = decimalBits(found.w, found.q, mb, eb, &uni bits);
+    let high = decimalBits(found.w + 1u64, found.q, mb, eb, &uni above);
+    if low == high && (low == floatTooLarge || (low == floatRead && bits == above)) { answer = low; }
   }
-  if word == 2i32 {
-    *out = f32.fromBits(0x7FC00000u32);
-    return true;
-  }
-  var a = decNew();
-  decOfText(text, len, from, &mut a);
-  var v = 0.0f32;
-  var ok = true;
-  if a.nd > 0usize {
-    var done = false;
-    // Up to 7 digits are exact in an f32, and so is 10^k up to 10
-    if !a.trunc && a.nd <= 7usize {
-      let m = f32.from(decLeading(&a));
-      let e = a.dp - i32.from(a.nd);
-      if e == 0i32 {
-        v = m;
-        done = true;
-      }
-      else if e < 0i32 && e >= -10i32 {
-        v = m / pow10Exact32(-e);
-        done = true;
-      }
-      else if e > 0i32 && e <= 10i32 {
-        v = m * pow10Exact32(e);
-        done = true;
-      }
+  else if found.kind == scanRefused { return floatInvalid; }
+  else {
+    let infinity = ((1u64 << eb) - 1u64) << mb;
+    if wordAt(text, len, from, "inf") || wordAt(text, len, from, "infinity") {
+      *out = sign | infinity;
+      return floatRead;
     }
-    if !done {
-      var bits = 0u64;
-      ok = decToBits(&mut a, 23u64, 127i32, 255i32, 40i32, -50i32, &mut bits);
-      v = f32.fromBits(u32.from(bits));
+    // A NaN's sign says nothing
+    if wordAt(text, len, from, "nan") {
+      *out = infinity | (1u64 << (mb - 1u64));
+      return floatRead;
     }
+    return floatInvalid;
   }
-  decFree(&mut a);
-  *out = if neg { -v } else { v };
-  ok
+  if answer == floatUnsure { answer = slowRead(text, len, from, mb, eb, &uni bits); }
+  if answer == floatRead { *out = sign | bits; }
+  answer
+}
+
+/// The f64 the text writes, the nearest one (the even one on a tie), written to
+/// `out`: an optional sign, then digits with an optional `.` and an optional
+/// exponent (`e`, a sign, digits), or `inf`, `infinity` or `nan` in either
+/// case. Answers 0, or 1 when the value is past the type's range, or 2 when the
+/// text is none of these; `out` is written only with 0.
+pub fn cone_parseF64(text: *u8, len: usize, out: *f64) i32 {
+  var bits = 0u64;
+  let answer = readFloat(text, len, 52u64, 11u64, &uni bits);
+  if answer == floatRead { *out = f64.fromBits(bits); }
+  answer
+}
+
+/// The same for an f32, the nearest one to the text itself (not an f64 rounded
+/// again).
+pub fn cone_parseF32(text: *u8, len: usize, out: *f32) i32 {
+  var bits = 0u64;
+  let answer = readFloat(text, len, 23u64, 8u64, &uni bits);
+  if answer == floatRead { *out = f32.fromBits(u32.from(bits)); }
+  answer
 }
