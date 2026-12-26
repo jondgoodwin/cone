@@ -7,11 +7,13 @@
 //! # How the pieces fit
 //!
 //! - `reader(text)` (or `readerWith(text, &options)`) makes a `Reader` over a `&Array[u8]`
-//!   or `&str` text. `Reader.next()` answers the next row as a `&Record`, `Ok(None)` at the
+//!   or `&str` text. `Reader.next()` answers the next row as a `Record`, `Ok(None)` at the
 //!   end, or an `Err(CsvError)`.
-//! - A `Record` is one row. `get(i)` answers field `i` as a `&str` borrowed from the text (or,
-//!   when the field had `""` escapes, from the record's own scratch), `rec[i]` panics past the
-//!   end, and `toList()` copies the fields as owned `String`s.
+//! - A `Record` is one row, a small view passed by value. `get(i)` answers field `i` as a `&str`
+//!   borrowed from the buffer of whatever holds the row, `rec[i]` is the field (`&rec[i]` its
+//!   `&str`) and panics past the end, and `toList()` copies the fields as owned `String`s.
+//! - `Rows` is a table in one buffer: what `readAll` answers, or one built by hand with `Rows()`,
+//!   `field(&str)` and `endRecord()`. `len()`, `get(i)` and `rows[i]` answer a `Record`.
 //! - `Writer` takes `field(&str)` and `endRecord()` and answers the text from `finish()`;
 //!   `record(&fields)` does one row and `write(&rows)` a whole table.
 //! - `field(x)` wraps anything that has `toText`: `out <- csv.field(12), ",", csv.field("a, b")`.
@@ -20,7 +22,7 @@
 //!
 //! # What it has
 //!
-//! - `reader`, `readerWith`, `readAll` (every record as owned `Rows`), `Reader`, `Record`.
+//! - `reader`, `readerWith`, `readAll` (every record, in one `Rows`), `Reader`, `Record`, `Rows`.
 //! - `Writer`, `write`, `field`, `WriteOptions`, `Quoting`.
 //! - `Options` (`standard()`, `tabs()`), `FieldCount`, `ErrorKind`, `CsvError`.
 //!
@@ -28,10 +30,16 @@
 //!
 //! - The text is read as bytes held in memory. A reader fed in pieces, over a
 //!   `streams.Reader`, is not there, nor is a writer onto one.
-//! - A `Reader` hands out one `Record` at a time and reuses it: the `&Record` from `next` lives
-//!   until the next `next`. A `&str` taken from a record and used after the next `next` is
-//!   refused by the checker. A `&Record` kept bare is not refused and shows the
-//!   later row, so copy with `toList` what must outlive a row.
+//! - A `Reader` hands out one `Record` at a time and reuses its buffer: the `Record` from `next`
+//!   lasts until the next `next`, and the checker refuses the record, or a `&str` taken from it,
+//!   used after that. Copy with `toList` what must outlive a row.
+//! - A `Rows` holds its fields end to end in one buffer, so a field costs its bytes and four
+//!   more, and reading one allocates nothing. It counts in `u32`: a table of more than 4 GiB of
+//!   field text, or more fields than that, is a `CsvError` when read (of kind `FieldCount`) and a
+//!   program error when built by hand. A row built by hand has no line (`line()` is 0), and fields
+//!   given without a closing `endRecord` are not a row of the table.
+//! - `rows[i][j]` reads a field in place (its length, a comparison, printing it). To hand one on
+//!   as a `&str`, hold the row first: `let row = rows[i];` then `&row[j]`.
 //! - The rules are RFC 4180's, with a bare LF accepted as a line end on reading (a lone CR is
 //!   not one). The last record needs no line end. A field may be quoted with `"`, and then may
 //!   hold the delimiter, CR and LF, and writes a quote as `""`. An empty line is one record of
@@ -75,7 +83,7 @@
 //!     match r.next() {
 //!       case let Ok(o) {
 //!         match o {
-//!           case let Some(rec) {                    // a &Record, good until the next `next`
+//!           case let Some(rec) {                    // a Record, good until the next `next`
 //!             match rec.get(0usize) {
 //!               case let Some(f) { printStr(f); printStr("\n"); }   // a &str
 //!               case is None { }
@@ -107,10 +115,8 @@
 
 // Implementation notes (how the package is written; the guide above says what it does).
 //
-// - `next(self: &uni)` was tried so that a kept `&Record` is refused too, but it also refuses
-//   `index`, `headers` and `line` while a record is held, the usual loop, so it stays `&mut`.
-// - The checker's refusal of a `&str` used after the next `next` is error 1339, the record
-//   "changes shape".
+// - A Record is a view that borrows the Reader's table, so the checker refuses a Record, or a
+//   field of one, used after the next `next` (error 1339, the Reader "changes shape").
 
 mod csv;
 
@@ -245,8 +251,6 @@ pub enum Quoting {
   Always;
 }
 
-/// A table as owned text: records of fields.
-pub alias Rows = List[List[String]];
 
 // Options that cannot work are a program error: a panic at the caller's line
 // that names the function, the option and why

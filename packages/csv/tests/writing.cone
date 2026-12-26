@@ -27,16 +27,27 @@ fn row(a: &str, b: &str, c: &str) List[String] {
   l
 }
 
+// Adds fields to a table as one row
+fn addRow(t: &uni csv.Rows, fields: &List[String]) {
+  var i = 0usize;
+  while i < fields.len() {
+    t.field(fields[i].view());
+    i = i + 1usize;
+  }
+  t.endRecord();
+}
+
 // A table as 'length:text' per field, ';' ends a record
 fn canon(rows: &csv.Rows) String {
   var out = String();
   var i = 0usize;
   while i < rows.len() {
+    let rec = rows[i];
     var j = 0usize;
-    while j < rows[i].len() {
-      out.appendUInt(u64.from(rows[i][j].len()));
+    while j < rec.len() {
+      out.appendUInt(u64.from(rows[i][j].len));
       out.append(":");
-      out.append(rows[i][j].view());
+      out.append(&rec[j]);
       out.append("|");
       j = j + 1usize;
     }
@@ -80,11 +91,31 @@ fn main() i32 {
     case is Err { expect(false, "empty finish"); }
   }
   var rows = csv.Rows();
-  rows.push(row("a", "b,c", "d"));
-  rows.push(row("1", "2", "3"));
+  expectUInt(u64.from(rows.len()), 0u64, "a new table has no rows");
+  addRow(&uni rows, &row("a", "b,c", "d"));
+  addRow(&uni rows, &row("1", "2", "3"));
+  expectUInt(u64.from(rows.len()), 2u64, "two rows built by hand");
+  expect(rows[0usize][1usize] == "b,c", "a field of a table built by hand");
+  expect(!rows[0usize].wasQuoted(1usize), "nothing built by hand was quoted");
+  expectUInt(u64.from(rows[1usize].line()), 0u64, "a row built by hand has no line");
+  expectUInt(u64.from(rows[1usize].number()), 2u64, "its number");
   match csv.write(&rows) {
     case let Ok(t) { expectStr(t.view(), "a,\"b,c\",d\r\n1,2,3\r\n", "write"); }
     case is Err { expect(false, "write"); }
+  }
+
+  // A row of no fields, one of one empty field, and fields with no endRecord, which are no row
+  var odd = csv.Rows();
+  odd.endRecord();
+  odd.field("");
+  odd.endRecord();
+  odd.field("left over");
+  expectUInt(u64.from(odd.len()), 2u64, "rows are those ended");
+  expectUInt(u64.from(odd[0usize].len()), 0u64, "a row of no fields");
+  expectUInt(u64.from(odd[1usize].len()), 1u64, "a row of one empty field");
+  match csv.write(&odd) {
+    case let Ok(t) { expectStr(t.view(), "\r\n\r\n", "write of empty rows"); }
+    case is Err { expect(false, "write of empty rows"); }
   }
 
   // -------- field --------
@@ -117,7 +148,6 @@ fn main() i32 {
     var table = csv.Rows();
     var i = 0usize;
     while i < nrows {
-      var fields = List[String]();
       var j = 0usize;
       while j < cols {
         var f = String();
@@ -128,10 +158,10 @@ fn main() i32 {
           f.append(parts[usize.from((state >> 8u64) % 12u64)].view());
           k = k - 1usize;
         }
-        fields.push(f);
+        table.field(f.view());
         j = j + 1usize;
       }
-      table.push(fields);
+      table.endRecord();
       i = i + 1usize;
     }
     match csv.write(&table) {
