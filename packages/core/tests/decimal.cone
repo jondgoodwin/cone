@@ -1,0 +1,72 @@
+// core's digit writer, the one 'print', a String and calendar share: decimalLen says how many digits
+// a u64 has, and writeDecimal writes them. Checked against one divide per digit: 0, each power of ten
+// and one less, the largest u64 and 20000 pseudo-random values, each at its own length and at every
+// longer one up to 24 (zeros in front), with the bytes before and after untouched. Then the same
+// edges as 'print' writes them (TextOut.putU64 and putI64), read by hand.
+
+mod decimal;
+
+import stdio use *;
+
+// The buffer is '#' but for the 'count' bytes from 8
+let room = 48usize;
+
+fn digitsByDividing(n: u64) usize {
+  var count = 1usize;
+  var rest = n / 10u64;
+  while rest > 0u64 {
+    count = count + 1usize;
+    rest = rest / 10u64;
+  }
+  count
+}
+
+fn wrongAt(n: u64) usize trust {
+  var bad = 0usize;
+  if decimalLen(n) != digitsByDividing(n) { bad = bad + 1usize; }
+  var count = digitsByDividing(n);
+  while count <= 24usize {
+    var buf = Array[u8, 48]() <- fill '#';
+    writeDecimal(&mut buf[8usize] as *u8, n, count);
+    var rest = n;
+    var i = 8usize + count;
+    while i > 8usize {
+      i = i - 1usize;
+      if buf[i] != u8.from(rest % 10u64) + '0' { bad = bad + 1usize; }
+      rest = rest / 10u64;
+    }
+    var k = 0usize;
+    while k < room {
+      if (k < 8usize || k >= 8usize + count) && buf[k] != '#' { bad = bad + 1usize; }
+      k = k + 1usize;
+    }
+    count = count + 1usize;
+  }
+  bad
+}
+
+fn main() i32 {
+  var bad = wrongAt(0u64) + wrongAt(18446744073709551615u64);
+  var p = 1u64;
+  var k = 0;
+  while k < 20 {
+    bad = bad + wrongAt(p - 1u64) + wrongAt(p) + wrongAt(p + 1u64);
+    print <- p - 1u64, " ", u64.from(decimalLen(p - 1u64)), " ", p, " ", u64.from(decimalLen(p)), "\n";
+    if k < 19 { p = p * 10u64; }
+    k = k + 1;
+  }
+  var x = 88172645463325252u64;
+  var j = 0;
+  while j < 20000 {
+    x = x ^ (x >> 12u64);
+    x = x ^ (x << 25u64);
+    x = x ^ (x >> 27u64);
+    // a different length each time: shift right by 0 to 63
+    bad = bad + wrongAt((x * 2685821657736338717u64) >> u64.from(j % 64));
+    j = j + 1;
+  }
+  print <- 18446744073709551615u64, " ", u64.from(decimalLen(18446744073709551615u64)), "\n";
+  print <- -9223372036854775807i64 - 1i64, " ", -1i64, " ", 0i64, "\n";
+  print <- if bad == 0usize {"all agree\n"} else {"MISMATCH\n"};
+  0
+}
