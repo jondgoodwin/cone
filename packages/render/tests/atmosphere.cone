@@ -3,8 +3,8 @@
 // through a probe (atmosphere.slang here), exactly as a shader that draws with them does.
 // Earth's air, the aerosol 0.1 (the island's clear day), a viewer on the ground unless it says.
 //
-// 1. Sun directly up: a blue zenith (blue greater than red), a sensible noon (zenith between 1000
-//    and 50000 nits).
+// 1. Sun directly up: a blue sky 60 degrees from the zenith, between 1000 and 50000 nits there. Sun
+//    36 degrees up: a blue zenith (blue more than twice red).
 // 2. Sun on the horizon: a red-orange horizon towards the sun (red above green above blue, 3
 //    degrees up, in the sun's direction).
 // 3. Sun 10 degrees below the horizon: the sky no brighter than 1e-3 of noon's (the mean over 1000
@@ -19,7 +19,11 @@
 //    distances to 100 km), no negative transmittance. The aerial perspective's transmittance
 //    falls with distance and its light is blue-biased by day.
 // 7. The same inputs give the same bytes twice: all of it, the tables built again from nothing.
-// 8. No Vulkan call failed, and the validation layer said nothing.
+// 8. Energy: over black ground, the sun's light on flat ground plus the sky's (pi times the mean of
+//    the radiance over directions weighted by their cosine) is no more than the sunlight that
+//    arrives above the air, sunLux times the sine of the sun's elevation, in red, green and blue
+//    each, for the sun at 60, 36 and 10 degrees.
+// 9. No Vulkan call failed, and the validation layer said nothing.
 
 mod atmosphere;
 
@@ -145,6 +149,30 @@ fn luma(r: f32, g: f32, b: f32) f32 { 0.2126 * r + 0.7152 * g + 0.0722 * b }
 // Whether 'x' is a finite number, not below 'lo'
 fn sane(x: f32, lo: f32) bool { x == x && x >= lo && x < 1.0e30 }
 
+// Queries 0 to 1023: a 32 by 32 grid of directions above the horizon, denser towards the zenith in
+// proportion to the cosine, so that pi times their mean radiance is the sky's light on flat ground
+fn setCosineSky(p: &uni Probe, sun: Vec3) {
+  var i = 0u32;
+  while i < 1024u32 {
+    let u = (f32.from(i / 32u32) + 0.5) / 32.;
+    let a = (f32.from(i % 32u32) + 0.5) / 32. * 6.2831853;
+    let s = (1. - u).sqrt();
+    setQuery(&uni *p, i, Vec3(s * cos(a), u.sqrt(), s * sin(a)), 1000., sun);
+    i = i + 1u32;
+  }
+}
+
+// The light on flat ground from those queries' results, lux, in channel 'k': the sun's and the sky's
+fn groundLux(r: *u8, k: u32, sinSun: f32) f32 {
+  var sum: f32 = 0.;
+  var i = 0u32;
+  while i < 1024u32 {
+    sum = sum + res(r, i, k);
+    i = i + 1u32;
+  }
+  res(r, 0u32, 12u32 + k) * sinSun + 3.14159265 * sum / 1024.
+}
+
 // The mean sky luminance over the first 'count' (upper hemisphere) queries
 fn meanSky(r: *u8, count: u32) f32 {
   var sum: f32 = 0.;
@@ -175,10 +203,6 @@ fn main() i32 {
   // Query 1 looks 60 degrees from the zenith: the zenith itself is the sun's aureole when the sun is there
   setQuery(&uni probe, 1u32, Vec3(0.8660254, 0.5, 0.), 1000., up);
   run(&uni device, &uni probe, &air, up, 0., 2u32, true, false);
-  let zr = res(a, 0u32, 0u32);
-  let zg = res(a, 0u32, 1u32);
-  let zb = res(a, 0u32, 2u32);
-  expect(zb > zr, "a blue zenith with the sun straight up");
   let yr = res(a, 1u32, 0u32);
   let yg = res(a, 1u32, 1u32);
   let yb = res(a, 1u32, 2u32);
@@ -191,6 +215,10 @@ fn main() i32 {
   expect(noonLux > 90000. && noonLux < 130000., "the sun's illuminance at noon on the ground, by the GPU, between 90 000 and 130 000 lux");
   expect(noonCpuLux > 90000. && noonCpuLux < 130000., "the sun's illuminance at noon on the ground, by the CPU, between 90 000 and 130 000 lux");
   expectFloat(f64.from(noonLux), f64.from(noonCpuLux), f64.from(noonCpuLux) * 0.03, "the GPU's and the CPU's illuminance agree");
+  // The zenith's colour, the sun 54 degrees from it: straight into the sun it is the aerosol's glare,
+  // which is nearly white and slightly reddened by the air it crosses
+  run(&uni device, &uni probe, &air, sunAt(36.), 0., 1u32, false, false);
+  expect(res(a, 0u32, 2u32) > 2. * res(a, 0u32, 0u32), "a blue zenith with the sun 36 degrees up");
   // The mean over 1000 random directions above the horizon: noon's, for part 3
   var i = 0u32;
   while i < 1000u32 {
@@ -338,7 +366,29 @@ fn main() i32 {
   }
   expectUInt(u64.from(differing), 0u64, "the same inputs, the tables built again from nothing, give the same bytes twice (16 000 words)");
 
-  // ---- 8. ----
+  // ---- 8. No more light on the ground than arrives above the air ----
+  var black = Atmosphere(ground: 0.);
+  let heightsOfSun: Array[f32, 3] = [60., 36., 10.];
+  let names: Array[&str, 3] = ["at 60 degrees", "at 36 degrees", "at 10 degrees"];
+  s = 0usize;
+  while s < 3usize {
+    let sun = sunAt(heightsOfSun[s]);
+    setCosineSky(&uni probe, sun);
+    run(&uni device, &uni probe, &black, sun, 0., 1024u32, s == 0usize, false);
+    let limit = black.sunLux * sun.y;
+    let r = groundLux(a, 0u32, sun.y);
+    let g = groundLux(a, 1u32, sun.y);
+    let bl = groundLux(a, 2u32, sun.y);
+    let within = r <= limit && g <= limit && bl <= limit;
+    if !within {
+      printStr("ground light, lux, "); printStr(names[s]); printStr(": red "); print <- r; printStr(" green "); print <- g;
+      printStr(" blue "); print <- bl; printStr(", above the air "); print <- limit; printStr("\n");
+    }
+    expect(within, "over black ground, the sun's and the sky's light is no more than arrives above the air");
+    s = s + 1usize;
+  }
+
+  // ---- 9. ----
   expectUInt(u64.from(failures()), 0u64, "no Vulkan call failed");
   expectUInt(u64.from(validationMessages()), 0u64, "no validation message");
   done()
