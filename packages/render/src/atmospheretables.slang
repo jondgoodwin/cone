@@ -32,7 +32,7 @@ groupshared float3 sharedLight[64];
 
 // One texel per workgroup of 64 invocations, each a direction over the sphere: the light isotropically
 // scattered once more from the sun's first scattering (L) and the transfer of a scattering event into
-// the next (f), summed over the sphere; the table holds L / (1 - f), the geometric series of all the orders
+// the next (f), each the mean over the sphere; the table holds L / (1 - f), the geometric series of all the orders
 [shader("compute")]
 [numthreads(1, 1, 64)]
 void multiScatterMain(uint3 id : SV_DispatchThreadID, uint3 tid : SV_GroupThreadID) {
@@ -88,8 +88,7 @@ void multiScatterMain(uint3 id : SV_DispatchThreadID, uint3 tid : SV_GroupThread
         float r = length(P);
         float sc = dot(P / r, sunDir);
         float3 tSun = transmittanceLookup(atmosphere, transmittanceTable, linearClamp, r, sc);
-        // The light the ground reflects in is scattered on by the isotropic phase, as the air's is
-        L += throughput * tSun * (sunVisible(atmosphere, r, sc) * saturate(sc) / ATM_PI) * atmosphere.ground.rgb * uniformPhase;
+        L += throughput * tSun * (sunVisible(atmosphere, r, sc) * saturate(sc) / ATM_PI) * atmosphere.ground.rgb;
     }
     sharedMulti[tid.z] = f;
     sharedLight[tid.z] = L;
@@ -103,9 +102,9 @@ void multiScatterMain(uint3 id : SV_DispatchThreadID, uint3 tid : SV_GroupThread
         GroupMemoryBarrierWithGroupSync();
     }
     if (tid.z == 0) {
-        // The mean over the sphere of the transfer; the light is the sphere's integral (4 pi times its mean)
+        // The means over the sphere of the transfer and of the light
         float3 transfer = sharedMulti[0] / 64.0;
-        float3 light = sharedLight[0] * (4.0 * ATM_PI / 64.0);
+        float3 light = sharedLight[0] / 64.0;
         table2D.Store(id.xy, float4(light / (1.0 - transfer), 1.0));
     }
 }
