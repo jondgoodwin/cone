@@ -169,6 +169,75 @@ fn floats() {
   chk("f32 inf", (f32.parse("inf") || 9.0f32).bits() == 0x7F800000u32);
 }
 
+// A float's text is refused or read whole, wherever its digits fall: they are read eight at a time where there
+// are eight, so each place in 24 of them is tried holding a byte that is no digit, those beside '0' to '9' among them
+fn refused(s: &str) bool {
+  (match f64.parse(s) { case is Ok { false } case is Err { true } })
+  && (match f32.parse(s) { case is Ok { false } case is Err { true } })
+}
+
+// Whether 24 digits after 'head', the one at each place in turn replaced by 'junk', are all refused
+fn refusedAnywhere(head: &str, junk: &str) bool {
+  let digits = "123456789012345678901234";
+  var all = true;
+  var at = 0usize;
+  while at < 24usize {
+    var s = String.from(head);
+    var k = 0usize;
+    while k < 24usize {
+      if k == at { s <- junk; }
+      else { s <- trust &digits[k ..< k + 1usize] as &str; }
+      k = k + 1usize;
+    }
+    all = all && refused(s.view());
+    at = at + 1usize;
+  }
+  all
+}
+
+// Junk in the digits before a point, after it and in an exponent
+fn refusedInDigits(junk: &str) bool { refusedAnywhere("", junk) && refusedAnywhere("0.", junk) && refusedAnywhere("1e", junk) }
+
+fn reads(text: &str, x: f64) bool { (f64.parse(text) || 9.0).bits() == x.bits() }
+
+fn grammar() {
+  chk("a sign or a point alone", refused("-") && refused("+") && refused("+.") && refused("-."));
+  chk("an exponent with no digits before it", refused("e5") && refused(".e5") && refused("-.e5"));
+  chk("two points or two signs", refused("1..2") && refused("..") && refused("--1") && refused("+-1"));
+  chk("a broken exponent", refused("1e-") && refused("1.e") && refused("1e+5x") && refused("1e5.5") && refused("1ee5"));
+  chk("text after or before the number", refused("1.5x") && refused(" 1") && refused("1.5 ") && refused("0x1"));
+  chk("words that are not inf or nan", refused("i") && refused("in") && refused("infi") && refused("infinityx") && refused("n")
+    && refused("na") && refused("nanx") && refused("+inf ") && refused(".inf") && refused("- inf") && refused("5inf"));
+  chk("a colon anywhere in 24 digits", refusedInDigits(":"));
+  chk("a slash anywhere in 24 digits", refusedInDigits("/"));
+  chk("a semicolon anywhere in 24 digits", refusedInDigits(";"));
+  chk("a question mark anywhere in 24 digits", refusedInDigits("?"));
+  chk("a space anywhere in 24 digits", refusedInDigits(" "));
+  chk("a letter anywhere in 24 digits", refusedInDigits("a"));
+  chk("a non-ASCII letter anywhere in 24 digits", refusedInDigits("é"));
+  chk("8, 9, 16, 17 and 19 digits", reads("12345678", 12345678.0) && reads("123456789", 123456789.0)
+    && reads("1234567812345678", 1234567812345678.0) && reads("12345678901234567", 12345678901234567.0)
+    && reads("1234567812345678123", 1234567812345678123.0));
+  chk("digits eight at a time around a point", reads("12345678.87654321", 12345678.87654321)
+    && reads("0.1234567812345678", 0.1234567812345678) && reads("0.00000000000000000000000000000001", 1.0e-32));
+  chk("more than 19 digits", reads("123456781234567812345678", 123456781234567812345678.0)
+    && reads("1.00000000000000000000000000", 1.0) && reads("0.1000000000000000000000000", 0.1)
+    && reads("0000000000000000000000000001.5", 1.5)
+    && reads("1234567812345678123456781234567812345678.5e-10", 1234567812345678123456781234567812345678.5e-10));
+  chk("zeros before the first other digit", reads("0000000000000000000000000123456781234567812345678", 123456781234567812345678.0)
+    && reads("000.00000000000000000000123456781234567812", 0.00000000000000000000123456781234567812)
+    && reads("000.000000000000000000001234567812345678123456781", 0.000000000000000000001234567812345678123456781)
+    && reads("00000000000000000000000000.00000000000000000000", 0.0));
+  chk("a tie padded with zeros goes to even", reads("9007199254740993.000000000000000000000", 9007199254740992.0));
+  chk("a tie broken after 21 zeros goes up", reads("9007199254740993.000000000000000000001", 9007199254740994.0));
+  chk("f32 a tie padded with zeros goes to even", (f32.parse("16777217.000000000000000000000") || 9.0f32).bits() == 0x4B800000u32);
+  chk("f32 a tie broken after 21 zeros goes up", (f32.parse("16777217.000000000000000000001") || 9.0f32).bits() == 0x4B800001u32);
+  chk("f32 -0", (f32.parse("-0.0") || 9.0f32).bits() == 0x80000000u32);
+  chk("-nan has no sign", (f64.parse("-nan") || 9.0).bits() == 0x7FF8000000000000u64);
+  chk("f32 -NaN has no sign", (f32.parse("-NaN") || 9.0f32).bits() == 0x7FC00000u32);
+  chk("f32 -INFinity", (f32.parse("-INFinity") || 9.0f32).bits() == 0xFF800000u32);
+}
+
 // What a number writes as text, from `<-`
 fn txt[T](x: T) String where T is Numeric {
   var s = String();
@@ -321,6 +390,7 @@ fn throughParameters() {
 fn main() {
   integers();
   floats();
+  grammar();
   roundTrips();
   conversions();
   throughParameters();
