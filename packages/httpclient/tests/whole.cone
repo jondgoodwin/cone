@@ -173,6 +173,8 @@ fn answer(sv: &uni Srv, lp: &uni Loop, k: usize) {
       loc.appendUInt(n - 1u64);
       reply(sv, req, head, 302u16, loc.view(), "moved");
     }
+  } else if path == "/theirs" {
+    reply(sv, req, head, 302u16, "/hello#theirs", "moved");
   } else if path.len > 8usize && &path[0usize ..< 8usize] == "/status/" {
     reply(sv, req, head, u16.from(number(&path[8usize ..])), query, "moved");
   } else if path == "/headers" {
@@ -466,6 +468,20 @@ fn main() i32 {
   expectStr(r.url.view(), url(port, "/redirect/0").view(), "...its URL");
   expectUInt(u64.from(r.timing.redirects), 2u64, "...two redirects");
 
+  // A redirect that carries no fragment keeps the request's (RFC 9110, 10.2.2); one that has its own keeps that
+  let kept = cl.fetchWhole(&uni lp, Request.get(url(port, "/redirect/2#keep me").view()), 1024usize);
+  var want = url(port, "/redirect/0");
+  want.append("#keep%20me");
+  expectStr(kept.url.view(), want.view(), "a redirect carries the fragment");
+  let none = cl.fetchWhole(&uni lp, Request.get(url(port, "/redirect/1#").view()), 1024usize);
+  var wantEmpty = url(port, "/redirect/0");
+  wantEmpty.append("#");
+  expectStr(none.url.view(), wantEmpty.view(), "...an empty one too");
+  let theirs = cl.fetchWhole(&uni lp, Request.get(url(port, "/theirs#mine").view()), 1024usize);
+  var wantTheirs = url(port, "/hello");
+  wantTheirs.append("#theirs");
+  expectStr(theirs.url.view(), wantTheirs.view(), "...the Location's own fragment wins");
+
   let b = cl.fetchWhole(&uni lp, Request.get(url(port, "/big/100000").view()), 1048576usize);
   expectUInt(u64.from(b.body.len()), 100000u64, "100,000 bytes");
   var same = true;
@@ -525,7 +541,7 @@ fn main() i32 {
   cl.pump(&uni lp, &uni evs);
   stop.store(true);
   let served = srv.join();
-  expectUInt(served, 9u64, "the server read nine requests (the bad URL never sent)");
+  expectUInt(served, 16u64, "the server read sixteen requests (the bad URL never sent)");
   expectUInt(stats().lent, 0u64, "every buffer back in the pool");
   done()
 }
