@@ -1,0 +1,198 @@
+// The reader looks for the delimiter, the quote, CR and LF 64 bytes at a time
+// and the last bytes of a text one by one, so every case here is moved through
+// the block edges: a CRLF, a lone CR, a quote written twice, a fault and a byte
+// that is not UTF-8 at every offset of the first 200, and 2000 tables of fields
+// of mixed lengths written by the Writer and read back.
+
+mod blocks;
+
+import testing use *;
+import collections use *;
+import csv;
+
+struct Rng {
+  s: u64;
+  fn next(self: &uni) u64 {
+    s = s ^ (s >> 12u64);
+    s = s ^ (s << 25u64);
+    s = s ^ (s >> 27u64);
+    s * 2685821657736338717u64
+  }
+}
+
+fn repeat(s: &uni String, byte: u8, times: usize) {
+  var i = 0usize;
+  while i < times { s.appendByte(byte); i = i + 1usize; }
+}
+
+// The fields of every record, each as 'length:text', ';' after a record; the
+// reason of a failure
+fn pulled(text: &Array[u8]) String {
+  var r = csv.readerWith(text, &free());
+  var out = String();
+  while true {
+    match r.next() {
+      case let Ok(o) {
+        match o {
+          case let Some(rec) {
+            var j = 0usize;
+            while j < rec.len() {
+              let f = &rec[j];
+              out <- u64.from((f as &Array[u8]).len), ":", f, "|";
+              j = j + 1usize;
+            }
+            out <- ";";
+          }
+          case is None { break; }
+        }
+      }
+      case let Err(e) { out <- e; break; }
+    }
+  }
+  out
+}
+
+fn free() csv.Options {
+  var opts = csv.Options.standard();
+  opts.fieldCount = csv.FieldCount.Free;
+  opts
+}
+
+// Where reading fails: its column, 0 when it does not
+fn faultColumn(text: &Array[u8]) u32 {
+  var r = csv.readerWith(text, &free());
+  while true {
+    match r.next() {
+      case let Ok(o) { if !o.isTrue() { break; } }
+      case let Err(e) { return e.column; }
+    }
+  }
+  0u32
+}
+
+fn main() i32 {
+  // -------- the same case at each offset --------
+  var k = 0usize;
+  while k < 200usize {
+    var x = String();
+    repeat(&uni x, 'x', k);
+    let label = String() <- "offset ", u64.from(k);
+
+    // CRLF ends a record wherever it falls
+    var t = String.from(x.view());
+    t.append("\r\ny,z\r\n");
+    var want = String();
+    want <- u64.from(k), ":", x.view(), "|;1:y|1:z|;";
+    expectStr(pulled(t.view()).view(), want.view(), label.view());
+
+    // and so does a LF alone
+    t = String.from(x.view());
+    t.append("\ny,z\n");
+    expectStr(pulled(t.view()).view(), want.view(), label.view());
+
+    // a CR with no LF is part of the field
+    t = String.from(x.view());
+    t.append("\ry,z\r\n");
+    want = String();
+    want <- u64.from(k + 2usize), ":", x.view(), "\ry|1:z|;";
+    expectStr(pulled(t.view()).view(), want.view(), label.view());
+
+    // a quote written twice, and a delimiter and a line end inside the quotes
+    t = String.from("\"");
+    t.append(x.view());
+    t.append("\"\",\r\n\",z\n");
+    want = String();
+    want <- u64.from(k + 4usize), ":", x.view(), "\",\r\n|1:z|;";
+    expectStr(pulled(t.view()).view(), want.view(), label.view());
+
+    // the fault is found at its column, with text after it and at the very end
+    if k > 0usize {
+      t = String.from(x.view());
+      t.append("\"");
+      expectUInt(u64.from(faultColumn(t.view())), u64.from(k + 1usize), label.view());
+      repeat(&uni t, 'y', 100usize);
+      expectUInt(u64.from(faultColumn(t.view())), u64.from(k + 1usize), label.view());
+    }
+
+    // a byte that is not UTF-8, the same two ways
+    var bytes = List[u8]();
+    bytes.appendSlice(x.view() as &Array[u8]);
+    bytes.push(0xFFu8);
+    expectUInt(u64.from(faultColumn(bytes.view())), u64.from(k + 1usize), label.view());
+    var i = 0usize;
+    while i < 100usize { bytes.push('y'); i = i + 1usize; }
+    expectUInt(u64.from(faultColumn(bytes.view())), u64.from(k + 1usize), label.view());
+    // and in the second record, which starts past where the first ended
+    bytes = List[u8]();
+    bytes.appendSlice(x.view() as &Array[u8]);
+    bytes.push('\n');
+    bytes.push(0xFFu8);
+    expectUInt(u64.from(faultColumn(bytes.view())), 1u64, label.view());
+    k = k + 1usize;
+  }
+
+  // -------- tables of mixed lengths, written and read back --------
+  var rng = Rng(88172645463325252u64);
+  let atoms = ["a", "b", "c", "d", "e", "f", "g", " ", "é", "€", ",", "\"", "\r", "\n"];
+  var table = 0u32;
+  while table < 2000u32 {
+    var opts = csv.WriteOptions.standard();
+    opts.crlf = table % 2u32 == 0u32;
+    var w = csv.Writer(opts);
+    var want = String();
+    let rows = 1u64 + rng.next() % 6u64;
+    // every row as long as the first, as 'readAll' asks
+    let fields = 1u64 + rng.next() % 6u64;
+    var i = 0u64;
+    while i < rows {
+      var j = 0u64;
+      while j < fields {
+        // mostly short, now and then past a block
+        var n = rng.next() % 12u64;
+        if rng.next() % 8u64 == 0u64 { n = rng.next() % 150u64; }
+        // mostly fields that need no quotes
+        let span = if rng.next() % 4u64 == 0u64 { 14u64 } else { 10u64 };
+        var f = String();
+        var c = 0u64;
+        while c < n {
+          f.append(atoms[usize.from(rng.next() % span)]);
+          c = c + 1u64;
+        }
+        w.field(f.view());
+        want <- u64.from((f.view() as &Array[u8]).len), ":", f.view(), "|";
+        j = j + 1u64;
+      }
+      w.endRecord();
+      want <- ";";
+      i = i + 1u64;
+    }
+    match w.finish() {
+      case let Ok(text) {
+        let label = String() <- "table ", table;
+        expectStr(pulled(text.view()).view(), want.view(), label.view());
+        var all = String();
+        match csv.readAll(text.view()) {
+          case let Ok(rs) {
+            var a = 0usize;
+            while a < rs.len() {
+              let rec = rs[a];
+              var b = 0usize;
+              while b < rec.len() {
+                let f = &rec[b];
+                all <- u64.from((f as &Array[u8]).len), ":", f, "|";
+                b = b + 1usize;
+              }
+              all <- ";";
+              a = a + 1usize;
+            }
+            expectStr(all.view(), want.view(), label.view());
+          }
+          case let Err(e) { expect(false, label.view()); }
+        }
+      }
+      case let Err(e) { expect(false, "the writer failed"); }
+    }
+    table = table + 1u32;
+  }
+  done()
+}

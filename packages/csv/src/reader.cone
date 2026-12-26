@@ -4,6 +4,10 @@
 // table.cone), with "" escapes written once. 'next' clears the table first, so
 // a pulled Record is its only row, and after the first few records nothing is
 // allocated. 'readAll' clears nothing and answers the table.
+//
+// The bytes that can end a field or matter inside one (the delimiter, the quote,
+// CR, LF) are found 64 at a time: four 16-byte compares make one mask, which
+// serves the fields that lie in those 64 bytes, and records past them.
 
 /// A pull reader over a CSV text held in memory: `next` answers one record at a time.
 ///
@@ -15,6 +19,11 @@ pub struct Reader['a] {
   recNo: u32;
   delim: u8;
   quote: u8;
+  // The 64 bytes at 'blockAt': a bit of 'mask' for each that is a delimiter, a quote, CR or LF
+  blockAt: usize;
+  mask: u64;
+  // A block, or the last bytes of the text, ending here held a byte of 0x80 or more
+  highTo: usize;
   locked: bool;
   checkUtf8: bool;
   skipEmpty: bool;
@@ -110,9 +119,6 @@ pub struct Reader['a] {
     let recStart = self.pos;
     let fieldsBefore = self.tbl.ends.len();
     if fieldsBefore == 0usize { self.tbl.first = self.recNo; }
-    // Every byte of the fields, or'd together: below 0x80 the record is ASCII, and needs no
-    // UTF-8 check. A delimiter or quote past ASCII is in the record's bytes, not the fields'
-    var high = delim | quote;
     // Where the scan is, written to 'pos' when the record ends or fails
     var p = self.pos;
     while true {
@@ -122,7 +128,9 @@ pub struct Reader['a] {
         p = open + 1usize;
         var segStart = p;
         var closed = false;
-        while p < n {
+        while true {
+          p = self.special(p);
+          if p >= n { break; }
           let c = src[p];
           if c == quote {
             if p + 1usize < n && src[p + 1usize] == quote {
@@ -135,7 +143,6 @@ pub struct Reader['a] {
             break;
           }
           if c == '\n' { self.lineNo = self.lineNo + 1u32; }
-          high = high | c;
           p = p + 1usize;
         }
         if !closed {
@@ -159,16 +166,18 @@ pub struct Reader['a] {
       }
       else {
         let start = p;
-        while p < n {
+        while true {
+          p = self.special(p);
+          if p >= n { break; }
           let c = src[p];
           if c == delim || c == '\n' { break; }
-          if c == '\r' && p + 1usize < n && src[p + 1usize] == '\n' { break; }
           if c == quote {
             self.pos = start;
             self.fail(ErrorKind.BareQuote, p, "a quote inside an unquoted field: quote the whole field and write the quote twice");
             return 2u8;
           }
-          high = high | c;
+          // A CR ends the field only before a LF
+          if p + 1usize < n && src[p + 1usize] == '\n' { break; }
           p = p + 1usize;
         }
         self.tbl.bytes.appendSlice(&src[start..<p]);
@@ -183,7 +192,8 @@ pub struct Reader['a] {
       self.lineNo = self.lineNo + 1u32;
     }
     self.pos = p;
-    if high >= 0x80u8 && self.checkUtf8 {
+    // A delimiter or quote past ASCII is such a byte too, and has its records checked
+    if self.highTo > recStart && self.checkUtf8 {
       var i = recStart;
       while i < p {
         // An ASCII byte is its own width: no call for it
@@ -220,6 +230,53 @@ pub struct Reader['a] {
     self.tbl.lines.push(startLine);
     0u8
   }
+
+  // The first position at or after p that holds a delimiter, a quote, CR or LF, or the
+  // text's length. p never goes back, so a block is read once
+  fn special(self: &mut, p: usize) usize inline {
+    let off = p - self.blockAt;
+    if off < 64usize {
+      let rest = self.mask >> u64.from(off);
+      if rest != 0u64 { return p + usize.from(rest.trailingZeros()); }
+    }
+    self.seek(p)
+  }
+
+  // Reads blocks of 64 from 'from' to the first that holds one of the four
+  fn seek(self: &mut, from: usize) usize {
+    let src = self.src;
+    let n = src.len;
+    let delims = Vector[u8, 16]() <- fill self.delim;
+    let quotes = Vector[u8, 16]() <- fill self.quote;
+    let lfs = Vector[u8, 16]() <- fill '\n';
+    let crs = Vector[u8, 16]() <- fill '\r';
+    let high = Vector[u8, 16]() <- fill 0x80u8;
+    var p = from;
+    while p + 64usize <= n {
+      let a = Vector[u8, 16].load(src, p);
+      let b = Vector[u8, 16].load(src, p + 16usize);
+      let c = Vector[u8, 16].load(src, p + 32usize);
+      let d = Vector[u8, 16].load(src, p + 48usize);
+      let ma = ((a == delims) | (a == quotes)) | ((a == lfs) | (a == crs));
+      let mb = ((b == delims) | (b == quotes)) | ((b == lfs) | (b == crs));
+      let mc = ((c == delims) | (c == quotes)) | ((c == lfs) | (c == crs));
+      let md = ((d == delims) | (d == quotes)) | ((d == lfs) | (d == crs));
+      let mask = ma.bits() | (mb.bits() << 16u64) | (mc.bits() << 32u64) | (md.bits() << 48u64);
+      if (((a >= high) | (b >= high)) | ((c >= high) | (d >= high))).bits() != 0u64 { self.highTo = p + 64usize; }
+      self.blockAt = p;
+      self.mask = mask;
+      if mask != 0u64 { return p + usize.from(mask.trailingZeros()); }
+      p = p + 64usize;
+    }
+    // The last bytes of the text, one at a time
+    while p < n {
+      let x = src[p];
+      if x >= 0x80u8 { self.highTo = n; }
+      if x == self.delim || x == self.quote || x == '\n' || x == '\r' { break; }
+      p = p + 1usize;
+    }
+    p
+  }
 }
 
 /// A Reader over text, standard options. A leading UTF-8 byte-order mark is
@@ -241,7 +298,7 @@ pub fn readerWith(text: &'a Array[u8], opts: &'b Options, file: &Array[u8] = src
     case is Locked { true }
     case is Free { false }
   };
-  var r = Reader(text, start, 1u32, 0u32, opts.delimiter, opts.quote, locked, opts.checkUtf8, opts.skipEmptyLines,
+  var r = Reader(text, start, 1u32, 0u32, opts.delimiter, opts.quote, 0usize, 0u64, 0usize, locked, opts.checkUtf8, opts.skipEmptyLines,
                  opts.header, false, 0usize, Rows(), Rows(), false, false, false, CsvError.none());
   r.begin();
   r
