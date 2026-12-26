@@ -4,6 +4,9 @@
 // table.cone), with "" escapes written once. 'next' clears the table first, so
 // a pulled Record is its only row, and after the first few records nothing is
 // allocated. 'readAll' clears nothing and answers the table.
+//
+// The text between quoted fields is copied as it stands, delimiters and all, the
+// delimiter after a field being the byte the table holds between two fields.
 /// A pull reader over a CSV text held in memory: `next` answers one record at a time.
 ///
 /// Make one with `reader` or `readerWith`. It borrows the text, which must outlive it.
@@ -108,12 +111,17 @@ pub struct Reader['a] {
     // Every byte of the fields, or'd together: below 0x80 the record is ASCII, and needs no
     // UTF-8 check. A delimiter or quote past ASCII is in the record's bytes, not the fields'
     var high = delim | quote;
+    // The run of the source not copied yet starts at 'run', and belongs at 'base' in the table's
+    // bytes: a byte of it at 'p' is at 'base + (p - run)'
+    var run = self.pos;
+    var base = self.tbl.bytes.len();
     while true {
       if self.pos < n && src[self.pos] == quote {
         // A quoted field
         let open = self.pos;
         var p = open + 1usize;
         var segStart = p;
+        self.tbl.bytes.appendSlice(&src[run..<open]);
         var closed = false;
         while p < n {
           let c = src[p];
@@ -139,6 +147,9 @@ pub struct Reader['a] {
         self.tbl.quoted.push(u32.from(self.tbl.ends.len()));
         self.tbl.ends.push(u32.from(self.tbl.bytes.len()));
         self.pos = p + 1usize;
+        // What follows the closing quote starts the next run, after the field's bytes
+        run = self.pos;
+        base = self.tbl.bytes.len();
         if self.pos < n {
           let c = src[self.pos];
           let ok = c == delim || c == '\n' || (c == '\r' && self.pos + 1usize < n && src[self.pos + 1usize] == '\n');
@@ -161,19 +172,20 @@ pub struct Reader['a] {
           high = high | c;
           p = p + 1usize;
         }
-        self.tbl.bytes.appendSlice(&src[self.pos..<p]);
-        self.tbl.ends.push(u32.from(self.tbl.bytes.len()));
+        self.tbl.ends.push(u32.from(base + (p - run)));
         self.pos = p;
       }
       if self.pos >= n { break; }
       let c = src[self.pos];
       if c == delim { self.pos = self.pos + 1usize; }
-      else {
-        if c == '\n' { self.pos = self.pos + 1usize; }
-        else { self.pos = self.pos + 2usize; }
-        self.lineNo = self.lineNo + 1u32;
-        break;
-      }
+      else { break; }
+    }
+    // The last run, which stops short of the line end, and the byte after the last field
+    self.tbl.bytes.appendSlice(&src[run..<self.pos]);
+    self.tbl.bytes.push(0u8);
+    if self.pos < n {
+      self.pos = self.pos + (if src[self.pos] == '\n' { 1usize } else { 2usize });
+      self.lineNo = self.lineNo + 1u32;
     }
     if high >= 0x80u8 && self.checkUtf8 {
       var i = recStart;
