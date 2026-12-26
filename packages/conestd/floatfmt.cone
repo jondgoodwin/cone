@@ -742,6 +742,13 @@ struct Run {
   w: u64;
 }
 
+// Where the zeros from 'from' end
+fn zerosEnd(text: *u8, len: usize, from: usize) usize inline {
+  var i = from;
+  while i < len && *(text + i) == '0' { i = i + 1usize; }
+  i
+}
+
 // The digits from 'from', added to 'sofar'. 'w' wraps past 19 of them, and the
 // caller then reads them again
 fn digitRun(text: *u8, len: usize, from: usize, sofar: u64) Run inline {
@@ -762,20 +769,28 @@ fn digitRun(text: *u8, len: usize, from: usize, sofar: u64) Run inline {
   Run(i, w)
 }
 
-// One walk over the text after its sign, which is at 'from'. The exponent is
-// held at what no float needs more than
+// One walk over the text after its sign, which is at 'from'. The zeros before
+// the first other digit add nothing to 'w', so they are passed over and not
+// counted among the digits. The exponent is held at what no float needs more
+// than
 fn scanFloat(text: *u8, len: usize, from: usize) Scan inline {
-  var run = digitRun(text, len, from, 0u64);
+  let first = zerosEnd(text, len, from);
+  var run = digitRun(text, len, first, 0u64);
   var i = run.at;
-  var digits = i - from;
+  var digits = i - first;
+  var any = i != from;
   var after = 0usize;
   if i < len && *(text + i) == '.' {
-    run = digitRun(text, len, i + 1usize, run.w);
-    after = run.at - i - 1usize;
-    digits = digits + after;
+    let point = i + 1usize;
+    var next = point;
+    if digits == 0usize { next = zerosEnd(text, len, point); }
+    run = digitRun(text, len, next, run.w);
+    after = run.at - point;
+    digits = digits + run.at - next;
+    any = any || after != 0usize;
     i = run.at;
   }
-  if digits == 0usize { return Scan(scanNoDigits, 0u64, 0i64); }
+  if !any { return Scan(scanNoDigits, 0u64, 0i64); }
   var e = 0i64;
   if i < len && (*(text + i) | 32u8) == 'e' {
     i = i + 1usize;
@@ -784,34 +799,31 @@ fn scanFloat(text: *u8, len: usize, from: usize) Scan inline {
       eneg = *(text + i) == '-';
       i = i + 1usize;
     }
-    let first = i;
+    let power = i;
     while i < len {
       let d = *(text + i) - '0';
       if d > 9u8 { break; }
       if e < 100000i64 { e = e * 10i64 + i64.from(d); }
       i = i + 1usize;
     }
-    if i == first { return Scan(scanRefused, 0u64, 0i64); }
+    if i == power { return Scan(scanRefused, 0u64, 0i64); }
     if eneg { e = 0i64 - e; }
   }
   if i != len { return Scan(scanRefused, 0u64, 0i64); }
   let q = e - i64.from(after);
   if digits <= 19usize { return Scan(scanShort, run.w, q); }
-  scanMany(text, from, digits, q)
+  scanLongText(text, first, digits, q)
 }
 
-// The walk's answer for more than 19 digits, which leading zeros may be why.
-// The text has been checked
-fn scanMany(text: *u8, from: usize, digits: usize, q: i64) Scan {
+// The walk's answer for more than 19 digits, zeros at the front apart: 'w' has
+// wrapped, so the first 19 of them are read again, from the first one that is
+// not zero. 'from' is at or before it, and the text has been checked
+fn scanLongText(text: *u8, from: usize, digits: usize, q: i64) Scan {
   var i = from;
-  var count = digits;
-  while count > 0usize && (*(text + i) == '0' || *(text + i) == '.') {
-    if *(text + i) == '0' { count = count - 1usize; }
-    i = i + 1usize;
-  }
+  while *(text + i) == '0' || *(text + i) == '.' { i = i + 1usize; }
   var w = 0u64;
   var taken = 0usize;
-  while taken < count && taken < 19usize {
+  while taken < 19usize {
     let c = *(text + i);
     if c != '.' {
       w = w * 10u64 + u64.from(c - '0');
@@ -819,8 +831,7 @@ fn scanMany(text: *u8, from: usize, digits: usize, q: i64) Scan {
     }
     i = i + 1usize;
   }
-  if count <= 19usize { return Scan(scanShort, w, q); }
-  Scan(scanLong, w, q + i64.from(count - 19usize))
+  Scan(scanLong, w, q + i64.from(digits - 19usize))
 }
 
 // Whether the text from 'from' is, all of it, the word (in lower case), in
