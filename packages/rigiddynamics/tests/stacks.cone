@@ -11,6 +11,11 @@
 // Temporal Coherence", GDC 2005, makes the same point for sequential
 // impulses). One sub-step with warm starting is also tried, to show that Soft
 // Step's sub-stepping is the other half of what holds a tall stack.
+//
+// Real stacks are never built true. A tower of thirty, each box moved up to
+// 10 mm from the line, is still standing after 20 s: it falls if a kept pair of
+// flat faces has its arms worked out again each step, or if a pair of them
+// deeper than 5 mm finds its points again (Settings.recycleDistance).
 
 mod stacks;
 
@@ -46,6 +51,38 @@ fn run(n: i32, steps: i32, warm: bool, substeps: i32) Vec3 {
   w.positionOf(top)
 }
 
+// A number in [-1, 1), the next of a fixed sequence
+fn next(s: &uni u64) f32 {
+  *s = (*s * 1103515245u64 + 12345u64) & 2147483647u64;
+  f32.from(i64.from(*s >> 8u64)) / 8388608. * 2. - 1.
+}
+
+// Build a tower of n boxes of side 1, each moved up to 10 mm along x and z, and run it for 20 s; how far the top box
+// then is from where it was made
+fn crooked(n: i32, seed: i32) f32 {
+  var w = World.make();
+  w.settings.sleepEnabled = false;
+  let floorS = w.addShape(Shape.single(Prim.box(Vec3(40., 0.5, 40.))));
+  let boxS = w.addShape(Shape.single(Prim.box(Vec3(0.5, 0.5, 0.5))));
+  w.createBody(BodyDef.staticAt(floorS, Vec3(0., -0.5, 0.)));
+  var r = u64.from(seed) * 7919u64 + 1u64;
+  var top = BodyId.none();
+  var start = zero3();
+  var k = 0;
+  while k < n {
+    let x = next(&uni r) * 0.01;
+    let z = next(&uni r) * 0.01;
+    start = Vec3(x, 0.5 + f32.from(k), z);
+    var bd = BodyDef.dynamicAt(boxS, start);
+    bd.linearDamping = 0.05;
+    top = w.createBody(bd);
+    k = k + 1;
+  }
+  var i = 0;
+  while i < 1200 { w.step(1. / 60.); i = i + 1; }
+  w.positionOf(top).distance(start)
+}
+
 fn main() i32 {
   let standing = run(10, 720, true, 4);
   expectBool(standing.x.abs() < 0.02 && standing.z.abs() < 0.02, true, "ten boxes with warm starting: the top is straight over the bottom");
@@ -68,5 +105,7 @@ fn main() i32 {
   let tall = run(16, 720, true, 4);
   near(tall.y, 15.5, 0.1, "sixteen boxes still stand with warm starting");
   expectBool(tall.x.abs() < 0.01 && tall.z.abs() < 0.01, true, "and straight to within a centimetre");
+
+  expectBool(crooked(30, 1) < 1., true, "thirty boxes, each moved up to 10 mm, stand for 20 s");
   done()
 }
