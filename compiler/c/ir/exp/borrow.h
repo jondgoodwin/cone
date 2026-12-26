@@ -100,6 +100,25 @@ void borrowPrint(RefNode *node);
 // Type check borrow node
 void borrowTypeCheck(TypeCheckState *pstate, RefNode **node);
 
+// A plain value given where a call's parameter is a read-only borrow, '&T', of
+// exactly its type is lent by the compiler, as '&value' written is. Lending
+// ranks below every other match: a candidate counts it only while selection is
+// asked for it (borrowLendSelecting), once no candidate takes the call as
+// written. A call to one function needs no selection (borrowLendArg).
+
+// Can this argument be lent to this parameter type?
+int borrowLendMatches(INode *arg, INode *parmtype);
+
+// Count lending in selection (on), or not (off)
+void borrowLendSelecting(int on);
+
+// Does selection count lending this argument now?
+int borrowLendOffered(INode *arg, INode *parmtype);
+
+// Coerce a call's argument to its parameter's type, lending it where nothing
+// else takes it as it is (else iexpCoerceIn). Answers whether it was met.
+int borrowLendArg(TypeCheckState *pstate, INode **argp, INode *parmtype);
+
 // Perform data flow analysis on addr node
 void borrowFlow(FlowState *fstate, RefNode **nodep);
 

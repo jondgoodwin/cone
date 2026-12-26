@@ -30,11 +30,15 @@ struct PairRecord {
   sensorA: bool;
   sensorB: bool;
   round: bool;      // whether either shape has a curved surface, over which a contact point moves as it rolls
+  rotA: Quat;       // each body's orientation in the world
+  rotB: Quat;
 }
 
 // The widest gap and the deepest overlap, in metres, at which a manifold is kept
 const keptGap = 0.001f;
 const keptDeep = 0.005f;
+// The cosine of the angle, about 11.5 degrees, that either body of a flat pair may turn before its points are found again
+const keptTurn = 0.98f;
 
 // Whether a shape has a curved surface
 fn isRound(s: &Shape) bool {
@@ -56,13 +60,22 @@ fn drift(r: &PairRecord, pos: Vec3, rot: Quat, radius: f32) f32 {
   (pos - r.pos).length() + 2. * radius * Vec3(q.x, q.y, q.z).length()
 }
 
+// Whether a body that stood as `was` has turned too far for a flat pair's arms, held in the world's frame, to be kept
+fn turned(was: Quat, now: Quat) bool {
+  // (the dot of two unit quaternions is the cosine of half the angle between them)
+  let half = was.x * now.x + was.y * now.y + was.z * now.z + was.w * now.w;
+  2. * half * half - 1. <= keptTurn
+}
+
 // Places the points of a manifold found on an earlier step where the two bodies now are, and returns the middle of its
 // first point. `larger` is the orientation of the body whose frame holds the normal. The depth comes from the two points
-// held in the bodies' frames. So do the arms, from the middle of the two, when both shapes are flat-faced. On a round
-// shape the held points stay behind a contact that rolls on, and arms to them would drive the body on: there the arms
-// are those found, turned with the larger body.
+// held in the bodies' frames. When both shapes are flat-faced the arms are left as they were found, in the world's
+// frame: worked out again each step, a tall tower falls. With `workArms` (a kinematic body, which turns or tips what
+// stands on it at will) they are taken from the middle of the two points. On a round shape the held points stay behind a
+// contact that rolls on, and arms to them would drive the body on: there the arms are those found, turned with the
+// larger body.
 fn keepPoints(c: &uni Contact, r: &PairRecord, aLarger: bool, xfA: Rigid, xfB: Rigid, larger: Quat,
-    posA: Vec3, posB: Vec3, comA: Vec3, comB: Vec3) Vec3 {
+    posA: Vec3, posB: Vec3, comA: Vec3, comB: Vec3, workArms: bool) Vec3 {
   c.normal = larger * c.keptNormal;
   var first = zero3();
   var k = 0usize;
@@ -82,7 +95,7 @@ fn keepPoints(c: &uni Contact, r: &PairRecord, aLarger: bool, xfA: Rigid, xfB: R
       let fromSmall = larger * (mid - r.pos);
       c.pts[k].rA = if aLarger { fromLarge } else { fromSmall };
       c.pts[k].rB = if aLarger { fromSmall } else { fromLarge };
-    } else {
+    } else if workArms {
       c.pts[k].rA = pnt - posA;
       c.pts[k].rB = pnt - posB;
     }
@@ -900,16 +913,18 @@ pub struct World {
     isAwakeDynamic(b) || isMovingKinematic(b)
   }
 
-  // Whether every manifold in cache[from..end] has its surfaces closer than keptGap and overlapping by no more than
-  // keptDeep. A manifold across a wider gap took its normal from where the shapes stood, and kept, it would stop a body
-  // at an edge that it has come to pass over. A deeper one is of a pair still settling, which needs fresh points most.
-  fn mayKeep(self: &, from: usize, end: usize) bool {
+  // Whether every manifold in cache[from..end] has its surfaces closer than keptGap and, unless `anyDepth`, overlapping
+  // by no more than keptDeep. A manifold across a wider gap took its normal from where the shapes stood, and kept, it
+  // would stop a body at an edge that it has come to pass over. A deeper one is of a pair still settling: on a curved
+  // shape its contact moves over the surface and held points go stale, and a sensor is never pushed out, so both find
+  // their points again. A flat solid pair keeps them however deep, or a tall tower falls.
+  fn mayKeep(self: &, from: usize, end: usize, anyDepth: bool) bool {
     var g = from;
     while g < end {
       var deepest = -bigNumber;
       var k = 0usize;
       while k < cache[g].count { deepest = deepest.max(cache[g].pts[k].depth); k = k + 1usize; }
-      if deepest < -keptGap || deepest > keptDeep { return false; }
+      if deepest < -keptGap || (!anyDepth && deepest > keptDeep) { return false; }
       g = g + 1usize;
     }
     true
@@ -979,7 +994,8 @@ pub struct World {
             kept = r.stampA == stampA && r.stampB == stampB && r.shapeA == bA.shape && r.shapeB == bB.shape
               && r.sensorA == bA.sensor && r.sensorB == bB.sensor
               && drift(r, relPos, relRot, if aLarger { bB.radius } else { bA.radius }) <= r.limit
-              && self.mayKeep(oldIdx, groupEnd);
+              && (r.round || !(turned(r.rotA, bA.rot) || turned(r.rotB, bB.rot)))
+              && self.mayKeep(oldIdx, groupEnd, !(r.round || r.sensorA || r.sensorB));
           }
           if kept {
             recordsNext.push(*records[ri]);
@@ -987,7 +1003,7 @@ pub struct World {
           } else {
             recordsNext.push(PairRecord(a, b, relPos, relRot, recycle.min(margin), stampA, stampB,
               bA.shape, bB.shape, bA.sensor, bB.sensor,
-              isRound(&shapes[usize.from(bA.shape)]) || isRound(&shapes[usize.from(bB.shape)])));
+              isRound(&shapes[usize.from(bA.shape)]) || isRound(&shapes[usize.from(bB.shape)]), bA.rot, bB.rot));
           }
         }
         out.clear();
@@ -1017,7 +1033,8 @@ pub struct World {
             var first = zero3();                   // the middle of the manifold's first point, for the event
             if kept {
               c = *cache[oldIdx + m];
-              first = keepPoints(&uni c, &records[ri], aLarger, xfA, xfB, larger, bA.pos, bB.pos, bA.comLocal, bB.comLocal);
+              first = keepPoints(&uni c, &records[ri], aLarger, xfA, xfB, larger, bA.pos, bB.pos, bA.comLocal, bB.comLocal,
+                bA.motion == MotionKinematic || bB.motion == MotionKinematic);
             } else {
               let mf = &prep[m];
               c.partA = mf.partA; c.partB = mf.partB; c.subA = mf.subA; c.subB = mf.subB;
