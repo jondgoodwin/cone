@@ -1777,11 +1777,11 @@ a type's `final`, an enum's copy kept in a variant, and the compiler-made
 value holds run inside them, and a value's `final` may reach its container again
 by a raw pointer made a reference, or by a shared reference (a `Gc` cycle does it
 in safe code), so the promise "no other live reference reaches it" is false
-there. LLVM then kept a pool's counters in registers across the finalizers and
-lost what they added (release only; `packages/pools/tests/reentry.cone`). The
-checker's rules inside `final` are unchanged. A `&uni` method other than these
-that runs a value's `final` in the middle of its own work carries the same risk:
-`DensePool.clear` is one, mended only when a test shows it.
+there: with it, LLVM keeps a pool's counters in registers across the finalizers
+and loses what they add (`packages/pools/tests/reentry.cone`, release). The
+checker's rules inside `final` are those of any `&uni`. A `&uni` method other
+than these that runs a value's `final` in the middle of its own work, such as
+`DensePool.clear`, still carries `noalias`.
 
 Everything this relies on is the checker's: a `&uni` lent beside a borrow of
 one of its parts, or a `&uni` or `&imm` of a global, is refused (cases

@@ -1701,21 +1701,23 @@ static int genlBorrowFat(INode *parmtype) {
     return type->tag == ArrayRefTag || refIsFat((RefNode*)type);
 }
 
-// Tell LLVM what the permissions of a function's borrowed parameters already
-// say: nobody else reaches what a unique borrow points at ('noalias'), nobody
-// writes what an immutable one does ('noalias readonly'), and neither is null.
-// Only a function with Cone's own convention: not a C-named one, whose caller
-// is C, and not a split method, whose first half hands its parameters on to
-// the halves after it. Called where the symbol is made (genlGloFnName);
-// 'dereferenceable' needs the pointee's layout and is added with the body
-// (genlFn), since a pointee is generated later than the signature.
-// Not 'noalias' on the 'self' of a 'final' or a drop (genlRunsDeaths): the
-// deaths they run may reach 'self' by another pointer or reference.
+// Is this a type's 'final', or a drop: a function that runs the deaths of what
+// its 'self' holds?
 static int genlRunsDeaths(FnDclNode *fnnode) {
     return fnnode->namesym == finalName || fnnode->overloadsym == finalName
         || fnnode->namesym == enumFinalName || fnnode->namesym == typeDropName;
 }
 
+// Tell LLVM what the permissions of a function's borrowed parameters already
+// say: nobody else reaches what a unique borrow points at ('noalias'), nobody
+// writes what an immutable one does ('noalias readonly'), and neither is null.
+// Not 'noalias' on the 'self' of a 'final' or a drop (genlRunsDeaths): the
+// deaths they run may reach it by another pointer or reference.
+// Only a function with Cone's own convention: not a C-named one, whose caller
+// is C, and not a split method, whose first half hands its parameters on to
+// the halves after it. Called where the symbol is made (genlGloFnName);
+// 'dereferenceable' needs the pointee's layout and is added with the body
+// (genlFn), since a pointee is generated later than the signature.
 static void genlBorrowAttrs(GenState *gen, FnDclNode *glofn, LLVMValueRef fn) {
     if (genlIsCAbiFn(glofn) || glofn->vtype->tag != FnSigTag || awaitSplitOf(glofn))
         return;
