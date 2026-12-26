@@ -195,11 +195,9 @@ fn appendHms(out: &uni String, t: TimeOfDay) inline {
   appendPadded(out, i64.from(t.second()), 2usize);
 }
 
-// Two digits of v (0 to 99) at at and at + 1 of buf
-fn put2(buf: &mut Array[u8, 32], at: usize, v: i64) inline {
-  let tens = v / 10i64;
-  buf[at] = u8.from(tens) + '0';
-  buf[at + 1usize] = u8.from(v - tens * 10i64) + '0';
+// Two digits of v (0 to 99) at p and p + 1
+fn put2(p: *u8, v: u32) inline {
+  trust writeDecimal(p, u64.from(v), 2usize);
 }
 
 // An RFC 3339 date-time in UTC, 'YYYY-MM-DDThh:mm:ss[.f]Z', for a year 0000 to 9999, composed in b (a String
@@ -208,36 +206,30 @@ fn put2(buf: &mut Array[u8, 32], at: usize, v: i64) inline {
 fn rfc3339Bytes(d: Date, t: TimeOfDay, b: &mut Array[u8, 32]) usize inline {
   let year = i64.from(d.year());
   if year < 0i64 || year > 9999i64 { return 0usize; }
-  let hi = year / 100i64;
-  put2(b,0usize, hi);
-  put2(b,2usize, year - hi * 100i64);
+  // Each number is written by core's writeDecimal, at its place in b; the longest text is 30 bytes
+  let p = trust &mut b[0usize] as *u8;
+  trust writeDecimal(p, u64.from(year), 4usize);
   b[4usize] = '-';
-  put2(b,5usize, i64.from(d.month()));
+  put2(p + 5usize, u32.from(d.month()));
   b[7usize] = '-';
-  put2(b,8usize, i64.from(d.day()));
+  put2(p + 8usize, u32.from(d.day()));
   b[10usize] = 'T';
-  put2(b,11usize, i64.from(t.hour()));
+  put2(p + 11usize, u32.from(t.hour()));
   b[13usize] = ':';
-  put2(b,14usize, i64.from(t.minute()));
+  put2(p + 14usize, u32.from(t.minute()));
   b[16usize] = ':';
-  put2(b,17usize, i64.from(t.second()));
+  put2(p + 17usize, u32.from(t.second()));
   var at = 19usize;
-  var frac = i64.from(t.nanosecond());
-  if frac != 0i64 {
+  var frac = u32.from(t.nanosecond());
+  if frac != 0u32 {
     // The fraction's digits, trailing zeros dropped
     var width = 9usize;
-    while frac % 10i64 == 0i64 {
-      frac = frac / 10i64;
+    while frac % 10u32 == 0u32 {
+      frac = frac / 10u32;
       width = width - 1usize;
     }
     b[19usize] = '.';
-    var k = 20usize + width;
-    while k > 20usize {
-      k = k - 1usize;
-      let q = frac / 10i64;
-      b[k] = u8.from(frac - q * 10i64) + '0';
-      frac = q;
-    }
+    trust writeDecimal(p + 20usize, u64.from(frac), width);
     at = 20usize + width;
   }
   b[at] = 'Z';
