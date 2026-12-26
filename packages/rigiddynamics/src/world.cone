@@ -105,6 +105,42 @@ fn keepPoints(c: &uni Contact, r: &PairRecord, aLarger: bool, xfA: Rigid, xfB: R
   first
 }
 
+// What a pair's manifolds came to on this step, for waking and events: whether it has any, whether any touches, and
+// the deepest point
+struct PairTally {
+  any: bool;
+  anyTouching: bool;
+  depth: f32;
+  point: Vec3;
+  normal: Vec3;
+
+  // Finishes a manifold whose points stand where the bodies are now, found or kept: gives it the pair's surface, says
+  // whether it touches (a pair that already did, `wasTouching`, parts by more before it no longer does), and counts
+  // it. `first` is the middle of its first point.
+  fn settle(self: &uni, c: &uni Contact, first: Vec3, mA: &PhysMaterial, mB: &PhysMaterial, sensor: bool,
+      wasTouching: bool, stamp: u32, slop: f32) inline {
+    c.sensor = sensor;
+    c.friction = combineFriction(mA.friction, mB.friction);
+    c.staticFriction = combineFriction(mA.staticFriction, mB.staticFriction);
+    c.restitution = combineRestitution(mA.restitution, mB.restitution);
+    c.rolling = combineFriction(mA.rolling, mB.rolling);
+    c.stamp = stamp;
+    var deepest = -bigNumber;
+    var q = 0usize;
+    while q < c.count { deepest = deepest.max(c.pts[q].depth); q = q + 1usize; }
+    if sensor {
+      c.touching = deepest >= 0.;
+    } else if wasTouching {
+      c.touching = deepest > -3. * slop;
+    } else {
+      c.touching = deepest >= -slop;
+    }
+    any = true;
+    if c.touching { anyTouching = true; }
+    if deepest > depth { depth = deepest; point = first; normal = c.normal; }
+  }
+}
+
 /// The simulated world: its bodies, shapes and joints, and the step that moves them.
 ///
 /// Make one with [`World.make`], register shapes with [`World.addShape`], make bodies with [`World.createBody`] and joints with the `add` methods, and advance it with [`World.step`] or [`World.advance`]. Bodies are named by a [`BodyId`] and joints by a [`JointId`]; every method taking an id does nothing, or answers a neutral value, for an id that no longer names anything.
@@ -1015,156 +1051,137 @@ pub struct World {
         usedMask.clear();
         g = oldIdx;
         while g < groupEnd { usedMask.push(0u32); g = g + 1usize; }
-        var anyNew = false;
-        var anyNewTouching = false;
-        var bestDepth = -bigNumber;
-        var bestPoint = zero3();
-        var bestNormal = zero3();
+        var tally = PairTally(false, false, -bigNumber, zero3(), zero3());
         var m = 0usize;
         // The manifolds are used as the narrow phase gives them: a body on a mesh or heightfield
         // gets one manifold per flat patch with the face's own normal (rigidcollide merges them),
         // and a depth is never beyond what the two shapes' widths allow.
-        // A kept pair's manifolds are the old ones, their points placed again, each with its own impulses.
+        // A kept pair's manifolds are the old ones, their points placed again, each with its own impulses: each is
+        // copied once, into `next`, and brought up to date there.
+        if kept {
+          while oldIdx + m < groupEnd {
+            next.push(*cache[oldIdx + m]);
+            let at = next.len() - 1usize;
+            let c = &uni next.viewUni()[at];
+            let first = keepPoints(&uni *c, &records[ri], aLarger, xfA, xfB, larger, bA.pos, bB.pos, bA.comLocal, bB.comLocal,
+              bA.motion == MotionKinematic || bB.motion == MotionKinematic);
+            tally.settle(c, first, &bA.material, &bB.material, sensor, anyOldTouching, stepCount, settings.linearSlop);
+            m = m + 1usize;
+          }
+        }
+        // the manifolds just found (none for a kept pair)
         let prep = &out;
-        let found = if kept { groupEnd - oldIdx } else { prep.len() };
-        while m < found {
-          if kept || prep[m].count > 0usize {
+        while m < prep.len() {
+          if prep[m].count > 0usize {
             var c = blankContact(a, b);
-            var first = zero3();                   // the middle of the manifold's first point, for the event
-            if kept {
-              c = *cache[oldIdx + m];
-              first = keepPoints(&uni c, &records[ri], aLarger, xfA, xfB, larger, bA.pos, bB.pos, bA.comLocal, bB.comLocal,
-                bA.motion == MotionKinematic || bB.motion == MotionKinematic);
-            } else {
-              let mf = &prep[m];
-              c.partA = mf.partA; c.partB = mf.partB; c.subA = mf.subA; c.subB = mf.subB;
-              c.normal = mf.normal;
-              c.keptNormal = toLarger * mf.normal;
-              c.count = mf.count;
-              first = (mf.points[0usize].onA + mf.points[0usize].onB) * 0.5;
-            }
-            c.sensor = sensor;
-            c.friction = combineFriction(bA.material.friction, bB.material.friction);
-            c.staticFriction = combineFriction(bA.material.staticFriction, bB.material.staticFriction);
-            c.restitution = combineRestitution(bA.material.restitution, bB.material.restitution);
-            c.rolling = combineFriction(bA.material.rolling, bB.material.rolling);
-            c.stamp = stepCount;
-            if !kept {
-              let mf = &prep[m];
-              // Warm starting: each point inherits the normal impulse of the nearest unused old point of the
-              // pair, found by position in A's frame, whichever old manifold it was in. (Matching only within
-              // the manifold of the same triangle or part loses the impulses when a body on a mesh or a
-              // heightfield moves from one triangle to another, and the lost support is felt as a jolt.)
-              // The manifold's friction impulses come from the old manifold that gave it the most points,
-              // or else the one of the same pieces.
-              var inherit = groupEnd;
-              var k = 0usize;
-              if settings.warmStart && groupEnd > oldIdx {
-                votes.clear();
-                var v = oldIdx;
-                while v < groupEnd { votes.push(0); v = v + 1usize; }
-                while k < mf.count {
-                  let mp = mf.points[k];
-                  let pnt = (mp.onA + mp.onB) * 0.5;
-                  c.pts[k].depth = mp.depth;
-                  c.pts[k].rA = pnt - bA.pos;
-                  c.pts[k].rB = pnt - bB.pos;
-                  c.pts[k].spot = xfA.unapply(mp.onA);
-                  c.pts[k].spotB = xfB.unapply(mp.onB);
-                  var best = settings.matchDistance * settings.matchDistance;
-                  var bg = groupEnd;
-                  var bq = 4usize;
-                  var g3 = oldIdx;
-                  while g3 < groupEnd {
-                    var q = 0usize;
-                    while q < cache[g3].count {
-                      if (*usedMask[g3 - oldIdx] & (1u32 << u32.from(q))) == 0u32 {
-                        let dd = (cache[g3].pts[q].spot - c.pts[k].spot);
-                        let d2 = dd.dot(dd);
-                        if d2 < best { best = d2; bg = g3; bq = q; }
-                      }
-                      q = q + 1usize;
+            let mf = &prep[m];
+            c.partA = mf.partA; c.partB = mf.partB; c.subA = mf.subA; c.subB = mf.subB;
+            c.normal = mf.normal;
+            c.keptNormal = toLarger * mf.normal;
+            c.count = mf.count;
+            // the middle of the manifold's first point, for the event
+            let first = (mf.points[0usize].onA + mf.points[0usize].onB) * 0.5;
+            // Warm starting: each point inherits the normal impulse of the nearest unused old point of the
+            // pair, found by position in A's frame, whichever old manifold it was in. (Matching only within
+            // the manifold of the same triangle or part loses the impulses when a body on a mesh or a
+            // heightfield moves from one triangle to another, and the lost support is felt as a jolt.)
+            // The manifold's friction impulses come from the old manifold that gave it the most points,
+            // or else the one of the same pieces.
+            var inherit = groupEnd;
+            var k = 0usize;
+            if settings.warmStart && groupEnd > oldIdx {
+              votes.clear();
+              var v = oldIdx;
+              while v < groupEnd { votes.push(0); v = v + 1usize; }
+              while k < mf.count {
+                let mp = mf.points[k];
+                let pnt = (mp.onA + mp.onB) * 0.5;
+                c.pts[k].depth = mp.depth;
+                c.pts[k].rA = pnt - bA.pos;
+                c.pts[k].rB = pnt - bB.pos;
+                c.pts[k].spot = xfA.unapply(mp.onA);
+                c.pts[k].spotB = xfB.unapply(mp.onB);
+                var best = settings.matchDistance * settings.matchDistance;
+                var bg = groupEnd;
+                var bq = 4usize;
+                var g3 = oldIdx;
+                while g3 < groupEnd {
+                  var q = 0usize;
+                  while q < cache[g3].count {
+                    if (*usedMask[g3 - oldIdx] & (1u32 << u32.from(q))) == 0u32 {
+                      let dd = (cache[g3].pts[q].spot - c.pts[k].spot);
+                      let d2 = dd.dot(dd);
+                      if d2 < best { best = d2; bg = g3; bq = q; }
                     }
-                    g3 = g3 + 1usize;
+                    q = q + 1usize;
                   }
-                  if bg < groupEnd {
-                    usedMask.set(bg - oldIdx, *usedMask[bg - oldIdx] | (1u32 << u32.from(bq)));
-                    c.pts[k].nImp = cache[bg].pts[bq].nImp;
-                    votes.set(bg - oldIdx, *votes[bg - oldIdx] + 1);
-                  }
-                  k = k + 1usize;
+                  g3 = g3 + 1usize;
                 }
-                var topVotes = 0;
+                if bg < groupEnd {
+                  usedMask.set(bg - oldIdx, *usedMask[bg - oldIdx] | (1u32 << u32.from(bq)));
+                  c.pts[k].nImp = cache[bg].pts[bq].nImp;
+                  votes.set(bg - oldIdx, *votes[bg - oldIdx] + 1);
+                }
+                k = k + 1usize;
+              }
+              var topVotes = 0;
+              v = oldIdx;
+              while v < groupEnd {
+                if *votes[v - oldIdx] > topVotes { topVotes = *votes[v - oldIdx]; inherit = v; }
+                v = v + 1usize;
+              }
+              if inherit == groupEnd {
                 v = oldIdx;
                 while v < groupEnd {
-                  if *votes[v - oldIdx] > topVotes { topVotes = *votes[v - oldIdx]; inherit = v; }
+                  if sameKey(&cache[v], a, b, mf.partA, mf.partB, mf.subA, mf.subB) { inherit = v; break; }
                   v = v + 1usize;
                 }
-                if inherit == groupEnd {
-                  v = oldIdx;
-                  while v < groupEnd {
-                    if sameKey(&cache[v], a, b, mf.partA, mf.partB, mf.subA, mf.subB) { inherit = v; break; }
-                    v = v + 1usize;
-                  }
-                }
-              } else {
-                while k < mf.count {
-                  let mp = mf.points[k];
-                  let pnt = (mp.onA + mp.onB) * 0.5;
-                  c.pts[k].depth = mp.depth;
-                  c.pts[k].rA = pnt - bA.pos;
-                  c.pts[k].rB = pnt - bB.pos;
-                  c.pts[k].spot = xfA.unapply(mp.onA);
-                  c.pts[k].spotB = xfB.unapply(mp.onB);
-                  k = k + 1usize;
-                }
               }
-              if inherit < groupEnd {
-                c.f1 = cache[inherit].f1;
-                c.f2 = cache[inherit].f2;
-                c.ft = cache[inherit].ft;
-                c.r1 = cache[inherit].r1;
-                c.r2 = cache[inherit].r2;
-              }
-            }
-            var deepest = -bigNumber;
-            var q = 0usize;
-            while q < c.count { deepest = deepest.max(c.pts[q].depth); q = q + 1usize; }
-            if sensor {
-              c.touching = deepest >= 0.;
-            } else if anyOldTouching {
-              c.touching = deepest > -3. * settings.linearSlop;
             } else {
-              c.touching = deepest >= -settings.linearSlop;
+              while k < mf.count {
+                let mp = mf.points[k];
+                let pnt = (mp.onA + mp.onB) * 0.5;
+                c.pts[k].depth = mp.depth;
+                c.pts[k].rA = pnt - bA.pos;
+                c.pts[k].rB = pnt - bB.pos;
+                c.pts[k].spot = xfA.unapply(mp.onA);
+                c.pts[k].spotB = xfB.unapply(mp.onB);
+                k = k + 1usize;
+              }
             }
-            anyNew = true;
-            if c.touching { anyNewTouching = true; }
-            if deepest > bestDepth { bestDepth = deepest; bestPoint = first; bestNormal = c.normal; }
+            if inherit < groupEnd {
+              c.f1 = cache[inherit].f1;
+              c.f2 = cache[inherit].f2;
+              c.ft = cache[inherit].ft;
+              c.r1 = cache[inherit].r1;
+              c.r2 = cache[inherit].r2;
+            }
+            tally.settle(&uni c, first, &bA.material, &bB.material, sensor, anyOldTouching, stepCount, settings.linearSlop);
             next.push(c);
           }
           m = m + 1usize;
         }
         // waking: an awake body touching a sleeping one wakes it
-        if anyNew && !sensor {
+        if tally.any && !sensor {
           if asleepA && self.isMover(ib) { self.wakeAt(a); }
           if asleepB && self.isMover(ia) { self.wakeAt(b); }
         }
         // events
         if sensor {
-          if anyNewTouching && !anyOldTouching {
-            if sensorA { self.emit(EvSensorEnter, a, b, bestPoint, bestNormal, bestDepth); }
-            else { self.emit(EvSensorEnter, b, a, bestPoint, bestNormal, bestDepth); }
-          } else if anyOldTouching && !anyNewTouching {
-            if sensorA { self.emit(EvSensorExit, a, b, bestPoint, bestNormal, bestDepth); }
-            else { self.emit(EvSensorExit, b, a, bestPoint, bestNormal, bestDepth); }
+          if tally.anyTouching && !anyOldTouching {
+            if sensorA { self.emit(EvSensorEnter, a, b, tally.point, tally.normal, tally.depth); }
+            else { self.emit(EvSensorEnter, b, a, tally.point, tally.normal, tally.depth); }
+          } else if anyOldTouching && !tally.anyTouching {
+            if sensorA { self.emit(EvSensorExit, a, b, tally.point, tally.normal, tally.depth); }
+            else { self.emit(EvSensorExit, b, a, tally.point, tally.normal, tally.depth); }
           }
         } else {
-          if anyNewTouching && !anyOldTouching {
-            self.emit(EvContactAdded, a, b, bestPoint, bestNormal, bestDepth);
-          } else if anyOldTouching && !anyNewTouching {
-            self.emit(EvContactRemoved, a, b, bestPoint, bestNormal, bestDepth);
-          } else if anyNewTouching && settings.persistedEvents {
-            self.emit(EvContactPersisted, a, b, bestPoint, bestNormal, bestDepth);
+          if tally.anyTouching && !anyOldTouching {
+            self.emit(EvContactAdded, a, b, tally.point, tally.normal, tally.depth);
+          } else if anyOldTouching && !tally.anyTouching {
+            self.emit(EvContactRemoved, a, b, tally.point, tally.normal, tally.depth);
+          } else if tally.anyTouching && settings.persistedEvents {
+            self.emit(EvContactPersisted, a, b, tally.point, tally.normal, tally.depth);
           }
         }
         oldIdx = groupEnd;
@@ -1179,11 +1196,9 @@ pub struct World {
       while oldIdx < cache.len() && cache[oldIdx].a == g && cache[oldIdx].b == h { oldIdx = oldIdx + 1usize; }
     }
     // swap
-    cache.clear();
-    cache.appendSlice(next.view());
+    cache <-> next;
     next.clear();
-    records.clear();
-    records.appendSlice(recordsNext.view());
+    records <-> recordsNext;
     recordsNext.clear();
   }
 
