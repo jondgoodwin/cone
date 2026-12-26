@@ -435,7 +435,8 @@ static int typeLitInitViable(FnDclNode *init, Nodes *args, int carries) {
     INode **argsp;
     uint32_t cnt;
     for (nodesFor(args, cnt, argsp)) {
-        if (iexpMatches(argsp, ((IExpNode *)*parmp)->vtype, Coercion) == NoMatch)
+        if (iexpMatches(argsp, ((IExpNode *)*parmp)->vtype, Coercion) == NoMatch
+            && !borrowLendOffered(*argsp, ((IExpNode *)*parmp)->vtype))
             return 0;
         ++parmp;
     }
@@ -526,7 +527,7 @@ static void typeLitInitArgs(TypeCheckState *pstate, FnCallNode *node, FnSigNode 
     for (nodesFor(node->args, cnt, argsp)) {
         // (A string literal wanted as a read-only borrow of a type declaring
         // 'fromLiteral' is lent as a temporary of it: iexpCoerceIn.)
-        if (!iexpCoerceIn(pstate, argsp, ((IExpNode *)*parmp)->vtype))
+        if (!borrowLendArg(pstate, argsp, ((IExpNode *)*parmp)->vtype))
             iexpMismatchMsg(*argsp, ((IExpNode *)*parmp)->vtype, ErrorInvType, "Expression's type does not match declared parameter");
         ++parmp;
     }
@@ -1426,6 +1427,23 @@ static void typeLitNewChecked(TypeCheckState *pstate, FnCallNode **nodep, int ar
                     ++viable;
                 }
             }
+            slitBorrowFallback(0);
+        }
+        // Then with a plain value also lent to a '&T' parameter
+        // (borrowLendMatches), which ranks below everything above
+        if (viable == 0 && !typeLitImplicitViable(strnode, node->args)) {
+            slitBorrowFallback(1);
+            borrowLendSelecting(1);
+            candp = firstp;
+            ncand = allcand;
+            while (ncand--) {
+                FnDclNode *cand = (FnDclNode*)*candp++;
+                if (fnDclIsInit(cand) && typeLitInitViable(cand, node->args, carries)) {
+                    selected = cand;
+                    ++viable;
+                }
+            }
+            borrowLendSelecting(0);
             slitBorrowFallback(0);
         }
     }

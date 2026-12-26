@@ -637,7 +637,8 @@ static int macroEarlyBindingsFit(TypeCheckState *pstate, INode *use, MacroDclNod
         }
         if (iexpMatches(&var->value, parmtype, Coercion) == EqMatch)
             continue;
-        if (iexpCheckedCoerceIn(pstate, parmtype, &var->value))
+        if (borrowLendMatches(var->value, parmtype) ? borrowLendArg(pstate, &var->value, parmtype)
+                : iexpCheckedCoerceIn(pstate, parmtype, &var->value))
             var->vtype = parmtype;
         else {
             macroArgTypeRefused(var->value, parm->namesym, 0, parmtype);
@@ -820,7 +821,7 @@ static void macroSigSpell(char *buf, size_t size, MacroDclNode *c) {
 // a copy (NULL where it does not check without being told its type), which is
 // what a call of functions would match the parameters against.
 static int macroCandidateFits(TypeCheckState *pstate, INode *use, MacroDclNode *c, Nodes *typeargs, Nodes *args,
-        INode **probes, int method) {
+        INode **probes, int method, int lend) {
     uint32_t given = args ? args->used : 0;
     if ((c->parms ? c->parms->used : 0) != given)
         return 0;
@@ -883,7 +884,8 @@ static int macroCandidateFits(TypeCheckState *pstate, INode *use, MacroDclNode *
         if (parm->flags & FlagLazy)
             iexpOptWrapOff = 1;
         if (probes[i])
-            fits = iexpMatches(&probes[i], parmtype, Coercion) != NoMatch;
+            fits = iexpMatches(&probes[i], parmtype, Coercion) != NoMatch
+                || (lend && !(parm->flags & FlagLazy) && borrowLendMatches(probes[i], parmtype));
         else {
             // An argument that waits to be told its type ('None', a closure): asked of the parameter's
             int coerces = 0;
@@ -935,12 +937,12 @@ static MacroDclNode *macroSelect(TypeCheckState *pstate, INode **nodep, MacroDcl
     int wrapwas = iexpOptWrapOff;
     for (int wrap = 0; wrap < 2 && nfound == 0; ++wrap) {
         iexpOptWrapOff = wrap == 0 ? 1 : wrapwas;
-        for (int pass = 0; pass < 2 && nfound == 0; ++pass) {
-            if (pass == 1) {
-                if (!slitAnyText(NULL, probed))
-                    break;
+        // The second round's last pass lends a plain value too (borrowLendMatches)
+        for (int pass = 0; pass < (wrap == 0 ? 2 : 3) && nfound == 0; ++pass) {
+            if (pass == 1 && !slitAnyText(NULL, probed))
+                continue;
+            if (pass >= 1)
                 slitBorrowFallback(1);
-            }
             for (MacroDclNode *c = first; c; c = c->more) {
                 if (((c->flags & FlagMethFld) != 0) != (method != 0))
                     continue;
@@ -950,14 +952,13 @@ static MacroDclNode *macroSelect(TypeCheckState *pstate, INode **nodep, MacroDcl
                     ta = c->typeparms ? args : NULL;
                     va = c->typeparms ? NULL : args;
                 }
-                if (!macroCandidateFits(pstate, *nodep, c, ta, va, probes, method))
+                if (!macroCandidateFits(pstate, *nodep, c, ta, va, probes, method, pass == 2))
                     continue;
                 if (nfound < 2)
                     found[nfound] = c;
                 ++nfound;
             }
-            if (pass == 1)
-                slitBorrowFallback(0);
+            slitBorrowFallback(0);
         }
     }
     iexpOptWrapOff = wrapwas;

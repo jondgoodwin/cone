@@ -517,7 +517,9 @@ beside Option's two `||` macros, keep their meaning. One conversion
 is not counted at first: a string literal lent as a temporary to a `&T`. A call
 no candidate takes, with a string literal among its arguments, is asked again
 with it counted (`slitBorrowFallback`), so that conversion never competes with
-a candidate that takes the literal as the `&str` it is.
+a candidate that takes the literal as the `&str` it is. Last of all, a call still
+taken by no candidate is asked with a plain value lent to a `&T` parameter
+(`borrowLendMatches`, [fncall](../nodes/fncall.md), "Lending a value").
 
 **Coercion happens once, after selection**, in `fnCallFinalizeArgs`: coerce each
 argument to its parameter, then append defaults for what was not supplied. This
