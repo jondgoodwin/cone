@@ -1,0 +1,162 @@
+// ======== The table: rows held in one buffer, and the view of one row ========
+//
+// A Rows holds every field's bytes in one buffer, each followed by one byte that
+// belongs to no field, with where each field ends and which field each row ends
+// at, so a field costs its bytes, that byte and one u32 (a quoted one a second
+// u32, for wasQuoted), and no allocation. The
+// byte between lets the reader copy a run of unquoted fields with its delimiters
+// in one piece. The Reader owns one, which 'step' adds to and 'next' clears
+// first, and 'readAll' answers one. A Record is a view of one row of a Rows, so
+// it reads both the same way.
+
+// The most a u32 counts: bytes of fields, or fields
+const tableMost = 0xFFFFFFFFusize;
+
+/// A table of records, every field's text held in one buffer.
+///
+/// `readAll` answers one. `Rows()` makes an empty one to build by hand: `field` adds a field and
+/// `endRecord` closes the row. `rows[i]` is a `Record`, so `rows[i][j]` is its field `j`.
+pub struct Rows {
+  bytes: List[u8];
+  ends: List[u32];      // where each field ends in 'bytes'; the next starts one byte on
+  rowEnds: List[u32];   // how many fields there are up to the end of each row
+  lines: List[u32];     // the line each row started on
+  quoted: List[u32];    // which fields were written in quotes, in order
+  first: u32;           // the number of row 0
+
+  /// Makes an empty table; the constructor behind `Rows()`.
+  pub fn init(self: &new) {
+    *self = Rows(List[u8](), List[u32](), List[u32](), List[u32](), List[u32](), 1u32);
+  }
+
+  /// How many rows.
+  pub fn len(self: &) usize inline { self.rowEnds.len() }
+
+  /// Row `i`; None past the end.
+  pub fn get(self: &, i: usize) Option[Record] inline {
+    if i >= self.rowEnds.len() { return None[Record]; }
+    Some[Record](self.row(i))
+  }
+
+  /// Row `i`; one past the end is a program error, a panic at the line of the caller: ask `len`
+  /// or use `get`.
+  pub fn `[]`(self: &, i: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) Record inline {
+    if i >= self.rowEnds.len() { noItem("csv: the table has no row ", i, file, line); }
+    self.row(i)
+  }
+
+  /// Adds a field to the row being built. The row is not one of the table's until `endRecord`.
+  /// More than a u32 counts (4 GiB of text, or that many fields) is a program error, a panic at
+  /// the line of the caller.
+  pub fn field(self: &uni, s: &str, file: &Array[u8] = srcFile(), line: u32 = srcLine()) inline {
+    if s.len >= tableMost - self.bytes.len() || self.ends.len() >= tableMost { tableFull(file, line); }
+    self.bytes.appendSlice(s as &Array[u8]);
+    self.ends.push(u32.from(self.bytes.len()));
+    self.bytes.push(0u8);
+  }
+
+  /// Closes the row of the fields given since the last one. With none it is a row of no fields.
+  /// Its `line` is 0, there being no text it was read from.
+  pub fn endRecord(self: &uni) inline {
+    self.rowEnds.push(u32.from(self.ends.len()));
+    self.lines.push(0u32);
+  }
+
+  // Row i, which the caller has checked is there
+  fn row(self: &, i: usize) Record inline {
+    let from = if i == 0usize { 0usize } else { usize.from(self.rowEnds[i - 1usize]) };
+    Record(self, from, usize.from(self.rowEnds[i]) - from, i)
+  }
+
+  // Empties it, keeping the room
+  fn clear(self: &mut) {
+    self.bytes.clear();
+    self.ends.clear();
+    self.rowEnds.clear();
+    self.lines.clear();
+    self.quoted.clear();
+  }
+}
+
+/// One row of a table: a view, passed by value. From `Reader.next` it lasts until the next
+/// `next`, which the checker holds it to.
+pub struct Record['a] is Copy {
+  table: &'a Rows;
+  from: usize;    // its first field's number in the table
+  count: usize;   // how many fields it has
+  index: usize;   // which row of the table it is
+
+  /// How many fields.
+  pub fn len(self: &) usize inline { self.count }
+
+  /// Field `i`, borrowed from the table; None past the end.
+  pub fn get(self: &, i: usize) Option[&'a str] inline {
+    if i >= self.count { return None[&str]; }
+    Some[&str](self.text(i))
+  }
+
+  /// Field `i`; one past the end is a program error, a panic at the line of the caller: ask `len`
+  /// or use `get`.
+  pub fn `[]`(self: &, i: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &'a str inline {
+    if i >= self.count { noItem("csv: the record has no field ", i, file, line); }
+    self.text(i)
+  }
+
+  /// Whether field `i` was written in quotes.
+  pub fn wasQuoted(self: &, i: usize) bool {
+    if i >= self.count { return false; }
+    // A search by halves of the quoted fields' numbers, which are in order
+    let want = u32.from(self.from + i);
+    var lo = 0usize;
+    var hi = self.table.quoted.len();
+    while lo < hi {
+      let mid = (lo + hi) / 2usize;
+      let at = self.table.quoted[mid];
+      if at == want { return true; }
+      if at < want { lo = mid + 1usize; }
+      else { hi = mid; }
+    }
+    false
+  }
+
+  /// The line the record started on (from 1); 0 in a table built by hand.
+  pub fn line(self: &) u32 inline { self.table.lines[self.index] }
+
+  /// The record's number (from 1; a header is record 1).
+  pub fn number(self: &) u32 inline { self.table.first + u32.from(self.index) }
+
+  /// The fields as owned Strings.
+  pub fn toList(self: &) List[String] {
+    var out = List[String].withCapacity(self.count);
+    var i = 0usize;
+    while i < self.count {
+      let f = self.text(i);
+      var s = String.withCapacity(f.len);
+      s.append(f);
+      out.push(s);
+      i = i + 1usize;
+    }
+    out
+  }
+
+  // Field i, which the caller has checked is there. The bytes are those of a text the Reader
+  // checked, or of a &str given to 'Rows.field'
+  fn text(self: &, i: usize) &'a str inline {
+    let f = self.from + i;
+    let start = if f == 0usize { 0usize } else { usize.from(self.table.ends[f - 1usize]) + 1usize };
+    let end = usize.from(self.table.ends[f]);
+    trust (&self.table.bytes.view()[start ..< end]) as &str
+  }
+}
+
+// The panic for a field more than a table can hold
+fn tableFull(file: &Array[u8], line: u32) {
+  panic("csv.Rows.field: the table is past what a u32 counts", file, line);
+}
+
+// The panic for an index past the end, out of the way of the callers that inline
+fn noItem(what: &str, i: usize, file: &Array[u8], line: u32) {
+  var m = String.from(what);
+  m.appendUInt(u64.from(i));
+  panic(m.view(), file, line);
+}

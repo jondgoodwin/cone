@@ -1,89 +1,12 @@
 // ======== The reader: one record at a time over a text held in memory ========
 //
-// A Reader walks a CSV text and answers a '&Record' at a time. The Record is
-// reused: it holds, for each field, where it lies in the text (a span), and
-// one scratch String that takes the fields that had "" escapes, which are
-// unescaped there once. A clean text allocates nothing after the first record.
-
-// Where one field is: bytes of the text, or of the scratch when 'inScratch'
-struct Span {
-  start: usize;
-  end: usize;
-  quoted: bool;
-  inScratch: bool;
-}
-
-/// One row. It lives until the Reader's next `next`, which rewrites it.
-pub struct Record['a] {
-  src: &'a Array[u8];
-  spans: List[Span];
-  scratch: String;
-  startLine: u32;
-  num: u32;
-
-  /// How many fields
-  pub fn len(self: &) usize { self.spans.len() }
-
-  /// Field i, a borrow of the text (or of the record's scratch); None past the end
-  pub fn get(self: &, i: usize) Option[&str] {
-    match self.spans.get(i) {
-      case let Some(sp) {
-        if sp.inScratch { return Some[&str](self.scratch.view().slice(sp.start, sp.end)); }
-        Some[&str](trust (&self.src[sp.start..<sp.end]) as &str)
-      }
-      case is None { None[&str] }
-    }
-  }
-
-  /// Field i; one past the end is a program error, a panic at the line of the
-  /// caller: ask `len` or use `get`
-  pub fn `[]`(self: &, i: usize, file: &Array[u8] = srcFile(), line: u32 = srcLine()) &str {
-    let f = self.get(i);
-    if !f.isTrue() {
-      var m = String.from("csv: the record has no field ");
-      m.appendUInt(u64.from(i));
-      panic(m.view(), file, line);
-    }
-    f.unwrap()
-  }
-
-  /// Whether field i was written in quotes
-  pub fn wasQuoted(self: &, i: usize) bool {
-    match self.spans.get(i) {
-      case let Some(sp) { sp.quoted }
-      case is None { false }
-    }
-  }
-
-  /// The line the record started on (from 1)
-  pub fn line(self: &) u32 { self.startLine }
-
-  /// The record's number (from 1; a header is record 1)
-  pub fn number(self: &) u32 { self.num }
-
-  /// The fields as owned Strings
-  pub fn toList(self: &) List[String] {
-    let n = self.spans.len();
-    var out = List[String].withCapacity(n);
-    var i = 0usize;
-    while i < n {
-      // The span is read in place: no Option, and the bytes copied once, into a String sized to them
-      let sp = &self.spans[i];
-      let sv: &Array[u8] = self.scratch.view();
-      let bytes = if sp.inScratch { sv } else { self.src };
-      var s = String.withCapacity(sp.end - sp.start);
-      s.appendBytes(&bytes[sp.start ..< sp.end]);
-      out.push(s);
-      i = i + 1usize;
-    }
-    out
-  }
-
-  fn clear(self: &mut) {
-    self.spans.clear();
-    self.scratch.clear();
-  }
-}
+// A Reader walks a CSV text and adds each record's fields to its table (a Rows,
+// table.cone), with "" escapes written once. 'next' clears the table first, so
+// a pulled Record is its only row, and after the first few records nothing is
+// allocated. 'readAll' clears nothing and answers the table.
+//
+// The text between quoted fields is copied as it stands, delimiters and all, the
+// delimiter after a field being the byte the table holds between two fields.
 
 /// A pull reader over a CSV text held in memory: `next` answers one record at a time.
 ///
@@ -101,36 +24,38 @@ pub struct Reader['a] {
   wantHeader: bool;
   haveCount: bool;
   count0: usize;
-  rec: Record['a];
-  hdr: Record['a];
+  tbl: Rows;
+  hdr: Rows;
   hasHdr: bool;
   failed: bool;
   finished: bool;
   err: CsvError;
 
   /// The next record, or Ok(None) at the end of the text, or why the text is not
-  /// CSV. The Record is borrowed from the Reader and rewritten by the next call.
+  /// CSV. The Record is a view of the Reader's buffer, which the next call rewrites.
   /// After a failure it answers the same failure again.
-  pub fn next(self: &mut) Result[Option[&Record], CsvError] {
-    if self.failed { return Err[Option[&Record], CsvError](self.err.clone()); }
+  pub fn next(self: &mut) Result[Option[Record], CsvError] {
+    if self.failed { return Err[Option[Record], CsvError](self.err.clone()); }
+    self.tbl.clear();
     let s = self.step();
-    if s == 2u8 { return Err[Option[&Record], CsvError](self.err.clone()); }
-    if s == 1u8 { return Ok[Option[&Record], CsvError](None[&Record]); }
-    Ok[Option[&Record], CsvError](Some[&Record](&self.rec))
+    if s == 2u8 { return Err[Option[Record], CsvError](self.err.clone()); }
+    if s == 1u8 { return Ok[Option[Record], CsvError](None[Record]); }
+    Ok[Option[Record], CsvError](Some[Record](self.tbl.row(0usize)))
   }
 
   /// The header record, when `Options.header` was set and the text had one
-  pub fn headers(self: &) Option[&Record] {
-    if self.hasHdr { return Some[&Record](&self.hdr); }
-    None[&Record]
+  pub fn headers(self: &) Option[Record] {
+    if self.hasHdr { return Some[Record](self.hdr.row(0usize)); }
+    None[Record]
   }
 
   /// The column named name in the header (the first of that name)
   pub fn index(self: &, name: &str) Option[usize] {
     if !self.hasHdr { return None[usize]; }
+    let head = self.hdr.row(0usize);
     var i = 0usize;
-    while i < self.hdr.len() {
-      match self.hdr.get(i) {
+    while i < head.len() {
+      match head.get(i) {
         case let Some(f) { if f == name { return Some[usize](i); } }
         case is None { }
       }
@@ -152,21 +77,17 @@ pub struct Reader['a] {
     self.err = CsvError(kind, at, lineOf(src, at), columnOf(src, at), self.recNo, String.from(reason));
   }
 
-  fn addSpan(self: &mut, start: usize, end: usize, quoted: bool, inScratch: bool) {
-    self.rec.spans.push(Span(start, end, quoted, inScratch));
-  }
-
   // Reads the Options' header when asked, once, as the Reader is made
   fn begin(self: &uni) {
     if !self.wantHeader { return; }
     let s = self.step();
     if s == 0u8 {
-      self.hdr <-> self.rec;
+      self.hdr <-> self.tbl;
       self.hasHdr = true;
     }
   }
 
-  // 0: a record is in 'rec'; 1: the text is finished; 2: failed
+  // Adds the next record to 'tbl'. 0: it was added; 1: the text is finished; 2: failed
   fn step(self: &mut) u8 {
     let src = self.src;
     let n = src.len;
@@ -183,25 +104,32 @@ pub struct Reader['a] {
     }
     if self.pos >= n { return 1u8; }
     self.recNo = self.recNo + 1u32;
-    self.rec.clear();
-    self.rec.startLine = self.lineNo;
-    self.rec.num = self.recNo;
+    let startLine = self.lineNo;
     let recStart = self.pos;
+    let fieldsBefore = self.tbl.ends.len();
+    if fieldsBefore == 0usize { self.tbl.first = self.recNo; }
+    // Every byte of the fields, or'd together: below 0x80 the record is ASCII, and needs no
+    // UTF-8 check. A delimiter or quote past ASCII is in the record's bytes, not the fields'
+    var high = delim | quote;
+    // The run of the source not copied yet starts at 'run', and belongs at 'base' in the table's
+    // bytes: a byte of it at 'p' is at 'base + (p - run)'
+    var run = self.pos;
+    var base = self.tbl.bytes.len();
+    // Where the scan is, written to 'pos' when the record ends or fails
+    var p = self.pos;
     while true {
-      if self.pos < n && src[self.pos] == quote {
+      if p < n && src[p] == quote {
         // A quoted field
-        let open = self.pos;
-        var p = open + 1usize;
+        let open = p;
+        self.tbl.bytes.appendSlice(&src[run..<open]);
+        p = open + 1usize;
         var segStart = p;
-        var escaped = false;
         var closed = false;
-        let scratchStart = self.rec.scratch.len();
         while p < n {
           let c = src[p];
           if c == quote {
             if p + 1usize < n && src[p + 1usize] == quote {
-              escaped = true;
-              self.rec.scratch.appendBytes(&src[segStart..<p + 1usize]);
+              self.tbl.bytes.appendSlice(&src[segStart..<p + 1usize]);
               p = p + 2usize;
               segStart = p;
               continue;
@@ -210,57 +138,62 @@ pub struct Reader['a] {
             break;
           }
           if c == '\n' { self.lineNo = self.lineNo + 1u32; }
+          high = high | c;
           p = p + 1usize;
         }
         if !closed {
+          self.pos = open;
           self.fail(ErrorKind.UnexpectedEnd, open, "the text ends inside a quoted field");
           return 2u8;
         }
-        if escaped {
-          self.rec.scratch.appendBytes(&src[segStart..<p]);
-          self.addSpan(scratchStart, self.rec.scratch.len(), true, true);
-        }
-        else {
-          self.addSpan(open + 1usize, p, true, false);
-        }
-        self.pos = p + 1usize;
-        if self.pos < n {
-          let c = src[self.pos];
-          let ok = c == delim || c == '\n' || (c == '\r' && self.pos + 1usize < n && src[self.pos + 1usize] == '\n');
+        self.tbl.bytes.appendSlice(&src[segStart..<p]);
+        self.tbl.quoted.push(u32.from(self.tbl.ends.len()));
+        self.tbl.ends.push(u32.from(self.tbl.bytes.len()));
+        p = p + 1usize;
+        // What follows the closing quote starts the next run, after the field's bytes
+        run = p;
+        base = self.tbl.bytes.len();
+        if p < n {
+          let c = src[p];
+          let ok = c == delim || c == '\n' || (c == '\r' && p + 1usize < n && src[p + 1usize] == '\n');
           if !ok {
-            self.fail(ErrorKind.QuoteThenText, self.pos, "text after the closing quote of a quoted field: expected the delimiter or a line end");
+            self.pos = p;
+            self.fail(ErrorKind.QuoteThenText, p, "text after the closing quote of a quoted field: expected the delimiter or a line end");
             return 2u8;
           }
         }
       }
       else {
-        var p = self.pos;
+        let start = p;
         while p < n {
           let c = src[p];
           if c == delim || c == '\n' { break; }
           if c == '\r' && p + 1usize < n && src[p + 1usize] == '\n' { break; }
           if c == quote {
+            self.pos = start;
             self.fail(ErrorKind.BareQuote, p, "a quote inside an unquoted field: quote the whole field and write the quote twice");
             return 2u8;
           }
+          high = high | c;
           p = p + 1usize;
         }
-        self.addSpan(self.pos, p, false, false);
-        self.pos = p;
+        self.tbl.ends.push(u32.from(base + (p - run)));
       }
-      if self.pos >= n { break; }
-      let c = src[self.pos];
-      if c == delim { self.pos = self.pos + 1usize; }
-      else {
-        if c == '\n' { self.pos = self.pos + 1usize; }
-        else { self.pos = self.pos + 2usize; }
-        self.lineNo = self.lineNo + 1u32;
-        break;
-      }
+      // At the end of the text, a delimiter or a line end
+      if p >= n || src[p] != delim { break; }
+      p = p + 1usize;
     }
-    if self.checkUtf8 {
+    // The last run, which stops short of the line end, and the byte after the last field
+    self.tbl.bytes.appendSlice(&src[run..<p]);
+    self.tbl.bytes.push(0u8);
+    if p < n {
+      p = p + (if src[p] == '\n' { 1usize } else { 2usize });
+      self.lineNo = self.lineNo + 1u32;
+    }
+    self.pos = p;
+    if high >= 0x80u8 && self.checkUtf8 {
       var i = recStart;
-      while i < self.pos {
+      while i < p {
         // An ASCII byte is its own width: no call for it
         if src[i] < 0x80u8 { i = i + 1usize; continue; }
         let k = str.utf8Width(src, i);
@@ -272,7 +205,7 @@ pub struct Reader['a] {
       }
     }
     if self.locked {
-      let cnt = self.rec.len();
+      let cnt = self.tbl.ends.len() - fieldsBefore;
       if !self.haveCount {
         self.haveCount = true;
         self.count0 = cnt;
@@ -286,6 +219,13 @@ pub struct Reader['a] {
         return 2u8;
       }
     }
+    // The u32s above are right only while these hold
+    if self.tbl.bytes.len() > tableMost || self.tbl.ends.len() > tableMost {
+      self.fail(ErrorKind.FieldCount, recStart, "the table is past what a u32 counts");
+      return 2u8;
+    }
+    self.tbl.rowEnds.push(u32.from(self.tbl.ends.len()));
+    self.tbl.lines.push(startLine);
     0u8
   }
 }
@@ -310,29 +250,23 @@ pub fn readerWith(text: &'a Array[u8], opts: &'b Options, file: &Array[u8] = src
     case is Free { false }
   };
   var r = Reader(text, start, 1u32, 0u32, opts.delimiter, opts.quote, locked, opts.checkUtf8, opts.skipEmptyLines,
-                 opts.header, false, 0usize, Record(text, List[Span](), String(), 1u32, 0u32),
-                 Record(text, List[Span](), String(), 1u32, 0u32), false, false, false, CsvError.none());
+                 opts.header, false, 0usize, Rows(), Rows(), false, false, false, CsvError.none());
   r.begin();
   r
 }
 
-/// Every record of text, as owned Strings; the first failure otherwise. Standard
+/// Every record of text, in one table; the first failure otherwise. Standard
 /// options (the first record is a record, whatever it holds).
 pub fn readAll(text: &Array[u8]) Result[Rows, CsvError] {
   var r = reader(text);
-  var rows = Rows();
+  // The table's bytes are at most the text's, and one more for a last field with no line ending
+  r.tbl.bytes.reserve(text.len + 1usize);
   while true {
-    match r.next() {
-      case let Ok(o) {
-        match o {
-          case let Some(rec) { rows.push(rec.toList()); }
-          case is None { break; }
-        }
-      }
-      case let Err(e) { return Err[Rows, CsvError](e.clone()); }
-    }
+    let s = r.step();
+    if s == 1u8 { break; }
+    if s == 2u8 { return Err[Rows, CsvError](r.err.clone()); }
   }
-  Ok[Rows, CsvError](rows)
+  Ok[Rows, CsvError](r.(tbl))
 }
 
 // -------- helpers --------
