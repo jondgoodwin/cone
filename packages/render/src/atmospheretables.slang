@@ -32,7 +32,7 @@ groupshared float3 sharedLight[64];
 
 // One texel per workgroup of 64 invocations, each a direction over the sphere: the light isotropically
 // scattered once more from the sun's first scattering (L) and the transfer of a scattering event into
-// the next (f), summed over the sphere; the table holds L / (1 - f), the geometric series of all the orders
+// the next (f), each the mean over the sphere; the table holds L / (1 - f), the geometric series of all the orders
 [shader("compute")]
 [numthreads(1, 1, 64)]
 void multiScatterMain(uint3 id : SV_DispatchThreadID, uint3 tid : SV_GroupThreadID) {
