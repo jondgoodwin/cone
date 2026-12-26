@@ -367,16 +367,18 @@ fn main() i32 {
           }
           expect(r.at(3usize) is None, "at 3");
           expect(!r.isVoid(MarkupMode.Html), "div not void");
-          var c = doc.clone();
+          // a whole document copied, from its own node
+          var c = MarkupDocument();
+          c.addCopy(c.top().id(), doc.top());
           let under = c.addElement(c.top().id(), "x");
-          expectInt(i64.from(c.top().len()), 2i64, "clone takes building");
+          expectInt(i64.from(c.top().len()), 2i64, "the copy takes building");
           expectInt(i64.from(doc.top().len()), 1i64, "the original does not change");
           match c.root() {
             case let Some(cr) {
-              expectStr(cr.text().view(), "1234", "clone text");
-              expectInt(i64.from(cr.len()), 3i64, "clone len");
+              expectStr(cr.text().view(), "1234", "copy text");
+              expectInt(i64.from(cr.len()), 3i64, "copy len");
             }
-            case is None { expect(false, "clone root"); }
+            case is None { expect(false, "copy root"); }
           }
         }
         case is None { expect(false, "tree root"); }
@@ -413,6 +415,7 @@ fn main() i32 {
         case is None { expect(false, "asText none"); }
       }
       expectStr(n.name(), "", "a text has no name");
+      expectStr(n.content(), "", "a text is not content");
       expect(!n.isElement() && !n.isComment(), "text kind");
     }
     case is None { expect(false, "at 0 none"); }
@@ -504,6 +507,28 @@ fn main() i32 {
     case let Err(e) { expect(false, "copy err"); }
   }
 
+  // ---- editing by building anew: an element renamed, one left out, text added ----
+  match parseMarkup("<ul><li id=a>1</li><li id=b>2</li></ul>") {
+    case let Ok(old) {
+      var edited = MarkupDocument();
+      let list = edited.addElement(edited.top().id(), "ol");
+      match old.root() {
+        case let Some(ul) {
+          each li in ul.children() {
+            match li.attr("id") {
+              case let Some(v) { if v != "a" { edited.addCopy(list, li); } }
+              case is None { }
+            }
+          }
+        }
+        case is None { expect(false, "edit source"); }
+      }
+      edited.addText(list, "!");
+      expectStr(markupOf(edited.top()).view(), "<ol><li id=\"b\">2</li>!</ol>", "edited by building anew");
+    }
+    case let Err(e) { expect(false, "edit err"); }
+  }
+
   // ---- 20000 deep: read above; walked, copied and dropped ----
   match parseMarkupWith(tower.view(), &opts(MarkupMode.Html, 100000usize, false, 1000usize)) {
     case let Ok(doc) {
@@ -521,8 +546,9 @@ fn main() i32 {
           var other = MarkupDocument();
           let copy = other.addCopy(other.top().id(), r);
           expectStr(other.node(copy).text().view(), "x", "20000 deep copied");
-          let c = doc.clone();
-          expectStr(markupOf(c.top()).view(), markupOf(other.top()).view(), "20000 deep cloned and written");
+          var c = MarkupDocument();
+          c.addCopy(c.top().id(), doc.top());
+          expectStr(markupOf(c.top()).view(), markupOf(other.top()).view(), "20000 deep document copied and written");
         }
         case is None { expect(false, "20000 deep walk root"); }
       }

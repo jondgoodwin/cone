@@ -17,7 +17,7 @@
 //!   `first`, `findAll` (a `MarkupFind` iterator), `text`, `asText`, `isElement`, `isText`,
 //!   `isComment`, `isVoid`, `line`, `column`, `id`.
 //! - `MarkupDocument`: `root`, `top` and `node(id)` to look; `addElement`, `addText`, `addComment`,
-//!   `addDoctype`, `addInstruction`, `addCopy`, `setAttr` to build; `clone` to copy it whole.
+//!   `addDoctype`, `addInstruction`, `addCopy`, `setAttr` to build.
 //! - `MarkupNote` and `MarkupNoteKind`: each thing forgiven, with offset, line and column.
 //! - `MarkupWriter`, `writeMarkup`, `writeMarkupNode`: text out, escaped by construction.
 //!
@@ -44,6 +44,21 @@
 //!         case is None { }
 //!       }
 //!     }
+//!     case let Err(e) {
+//!       let m = String() <- e;
+//!       printStr(m.view());
+//!       return 1i32;
+//!     }
+//!   }
+//!   // writing call by call, no tree needed
+//!   var w = MarkupWriter(MarkupMode.Html);
+//!   w.doctype();
+//!   w.open("p");
+//!   w.attr("class", "intro");
+//!   w.text("Fish & chips <3");               // written as `Fish &amp; chips &lt;3`
+//!   w.close();
+//!   match w.finish() {
+//!     case let Ok(s) { printStr(s.view()); printStr("\n"); }
 //!     case let Err(e) {
 //!       let m = String() <- e;
 //!       printStr(m.view());
@@ -103,8 +118,8 @@
 //! - A `MarkupNode` holds a borrow of the document, so it, and every `&str` it answers, is good
 //!   while the document is not changed. To keep a node across a change (to build on it), keep its
 //!   `id()`, a `MarkupId`, which is plain data, and ask `node(id)` again.
-//! - Walking (`findAll`, `text`, the writer), copying (`addCopy`, `clone`) and dropping never
-//!   recurse, so a tree of any depth the reader allows is safe (a 20000-deep one needs `maxDepth`
+//! - Walking (`findAll`, `text`, the writer), copying (`addCopy`, of one node or, from `top`, of a
+//!   whole document) and dropping never recurse, so a tree of any depth the reader allows is safe (a 20000-deep one needs `maxDepth`
 //!   raised, as the default is 256).
 //! - Nothing removes, renames or reorders a node or an attribute. To do that, build a new
 //!   document, with `addElement` and `addCopy` for what stays.
@@ -384,18 +399,6 @@ pub struct MarkupDocument {
   /// Whether the reader forgave anything.
   pub fn hasNotes(self: &) bool { notes.len() > 0usize }
 
-  /// A second document with the same tree, notes and mode.
-  pub fn clone(self: &) MarkupDocument {
-    var d = MarkupDocument();
-    d.chars = self.chars.clone();
-    d.tree = self.tree.clone();
-    d.attrList = self.attrList.clone();
-    var i = 0usize;
-    while i < self.notes.len() { d.notes.push(self.notes[i].clone()); i = i + 1usize; }
-    d.mode = self.mode;
-    d
-  }
-
   // -------- building --------
 
   /// A new element named `name` (kept as given), the last child of `under`, which is an element or
@@ -654,7 +657,7 @@ pub struct MarkupAttrs['a] is Iterator[MarkupAttr] {
   at: u32;
 
   /// The next attribute; None when there are no more.
-  pub fn next(self: &mut) Option[MarkupAttr['a]] {
+  pub fn next(self: &mut) Option[MarkupAttr['a]] inline {
     if self.at == 0u32 { return None; }
     let x = self.doc.attrList[usize.from(self.at)];
     self.at = x.next;
@@ -668,7 +671,7 @@ pub struct MarkupNodes['a] is Iterator[MarkupNode] {
   at: u32;
 
   /// The next child; None when there are no more.
-  pub fn next(self: &mut) Option[MarkupNode['a]] {
+  pub fn next(self: &mut) Option[MarkupNode['a]] inline {
     if self.at == 0u32 { return None; }
     let i = self.at;
     self.at = self.doc.tree[usize.from(i)].next;
@@ -692,12 +695,13 @@ pub struct MarkupNode['a] is Copy {
   pub fn isComment(self: &) bool inline { self.kind() == MarkupNodeKind.Comment }
 
   /// The node's id, which holds no borrow, for building on the document.
-  pub fn id(self: &) MarkupId { MarkupId(self.index) }
+  pub fn id(self: &) MarkupId inline { MarkupId(self.index) }
 
   /// The text of a Text node; None for any other kind.
-  pub fn asText(self: &) Option[&'a str] {
-    if !self.isText() { return None; }
-    Some[&str](self.content())
+  pub fn asText(self: &) Option[&'a str] inline {
+    let e = self.doc.tree[usize.from(self.index)];
+    if e.kind != MarkupNodeKind.Text { return None; }
+    Some[&str](self.doc.span(e.start, e.stop))
   }
 
   /// An element's tag name, with any namespace prefix, lower case when read in Html mode; "" for
@@ -708,10 +712,12 @@ pub struct MarkupNode['a] is Copy {
     self.doc.span(e.start, e.stop)
   }
 
-  /// The text of a text, comment, doctype or instruction node; "" for an element or the document.
+  /// The text of a comment, doctype or instruction node; "" for any other kind (a Text node's is
+  /// `asText`).
   pub fn content(self: &) &'a str inline {
     let e = self.doc.tree[usize.from(self.index)];
-    if e.kind == MarkupNodeKind.Element || e.kind == MarkupNodeKind.Document { return ""; }
+    if e.kind != MarkupNodeKind.Comment && e.kind != MarkupNodeKind.Doctype &&
+       e.kind != MarkupNodeKind.Instruction { return ""; }
     self.doc.span(e.start, e.stop)
   }
 
@@ -788,7 +794,10 @@ pub struct MarkupNode['a] is Copy {
   /// All the text at and below this node, joined, in document order
   pub fn text(self: &) String {
     var out = String();
-    if self.isText() { out.append(self.content()); }
+    match self.asText() {
+      case let Some(s) { out.append(s); }
+      case is None { }
+    }
     var i = self.doc.following(self.index, self.index);
     while i != 0u32 {
       let e = self.doc.tree[usize.from(i)];
@@ -806,10 +815,10 @@ pub struct MarkupNode['a] is Copy {
 
   /// Line of an element's start tag, from 1; 0 for a node built by hand, and for one that is not
   /// an element.
-  pub fn line(self: &) u32 { self.doc.tree[usize.from(self.index)].line }
+  pub fn line(self: &) u32 inline { self.doc.tree[usize.from(self.index)].line }
 
   /// Column of an element's start tag in bytes, from 1; 0 as for `line`.
-  pub fn column(self: &) u32 { self.doc.tree[usize.from(self.index)].column }
+  pub fn column(self: &) u32 inline { self.doc.tree[usize.from(self.index)].column }
 }
 
 /// The elements below a node that have a name, one at a time, in document
