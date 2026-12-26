@@ -9,6 +9,8 @@
 //   jumps to v^2 / 2g and lands
 //   is carried by a platform moving under it, and walks relative to it
 //   pushes a light crate and not a heavy one
+//   climbs stairs while leaning into a wall beside them, straight or spiral,
+//   and still refuses a high ledge, a steep slope and a corner while doing so
 //
 // The ground is a slab with its top at y = 0; every scenario starts the
 // character at x = 0 and walks it along +x unless said otherwise.
@@ -16,6 +18,7 @@
 mod character;
 
 import testing use *;
+import stdio use *;
 import collections use List;
 import geomath use *;
 import rigidcollide use *;
@@ -322,6 +325,163 @@ fn testCharactersBlockEachOther() {
   expectBool((a.pos - b.pos).length() < 1.5, true, "they walk up to one another and stop");
 }
 
+fn mm(x: f32) i32 { i32.from(x * 1000.) }
+
+fn box(w: &uni World, half: Vec3, at: Vec3, turn: f32) {
+  let s = w.addShape(Shape.single(Prim.box(half)));
+  var d = BodyDef.staticAt(s, at);
+  d.rot = Quat.angleAxis(turn, Vec3(0., 1., 0.));
+  w.createBody(d);
+}
+
+// Stairs going +x from x = 1, 16 risers of 'rise' with treads of 0.33 m, between walls at z = -0.6 and z = 0.6.
+// The character walks up leaning 'deg' degrees into the wall at +z, and must reach the top having made
+// at least half the speed its direction along the stairs gives it.
+fn stairsByWall(rise: f32, deg: f32, speed: f32) {
+  var w = newWorld();
+  var i = 0;
+  while i < 16 {
+    let x0 = 1. + f32.from(i) * 0.33;
+    let top = f32.from(i + 1) * rise;
+    box(&uni w, Vec3((20. - x0) * 0.5, top * 0.5, 0.6), Vec3((20. + x0) * 0.5, top * 0.5, 0.), 0.);
+    i = i + 1;
+  }
+  box(&uni w, Vec3(12., 4., 0.2), Vec3(8., 4., 0.8), 0.);
+  box(&uni w, Vec3(12., 4., 0.2), Vec3(8., 4., -0.8), 0.);
+  var ch = person(Vec3(0., 0.02, 0.25));
+  let wish = Vec3(cos(radians(deg)), 0., sin(radians(deg))) * speed;
+  // the edge of the last riser, within the time half the speed along the stairs takes
+  let goal = 1.f + 15. * 0.33;
+  let frames = i32.from(goal / (0.5 * speed * cos(radians(deg))) * 60.);
+  var f = 0;
+  while f < frames && !(ch.pos.x >= goal && ch.pos.y >= 16. * rise) {
+    w.step(1. / 60.);
+    updateCharacter(&uni w, &uni ch, wish, 0., 1. / 60.);
+    f = f + 1;
+  }
+  if !expectBool(f < frames, true, "leaning into a wall it climbs the stairs beside it to the top") {
+    print <- "  riser ", mm(rise), " mm, lean ", i32.from(deg), ", ", mm(speed), " mm/s: got to x ", mm(ch.pos.x), " y ", mm(ch.pos.y), " mm\n";
+  }
+}
+
+fn testStairsByWall() {
+  let rises = [0.18f, 0.19, 0.2];
+  let leans = [10.f, 30., 60.];
+  var r = 0usize;
+  while r < 3usize {
+    var l = 0usize;
+    while l < 3usize {
+      stairsByWall(rises[r], leans[l], 1.4);
+      stairsByWall(rises[r], leans[l], 4.5);
+      l = l + 1usize;
+    }
+    r = r + 1usize;
+  }
+}
+
+// A spiral stair between a post (radius 0.3) and a round wall (inner radius 1.7): 24 risers of 0.19 m to the turn,
+// going round from +x towards -z. The character always wishes 20 degrees outward of the stair's direction.
+fn spiral(speed: f32) {
+  var w = newWorld();
+  let pi = 3.1415927f;
+  let turnStep = 2. * pi / 24.;
+  var i = 0;
+  while i < 30 {
+    let a = f32.from(i) * turnStep;
+    let radial = Vec3(cos(a), 0., -sin(a));
+    let ahead = Vec3(-sin(a), 0., -cos(a));
+    // a slab whose riser face is on the radius at 'a' and which runs on under the steps after it
+    box(&uni w, Vec3(0.75, 0.125, 0.3), radial * 1.05 + ahead * 0.3 + Vec3(0., f32.from(i + 1) * 0.19 - 0.125, 0.), a);
+    i = i + 1;
+  }
+  i = 0;
+  while i < 48 {
+    let a = (f32.from(i) + 0.5) * 2. * pi / 48.;
+    box(&uni w, Vec3(0.1, 5., 0.14), Vec3(cos(a) * 1.8, 5., -sin(a) * 1.8), a);
+    i = i + 1;
+  }
+  let post = w.addShape(Shape.single(Prim.cylinder(0.3, 5.)));
+  w.createBody(BodyDef.staticAt(post, Vec3(0., 5., 0.)));
+  let start = -0.35f;
+  var ch = person(Vec3(cos(start) * 1.2, 0.02, -sin(start) * 1.2));
+  var angle = start;
+  var last = angle;
+  var mark = angle;
+  var slowest = 100.f;
+  var f = 0;
+  while f < 1200 && angle < 2. * pi {
+    let now = atan2(-ch.pos.z, ch.pos.x);
+    var turned = now - last;
+    if turned > pi { turned = turned - 2. * pi; }
+    if turned < -pi { turned = turned + 2. * pi; }
+    angle = angle + turned;
+    last = now;
+    let radial = Vec3(cos(now), 0., -sin(now));
+    let ahead = Vec3(-sin(now), 0., -cos(now));
+    let wish = (ahead * cos(radians(20.)) + radial * sin(radians(20.))) * speed;
+    w.step(1. / 60.);
+    updateCharacter(&uni w, &uni ch, wish, 0., 1. / 60.);
+    f = f + 1;
+    // how far round it gets in each half second, as a share of what its direction along the stair gives
+    if f % 30 == 0 {
+      let r = (ch.pos.x * ch.pos.x + ch.pos.z * ch.pos.z).sqrt();
+      slowest = slowest.min((angle - mark) * r / (speed * cos(radians(20.)) * 0.5));
+      mark = angle;
+    }
+  }
+  let turn = expectBool(angle >= 2. * pi && ch.pos.y >= 24. * 0.19, true, "up a spiral stair, pressing on its round wall, it climbs a full turn");
+  let steady = expectBool(slowest >= 0.5, true, "without a stop: at half its speed or better in every half second");
+  if !turn || !steady {
+    print <- "  spiral at ", mm(speed), " mm/s: angle ", mm(angle), " mrad, y ", mm(ch.pos.y), " mm, frame ", f, ", slowest ", mm(slowest), "\n";
+  }
+}
+
+// What leaning along a wall must not let it climb. The wall beside is at z = 0.6; it walks towards +x and +z.
+fn refused(deg: f32, speed: f32) {
+  let wish = Vec3(cos(radians(deg)), 0., sin(radians(deg))) * speed;
+  // a ledge higher than stepHeight across the way, beside the wall
+  let heights = [0.45f, 0.6];
+  var k = 0usize;
+  while k < 2usize {
+    var w = newWorld();
+    box(&uni w, Vec3(12., 4., 0.2), Vec3(8., 4., 0.8), 0.);
+    box(&uni w, Vec3(9., heights[k] * 0.5, 2.), Vec3(11., heights[k] * 0.5, -1.4), 0.);
+    var ch = person(Vec3(1., 0.02, 0.25));
+    walk(&uni w, &uni ch, wish, 240);
+    expectBool(ch.pos.y < 0.1 && ch.pos.x < 2., true, "leaning along a wall, a ledge higher than stepHeight is not climbed");
+    k = k + 1usize;
+  }
+  // a 50 degree ramp rising from x = 2, beside the wall
+  var z = newWorld();
+  box(&uni z, Vec3(12., 4., 0.2), Vec3(8., 4., 0.8), 0.);
+  let a = radians(50.);
+  let rs = z.addShape(Shape.single(Prim.box(Vec3(8., 0.25, 2.))));
+  let n = Vec3(-sin(a), cos(a), 0.);
+  var rd = BodyDef.staticAt(rs, Vec3(2., 0., -1.4) + Vec3(cos(a), sin(a), 0.) * 8. - n * 0.25);
+  rd.rot = Quat.angleAxis(a, Vec3(0., 0., 1.));
+  z.createBody(rd);
+  var c2 = person(Vec3(1., 0.02, 0.25));
+  walk(&uni z, &uni c2, wish, 240);
+  expectBool(c2.pos.y < 0.2 && c2.pos.x < 2.2, true, "leaning along a wall, a slope too steep to stand on is not climbed");
+  // a corner between the wall beside and one across at x = 2
+  var u = newWorld();
+  box(&uni u, Vec3(12., 4., 0.2), Vec3(8., 4., 0.8), 0.);
+  box(&uni u, Vec3(0.2, 4., 2.), Vec3(2.2, 4., -1.4), 0.);
+  var c3 = person(Vec3(1., 0.02, 0.25));
+  walk(&uni u, &uni c3, wish, 240);
+  expectBool(c3.pos.y < 0.03 && c3.pos.x < 1.71 && c3.pos.z < 0.31, true, "a corner between two walls holds it on the floor");
+}
+
+fn testRefused() {
+  let leans = [10.f, 30., 60.];
+  var l = 0usize;
+  while l < 3usize {
+    refused(leans[l], 1.4);
+    refused(leans[l], 4.5);
+    l = l + 1usize;
+  }
+}
+
 fn main() i32 {
   testInnerBody();
   testCharactersBlockEachOther();
@@ -333,5 +493,9 @@ fn main() i32 {
   testJump();
   testPlatform();
   testPush();
+  testStairsByWall();
+  spiral(1.4);
+  spiral(4.5);
+  testRefused();
   done()
 }
