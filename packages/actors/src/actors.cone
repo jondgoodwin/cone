@@ -1099,7 +1099,7 @@
 // the rule, on 6 times the CPU. With the price per worker awake (steerWorkerPercent; 21 rounds, against the
 // runtime without the price) chain at 16 workers takes 0.57 s of wall on 1.9 s of CPU against 0.48 on 5.8
 // (before the rule's check on itself: 0.62 on 1.3), and at 8 workers 0.47 on 2.7 against 0.37 on 2.3
-// (before: 0.63 on 1.3); chain at 4 and `many` and skew at 8 and 16 are within 5% at 7 rounds.
+// (before: 0.63 on 1.3); chain at 4 and `many` and skew at 8 and 16 are no more than 5% slower at 7 rounds.
 //
 // THE STEAL RULE'S CHECK ON ITSELF (row 1646, steerTick). The rate rule loses on a pipeline of short
 // turns (chain: 8 stages, 64 messages in flight, 1,000,000 messages; 72 stage actors): a queue is a
@@ -5558,9 +5558,10 @@ const stealOpenMicros = 200u64;
 // an epoch of chain with 16 workers probably handles fewer than steerMinMessages (not counted), so the open
 // setting is not kept there and the rule stays as it was on master. Not so on the Windows laptop (row 1739,
 // counted): an epoch of chain holds 10,000 to 12,000 messages at 4, 8 and 16 workers, and the open queues
-// run 1.5 to 2.2 times as fast while keeping 1.5, 4.5 and 9 more workers awake, a gain for each of 37 to 45%,
-// 18 to 24% and 4 to 10%. So steerWorkerPercent is 12: under what 8 workers gain and above what 16 do. At
-// 18 chain at 8 workers lost most of its verdicts. 15% gave chain at 4 cores 0.37 s, between 10% (0.38) and 25% (0.40). A
+// run 1.4 to 2.1 times as fast while keeping 1.5, 4.5 and 10 more workers awake, a gain for each of 30 to 50%,
+// 19 to 25% and 5 to 9%. So steerWorkerPercent is 12: under what 8 workers gain and above what 16 do. At
+// 18 chain at 8 workers lost most of its verdicts.
+// 15% gave chain at 4 cores 0.37 s, between 10% (0.38) and 25% (0.40). A
 // verdict of 128 epochs is about 64 ms. The Windows clock is QPC, so an epoch is
 // clockFrequency * steerEpochMicros / 10^6 ticks there too
 const steerEpochMicros = 500u64;
@@ -6014,7 +6015,8 @@ fn sumMessages() u64 trust {
 
 // Called by a worker that looks for work, with the clock. At the end of an epoch one of them (the compare)
 // reads the messages handled and the time slept and moves the setting on: after the epoch with the rule, open
-// every queue; after that one, keep the open queues if they pay (steerPays); after steerHoldEpochs, back to the rule. An epoch that ran longer than 4
+// every queue; after that one, keep the open queues if they pay (steerPays); after steerHoldEpochs, back to the
+// rule. An epoch that ran longer than 4
 // (nobody looked: the program was busy or idle) says nothing and starts again with the rule
 fn steerTick(now: u64) {
   let at = steerAt.loadOrdered(MemOrder.Relaxed);
@@ -6065,7 +6067,8 @@ fn steerTick(now: u64) {
     let baseBusy = (steerBusy.loadOrdered(MemOrder.Relaxed) + busy) / 2u64;
     let openRate = steerOpenRate.loadOrdered(MemOrder.Relaxed);
     let openBusy = steerOpenBusy.loadOrdered(MemOrder.Relaxed);
-    let pays = steerOpenMsgs.loadOrdered(MemOrder.Relaxed) >= steerMinMessages && steerPays(openRate, base, openBusy, baseBusy);
+    let pays = steerOpenMsgs.loadOrdered(MemOrder.Relaxed) >= steerMinMessages
+        && steerPays(openRate, base, openBusy, baseBusy);
     if pays {
       steerOn.storeOrdered(1u32, MemOrder.Relaxed);
       left = steerHoldEpochs;
@@ -7185,8 +7188,8 @@ struct StatSlot {
   pub reparks: Atomic[u64];
   /// parks left with work seen after a notify had marked the worker
   pub marksSpent: Atomic[u64];
-  /// the clock's ticks spent asleep, read by steerTick. Awake: twice the ticks slept. Asleep: twice (the clock
-  /// when this sleep began, less the ticks slept before it), plus one
+  // the clock's ticks spent asleep, read by steerTick. Awake: twice the ticks slept. Asleep: twice (the clock
+  // when this sleep began, less the ticks slept before it), plus one
   asleep: Atomic[u64];
   /// a slot is two cache lines, so that no two workers' slots share one (startWorkers checks)
   pub gap: Array[u8, 48];
