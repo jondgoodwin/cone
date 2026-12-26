@@ -874,7 +874,8 @@ int fnSigViableCall(FnSigNode *to, INode **self, Nodes *args) {
         INode **argsp;
         uint32_t cnt;
         for (nodesFor(args, cnt, argsp)) {
-            if (iexpMatches(argsp, ((IExpNode *)*parmp)->vtype, Coercion) == NoMatch)
+            if (iexpMatches(argsp, ((IExpNode *)*parmp)->vtype, Coercion) == NoMatch
+                && !borrowLendOffered(*argsp, ((IExpNode *)*parmp)->vtype))
                 return 0;
             ++parmp;
         }

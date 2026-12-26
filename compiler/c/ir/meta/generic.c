@@ -5830,7 +5830,7 @@ int genericOverloadViable(FnDclNode *generic, INode **self, Nodes *args, uint32_
         clonePopState();
         cloneDclPop(dclpos);
         inodeTypeCheckAny(&tstate, &copy);
-        if (inodeIsError(copy) || iexpMatches(argp, copy, Coercion) == NoMatch)
+        if (inodeIsError(copy) || (iexpMatches(argp, copy, Coercion) == NoMatch && !borrowLendOffered(*argp, copy)))
             return 0;
     }
 
