@@ -94,10 +94,12 @@ an object, into `build/release-lto/` (the release build keeps its own
 the packages' bitcode, which writes the objects (`<program>.lto/<i>.obj`) the
 linker takes. The program is optimised as one: a call into another package is
 inlined, a generic instance only one module uses is the program's own and
-specialised, and what nothing reaches is dropped. It costs a longer link (the
-ThinLTO step runs on every relink, whatever changed), a longer clean build, and
-a larger program; the measurements are in `compiler/c/doc/phases/generation.md`,
-"Link-time optimisation". The GPU kernels of a package are built as ever.
+specialised, and what nothing reaches is dropped. A clean build is quicker and
+the program smaller than without it. It costs a longer relink where much of the
+program imports from what changed (the link makes those modules' objects again,
+and keeps the rest in `<program>.lto/cache`); the measurements are in
+`compiler/c/doc/phases/generation.md`, "Link-time optimisation". The GPU kernels
+of a package are built as ever.
 
 A build shows the warnings of the project's own packages and none of the library's (the
 install's `packages` folder, or Congo's home), as Cargo does for dependencies; errors are always
