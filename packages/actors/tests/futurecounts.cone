@@ -1,0 +1,91 @@
+// The futures' counts, which each worker keeps in its own stats slot (THE
+// FUTURES' COUNTS, futures.cone): liveFutures() and messageAllocs() add them
+// up over the workers. A hundred futures are held live at once and counted,
+// then each is handed to another actor, which may run on another worker and
+// is where the last holder lets it go; an await of a kept future still pending
+// allocates a waiter, which messageAllocs() counts.
+
+mod futurecounts;
+
+import testing use *;
+import actors;
+import collections use List;
+
+struct Seen {
+  pub held: Atomic[u64];
+  pub got: Atomic[u64];
+  pub allocs: Atomic[u64];
+}
+
+let seen: Seen;
+
+fn @initpure init() {
+  seen = Seen(Atomic[u64].of(0u64), Atomic[u64].of(0u64), Atomic[u64].of(0u64));
+}
+
+actor Source {
+  pub async fn num(self, n: u64) u64 {n}
+}
+
+actor Dropper {
+  pub async fn take(self, f: actors.Future[u64]) u64 {await f}
+}
+
+actor Counter {
+  src: Source;
+  a: Dropper;
+  b: Dropper;
+
+  // Still pending when awaited: it cannot run before this turn ends
+  pub async fn own(self, n: u64) u64 {n}
+
+  pub async fn go(self) {
+    var held = List[actors.Future[u64]]();
+    var i = 0u64;
+    while i < 100u64 {
+      let f: actors.Future[u64] = src.num(i);
+      held.push(f);
+      i = i + 1u64;
+    }
+    seen.held.store(u64.from(actors.liveFutures()));
+    var sum = 0u64;
+    var turn = 0u64;
+    while held.len() > 0usize {
+      let f = held.pop().unwrap();
+      let v = if turn % 2u64 == 0u64 {await a.take(f)} else {await b.take(f)};
+      sum = sum + v;
+      turn = turn + 1u64;
+    }
+    seen.got.store(sum);
+    // Warm the mailbox first, so that the second run's growth is its waiters
+    var j = 0u64;
+    while j < 200u64 {
+      let f: actors.Future[u64] = selfactor.own(j);
+      let v = await f;
+      j = j + 1u64;
+    }
+    let before = actors.messageAllocs();
+    j = 0u64;
+    while j < 200u64 {
+      let f: actors.Future[u64] = selfactor.own(j);
+      let v = await f;
+      j = j + 1u64;
+    }
+    seen.allocs.store(actors.messageAllocs() - before);
+  }
+}
+
+fn main() i32 {
+  actors.configure(actors.Options(workers: 4u32));
+  initAll();
+  {
+    let c = Counter(Source(), Dropper(), Dropper());
+    c.go();
+  }
+  finalAll();
+  expectUInt(seen.held.load(), 100u64, "every future held is counted");
+  expectUInt(seen.got.load(), 4950u64, "each future's value");
+  expect(seen.allocs.load() >= 200u64, "a waiter counted for each await of a pending future");
+  expectUInt(u64.from(actors.liveFutures()), 0u64, "every future freed");
+  done()
+}
