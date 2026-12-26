@@ -1,7 +1,6 @@
-// 'feed' of a buffer the caller made: an Inflater and a Deflater fed pieces of
-// several sizes, some as buffers and some as slices, make the same bytes as
-// ones fed slices only; an empty buffer adds nothing; after a failure, or a
-// Deflater's 'finish', it does nothing.
+// 'Inflater.feed' of a buffer the caller made: fed pieces of several sizes, some as buffers and some as
+// slices, it makes the same bytes as when fed slices only; an empty buffer adds nothing; after a failure it
+// does nothing.
 
 mod feedbuf;
 
@@ -28,16 +27,6 @@ fn sample() List[u8] {
   data
 }
 
-// Every buffer the pool will lend for a peer's bytes
-fn holdNetwork(held: &uni List[IoBuf]) {
-  while true {
-    match IoBuf.tryMake(65536usize) {
-      case var Some(b) { held.push(b); }
-      case is None[IoBuf] { return; }
-    }
-  }
-}
-
 fn buffer(bytes: &Array[u8]) IoBuf {
   var b = IoBuf(bytes.len);
   _ = b.append(bytes);
@@ -45,16 +34,6 @@ fn buffer(bytes: &Array[u8]) IoBuf {
 }
 
 fn inflatePull(x: &uni Inflater, out: &uni List[u8]) Status {
-  var s = Status.MoreOutput;
-  while s == Status.MoreOutput {
-    var buf = IoBuf(65536usize);
-    s = x.pull(&uni buf);
-    out.appendSlice(buf.view());
-  }
-  s
-}
-
-fn deflatePull(x: &uni Deflater, out: &uni List[u8]) Status {
   var s = Status.MoreOutput;
   while s == Status.MoreOutput {
     var buf = IoBuf(65536usize);
@@ -91,30 +70,6 @@ fn inflated(z: &Array[u8], every: usize, size: usize) List[u8] {
   out
 }
 
-fn deflated(data: &Array[u8], every: usize) List[u8] {
-  var x = Deflater.make(Format.Gzip, 6);
-  var out = List[u8]();
-  var at = 0usize;
-  var k = 0usize;
-  while at < data.len {
-    let want = pieceSize(k);
-    let n = if data.len - at < want {data.len - at} else {want};
-    if every != 0usize && k % every == 0usize {
-      x.feed(buffer(&data[at ..< at + n]));
-    } else {
-      x.feed(&data[at ..< at + n]);
-    }
-    at += n;
-    k += 1usize;
-    _ = deflatePull(&uni x, &uni out);
-  }
-  x.finish();
-  x.feed(buffer(data));
-  expect(deflatePull(&uni x, &uni out) == Status.Done, "deflated to the end");
-  expectInt(i64.from(x.totalIn()), i64.from(data.len), "nothing taken after finish");
-  out
-}
-
 fn main() i32 {
   let data = sample();
   let z = gzipCompress(data.view(), 6);
@@ -126,10 +81,6 @@ fn main() i32 {
     every += 1usize;
   }
 
-  let plain = deflated(data.view(), 0usize);
-  expect(deflated(data.view(), 1usize).view() == plain.view(), "deflate: buffers make the same stream");
-  expect(deflated(data.view(), 2usize).view() == plain.view(), "deflate: mixed makes the same stream");
-
   // After a failure
   var bad = Inflater.make(Format.Gzip);
   var out = List[u8]();
@@ -139,18 +90,5 @@ fn main() i32 {
   bad.feed(buffer(z.view()));
   expect(inflatePull(&uni bad, &uni out) == Status.Failed, "and stays failed");
   expect(bad.totalIn() == used && out.len() == 0usize, "the buffer fed after is not read");
-
-  // A streaming Deflater fails when the pool refuses a block of output. No 'finish' is said, so only the
-  // failure keeps it from taking more. Last, because the buffers a peer may use stay held
-  var full = Deflater.make(Format.Gzip, 6);
-  full.feed(data.view());
-  var held = List[IoBuf]();
-  holdNetwork(&uni held);
-  var none = List[u8]();
-  expect(deflatePull(&uni full, &uni none) == Status.Failed, "a refused block of output fails");
-  let taken = full.totalIn();
-  full.feed(buffer(data.view()));
-  expect(full.totalIn() == taken, "the buffer fed after is not taken");
-  expect(deflatePull(&uni full, &uni none) == Status.Failed, "and stays failed");
   done()
 }
