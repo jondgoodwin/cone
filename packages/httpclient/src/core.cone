@@ -418,13 +418,13 @@ pub struct ClientCore {
   // ---------------------------------------------------------------------------
 
   // The origin of a URL: its record, made the first time
-  fn originFor(self: &uni, u: &Url) u32 {
+  fn originFor(self: &uni, u: &uni Url) u32 {
     keyBuf.clear();
-    keyBuf.append(u.scheme.view());
+    keyBuf.append(u.scheme());
     keyBuf.append("://");
-    let v6 = u.hostKind == HostKind.Ipv6;
+    let v6 = u.hostKind() == HostKind.Ipv6;
     if v6 {keyBuf.append("[");}
-    keyBuf.append(u.host.view());
+    keyBuf.append(u.host());
     if v6 {keyBuf.append("]");}
     keyBuf.append(":");
     let port = u.effectivePort();
@@ -454,7 +454,7 @@ pub struct ClientCore {
     }
     useClock = useClock + 1u64;
     let dk = keyBuf.clone();
-    let h = origins.add(Origin(key: key, secure: secure, host: u.host.clone(),
+    let h = origins.add(Origin(key: key, secure: secure, host: String.from(u.host()),
       port: port, queue: PriorityQueue[FetchKey, WaitRef](), wlive: 0u32, idle: List[u32](), shared: List[u32](),
       open: 0u32, connecting: 0u32, undecided: 0u32, h2: !secure && priorKnowledge,
       h3Port: if prior {port} else {0u16}, h3Until: if prior {forever()} else {Instant()}, h3Prior: prior,
@@ -581,7 +581,7 @@ pub struct ClientCore {
       u <-> f0.url;
       f0.origin
     };
-    let oi = self.originFor(&u);
+    let oi = self.originFor(&uni u);
     let f = match fetches.borrowUniAt(fi) {case let Some(v) {v} case is None {panic("unwrap of None")}};
     f.url <-> u;
     f.origin = oi;
@@ -1027,7 +1027,7 @@ pub struct ClientCore {
   pub fn urlOf(self: &, id: FetchId) String {
     let fi = self.fetchIndex(id);
     if fi == noEntry {return String();}
-    (fetches.borrowAt(fi).unwrap()).url.text()
+    String.from((fetches.borrowAt(fi).unwrap()).url.text())
   }
 
   /// Connection pc's room or its taking requests has changed (a host whose connections tell it so): the
@@ -1431,9 +1431,25 @@ pub struct ClientCore {
       f.headers.remove("Proxy-Authorization");
       f.headers.remove("Cookie");
     }
-    if !next.hasFragment && f.url.hasFragment {
-      next.fragment = f.url.fragment.clone();
-      next.hasFragment = true;
+    // A redirect that carries no fragment keeps the request's (RFC 9110, 10.2.2): '#' and it, resolved against
+    // the target (a URL's own fragment always resolves)
+    var bare = true;
+    match next.fragment() {
+      case let Some(own) {bare = false;}
+      else {}
+    }
+    if bare {
+      match f.url.fragment() {
+        case let Some(kept) {
+          var ref = String.from("#");
+          ref.append(kept);
+          match next.resolve(ref.view()) {
+            case let Ok(t) {next = t;}
+            case let Err(x) {}
+          }
+        }
+        else {}
+      }
     }
     f.url = next;
     f.hasHead = false;
@@ -2165,7 +2181,7 @@ pub struct ClientCore {
       let target = f.url.target();
       let authority = f.url.authority();
       f.head = RequestHead.make(f.methodName(), target.view(), authority.view());
-      f.head.scheme = f.url.scheme.clone();
+      f.head.scheme = String.from(f.url.scheme());
       f.head.headers = f.headers.clone();
       f.hasHead = true;
     }
