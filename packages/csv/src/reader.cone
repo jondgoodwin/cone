@@ -115,6 +115,11 @@ pub struct Reader['a] {
     // bytes: a byte of it at 'p' is at 'base + (p - run)'
     var run = self.pos;
     var base = self.tbl.bytes.len();
+    // Where the fields end, held here and added to the table a batch at a time: 'push' is not
+    // inline, so a push for each field is a call for each field
+    var ends: Array[u32, 16] = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+                                0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32];
+    var held = 0usize;
     // Where the scan is, written to 'pos' when the record ends or fails
     var p = self.pos;
     while true {
@@ -147,8 +152,7 @@ pub struct Reader['a] {
           return 2u8;
         }
         self.tbl.bytes.appendSlice(&src[segStart..<p]);
-        self.tbl.quoted.push(u32.from(self.tbl.ends.len()));
-        self.tbl.ends.push(u32.from(self.tbl.bytes.len()));
+        self.tbl.quoted.push(u32.from(self.tbl.ends.len() + held));
         p = p + 1usize;
         // What follows the closing quote starts the next run, after the field's bytes
         run = p;
@@ -177,12 +181,19 @@ pub struct Reader['a] {
           high = high | c;
           p = p + 1usize;
         }
-        self.tbl.ends.push(u32.from(base + (p - run)));
+      }
+      // The field ends here; after a quoted field 'p' is 'run', and 'base' the bytes' length
+      ends[held] = u32.from(base + (p - run));
+      held = held + 1usize;
+      if held == 16usize {
+        self.tbl.ends.appendSlice(&ends[0usize ..< held]);
+        held = 0usize;
       }
       // At the end of the text, a delimiter or a line end
       if p >= n || src[p] != delim { break; }
       p = p + 1usize;
     }
+    self.tbl.ends.appendSlice(&ends[0usize ..< held]);
     // The last run, which stops short of the line end, and the byte after the last field
     self.tbl.bytes.appendSlice(&src[run..<p]);
     self.tbl.bytes.push(0u8);
