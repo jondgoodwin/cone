@@ -34,7 +34,7 @@ import time use Instant, Duration;
 import sync use Channel, Sender, Receiver;
 import collections use List, String, AnyError;
 import iobuf use IoBuf;
-import iocore use SocketAddr, Cause, CancelGroup;
+import iocore use SocketAddr, Cause, CancelGroup, KeepAlive;
 import http use *;
 import httpclient use Request, Response;
 import tls;
@@ -43,6 +43,12 @@ import aio use IoLimits;
 import actorhttp use HttpClient, Server, ServerConfig, HttpRoutes, HttpHandler, HttpRequest, HttpResponse, FetchError;
 import stages use PieceItem;
 import cancelgroups use Cancelled;
+
+// The server's TCP keepalive, 1 s where the default is 15 s. macOS can lose a reset whose connection still has data on
+// its way, and the server then learns of it from its first probe, which 'every buffer home' waits for
+fn quickProbes() KeepAlive {
+  KeepAlive(Duration.fromSeconds(1i64), Duration.fromSeconds(1i64), 3u32, Duration.fromSeconds(30i64))
+}
 
 fn yes(b: bool) &str {if b {"yes"} else {"NO"}}
 
@@ -626,12 +632,14 @@ fn main() i32 {
     let certFile = certs("server.pem");
     let keyFile = certs("server.key");
     var cfg1 = ServerConfig.make().routes(HttpRoutes.make().respond("", "/", &makeHandler));
+    cfg1.conn.keepAlive = quickProbes();
     cfg1.maxBody = 16777216usize;
     let plain = Acceptor(Server.none());
     plain.open(cfg1, ptx.clone());
     let port = prx.recv() || 0u16;
     var cfg2 = ServerConfig.make().secure(tls.ServerConfig.make(&certFile, &keyFile)).offerHttp2()
       .routes(HttpRoutes.make().respond("", "/", &makeHandler));
+    cfg2.conn.keepAlive = quickProbes();
     cfg2.maxBody = 16777216usize;
     let secure = Acceptor(Server.none());
     secure.open(cfg2, ptx.clone());
