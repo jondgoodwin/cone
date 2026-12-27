@@ -1,6 +1,6 @@
 """Check the declarations in ../src/*.cone against LLVM-C's own headers.
 
-    python check_headers.py [<llvm include folder>]        (default C:/LLVM/23/include, or /usr/lib/llvm-23/include)
+    python check_headers.py [<llvm include folder>]        (default C:/LLVM/23/include, /usr/lib/llvm-23/include or Homebrew's)
 
 For every `fn Name(...)` in an extern block of src/*.cone the header must declare LLVMName with the same
 number of parameters, each of the Cone type its C type maps to (the rules are in map_type below, written
@@ -22,7 +22,7 @@ SRC = os.path.join(HERE, "..", "src")
 def include_folder():
     if len(sys.argv) > 1:
         return sys.argv[1]
-    for candidate in ("C:/LLVM/23/include", "/usr/lib/llvm-23/include"):
+    for candidate in ("C:/LLVM/23/include", "/usr/lib/llvm-23/include", "/opt/homebrew/opt/llvm/include"):
         if os.path.isdir(candidate):
             return candidate
     sys.exit("no LLVM include folder: pass llvm-c's parent folder")

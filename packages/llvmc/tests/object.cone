@@ -2,10 +2,10 @@
 // with a branch and a phi; sumto, a loop; classify, a switch), verified, and printed. Then the module
 // goes to a TargetMachine for the host triple, which writes it as an object file, and as a memory buffer:
 // the two must hold the same bytes. The object's code is then run: its symbol table (COFF on
-// Windows, ELF on Linux) says where each function begins, the file is copied into executable memory
-// (these four are leaves, so their code has no relocations to apply: the test checks there are none),
-// and each is called through a C function reference. That is what a linker would have put in an
-// executable, and the answers are checked against the arithmetic.
+// Windows, ELF on Linux, Mach-O on macOS) says where each function begins, the file is copied into
+// executable memory (these four are leaves, so their code has no relocations to apply: the test checks
+// there are none), and each is called through a C function reference. That is what a linker would have
+// put in an executable, and the answers are checked against the arithmetic.
 
 mod object;
 
@@ -17,6 +17,10 @@ import llvmc;
 extern {
   fn @c(system) VirtualAlloc(addr: *u8, size: usize, kind: u32, protect: u32) *u8;
   fn @c mmap(addr: *u8, size: usize, protect: i32, flags: i32, fd: i32, offset: i64) *u8;
+  #if #os == .macos {
+    fn @c mprotect(addr: *u8, size: usize, protect: i32) i32;
+    fn @c sys_icache_invalidate(addr: *u8, size: usize);
+  }
 }
 
 fn expect(ok: bool, label: &str) {
@@ -174,6 +178,41 @@ fn codeOffset(obj: *u8, name: &str) usize trust {
       }
       i = i + 1usize + usize.from(obj[s + 17usize]);
     }
+  } #elif #os == .macos {
+    // Mach-O: a 32-byte header, then the load commands. The segment command (0x19) holds the 80-byte
+    // section headers, and the symbol-table command (2) says where the 16-byte symbols and the names
+    // are. A C name has a '_' before it here
+    var sections = 0usize;
+    var symbols = 0usize;
+    var count = 0usize;
+    var strings = 0usize;
+    var command = 32usize;
+    var c = 0usize;
+    while c < le32(obj, 16usize) {
+      let kind = le32(obj, command);
+      if kind == 0x19usize {
+        sections = command + 72usize;
+      } else if kind == 2usize {
+        symbols = le32(obj, command + 8usize);
+        count = le32(obj, command + 12usize);
+        strings = le32(obj, command + 16usize);
+      }
+      command = command + le32(obj, command + 4usize);
+      c = c + 1usize;
+    }
+    var i = 0usize;
+    while i < count {
+      let s = symbols + i * 16usize;
+      let nameAt = strings + le32(obj, s);
+      let section = usize.from(obj[s + 5usize]);
+      if section > 0usize && obj[nameAt] == 95u8 && nameIs(obj, nameAt + 1usize, name, false) {
+        let header = sections + (section - 1usize) * 80usize;
+        if le32(obj, header + 60usize) == 0usize {
+          found = le32(obj, header + 48usize) + le64(obj, s + 8usize) - le64(obj, header + 32usize);
+        }
+      }
+      i = i + 1usize;
+    }
   } #else {
     // ELF64: section headers at e_shoff; the symbol table is the section of type 2
     let shoff = le64(obj, 0x28usize);
@@ -222,11 +261,19 @@ fn executableCopy(obj: *u8, size: usize) *u8 trust {
   var block: *u8 = null;
   #if #os == .windows {
     block = VirtualAlloc(null, size, 0x3000u32, 0x40u32);          // commit and reserve, execute-read-write
+  } #elif #os == .macos {
+    block = mmap(null, size, 3i32, 0x1002i32, 0i32 - 1i32, 0i64);  // read-write, private, anonymous
   } #else {
     block = mmap(null, size, 7i32, 0x22i32, 0i32 - 1i32, 0i64);    // read-write-execute, private, anonymous
   }
   if block != null {
     libc.memcpy(block, obj, size);
+    #if #os == .macos {
+      // Apple silicon has no page both writable and executable, and its instruction cache is not told
+      // of a write
+      expect(mprotect(block, size, 5i32) == 0i32, "the copy made executable");
+      sys_icache_invalidate(block, size);
+    }
   }
   block
 }
@@ -253,6 +300,11 @@ fn main() i32 trust {
   }
   let text = llvmc.moduleToString(m);
   print <- text.view();
+
+  // The switch stays compares: for some machines (AArch64) LLVM would make a table of its answers, whose
+  // address the code can have only by a relocation
+  llvmc.AddAttributeAtIndex(llvmc.GetNamedFunction(m, "classify"), llvmc.AttributeFunctionIndex,
+    llvmc.CreateStringAttribute(ctx, llvmc.bytesOf("no-jump-tables"), 14u32, llvmc.bytesOf("true"), 4u32));
 
   // A machine for the host, and the module laid out for it
   let triple = llvmc.defaultTargetTriple();
