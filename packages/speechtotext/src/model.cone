@@ -301,7 +301,7 @@ pub struct Parakeet {
     match st.floats(bytes, "mel.window") { case var Some(w) { window = w; } case is None {} }
     match st.floats(bytes, "mel.fb") { case var Some(w) { fb = w; } case is None {} }
     var Some(frontend) = Frontend.make(window.view(), fb.view()) else {
-      return Err[Parakeet, SpeechToTextError](SpeechToTextError(String.from("speechtotext: the model has no mel.window and mel.fb of 400 and 128 x 257")));
+      return refused(String.from("speechtotext: the model has no mel.window and mel.fb of 400 and 128 x 257"));
     };
     // the matrices, placed in buffers; everything else into 'small'
     var specs = List[Spec]();
@@ -318,14 +318,14 @@ pub struct Parakeet {
           let name = ti.name.view();
           if name == "dec.embed" {
             if ti.dtype != ST_F32 || ti.shape.len() != 2usize || ti.rows() != N_TOKENS || ti.cols() != PRED {
-              return Err[Parakeet, SpeechToTextError](SpeechToTextError(String.from("speechtotext: dec.embed is not an F32 matrix of 1025 x 640")));
+              return refused(String.from("speechtotext: dec.embed is not an F32 matrix of 1025 x 640"));
             }
             embedBegin = ti.begin;
             haveEmbed = true;
           } else if name == "mel.window" || name == "mel.fb" {
           } else if isMatrix(name) {
             if ti.shape.len() != 2usize || (ti.dtype != ST_F32 && ti.dtype != ST_F16) {
-              return Err[Parakeet, SpeechToTextError](SpeechToTextError(describe("speechtotext: tensor ", name, " is not an F32 or F16 matrix")));
+              return refused(describe("speechtotext: tensor ", name, " is not an F32 or F16 matrix"));
             }
             var q = QTYPE_F32;
             if ti.dtype == ST_F16 { q = QTYPE_F16; }
@@ -333,7 +333,7 @@ pub struct Parakeet {
             specNames.push(ti.name.clone());
           } else {
             if ti.dtype != ST_F32 {
-              return Err[Parakeet, SpeechToTextError](SpeechToTextError(describe("speechtotext: tensor ", name, " must be F32 (a small tensor)")));
+              return refused(describe("speechtotext: tensor ", name, " must be F32 (a small tensor)"));
             }
             smallNames.push(ti.name.clone());
             smallOffs.push(smallWords.len());
@@ -346,7 +346,7 @@ pub struct Parakeet {
       }
       t = t + 1usize;
     }
-    if !haveEmbed { return Err[Parakeet, SpeechToTextError](SpeechToTextError(String.from("speechtotext: the model has no dec.embed"))); }
+    if !haveEmbed { return refused(String.from("speechtotext: the model has no dec.embed")); }
     // plan the weight buffers
     var sizes = List[u64]();
     {
@@ -373,7 +373,7 @@ pub struct Parakeet {
     var b = 0usize;
     while b < sizes.len() {
       let buf = device.createBuffer(alignUp(*sizes[b], 4u64), BUFFER_USAGE);
-      if !buf.isValid() { return Err[Parakeet, SpeechToTextError](SpeechToTextError(String.from("speechtotext: the GPU could not make a weights buffer (out of memory?)"))); }
+      if !buf.isValid() { return refused(String.from("speechtotext: the GPU could not make a weights buffer (out of memory?)")); }
       weightBytes = weightBytes + alignUp(*sizes[b], 4u64);
       resident.push(buf);
       b = b + 1usize;
@@ -399,12 +399,12 @@ pub struct Parakeet {
     while k < 8usize { addZeroed(device, &uni resident, PRED); k = k + 1usize; }
     var r = 0usize;
     while r < resident.len() {
-      if !resident[r].isValid() { return Err[Parakeet, SpeechToTextError](SpeechToTextError(String.from("speechtotext: the GPU could not make a buffer (out of memory?)"))); }
+      if !resident[r].isValid() { return refused(String.from("speechtotext: the GPU could not make a buffer (out of memory?)")); }
       r = r + 1usize;
     }
     let kernels = Kernels.make(device);
     let sk = SpeechKernels.make(device);
-    if !kernels.isValid() || !sk.isValid() { return Err[Parakeet, SpeechToTextError](SpeechToTextError(String.from("speechtotext: the kernels could not be made on this device"))); }
+    if !kernels.isValid() || !sk.isValid() { return refused(String.from("speechtotext: the kernels could not be made on this device")); }
 
     // the references
     var err = String();
@@ -466,12 +466,12 @@ pub struct Parakeet {
     let jointOutBias = smallRef(&smallNames, &smallOffs, "", "joint.out.bias", &uni err);
     let lstmBias0 = smallRef(&smallNames, &smallOffs, "", "dec.lstm0.bias", &uni err);
     let lstmBias1 = smallRef(&smallNames, &smallOffs, "", "dec.lstm1.bias", &uni err);
-    if err.len() > 0usize { return Err[Parakeet, SpeechToTextError](SpeechToTextError(err)); }
+    if err.len() > 0usize { return refused(err); }
     // shapes the kernels assume
     if layers[0usize].ff1a.rows != D_FF || layers[0usize].ff1a.cols != D_MODEL || subOut.rows != D_MODEL || subOut.cols != SUB_CH * SUB_F
       || jointOut.rows != N_TOKENS + N_DUR || jointOut.cols != PRED || lstmIh0.rows != 4usize * PRED
       || jointEnc.rows != PRED || jointEnc.cols != D_MODEL {
-      return Err[Parakeet, SpeechToTextError](SpeechToTextError(String.from("speechtotext: the model's tensors do not have the shapes of parakeet-tdt-0.6b-v2")));
+      return refused(String.from("speechtotext: the model's tensors do not have the shapes of parakeet-tdt-0.6b-v2"));
     }
     let nres = resident.len();
     let timings = Timings(0i64, 0i64, 0i64, 0u64, 0u64, 0i64);
@@ -537,6 +537,13 @@ pub struct Run {
   pub steps: List[Step];
   /// The front end's features.
   pub features: Features;
+}
+
+// Why the model could not be opened, as 'placed' answers it. A function, because in a debug build every
+// 'Err[Parakeet, ...]' written in 'placed' itself keeps room for a whole Parakeet in its frame until it returns, and
+// ten of them ran the Windows main thread's 1 MB stack out (voicechat's 'pipeline' test)
+fn refused(reason: String) Result[Parakeet, SpeechToTextError] {
+  Err[Parakeet, SpeechToTextError](SpeechToTextError(reason))
 }
 
 fn addZeroed(device: &uni Device, resident: &uni List[Buffer], count: usize) u32 {
