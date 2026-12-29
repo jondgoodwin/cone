@@ -1,0 +1,94 @@
+// A large value returned is made in the caller's slot, not in one of its own
+// that is copied there (generation.md, "Large aggregates"). Each function here
+// returns more than once, and each return's value is read back whole; the
+// checks hold which are made in place.
+
+mod struct_return_in_place;
+
+import stdio use *;
+
+struct Wide {
+  a: Array[i64, 40];
+  n: i64;
+}
+
+struct Held {
+  w: Wide;
+  id: i64;
+  fn final(self: &uni) { printStr("final "); printInt(id); printStr("\n"); }
+}
+
+fn sum(w: &Wide) i64 {
+  var s = w.n;
+  var i = 0usize;
+  while i < 40usize { s = s + w.a[i]; i = i + 1usize; }
+  s
+}
+
+fn make(n: i64) Wide { Wide(Array[i64, 40]() <- fill n, n) }
+
+// Calls: each fills the caller's slot itself
+fn passOn(n: i64) Wide {
+  if n == 1i64 { return make(100i64); }
+  if n == 2i64 { return make(200i64); }
+  make(n)
+}
+
+// Failures of a large 'Result', by hand and by '?'
+fn tried(n: i64) Result[Wide, i64] {
+  if n == 1i64 { return Err[Wide, i64](-1i64); }
+  if n == 2i64 { return Err[Wide, i64](-2i64); }
+  Ok[Wide, i64](make(n))
+}
+fn through(n: i64) Result[Wide, i64] {
+  var w = tried(n)?;
+  w.n = w.n + 1i64;
+  Ok[Wide, i64](w)
+}
+
+// Variables of its own keep their storage, one each, for a debugger to read
+fn named(n: i64) Wide {
+  let one = make(n);
+  var two = one;
+  two.n = 5i64;
+  two
+}
+
+// The value returned is made from one the caller's variable still holds
+fn grown(w: &Wide) Wide {
+  if w.n > 1000i64 { return *w; }
+  Wide(w.a, w.n + sum(w))
+}
+
+// Finalizers run between the making of the value and the return
+fn held(n: i64) Held {
+  let first = Held(make(n), n);
+  if n == 1i64 { return Held(make(first.id + 10i64), 11i64); }
+  Held(make(sum(&first.w)), first.id + 20i64)
+}
+
+fn main() i32 {
+  printInt(sum(&passOn(1i64))); printStr(" "); printInt(sum(&passOn(2i64))); printStr(" "); printInt(sum(&passOn(3i64))); printStr("\n");
+  var i = 1i64;
+  while i < 4i64 {
+    match through(i) {
+      case let Ok(w) { printStr("ok "); printInt(sum(&w)); printStr("\n"); }
+      case let Err(e) { printStr("err "); printInt(e); printStr("\n"); }
+    }
+    i = i + 1i64;
+  }
+  printInt(sum(&named(3i64))); printStr("\n");
+  var w = make(1i64);
+  w = grown(&w);
+  printInt(sum(&w)); printStr("\n");
+  w = grown(&w);
+  printInt(sum(&w)); printStr("\n");
+  w.n = 5000i64;
+  w = grown(&w);
+  printInt(sum(&w)); printStr("\n");
+  let h = held(1i64);
+  printStr("h "); printInt(h.id); printStr(" "); printInt(sum(&h.w)); printStr("\n");
+  let k = held(2i64);
+  printStr("k "); printInt(k.id); printStr(" "); printInt(sum(&k.w)); printStr("\n");
+  0
+}

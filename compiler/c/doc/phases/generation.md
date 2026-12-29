@@ -1565,6 +1565,17 @@ The rewrite:
 - a `store` and a `ret` copy from the home; a null constant is a `memset`, a
   struct constant stored field by field, any other array constant copied from
   a private constant of it;
+- **a returned value is made in the caller's slot** where its home is a slot
+  used in the returning block alone, and only to make it
+  (`genlAggReturnsInPlace`, once the function is rewritten): the slot and the
+  copy go. A home whose address a call was given, or that another block uses, is
+  copied as before, and so is a variable a debugger is told of, which it reads
+  from storage of its own. **Why:** a debug build shares no
+  slots, so every `return` of a function kept one of the result's size for the
+  whole call. Ten early `return Err`s of a 37 KB `Result` held 300 KB, and
+  overflowed the 1 MB stack of a Windows program's main thread (29 December
+  2026). Nothing can tell: the caller reads its slot only once the function
+  returns, and passes one nothing else holds;
 - **a function taking one takes a pointer** (`genlAggByPtr`, a smaller one
   too: "Lending a place to a call", below), and **one returning one fills a
   slot its caller passes first** (`sret`), as clang's Win64 convention does

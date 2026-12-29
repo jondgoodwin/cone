@@ -543,6 +543,40 @@ excludes = [
   "phi %Big",
 ]
 
+# Each 'return' of a large value makes it in the caller's slot, not in a slot of
+# its own copied there (generation.md, "Large aggregates"): a debug build shares
+# no slots, so ten returns of a 37 KB 'Result' held 300 KB of stack. A run,
+# because the value must still be whole where it is made from what the caller
+# holds ('w = grown(&w)') and where finalizers run before the return; both
+# builds. The checks pin a call, a literal and a failure made in place.
+[scenario.struct_return_in_place]
+category = "run"
+description = "A returned value of more than 64 bytes is made in the caller's slot: a call's result, a literal, an 'Err', from several returns; made from a variable the caller assigns it to, and with finalizers run before the return"
+tags = ["genllvm", "runtime"]
+
+[[scenario.struct_return_in_place.run]]
+name = "release"
+options = []
+
+[[scenario.struct_return_in_place.run]]
+name = "debug"
+options = ["--debug"]
+
+[[scenario.struct_return_in_place.check]]
+name = "each-return-is-made-in-the-callers-slot"
+target = "preir"
+contains = [
+  "call void @make(ptr noalias sret(%Wide) %sret, i64 100)",
+  "call void @make(ptr noalias sret(%Wide) %sret, i64 200)",
+  "getelementptr %Err, ptr %sret, i32 0, i32 1",
+  "getelementptr %Wide, ptr %sret, i32 0, i32 1",
+]
+
+[[scenario.struct_return_in_place.check]]
+name = "a-variable-keeps-its-own-storage-for-a-debugger"
+target = "preir"
+excludes = ["#dbg_declare(ptr %sret"]
+
 # A Cone function's aggregate result of 64 bytes or less returns in registers
 # or through its caller's slot, never one register per field (generation.md,
 # "Large aggregates"). A run, because each result must arrive whole: every

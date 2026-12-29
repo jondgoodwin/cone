@@ -26,7 +26,9 @@
  *   into it;
  * - an 'extractvalue' is the part's address within its aggregate's home: a
  *   load of a part that is not large, the address itself of one that is;
- * - a store, and a return, copies from the value's home;
+ * - a store, and a return, copies from the value's home, but a home used only
+ *   to make the value returned is the caller's slot itself
+ *   (genlAggReturnsInPlace);
  * - a phi gets a slot, copied into at the end of each predecessor; a select
  *   chooses between two homes;
  * - a function taking a large value takes a pointer, which it only reads;
@@ -1566,6 +1568,137 @@ static void genlAggPhis(GenlAggFn *st) {
     }
 }
 
+// ---- A returned value, built where its caller wants it --------------------------
+
+// Is 'call' LLVM's own function 'name' ("llvm.memcpy")?
+static int genlAggIsNamed(LLVMValueRef call, const char *name) {
+    LLVMValueRef callee = LLVMIsACallInst(call) ? LLVMGetCalledValue(call) : NULL;
+    return callee && LLVMIsAFunction(callee)
+        && LLVMGetIntrinsicID(callee) == LLVMLookupIntrinsicID(name, strlen(name));
+}
+
+// Is every use of the address 'addr' one of the instructions in 'before' (or
+// 'copy' itself), each only reading or filling what is there: a load, a store
+// to it, a copy or a clearing, the result slot of a call, or the address of a
+// part used so? Then nothing else holds the address
+static int genlAggOnlyFilled(LLVMValueRef addr, LLVMValueRef copy, GenlAggHomes *before) {
+    for (LLVMUseRef use = LLVMGetFirstUse(addr); use; use = LLVMGetNextUse(use)) {
+        LLVMValueRef user = LLVMGetUser(use);
+        if (user == copy)
+            continue;
+        if (!LLVMIsAInstruction(user) || !genlAggFind(before, user)->key)
+            return 0;
+        if (LLVMIsALoadInst(user)) {
+            if (LLVMGetVolatile(user))
+                return 0;
+        }
+        else if (LLVMIsAStoreInst(user)) {
+            if (LLVMGetOperand(user, 0) == addr || LLVMGetVolatile(user))
+                return 0;
+        }
+        else if (LLVMIsAGetElementPtrInst(user)) {
+            if (!genlAggOnlyFilled(user, copy, before))
+                return 0;
+        }
+        else if (LLVMIsACallInst(user)) {
+            if (genlAggIsNamed(user, "llvm.memcpy") || genlAggIsNamed(user, "llvm.memset"))
+                continue;
+            // The result slot, and no argument beside
+            unsigned sret = LLVMGetEnumAttributeKindForName("sret", 4);
+            if (LLVMGetOperand(user, 0) != addr || !LLVMGetCallSiteEnumAttribute(user, 1, sret))
+                return 0;
+            unsigned nargs = LLVMGetNumArgOperands(user);
+            for (unsigned i = 1; i < nargs; ++i) {
+                if (LLVMGetOperand(user, i) == addr)
+                    return 0;
+            }
+        }
+        else
+            return 0;
+    }
+    return 1;
+}
+
+// The storage of each variable a debugger is told of. A debug record is no use
+// of what it names, so nothing else says so
+static void genlAggDeclared(LLVMValueRef fn, GenlAggHomes *declared) {
+    for (LLVMBasicBlockRef blk = LLVMGetFirstBasicBlock(fn); blk; blk = LLVMGetNextBasicBlock(blk)) {
+        for (LLVMValueRef inst = LLVMGetFirstInstruction(blk); inst; inst = LLVMGetNextInstruction(inst)) {
+            for (LLVMDbgRecordRef rec = LLVMGetFirstDbgRecord(inst); rec; rec = LLVMGetNextDbgRecord(rec)) {
+                LLVMValueRef var = LLVMDbgRecordGetKind(rec) == LLVMDbgRecordLabel
+                    ? NULL : LLVMDbgVariableRecordGetValue(rec, 0);
+                if (var)
+                    genlAggPut(declared, var, NULL, 0, 0);
+            }
+        }
+    }
+}
+
+// A return copies its value from its home into the slot the caller passed.
+// Where that home is a slot of this function's own, used in the returning
+// block alone and only to make the value, the value is made in the caller's
+// slot instead, and the home and the copy go. A variable a debugger is told
+// of keeps its own storage, which it reads anywhere in the function. Each 'return' of a large value
+// otherwise keeps a slot of its size in the frame, all of them at once in a
+// debug build, where LLVM shares no slots: ten early returns of a 37 KB
+// 'Result' held 300 KB of a 1 MB stack.
+//
+// Nothing can tell: the caller's slot is written nowhere else on the way to
+// this return (every write of it is in a block that returns, and the copy is
+// the first in this one), and the caller reads it only once we return.
+static void genlAggReturnsInPlace(GenlAggFn *st) {
+    GenState *gen = st->gen;
+    LLVMTypeRef type = LLVMGetTypeAttributeValue(
+        LLVMGetEnumAttributeAtIndex(st->fn, 1, LLVMGetEnumAttributeKindForName("sret", 4)));
+    GenlAggHomes declared;
+    declared.mask = 63;
+    declared.used = 0;
+    declared.slots = (GenlAggHome *)calloc(64, sizeof(GenlAggHome));
+    genlAggDeclared(st->fn, &declared);
+    for (LLVMBasicBlockRef blk = LLVMGetFirstBasicBlock(st->fn); blk; blk = LLVMGetNextBasicBlock(blk)) {
+        LLVMValueRef term = LLVMGetBasicBlockTerminator(blk);
+        if (!term || !LLVMIsAReturnInst(term))
+            continue;
+        // Again while there is one, since the home may itself be a copy of another
+        int moved = 1;
+        while (moved) {
+            moved = 0;
+            GenlAggHomes before;
+            before.mask = 63;
+            before.used = 0;
+            before.slots = (GenlAggHome *)calloc(64, sizeof(GenlAggHome));
+            // The first use of the caller's slot, and what comes before it
+            LLVMValueRef copy = LLVMGetFirstInstruction(blk);
+            for (; copy; copy = LLVMGetNextInstruction(copy)) {
+                int nops = LLVMGetNumOperands(copy);
+                int uses = 0;
+                for (int op = 0; op < nops && !uses; ++op)
+                    uses = LLVMGetOperand(copy, op) == st->sret;
+                if (uses)
+                    break;
+                genlAggPut(&before, copy, NULL, 0, 0);
+            }
+            if (copy && genlAggIsNamed(copy, "llvm.memcpy") && LLVMGetOperand(copy, 0) == st->sret) {
+                LLVMValueRef home = LLVMGetOperand(copy, 1);
+                LLVMValueRef size = LLVMGetOperand(copy, 2);
+                if (LLVMIsAAllocaInst(home) && !genlAggFind(&declared, home)->key && LLVMIsAConstantInt(size)
+                        && LLVMConstIntGetZExtValue(size) == LLVMStoreSizeOfType(gen->datalayout, type)
+                        && LLVMABISizeOfType(gen->datalayout, LLVMGetAllocatedType(home))
+                            <= LLVMABISizeOfType(gen->datalayout, type)
+                        && LLVMGetAlignment(home) <= genlAggAlignOf(gen, type)
+                        && genlAggOnlyFilled(home, copy, &before)) {
+                    LLVMInstructionEraseFromParent(copy);
+                    LLVMReplaceAllUsesWith(home, st->sret);
+                    LLVMInstructionEraseFromParent(home);
+                    moved = 1;
+                }
+            }
+            free(before.slots);
+        }
+    }
+    free(declared.slots);
+}
+
 // ---- Each function ------------------------------------------------------------
 
 // The function's blocks, those reached from its entry first, in reverse
@@ -1716,6 +1849,8 @@ static void genlAggFn(GenState *gen, LLVMValueRef fn, GenlRetClass retclass, Gen
         }
     }
     free(erased.slots);
+    if (retclass == GenlRetLarge)
+        genlAggReturnsInPlace(&st);
     free(st.retslots.slots);
     free(st.loads);
     free(st.dead);
