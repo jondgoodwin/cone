@@ -1,0 +1,126 @@
+// A float record (row 1745): a struct whose fields are all f32 or f64, or such records, with no padding between or
+// after them, is offered to the format once, as its memory (Serializer.floatBlock, Deserializer.floatBlockInto).
+// Where the format declines, as both defaults do and as 'Offered' does here, the record is walked.
+// Checked by hand against the declarations: Point is two f32 (8 bytes), Line two Points (16), Wide an f64 and two f32
+// (16). Gap has 4 bytes of padding after its f32 and Tail 4 after its f32 at the end, Count holds an integer, so those
+// three are never offered. Made declares an init, which a walk that builds a value field by name does not run either,
+// so it is a float record; Parting declares a 'final', which would run on a value made to be read into, so it is
+// offered when written and walked when read.
+
+mod meta_serialize_float_record;
+
+import stdio use *;
+
+struct Point is Serialize, Deserialize[Point] { pub x: f32; pub y: f32; }
+struct Line is Serialize, Deserialize[Line] { pub a: Point; pub b: Point; }
+struct Wide is Serialize, Deserialize[Wide] { pub a: f64; pub b: f32; pub c: f32; }
+struct Gap is Serialize, Deserialize[Gap] { pub a: f32; pub b: f64; }
+struct Tail is Serialize, Deserialize[Tail] { pub a: f64; pub b: f32; }
+struct Count is Serialize, Deserialize[Count] { pub x: f32; pub n: u32; }
+struct Made is Serialize, Deserialize[Made] {
+  pub x: f32;
+
+  pub fn init(self: &new, v: f32) { *self = Made(x: v); print <- "init\n"; }
+}
+struct Parting is Serialize, Deserialize[Parting] {
+  pub x: f32;
+
+  pub fn final(self: &uni) { print <- "final\n"; }
+}
+
+// Says what it is offered and declines it, so the walk follows
+struct Offered is Serializer {
+  pub n: usize;
+
+  pub fn floatBlock(self: &uni, bytes: &Array[u8]) bool { print <- "  offered ", bytes.len, "\n"; false }
+  pub fn boolean(self: &uni, b: bool) { }
+  pub fn int(self: &uni, n: i64) { }
+  pub fn uint(self: &uni, n: u64) { print <- "  uint ", n, "\n"; }
+  pub fn float(self: &uni, x: f64) { print <- "  float ", x, "\n"; }
+  pub fn text(self: &uni, s: &str) { }
+  pub fn bytes(self: &uni, b: &Array[u8]) { }
+  pub fn none(self: &uni) { }
+  pub fn beginSeq(self: &uni, len: usize) { }
+  pub fn endSeq(self: &uni) { }
+  pub fn beginMap(self: &uni, len: usize) { }
+  pub fn mapKey(self: &uni) { }
+  pub fn mapValue(self: &uni) { }
+  pub fn endMap(self: &uni) { }
+  pub fn beginRecord(self: &uni, typeName: &str, len: usize) { }
+  pub fn field(self: &uni, name: &str, index: usize) { }
+  pub fn endRecord(self: &uni) { }
+  pub fn unitVariant(self: &uni, enumName: &str, index: u32, name: &str) { }
+  pub fn beginVariant(self: &uni, enumName: &str, index: u32, name: &str, len: usize) { }
+  pub fn endVariant(self: &uni) { }
+}
+
+// Says when it is offered a record to fill, and fills it or declines. A walked read is refused at beginRecord.
+struct Filling is Deserializer {
+  pub take: bool;
+
+  fn no[V](self: &) Result[V, DataError] { Err[V, DataError](DataError.syntax("walked")) }
+
+  pub fn floatBlockInto(self: &uni, out: &uni Array[u8]) Result[bool, DataError] {
+    print <- "  offered ", out.len, "\n";
+    Ok[bool, DataError](self.take)
+  }
+  pub fn readBool(self: &uni) Result[bool, DataError] { self.no[bool]() }
+  pub fn readInt(self: &uni) Result[i64, DataError] { self.no[i64]() }
+  pub fn readUInt(self: &uni) Result[u64, DataError] { self.no[u64]() }
+  pub fn readFloat(self: &uni) Result[f64, DataError] { self.no[f64]() }
+  pub fn readTextInto(self: &uni, out: &uni TextOut) Result[void, DataError] { self.no[void]() }
+  pub fn matchField(self: &uni, names: &<FieldNames) Result[usize, DataError] { self.no[usize]() }
+  pub fn readNone(self: &uni) Result[bool, DataError] { self.no[bool]() }
+  pub fn beginSeq(self: &uni) Result[void, DataError] { self.no[void]() }
+  pub fn nextElement(self: &uni) Result[bool, DataError] { self.no[bool]() }
+  pub fn beginMap(self: &uni) Result[void, DataError] { self.no[void]() }
+  pub fn nextEntry(self: &uni) Result[bool, DataError] { self.no[bool]() }
+  pub fn beginRecord(self: &uni, typeName: &str) Result[void, DataError] { self.no[void]() }
+  pub fn nextField(self: &uni) Result[FieldKey, DataError] { self.no[FieldKey]() }
+  pub fn beginVariant(self: &uni) Result[FieldKey, DataError] { self.no[FieldKey]() }
+  pub fn matchVariant(self: &uni, names: &<VariantNames) Result[usize, DataError] { self.no[usize]() }
+  pub fn endVariant(self: &uni) Result[void, DataError] { self.no[void]() }
+  pub fn skipValue(self: &uni) Result[void, DataError] { self.no[void]() }
+}
+
+fn writes[T](what: &str, v: &T) where T is Serialize {
+  print <- "write ", what, "\n";
+  var s = Offered(0usize);
+  serializeValue[T](v, &uni s);
+}
+
+fn reads[T](what: &str, take: bool) where T is Deserialize[T] {
+  print <- "read ", what, "\n";
+  var d = Filling(take);
+  match deserializeValue[T](&uni d, heapRegion()) {
+    case is Ok { print <- "  filled\n"; }
+    case is Err { print <- "  walked\n"; }
+  }
+}
+
+fn parting() {
+  let p = Parting(x: 1.0f32);
+  writes[Parting]("Parting", &p);
+  reads[Parting]("Parting", true);
+}
+
+fn main() i32 {
+  let point = Point(1.0f32, 2.0f32);
+  writes[Point]("Point", &point);
+  writes[Line]("Line", &Line(point, point));
+  writes[Wide]("Wide", &Wide(2.0f64, 1.0f32, 3.0f32));
+  writes[Gap]("Gap", &Gap(1.0f32, 2.0f64));
+  writes[Tail]("Tail", &Tail(2.0f64, 1.0f32));
+  writes[Count]("Count", &Count(1.0f32, 7u32));
+  writes[Made]("Made", &Made(x: 1.0f32));
+  reads[Point]("Point", true);
+  reads[Point]("Point, declined", false);
+  reads[Line]("Line", true);
+  reads[Wide]("Wide", true);
+  reads[Gap]("Gap", true);
+  reads[Tail]("Tail", true);
+  reads[Count]("Count", true);
+  reads[Made]("Made", true);
+  parting();
+  0i32
+}

@@ -1,0 +1,353 @@
+// Float records: a record whose fields are all f32 or f64, or such records, with no padding, is offered to the format as
+// one block of memory (Serializer.floatBlock, Deserializer.floatBlockInto), and compact's positional mode takes it. Its
+// bytes are those of the walk over the fields, so the exact bytes below are what every earlier build writes too. A probe
+// format tells which records are offered: it takes every block.
+
+mod floatblocks;
+
+import stdio use print;
+import testing use *;
+import collections use *;
+import compact use toCompact, fromCompact, toDescribed, fromDescribed;
+
+struct Vec3 is Serialize, Deserialize[Vec3] { pub x: f32; pub y: f32; pub z: f32; }
+struct Segment is Serialize, Deserialize[Segment] { pub from: Vec3; pub to: Vec3; }
+// An f64 then two f32 sits with no padding; the two below it have some
+struct Wide is Serialize, Deserialize[Wide] { pub a: f64; pub b: f32; pub c: f32; }
+struct Gap is Serialize, Deserialize[Gap] { pub a: f32; pub b: f64; }
+struct Tail is Serialize, Deserialize[Tail] { pub a: f64; pub b: f32; }
+struct Counted is Serialize, Deserialize[Counted] { pub x: f32; pub n: u32; }
+struct Named is Serialize, Deserialize[Named] { pub x: f32; pub s: String; }
+struct Deep is Serialize, Deserialize[Deep] { pub seg: Segment; pub at: Vec3; }
+struct Holds is Serialize, Deserialize[Holds] { pub gap: Gap; pub at: Vec3; }
+struct Pair[T] is Serialize if T is Serialize, Deserialize[Pair[T]] if T is Deserialize[T] { pub a: T; pub b: T; }
+struct @reflect Hidden is Serialize, Deserialize[Hidden] {
+  x: f32;
+  y: f32;
+
+  pub fn sum(self: &) f32 { self.x + self.y }
+}
+struct Outer is Serialize, Deserialize[Outer] { pub p: Pair[f32]; pub h: Hidden; }
+// Its own 'serialize': the walk calls it, and so must a record holding it
+struct Swapped is Serialize, Deserialize[Swapped] {
+  pub a: f32;
+  pub b: f32;
+
+  pub fn serialize(self: &, s: &<uni Serializer + ShapeKeeping) {
+    serializeValue[f32](&self.b, s);
+    serializeValue[f32](&self.a, s);
+  }
+}
+struct HoldsSwapped is Serialize, Deserialize[HoldsSwapped] { pub s: Swapped; pub c: f32; }
+
+// Has a 'final', which a read must run only on a value it gives out: so it is read field by field
+struct Parting is Serialize, Deserialize[Parting] {
+  pub x: f32;
+
+  pub fn final(self: &uni) { print <- "final ", self.x, "\n"; }
+}
+
+// Takes every block it is offered, and counts them
+struct CountOut is Serializer {
+  pub taken: usize;
+  pub bytesTaken: usize;
+
+  pub fn floatBlock(self: &uni, bytes: &Array[u8]) bool {
+    self.taken = self.taken + 1usize;
+    self.bytesTaken = self.bytesTaken + bytes.len;
+    true
+  }
+  pub fn boolean(self: &uni, b: bool) { }
+  pub fn int(self: &uni, n: i64) { }
+  pub fn uint(self: &uni, n: u64) { }
+  pub fn float(self: &uni, x: f64) { }
+  pub fn text(self: &uni, s: &str) { }
+  pub fn bytes(self: &uni, b: &Array[u8]) { }
+  pub fn none(self: &uni) { }
+  pub fn beginSeq(self: &uni, len: usize) { }
+  pub fn endSeq(self: &uni) { }
+  pub fn beginMap(self: &uni, len: usize) { }
+  pub fn mapKey(self: &uni) { }
+  pub fn mapValue(self: &uni) { }
+  pub fn endMap(self: &uni) { }
+  pub fn beginRecord(self: &uni, typeName: &str, len: usize) { }
+  pub fn field(self: &uni, name: &str, index: usize) { }
+  pub fn endRecord(self: &uni) { }
+  pub fn unitVariant(self: &uni, enumName: &str, index: u32, name: &str) { }
+  pub fn beginVariant(self: &uni, enumName: &str, index: u32, name: &str, len: usize) { }
+  pub fn endVariant(self: &uni) { }
+}
+
+// Takes every block it is offered, leaving it zero; anything else it is asked for is an error
+struct TakeIn is Deserializer {
+  pub taken: usize;
+
+  fn no[V](self: &) Result[V, DataError] { Err[V, DataError](DataError.syntax("not a block")) }
+
+  pub fn floatBlockInto(self: &uni, out: &uni Array[u8]) Result[bool, DataError] {
+    self.taken = self.taken + 1usize;
+    Ok[bool, DataError](true)
+  }
+  pub fn readBool(self: &uni) Result[bool, DataError] { self.no[bool]() }
+  pub fn readInt(self: &uni) Result[i64, DataError] { self.no[i64]() }
+  pub fn readUInt(self: &uni) Result[u64, DataError] { self.no[u64]() }
+  pub fn readFloat(self: &uni) Result[f64, DataError] { self.no[f64]() }
+  pub fn readTextInto(self: &uni, out: &uni TextOut) Result[void, DataError] { self.no[void]() }
+  pub fn matchField(self: &uni, names: &<FieldNames) Result[usize, DataError] { self.no[usize]() }
+  pub fn readNone(self: &uni) Result[bool, DataError] { self.no[bool]() }
+  pub fn beginSeq(self: &uni) Result[void, DataError] { self.no[void]() }
+  pub fn nextElement(self: &uni) Result[bool, DataError] { self.no[bool]() }
+  pub fn beginMap(self: &uni) Result[void, DataError] { self.no[void]() }
+  pub fn nextEntry(self: &uni) Result[bool, DataError] { self.no[bool]() }
+  pub fn beginRecord(self: &uni, typeName: &str) Result[void, DataError] { self.no[void]() }
+  pub fn nextField(self: &uni) Result[FieldKey, DataError] { self.no[FieldKey]() }
+  pub fn beginVariant(self: &uni) Result[FieldKey, DataError] { self.no[FieldKey]() }
+  pub fn matchVariant(self: &uni, names: &<VariantNames) Result[usize, DataError] { self.no[usize]() }
+  pub fn endVariant(self: &uni) Result[void, DataError] { self.no[void]() }
+  pub fn skipValue(self: &uni) Result[void, DataError] { self.no[void]() }
+}
+
+// How many blocks writing v offers, and their bytes
+fn writes[T](what: &str, v: &T) where T is Serialize {
+  var s = CountOut(0usize, 0usize);
+  serializeValue[T](v, &uni s);
+  print <- "writes ", what, ": ", s.taken, " blocks, ", s.bytesTaken, " bytes\n";
+}
+
+// Whether reading a T offers its memory, and takes it (a walk is refused by the probe)
+fn reads[T](what: &str) where T is Deserialize[T] {
+  var d = TakeIn(0usize);
+  match deserializeValue[T](&uni d, heapRegion()) {
+    case is Ok { print <- "reads ", what, ": ", d.taken, " blocks\n"; }
+    case is Err { print <- "reads ", what, ": walked\n"; }
+  }
+}
+
+fn bytesOf(l: &List[u8], want: &Array[u8]) bool {
+  if l.len() != want.len { return false; }
+  var i = 0usize;
+  while i < l.len() {
+    if l[i] != want[i] { return false; }
+    i = i + 1usize;
+  }
+  true
+}
+
+fn add(l: &uni List[u8], more: &Array[u8]) {
+  var i = 0usize;
+  while i < more.len {
+    l.push(more[i]);
+    i = i + 1usize;
+  }
+}
+
+fn said[T](r: Result[T, DataError]) {
+  match r {
+    case is Ok { print <- "read\n"; }
+    case let Err(e) { print <- e, "\n"; }
+  }
+}
+
+fn main() i32 {
+  let v = Vec3(1.0f32, 2.0f32, 3.0f32);
+  let seg = Segment(v, Vec3(-1.5f32, 0.0f32, 0.5f32));
+  let wide = Wide(2.0f64, 1.0f32, -2.0f32);
+  let gap = Gap(1.5f32, 2.0f64);
+  let tail = Tail(2.0f64, 1.5f32);
+  let counted = Counted(1.0f32, 7u32);
+  let named = Named(1.0f32, String.from("hi"));
+  let deep = Deep(seg, v);
+  let holds = Holds(gap, v);
+  let outer = Outer(Pair[f32](1.0f32, 2.0f32), Hidden(3.0f32, 4.0f32));
+  let swapped = Swapped(1.0f32, 2.0f32);
+  let holdsSwapped = HoldsSwapped(swapped, 3.0f32);
+
+  writes[Vec3]("Vec3", &v);
+  writes[Segment]("Segment", &seg);
+  writes[Wide]("Wide", &wide);
+  writes[Gap]("Gap", &gap);
+  writes[Tail]("Tail", &tail);
+  writes[Counted]("Counted", &counted);
+  writes[Named]("Named", &named);
+  writes[Deep]("Deep", &deep);
+  writes[Holds]("Holds", &holds);
+  writes[Outer]("Outer", &outer);
+  writes[Swapped]("Swapped", &swapped);
+  writes[HoldsSwapped]("HoldsSwapped", &holdsSwapped);
+  writes[List[Vec3]]("two Vec3", &listOf[Vec3](v, v));
+  writes[List[Segment]]("two Segment", &listOf[Segment](seg, seg));
+  writes[List[Gap]]("two Gap", &listOf[Gap](gap, gap));
+  writes[List[Counted]]("two Counted", &listOf[Counted](counted, counted));
+
+  reads[Vec3]("Vec3");
+  reads[Segment]("Segment");
+  reads[Wide]("Wide");
+  reads[Gap]("Gap");
+  reads[Tail]("Tail");
+  reads[Counted]("Counted");
+  reads[Named]("Named");
+  reads[Deep]("Deep");
+  reads[Holds]("Holds");
+  reads[Outer]("Outer");
+  reads[Swapped]("Swapped");
+  reads[HoldsSwapped]("HoldsSwapped");
+
+  // compact's bytes: a float's own, little-endian, with nothing around the record
+  expect(bytesOf(&toCompact(&v), &[0u8, 0u8, 128u8, 63u8, 0u8, 0u8, 0u8, 64u8, 0u8, 0u8, 64u8, 64u8]), "a Vec3 is its 12 bytes");
+  expect(bytesOf(&toCompact(&wide), &[0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 64u8, 0u8, 0u8, 128u8, 63u8, 0u8, 0u8, 0u8, 192u8]), "an f64 and two f32");
+  expect(bytesOf(&toCompact(&gap), &[0u8, 0u8, 192u8, 63u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 64u8]), "padding is not written");
+  expect(bytesOf(&toCompact(&tail), &[0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 64u8, 0u8, 0u8, 192u8, 63u8]), "nor at the end");
+  expect(bytesOf(&toCompact(&counted), &[0u8, 0u8, 128u8, 63u8, 7u8]), "an integer is a varint");
+  expect(bytesOf(&toCompact(&named), &[0u8, 0u8, 128u8, 63u8, 2u8, 104u8, 105u8]), "a text is its length and bytes");
+  expect(bytesOf(&toCompact(&holdsSwapped), &[0u8, 0u8, 0u8, 64u8, 0u8, 0u8, 128u8, 63u8, 0u8, 0u8, 64u8, 64u8]), "a written serialize is called");
+  expect(bytesOf(&toCompact(&listOf[Vec3](v, v)), &[2u8, 0u8, 0u8, 128u8, 63u8, 0u8, 0u8, 0u8, 64u8, 0u8, 0u8, 64u8, 64u8, 0u8, 0u8, 128u8, 63u8, 0u8, 0u8, 0u8, 64u8, 0u8, 0u8, 64u8, 64u8]), "a list is its length and elements");
+
+  // Nested records, and lists of each: the same bytes, one after another
+  let vec3Bytes = [0u8, 0u8, 128u8, 63u8, 0u8, 0u8, 0u8, 64u8, 0u8, 0u8, 64u8, 64u8];
+  let segBytes = [0u8, 0u8, 128u8, 63u8, 0u8, 0u8, 0u8, 64u8, 0u8, 0u8, 64u8, 64u8, 0u8, 0u8, 192u8, 191u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 63u8];
+  let gapBytes = [0u8, 0u8, 192u8, 63u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 64u8];
+  let countedBytes = [0u8, 0u8, 128u8, 63u8, 7u8];
+  let namedBytes = [0u8, 0u8, 128u8, 63u8, 2u8, 104u8, 105u8];
+  expect(bytesOf(&toCompact(&seg), &segBytes), "a Segment");
+
+  var deepWant = List[u8]();
+  add(&uni deepWant, &segBytes);
+  add(&uni deepWant, &vec3Bytes);
+  expect(bytesOf(&toCompact(&deep), deepWant.view()), "a Deep");
+
+  var holdsWant = List[u8]();
+  add(&uni holdsWant, &gapBytes);
+  add(&uni holdsWant, &vec3Bytes);
+  expect(bytesOf(&toCompact(&holds), holdsWant.view()), "a Holds");
+  expect(bytesOf(&toCompact(&outer), &[0u8, 0u8, 128u8, 63u8, 0u8, 0u8, 0u8, 64u8, 0u8, 0u8, 64u8, 64u8, 0u8, 0u8, 128u8, 64u8]), "an Outer");
+
+  var segsWant = List[u8]();
+  add(&uni segsWant, &[2u8]);
+  add(&uni segsWant, &segBytes);
+  add(&uni segsWant, &segBytes);
+  expect(bytesOf(&toCompact(&listOf[Segment](seg, seg)), segsWant.view()), "a list of Segment");
+
+  var gapsWant = List[u8]();
+  add(&uni gapsWant, &[2u8]);
+  add(&uni gapsWant, &gapBytes);
+  add(&uni gapsWant, &gapBytes);
+  expect(bytesOf(&toCompact(&listOf[Gap](gap, gap)), gapsWant.view()), "a list of Gap");
+
+  var countedsWant = List[u8]();
+  add(&uni countedsWant, &[2u8]);
+  add(&uni countedsWant, &countedBytes);
+  add(&uni countedsWant, &countedBytes);
+  expect(bytesOf(&toCompact(&listOf[Counted](counted, counted)), countedsWant.view()), "a list of Counted");
+
+  var namedsWant = List[u8]();
+  add(&uni namedsWant, &[2u8]);
+  add(&uni namedsWant, &namedBytes);
+  add(&uni namedsWant, &namedBytes);
+  expect(bytesOf(&toCompact(&listOf[Named](Named(1.0f32, String.from("hi")), Named(1.0f32, String.from("hi")))), namedsWant.view()), "a list of Named");
+
+  // Each comes back
+  match fromCompact[Vec3](toCompact(&v).view()) {
+    case let Ok(b) { expect(b.x == 1.0f32 && b.y == 2.0f32 && b.z == 3.0f32, "Vec3 back"); }
+    case is Err { expect(false, "Vec3 read"); }
+  }
+  match fromCompact[Segment](toCompact(&seg).view()) {
+    case let Ok(b) { expect(b.from.z == 3.0f32 && b.to.x == -1.5f32 && b.to.z == 0.5f32, "Segment back"); }
+    case is Err { expect(false, "Segment read"); }
+  }
+  match fromCompact[Wide](toCompact(&wide).view()) {
+    case let Ok(b) { expect(b.a == 2.0f64 && b.b == 1.0f32 && b.c == -2.0f32, "Wide back"); }
+    case is Err { expect(false, "Wide read"); }
+  }
+  match fromCompact[Gap](toCompact(&gap).view()) {
+    case let Ok(b) { expect(b.a == 1.5f32 && b.b == 2.0f64, "Gap back"); }
+    case is Err { expect(false, "Gap read"); }
+  }
+  match fromCompact[Tail](toCompact(&tail).view()) {
+    case let Ok(b) { expect(b.a == 2.0f64 && b.b == 1.5f32, "Tail back"); }
+    case is Err { expect(false, "Tail read"); }
+  }
+  match fromCompact[Counted](toCompact(&counted).view()) {
+    case let Ok(b) { expect(b.x == 1.0f32 && b.n == 7u32, "Counted back"); }
+    case is Err { expect(false, "Counted read"); }
+  }
+  match fromCompact[Named](toCompact(&named).view()) {
+    case let Ok(b) { expect(b.x == 1.0f32 && b.s.view() == "hi", "Named back"); }
+    case is Err { expect(false, "Named read"); }
+  }
+  match fromCompact[Deep](toCompact(&deep).view()) {
+    case let Ok(b) { expect(b.seg.to.x == -1.5f32 && b.at.y == 2.0f32, "Deep back"); }
+    case is Err { expect(false, "Deep read"); }
+  }
+  match fromCompact[Holds](toCompact(&holds).view()) {
+    case let Ok(b) { expect(b.gap.b == 2.0f64 && b.at.z == 3.0f32, "Holds back"); }
+    case is Err { expect(false, "Holds read"); }
+  }
+  match fromCompact[Outer](toCompact(&outer).view()) {
+    case let Ok(b) { expect(b.p.b == 2.0f32 && b.h.sum() == 7.0f32, "Outer back"); }
+    case is Err { expect(false, "Outer read"); }
+  }
+
+  // Lists of each come back
+  match fromCompact[List[Vec3]](toCompact(&listOf[Vec3](v, v)).view()) {
+    case let Ok(b) { expect(b.len() == 2usize && b[0].x == 1.0f32 && b[1].z == 3.0f32, "Vec3s back"); }
+    case is Err { expect(false, "Vec3s read"); }
+  }
+  match fromCompact[List[Segment]](toCompact(&listOf[Segment](seg, seg)).view()) {
+    case let Ok(b) { expect(b.len() == 2usize && b[0].from.x == 1.0f32 && b[1].to.z == 0.5f32, "Segments back"); }
+    case is Err { expect(false, "Segments read"); }
+  }
+  match fromCompact[List[Gap]](toCompact(&listOf[Gap](gap, gap)).view()) {
+    case let Ok(b) { expect(b.len() == 2usize && b[1].a == 1.5f32 && b[1].b == 2.0f64, "Gaps back"); }
+    case is Err { expect(false, "Gaps read"); }
+  }
+  match fromCompact[List[Counted]](toCompact(&listOf[Counted](counted, counted)).view()) {
+    case let Ok(b) { expect(b.len() == 2usize && b[1].n == 7u32, "Counteds back"); }
+    case is Err { expect(false, "Counteds read"); }
+  }
+  match fromCompact[List[Named]](toCompact(&listOf[Named](Named(1.0f32, String.from("hi")), Named(1.0f32, String.from("hi")))).view()) {
+    case let Ok(b) { expect(b.len() == 2usize && b[1].s.view() == "hi", "Nameds back"); }
+    case is Err { expect(false, "Nameds read"); }
+  }
+
+  // The described mode keeps the walk, names and all
+  match fromDescribed[Segment](toDescribed(&seg).view()) {
+    case let Ok(b) { expect(b.from.y == 2.0f32 && b.to.x == -1.5f32, "Segment described"); }
+    case is Err { expect(false, "Segment described read"); }
+  }
+
+  // Cut off: the same errors as the walk gives, naming the field and the byte
+  var cut = toCompact(&v);
+  cut.truncate(11usize);
+  said[Vec3](fromCompact[Vec3](cut.view()));
+  var cutSeg = toCompact(&seg);
+  cutSeg.truncate(13usize);
+  said[Segment](fromCompact[Segment](cutSeg.view()));
+  var cutList = toCompact(&listOf[Vec3](v, v));
+  cutList.truncate(20usize);
+  said[List[Vec3]](fromCompact[List[Vec3]](cutList.view()));
+  var empty = List[u8]();
+  said[Vec3](fromCompact[Vec3](empty.view()));
+  var longer = toCompact(&v);
+  longer.push(0u8);
+  said[Vec3](fromCompact[Vec3](longer.view()));
+
+  parting();
+  done()
+}
+
+// Written as a block, read by the walk: a cut input runs no 'final', and the one value runs it once
+fn parting() {
+  let e = Parting(5.0f32);
+  writes[Parting]("Parting", &e);
+  reads[Parting]("Parting");
+  var cut = toCompact(&e);
+  cut.truncate(3usize);
+  said[Parting](fromCompact[Parting](cut.view()));
+}
+
+fn listOf[T](a: T, b: T) List[T] {
+  var out = List[T]();
+  out.push(a);
+  out.push(b);
+  out
+}

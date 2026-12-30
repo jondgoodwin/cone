@@ -100,15 +100,20 @@ struct ByteOut {
     self.at = self.at + 8usize;
   }
 
-  // A length, then the bytes
-  fn sized(self: &uni, s: &Array[u8]) {
-    self.varint(u64.from(s.len));
+  // The bytes as they are
+  fn raw(self: &uni, s: &Array[u8]) inline {
     let n = s.len;
     if n == 0usize { return; }
     self.room(n);
     let at = self.at;
     self.b.viewMut().sliceMut(at, at + n).copyFrom(s);
     self.at = at + n;
+  }
+
+  // A length, then the bytes
+  fn sized(self: &uni, s: &Array[u8]) {
+    self.varint(u64.from(s.len));
+    self.raw(s);
   }
 }
 
@@ -214,6 +219,16 @@ struct ByteIn['a] {
     let lo = self.le32()?;
     let hi = self.le32()?;
     Ok[u64, DataError](u64.from(lo) | (u64.from(hi) << 32u64))
+  }
+
+  // Fills 'out' with the next bytes, or takes none and answers false where fewer remain
+  fn fill(self: &uni, out: &uni Array[u8]) bool inline {
+    let n = out.len;
+    if n > self.left() { return false; }
+    let p = self.pos;
+    out.copyFrom(self.data.slice(p, p + n));
+    self.pos = p + n;
+    true
   }
 
   // A count of things each at least one byte long: refused when more than the bytes that remain

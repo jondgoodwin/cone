@@ -77,7 +77,17 @@ typedef struct StructNode {
     int32_t memerrbase;            // The error count when its member check began, while one is running, else -1: the instances made while it has reported an error wait unchecked (structMembersRelease)
     uint8_t memlazy;             // Its members are not checked yet: a nested instance of a template already in its chain waits for a use (structMembersUse)
     uint8_t stepnext;            // Its 'is' list leads to an async generator's trait (actor.h)
+    uint8_t floatrecord;           // Which walks of it may move it as one block (FloatRecordUse), 0 for none
+    uint8_t floatalign;            // ... and, where one may, its alignment
+    uint32_t floatsize;            // ... and its size, both in bytes
 } StructNode;
+
+// The bits of StructNode.floatrecord. A float record is made of floats only, with no padding, and the walk the
+// compiler supplies for it offers the format its memory (core's serializeFloatRecord, deserializeFloatRecord)
+enum FloatRecordUse {
+    FloatRecordWrite = 1,   // Its 'serialize' is the float record's
+    FloatRecordRead = 2     // ... and its 'deserialize'
+};
 
 // What a borrow one of its methods returns costs a container (StructNode.lends),
 // as it declares it with a marker trait [Jon 26 Sep; names provisional]. A
