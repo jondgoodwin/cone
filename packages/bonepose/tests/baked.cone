@@ -1,0 +1,236 @@
+// BakedClip: a motion baked to 16-bit frames, against the poses it was made from, at the loop's seam, past the ends
+// of a clip that isn't looped, with a clip of one pose, and what it holds.
+
+mod baked;
+
+import testing use *;
+import collections use List;
+import geomath use *;
+import bonepose use *;
+
+// 22 bones (not a multiple of 4). Block 0 and 1 (bones 0-7) hold still. Block 2 (8-11) and block 5 (20, 21) turn.
+// Block 3 (12-15) turns and has two bones that move (12, 13). Block 4 (16-19) has one that scales (16).
+const BONES = 22usize;
+const FRAMES = 72usize;   // bone 8 turns 5 degrees a frame, a full turn over the loop
+const RATE = 24.0f;
+
+fn turned(axis: Vec3, a: f32) Quat { Quat.angleAxis(a, axis.normalize()) }
+
+// The angle between two rotations, in degrees (q and -q are one rotation)
+fn degreesApart(a: Quat, b: Quat) f32 {
+  let d = a.conjugate() * b;
+  let v = Vec3(d.x, d.y, d.z).length();
+  2. * atan2(v, d.w.abs()) * 180. / pi
+}
+
+fn turns(i: usize) bool { i >= 8usize && i < 16usize || i >= 20usize }
+
+fn negated(q: Quat) Quat { Quat(-q.x, -q.y, -q.z, -q.w) }
+
+// Frame `k` of the motion. Every other frame writes bone 9's rotation negated, which is the same rotation.
+fn frameAt(k: usize) Pose {
+  var p = Pose.make(BONES);
+  let phase = 2. * pi * f32.from(k) / f32.from(FRAMES);
+  var i = 0usize;
+  while i < BONES {
+    let f = f32.from(i);
+    var q = turned(Vec3(0.3, 0.8, f * 0.1), 0.2 + 0.1 * f);
+    if turns(i) { q = turned(Vec3(0.2, 1., 0.1 * f), 0.7 * sin(phase + f)); }
+    if i == 8usize { q = turned(Vec3(0.1, 0.2, 1.), phase); }
+    if i == 9usize && k % 2usize == 1usize { q = negated(q); }
+    var t = Vec3(0.1 * f, -0.02 * f, 0.3);
+    if i == 12usize || i == 13usize { t = Vec3(0.5 * sin(phase + f), 0.3 + 0.2 * cos(phase), 0.3); }
+    var s = Vec3(1., 0.9, 1.1);
+    if i == 16usize { s = Vec3(1. + 0.5 * sin(phase), 0.9, 1.1); }
+    p.set(i, Transform3(t, q, s));
+    i = i + 1usize;
+  }
+  p
+}
+
+fn framesOf(n: usize) List[Pose] {
+  var poses = List[Pose]();
+  var k = 0usize;
+  while k < n { poses.push(frameAt(k)); k = k + 1usize; }
+  poses
+}
+
+// The most any bone of `got` differs from `want`: degrees, metres and scale
+struct Apart { degrees: f32; metres: f32; scale: f32; }
+
+fn apartFrom(got: &Pose, want: &Pose) Apart {
+  var worst = Apart(0., 0., 0.);
+  var i = 0usize;
+  while i < want.count() {
+    let a = got[i];
+    let b = want[i];
+    worst.degrees = worst.degrees.max(degreesApart(a.rotation, b.rotation));
+    worst.metres = worst.metres.max((a.translation - b.translation).length());
+    worst.scale = worst.scale.max((a.scale - b.scale).length());
+    i = i + 1usize;
+  }
+  worst
+}
+
+fn expectPose(got: &Pose, want: &Pose, degrees: f32, label: &Array[u8]) {
+  let a = apartFrom(got, want);
+  expectBool(a.degrees <= degrees && a.metres <= 0.0001 && a.scale <= 0.0001, true, label);
+}
+
+// The pose half way from `a` to `b`, by the spherical blend
+fn halfWay(a: &Pose, b: &Pose) Pose {
+  var p = Pose.make(a.count());
+  var i = 0usize;
+  while i < a.count() {
+    let x = a[i];
+    let y = b[i];
+    p.set(i, Transform3((x.translation + y.translation) * 0.5, x.rotation.slerp(y.rotation, 0.5),
+      (x.scale + y.scale) * 0.5));
+    i = i + 1usize;
+  }
+  p
+}
+
+fn testLooped() {
+  let poses = framesOf(FRAMES);
+  let clip = BakedClip.make(RATE, true, &poses);
+  expectInt(i64.from(clip.boneCount()), 22, "the clip's bones");
+  expectFloat(f64.from(clip.duration()), 3., 0.000001, "a looped clip lasts a frame time for each pose");
+
+  var out = Pose();
+  var worst = 0.0f;
+  var wm = 0.0f;
+  var ws = 0.0f;
+  var k = 0usize;
+  while k < FRAMES {
+    clip.sample(f32.from(k) / RATE, &uni out);
+    let a = apartFrom(&out, &poses[k]);
+    worst = worst.max(a.degrees);
+    wm = wm.max(a.metres);
+    ws = ws.max(a.scale);
+    k = k + 1usize;
+  }
+  expectInt(i64.from(out.count()), 22, "an empty pose takes the clip's count");
+  expectBool(worst <= 0.01, true, "on its frames, within 0.01 degrees");
+  expectBool(wm <= 0.0001, true, "on its frames, within 0.1 mm");
+  expectBool(ws <= 0.0001, true, "on its frames, the scales");
+
+  worst = 0.;
+  wm = 0.;
+  k = 0usize;
+  while k < FRAMES {
+    clip.sample((f32.from(k) + 0.5) / RATE, &uni out);
+    let next = (k + 1usize) % FRAMES;
+    let want = halfWay(&poses[k], &poses[next]);
+    let a = apartFrom(&out, &want);
+    worst = worst.max(a.degrees);
+    wm = wm.max(a.metres);
+    k = k + 1usize;
+  }
+  expectBool(worst <= 0.01, true, "half way between frames, the seam and negated quaternions included, as slerp");
+  expectBool(wm <= 0.0001, true, "half way between frames, the places");
+
+  // the seam and past it
+  var other = Pose();
+  clip.sample(clip.duration(), &uni out);
+  expectPose(&out, &poses[0usize], 0.01, "at its duration a loop is at its start");
+  clip.sample(clip.duration() + 1. / RATE, &uni out);
+  expectPose(&out, &poses[1usize], 0.01, "past its duration a loop goes round");
+  clip.sample(-0.5 / RATE, &uni out);
+  clip.sample(clip.duration() - 0.5 / RATE, &uni other);
+  expectPose(&out, &other, 0.01, "a negative time is that long before the end");
+  clip.sample(-2. * clip.duration() - 3. / RATE, &uni out);
+  expectPose(&out, &poses[FRAMES - 3usize], 0.02, "a negative time, more than a loop back");
+}
+
+fn testNotLooped() {
+  let poses = framesOf(10usize);
+  let clip = BakedClip.make(RATE, false, &poses);
+  expectFloat(f64.from(clip.duration()), 9. / 24., 0.000001, "a clip that isn't looped ends on its last pose");
+  // a pose of the clip's count, holding something else in every bone: the still ones are written too
+  var out = frameAt(40usize);
+  var i = 0usize;
+  while i < BONES { out.set(i, Transform3(Vec3(7., 7., 7.), turned(Vec3(1., 0., 0.), 2.), Vec3(3., 3., 3.))); i = i + 1usize; }
+  clip.sample(0., &uni out);
+  expectPose(&out, &poses[0usize], 0.01, "its start");
+  clip.sample(-5., &uni out);
+  expectPose(&out, &poses[0usize], 0.01, "before its start it holds the first pose");
+  clip.sample(clip.duration(), &uni out);
+  expectPose(&out, &poses[9usize], 0.01, "its end");
+  clip.sample(100., &uni out);
+  expectPose(&out, &poses[9usize], 0.01, "after its end it holds the last pose");
+  let huge = 1e38f * 1e38f;
+  clip.sample(huge, &uni out);
+  expectPose(&out, &poses[9usize], 0.01, "an endless time");
+  clip.sample(huge - huge, &uni out);
+  expectPose(&out, &poses[0usize], 0.01, "a time that isn't a number gives the first frame");
+  let loop = BakedClip.make(RATE, true, &poses);
+  loop.sample(huge - huge, &uni out);
+  expectPose(&out, &poses[0usize], 0.01, "and in a loop");
+  loop.sample(huge, &uni out);
+  expectPose(&out, &poses[0usize], 0.01, "an endless time in a loop");
+}
+
+fn testOnePose() {
+  var poses = List[Pose]();
+  poses.push(frameAt(5usize));
+  let held = BakedClip.make(RATE, false, &poses);
+  let loop = BakedClip.make(RATE, true, &poses);
+  expectFloat(f64.from(held.duration()), 0., 0., "one pose, not looped, lasts no time");
+  expectFloat(f64.from(loop.duration()), 1. / 24., 0.000001, "one pose, looped, lasts a frame");
+  var out = Pose.make(3usize);
+  held.sample(0.3, &uni out);
+  expectInt(i64.from(out.count()), 22, "a pose of another count takes the clip's");
+  expectPose(&out, &poses[0usize], 0.01, "one pose");
+  loop.sample(-0.3, &uni out);
+  expectPose(&out, &poses[0usize], 0.01, "one pose looped");
+}
+
+// The benchmark's clip: 64 joints, 120 frames, every bone turning and moving
+fn everyBoneMoving() List[Pose] {
+  var poses = List[Pose]();
+  var k = 0usize;
+  while k < 120usize {
+    var p = Pose.make(64usize);
+    var i = 0usize;
+    while i < 64usize {
+      let a = 0.1 * f32.from(k + i);
+      p.set(i, Transform3(Vec3(0.3 * sin(a), 0.3 * cos(a), 0.01 * f32.from(i)), turned(Vec3(1., 1., 0.), sin(a)),
+        Vec3(1., 1., 1.)));
+      i = i + 1usize;
+    }
+    poses.push(p);
+    k = k + 1usize;
+  }
+  poses
+}
+
+fn stillFor(frames: usize) usize {
+  var poses = List[Pose]();
+  var k = 0usize;
+  while k < frames { poses.push(frameAt(3usize)); k = k + 1usize; }
+  BakedClip.make(RATE, false, &poses).byteSize()
+}
+
+fn testSize() {
+  let poses = everyBoneMoving();
+  let size = BakedClip.make(119. / 4., false, &poses).byteSize();
+  expectBool(size < 115000usize, true, "the benchmark's clip is under 115 KB");
+  expectBool(size > 107520usize, true, "and holds its frames: 16 blocks of 28 numbers, 120 times");
+
+  expectUInt(u64.from(stillFor(40usize)), u64.from(stillFor(4usize)), "still bones add nothing for each frame");
+  // turning blocks 2, 3 and 5 (16 numbers each), one moving and one scaling (12 each): 144 bytes a frame
+  let eight = framesOf(8usize);
+  let sixteen = framesOf(16usize);
+  let a = BakedClip.make(RATE, false, &eight).byteSize();
+  let b = BakedClip.make(RATE, false, &sixteen).byteSize();
+  expectUInt(u64.from(b - a), 1152u64, "a frame costs the blocks that move, no others");
+}
+
+fn main() i32 {
+  testLooped();
+  testNotLooped();
+  testOnePose();
+  testSize();
+  done()
+}
