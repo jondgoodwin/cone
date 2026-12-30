@@ -1604,7 +1604,8 @@ no padding between or after them, and not a variant or a `unionc`; its supplied 
 `serializeFloatRecord`, which offers the format the record's memory (`Serializer.floatBlock`) and walks
 it where that answers false. Its supplied `deserialize` calls `deserializeFloatRecord`
 (`Deserializer.floatBlockInto`) where the same holds and it declares no `init`, which a value read into
-memory would not have been through. The two uses are kept apart (`StructNode.floatrecord`): a field
+memory would not have been through, and no `final`, which would run on the zeros made to be read into
+when the format declines them. The two uses are kept apart (`StructNode.floatrecord`): a field
 whose struct writes its own `serialize` leaves the holder walked when written, and still a block when
 read. A field's struct not yet checked counts as none, so the holder is walked. Every other struct's
 body is the walk. A list's elements each ask for themselves.

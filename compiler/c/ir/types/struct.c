@@ -5186,9 +5186,11 @@ static void structSerializeCheck(StructNode *node) {
             else {
                 // deserializeRecord[Self](d, r): the type argument is spelled as the parser spells 'f[T]'.
                 // Of a float record, deserializeFloatRecord, unless it has an 'init' of its own, which a
-                // value read into its memory would never have been through
+                // value read into its memory would never have been through, or a 'final', which would run
+                // on the zeros made to be read into where the format declines them
                 INode *floatfn = structCoreFn((INode*)desertrait, "deserializeFloatRecord");
                 if (floatfn && namespaceFind(&node->namespace, initName) == NULL
+                    && namespaceFind(&node->namespace, finalName) == NULL
                     && structFloatRecordCheck(node, FloatRecordRead))
                     recfn = floatfn;
                 FnSigNode *sig = (FnSigNode*)desfn->vtype;
