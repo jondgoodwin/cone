@@ -144,50 +144,47 @@ fn hexRun(t: &Array[u8], at: usize, count: usize) u64 {
   acc | (u64.from(bad) << 56u64)
 }
 
-// The eight lower-case hex digits of v, as the bytes of a word whose lowest byte is v's highest digit (so
-// stored little-endian the digits read in order). The nibbles are put in reverse order (swap the nibbles of
-// each byte, then the bytes), spread one to a byte, and made into characters: digit + '0', and 39 more for
-// the digits from 10 up ('a' - '0' - 10), found by adding 6 and looking at bit 4
-fn hexWord(v: u32) u64 {
-  var r = ((v & 0x0F0F0F0Fu32) << 4u32) | ((v >> 4u32) & 0x0F0F0F0Fu32);
-  r = ((r & 0xFFu32) << 24u32) | ((r & 0xFF00u32) << 8u32) | ((r >> 8u32) & 0xFF00u32) | (r >> 24u32);
-  var x = u64.from(r);
-  x = (x | (x << 16u64)) & 0x0000FFFF0000FFFFu64;
-  x = (x | (x << 8u64)) & 0x00FF00FF00FF00FFu64;
-  x = (x | (x << 4u64)) & 0x0F0F0F0F0F0F0F0Fu64;
-  let letters = ((x + 0x0606060606060606u64) >> 4u64) & 0x0101010101010101u64;
-  x + 0x3030303030303030u64 + letters * 39u64
+// A word with its bytes in the other order, so that stored little-endian its highest byte comes first. The
+// optimizer makes one instruction of it
+fn swapBytes(v: u64) u64 inline {
+  var x = ((v & 0x00FF00FF00FF00FFu64) << 8u64) | ((v >> 8u64) & 0x00FF00FF00FF00FFu64);
+  x = ((x & 0x0000FFFF0000FFFFu64) << 16u64) | ((x >> 16u64) & 0x0000FFFF0000FFFFu64);
+  (x << 32u64) | (x >> 32u64)
 }
 
-// Eight (or four) bytes at p, which may be at any address: moved as bytes through a local, which the
-// optimizer makes one store (the way deflate's 'storeU64' does)
-fn store64(p: *u8, v: u64) inline {
-  var g = v;
-  trust mem.moveRaw[u8](p, (&uni g) as *u8, 8usize);
-}
-
-fn store32(p: *u8, v: u64) inline {
-  var g = u32.from(v & 0xFFFFFFFFu64);
-  trust mem.moveRaw[u8](p, (&uni g) as *u8, 4usize);
+// The lower-case hex digit of each lane, which holds 0 to 15: digit + '0', and 39 more for those from 10 up
+// ('a' - '0' - 10)
+fn hexChars(n: Vector[u8, 16]) Vector[u8, 16] inline {
+  let nine = Vector[u8, 16]() <- fill 9u8;
+  let past = Vector[u8, 16]() <- fill 39u8;
+  let none = Vector[u8, 16]() <- fill 0u8;
+  n + '0' + (n > nine).select(past, none)
 }
 
 // The 36 characters of the text of (hi, lo) into the bytes at p: the hyphens at 8, 13, 18 and 23, the 32 digits
-// as four words of eight, the groups of the text cut out of them
+// made sixteen bytes at a time and moved to their places in groups. The vectors are written out, so that they
+// do not depend on the optimizer vectorizing a loop
 fn @needstrust put36(p: *u8, hi: u64, lo: u64) inline {
-  let a = hexWord(u32.from(hi >> 32u64));
-  let b = hexWord(u32.from(hi & 0xFFFFFFFFu64));
-  let c = hexWord(u32.from(lo >> 32u64));
-  let d = hexWord(u32.from(lo & 0xFFFFFFFFu64));
-  store64(p, a);
+  // The 16 bytes of the value, most significant first
+  var words = Array[u64, 2]() <- swapBytes(hi), swapBytes(lo);
+  var bytes = Array[u8, 16]() <- fill 0u8;
+  trust mem.moveRaw[u8]((&uni bytes) as *u8, (&uni words) as *u8, 16usize);
+  let v = Vector[u8, 16].load(&bytes, 0usize);
+  // Each byte's two digits side by side, the high one first
+  let pairs = hexChars(v >> 4u8).join(hexChars(v & 15u8));
+  var digits = Array[u8, 32]() <- fill 0u8;
+  pairs.(0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23).store(&uni digits, 0usize);
+  pairs.(8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31).store(&uni digits, 16usize);
+  let d = (&uni digits) as *u8;
+  trust mem.moveRaw[u8](p, d, 8usize);
   trust mem.writeRaw[u8](p + 8usize, '-');
-  store32(p + 9usize, b);
+  trust mem.moveRaw[u8](p + 9usize, d + 8usize, 4usize);
   trust mem.writeRaw[u8](p + 13usize, '-');
-  store32(p + 14usize, b >> 32u64);
+  trust mem.moveRaw[u8](p + 14usize, d + 12usize, 4usize);
   trust mem.writeRaw[u8](p + 18usize, '-');
-  store32(p + 19usize, c);
+  trust mem.moveRaw[u8](p + 19usize, d + 16usize, 4usize);
   trust mem.writeRaw[u8](p + 23usize, '-');
-  store32(p + 24usize, c >> 32u64);
-  store64(p + 28usize, d);
+  trust mem.moveRaw[u8](p + 24usize, d + 20usize, 12usize);
 }
 
 // The eight bytes of a word, most significant first, into buf at 'at'
