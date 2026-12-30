@@ -1,0 +1,80 @@
+// ---- The pipeline cache's bytes: the frame around the driver's data, and the
+// checks that keep bytes not for this GPU, or damaged, from the driver ----
+
+// The frame: the magic "CPC1", the driver data's length (u32), its FNV-1a
+// checksum (u64), then the driver data, all little-endian. Drivers have crashed
+// on damaged data, so the frame is checked before they see any of it.
+const CACHE_FRAME = 16usize;
+const CACHE_MAGIC = 0x31435043u64;           // "CPC1", read little-endian
+// The driver data begins with VkPipelineCacheHeaderVersionOne: its size, its
+// version (1), the vendor, the device and the cache UUID
+const CACHE_DRIVER_HEADER = 32usize;
+
+// The little-endian number in the 'count' bytes of 'data' from 'at'
+fn cacheNumber(data: &Array[u8], at: usize, count: usize) u64 {
+  var value = 0u64;
+  var i = 0usize;
+  while i < count {
+    value = value | (u64.from(data[at + i]) << u64.from(8usize * i));
+    i = i + 1usize;
+  }
+  value
+}
+
+// FNV-1a: any change of one byte changes it
+fn cacheChecksum(data: &Array[u8]) u64 {
+  var hash = 0xcbf29ce484222325u64;
+  var i = 0usize;
+  while i < data.len {
+    hash = (hash ^ u64.from(data[i])) * 0x100000001b3u64;
+    i = i + 1usize;
+  }
+  hash
+}
+
+// Writes the frame into the first CACHE_FRAME bytes of 'bytes', over the driver data after them
+fn frameCache(bytes: &uni List[u8]) {
+  let length = u64.from(bytes.len - CACHE_FRAME);
+  let checksum = cacheChecksum(&bytes.view()[CACHE_FRAME..<bytes.len]);
+  var i = 0usize;
+  while i < 4usize {
+    bytes[i] = u8.from((CACHE_MAGIC >> u64.from(8usize * i)) & 0xffu64);
+    bytes[4usize + i] = u8.from((length >> u64.from(8usize * i)) & 0xffu64);
+    i = i + 1usize;
+  }
+  i = 0usize;
+  while i < 8usize {
+    bytes[8usize + i] = u8.from((checksum >> u64.from(8usize * i)) & 0xffu64);
+    i = i + 1usize;
+  }
+}
+
+// Whether 'data' is a whole, undamaged frame of driver data for this GPU and driver
+fn cacheFits(data: &Array[u8], props: &vulkan.PhysicalDeviceProperties) bool {
+  if data.len < CACHE_FRAME + CACHE_DRIVER_HEADER { return false; }
+  if cacheNumber(data, 0usize, 4usize) != CACHE_MAGIC { return false; }
+  if cacheNumber(data, 4usize, 4usize) != u64.from(data.len - CACHE_FRAME) { return false; }
+  if cacheNumber(data, 8usize, 8usize) != cacheChecksum(&data[CACHE_FRAME..<data.len]) { return false; }
+  let headerSize = cacheNumber(data, CACHE_FRAME, 4usize);
+  if headerSize < u64.from(CACHE_DRIVER_HEADER) || headerSize > u64.from(data.len - CACHE_FRAME) { return false; }
+  if cacheNumber(data, CACHE_FRAME + 4usize, 4usize) != 1u64 { return false; }
+  if cacheNumber(data, CACHE_FRAME + 8usize, 4usize) != u64.from(props.vendorID) { return false; }
+  if cacheNumber(data, CACHE_FRAME + 12usize, 4usize) != u64.from(props.deviceID) { return false; }
+  var i = 0usize;
+  while i < 16usize {
+    if data[CACHE_FRAME + 16usize + i] != props.pipelineCacheUUID[i] { return false; }
+    i = i + 1usize;
+  }
+  true
+}
+
+// A new pipeline cache holding 'size' bytes of driver data at 'initial' (none, when 'size' is 0);
+// no cache when it cannot be made
+fn newPipelineCache(fns: &vulkan.DeviceFns, device: vulkan.Device, initial: *u8, size: usize) vulkan.PipelineCache {
+  let ci = vulkan.PipelineCacheCreateInfo(initialDataSize: size, pInitialData: initial);
+  var cache = vulkan.PipelineCache(0u64);
+  if !check(fns.createPipelineCache(device, &ci, nullp(), &uni cache), "vkCreatePipelineCache") {
+    return vulkan.PipelineCache(0u64);
+  }
+  cache
+}

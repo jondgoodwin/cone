@@ -514,6 +514,10 @@ typedef struct VkQueryPoolCreateInfo {
   VkFlags pipelineStatistics;
 } VkQueryPoolCreateInfo;
 
+typedef struct VkPipelineCacheCreateInfo {
+  VkStructureType sType; const void* pNext; VkFlags flags; size_t initialDataSize; const void* pInitialData;
+} VkPipelineCacheCreateInfo;
+
 typedef struct VkPushConstantRange { VkFlags stageFlags; uint32_t offset; uint32_t size; } VkPushConstantRange;
 
 typedef struct VkPipelineLayoutCreateInfo {
