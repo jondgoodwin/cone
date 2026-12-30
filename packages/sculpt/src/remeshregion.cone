@@ -89,6 +89,14 @@ struct RmWork {
   tv: List[u32];              // 3 a triangle
   tlive: List[bool];
   hint: List[u32];            // per vertex: a triangle of the region's own surface near it, where a search begins
+  val: List[i32];             // per vertex: how many vertices it is joined to, -1 when a triangle at it has changed since it was counted
+}
+
+// The three vertices' neighbours are to be counted again
+fn rmChanged(w: &uni RmWork, a: u32, b: u32, c: u32) {
+  w.val.set(usize.from(a), -1i32);
+  w.val.set(usize.from(b), -1i32);
+  w.val.set(usize.from(c), -1i32);
 }
 
 fn rmRemove(list: &uni List[u32], x: u32) {
@@ -128,11 +136,13 @@ fn rmNewVertex(w: &uni RmWork, p: Vec3, kind: u32) u32 {
   w.cw.push(List[f32]());
   w.near.push(List[u32]());
   w.hint.push(NoIndex);
+  w.val.push(-1i32);
   id
 }
 
 fn rmAddTri(w: &uni RmWork, a: u32, b: u32, c: u32) u32 {
   let t = u32.from(w.tlive.len());
+  rmChanged(w, a, b, c);
   w.tv.push(a); w.tv.push(b); w.tv.push(c);
   w.tlive.push(true);
   w.vtris[usize.from(a)].push(t);
@@ -145,6 +155,7 @@ fn rmKillTri(w: &uni RmWork, t: u32) {
   var k = 0usize;
   while k < 3usize {
     let v = rmTv(w, usize.from(t), k);
+    w.val.set(usize.from(v), -1i32);
     rmRemove(&uni w.vtris.viewUni()[usize.from(v)], t);
     k = k + 1usize;
   }
@@ -153,9 +164,11 @@ fn rmKillTri(w: &uni RmWork, t: u32) {
 
 // Triangle t given the corners a, b, c
 fn rmSetTri(w: &uni RmWork, t: u32, a: u32, b: u32, c: u32) {
+  rmChanged(w, a, b, c);
   var k = 0usize;
   while k < 3usize {
     let v = rmTv(w, usize.from(t), k);
+    w.val.set(usize.from(v), -1i32);
     rmRemove(&uni w.vtris.viewUni()[usize.from(v)], t);
     k = k + 1usize;
   }
@@ -533,10 +546,25 @@ fn rmCollapsePass(w: &uni RmWork, idx: &SurfaceIndex, lo: f32, hi: f32) {
 
 // ---- flip ----
 
-// 'nb' is scratch (cleared by rmNeighbours), so a pass does not allocate a list per edge
-fn rmValence(w: &RmWork, v: u32, nb: &uni List[u32]) i32 {
+// How many vertices v is joined to, counted only when a triangle at it has changed since the last count. 'nb' is scratch
+// (cleared by rmNeighbours), so a pass does not allocate a list per edge
+fn rmValence(w: &uni RmWork, v: u32, nb: &uni List[u32]) i32 {
+  let known = *w.val[usize.from(v)];
+  if known >= 0i32 { return known; }
   rmNeighbours(w, v, nb);
-  i32.from(nb.len())
+  let n = i32.from(nb.len());
+  w.val.set(usize.from(v), n);
+  n
+}
+
+// Whether a and b are joined by an edge
+fn rmJoined(w: &RmWork, a: u32, b: u32) bool {
+  var i = 0usize;
+  while i < w.vtris[usize.from(a)].len() {
+    if rmHasVertex(w, *w.vtris[usize.from(a)][i], b) { return true; }
+    i = i + 1usize;
+  }
+  false
 }
 
 fn rmDeviation(w: &RmWork, v: u32, valence: i32) i32 {
@@ -573,7 +601,6 @@ fn rmFlipPass(w: &uni RmWork, idx: &SurfaceIndex, prev: &List[bool], all: bool, 
   var flipped = false;
   let edges = rmEdges(w);
   var ts = List[u32]();
-  var nc = List[u32]();
   var nb = List[u32]();
   var stack = List[u32]();
   var i = 0usize;
@@ -596,12 +623,11 @@ fn rmFlipPass(w: &uni RmWork, idx: &SurfaceIndex, prev: &List[bool], all: bool, 
       let id = usize.from(d);
       if !*prev[ia] && !*prev[ib] && !*prev[ic] && !*prev[id] && !*cur[ia] && !*cur[ib] && !*cur[ic] && !*cur[id] { continue; }
     }
-    rmNeighbours(w, c, &uni nc);
-    if rmHas(&nc, d) { continue; }
+    if rmJoined(w, c, d) { continue; }
     if rmHas(&w.near[usize.from(c)], d) { continue; }
     let va = rmValence(w, a, &uni nb);
     let vb = rmValence(w, b, &uni nb);
-    let vc = i32.from(nc.len());
+    let vc = rmValence(w, c, &uni nb);
     let vd = rmValence(w, d, &uni nb);
     if (va <= 3i32 && !*w.rim[usize.from(a)]) || (vb <= 3i32 && !*w.rim[usize.from(b)]) { continue; }
     let before = rmDeviation(w, a, va) + rmDeviation(w, b, vb) + rmDeviation(w, c, vc) + rmDeviation(w, d, vd);
@@ -853,7 +879,7 @@ pub fn remeshRegion(m: &PolyMesh, faces: &Array[u32], edgeLength: f32, rounds: u
 
   // The working mesh: local numbers for the region's vertices in the input's order
   var w = RmWork(List[Vec3](), List[u32](), List[bool](), List[bool](), List[u32](), List[List[u32]](),
-    List[List[u32]](), List[List[f32]](), List[List[u32]](), List[u32](), List[bool](), List[u32]());
+    List[List[u32]](), List[List[f32]](), List[List[u32]](), List[u32](), List[bool](), List[u32](), List[i32]());
   var loc = List[u32].withCapacity(nv);
   var v = 0usize;
   while v < nv {
