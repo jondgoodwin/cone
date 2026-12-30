@@ -30,7 +30,7 @@
 //!   light, sky and emissive colors are radiance (nits); everything drawn is multiplied by `exposure`
 //!   (`exposureFromEv100` makes one from an exposure value).
 //! - `PbrMaterial`, the physically based one: glTF 2.0's metallic-roughness base, a clear coat, a thin film
-//!   (iridescence), and optional maps (base colour, metallic-roughness, occlusion, normal), lit by the sun and the
+//!   (iridescence), and optional maps (base colour, metallic-roughness, occlusion, normal, emissive), lit by the sun and the
 //!   `Environment`.
 //! - `Sky`, an analytic dusk drawn behind the scene once set (`setSky`), and `Environment`, the image-based
 //!   lighting the renderer makes from it.
@@ -301,7 +301,7 @@
 // their own (bindings 0 to 4, without the map they draw into). Group 1 is the material's: its parameters in a
 // uniform buffer of its own, its texture and the renderer's sampler; for
 // the physically based material, its metallic-roughness, normal and
-// occlusion maps after them (its own layout, 'pbrMaterialLayout'); for a
+// occlusion maps and its emissive picture after them (its own layout, 'pbrMaterialLayout'); for a
 // custom pipeline's material, its parameters, its textures and the sampler,
 // as its pipeline lays them out (custom.cone). Group 2, bound for the
 // physically based material, the sky and a custom pipeline that asks, is
@@ -548,7 +548,7 @@ pub struct Renderer {
   pub time: f32;
   /// How strongly the environment lights (1: as the sky is).
   pub environmentStrength: f32;
-  /// A physically based material's group: materialLayout's, then its three maps.
+  /// A physically based material's group: materialLayout's, then its four maps.
   pub pbrMaterialLayout: BindGroupLayout;
   /// Every copy a render draws: its model matrix and tint.
   pub instances: Buffer;
@@ -724,14 +724,15 @@ pub struct Renderer {
     var environmentLayout = device.createBindGroupLayout(&environmentEntries);
     // A physically based material's own group: the parameters, the base
     // colour's texture and the sampler, as the lit material's, then the
-    // metallic-roughness, normal and occlusion maps
+    // metallic-roughness, normal, occlusion and emissive maps
     // (the parameters are read by the vertex stage too: flutter)
     let pbrMaterialEntries = [BindGroupLayoutEntry(binding: 0u32, visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT),
       BindGroupLayoutEntry(binding: 1u32, visibility: SHADER_STAGE_FRAGMENT, kind: BINDING_KIND_TEXTURE),
       BindGroupLayoutEntry(binding: 2u32, visibility: SHADER_STAGE_FRAGMENT, kind: BINDING_KIND_SAMPLER),
       BindGroupLayoutEntry(binding: 3u32, visibility: SHADER_STAGE_FRAGMENT, kind: BINDING_KIND_TEXTURE),
       BindGroupLayoutEntry(binding: 4u32, visibility: SHADER_STAGE_FRAGMENT, kind: BINDING_KIND_TEXTURE),
-      BindGroupLayoutEntry(binding: 5u32, visibility: SHADER_STAGE_FRAGMENT, kind: BINDING_KIND_TEXTURE)];
+      BindGroupLayoutEntry(binding: 5u32, visibility: SHADER_STAGE_FRAGMENT, kind: BINDING_KIND_TEXTURE),
+      BindGroupLayoutEntry(binding: 6u32, visibility: SHADER_STAGE_FRAGMENT, kind: BINDING_KIND_TEXTURE)];
     var pbrMaterialLayout = device.createBindGroupLayout(&pbrMaterialEntries);
     let pbrGroupLayouts = [&frameLayout, &pbrMaterialLayout, &environmentLayout];
     var pbrLayout = device.createPipelineLayout(&pbrGroupLayouts, IMMEDIATE_BYTES);
@@ -1520,9 +1521,11 @@ pub struct Renderer {
     let mrView = textures[self.orWhite(material.metallicRoughnessTexture).slot].texture.createView();
     let normalView = textures[self.orWhite(material.normalTexture).slot].texture.createView();
     let occlusionView = textures[self.orWhite(material.occlusionTexture).slot].texture.createView();
+    let emissiveView = textures[self.orWhite(material.emissiveTexture).slot].texture.createView();
     let entries = [BindGroupEntry.buffer(0u32, &uniforms), BindGroupEntry.texture(1u32, &view),
       BindGroupEntry.sampler(2u32, &sampler), BindGroupEntry.texture(3u32, &mrView),
-      BindGroupEntry.texture(4u32, &normalView), BindGroupEntry.texture(5u32, &occlusionView)];
+      BindGroupEntry.texture(4u32, &normalView), BindGroupEntry.texture(5u32, &occlusionView),
+      BindGroupEntry.texture(6u32, &emissiveView)];
     var group = device.createBindGroup(&pbrMaterialLayout, &entries);
     let plain = Material.plain(material.baseColor);
     MaterialHandle(materials.add(MaterialSlot(plain, uniforms, group, MATERIAL_PBR, *material,
@@ -1545,6 +1548,7 @@ pub struct Renderer {
         slot.pbr.metallicRoughnessTexture = bound.metallicRoughnessTexture;
         slot.pbr.normalTexture = bound.normalTexture;
         slot.pbr.occlusionTexture = bound.occlusionTexture;
+        slot.pbr.emissiveTexture = bound.emissiveTexture;
         slot.blend = material.alphaMode == ALPHA_BLEND;
       }
       case is None {}
