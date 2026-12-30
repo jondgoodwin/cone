@@ -211,7 +211,6 @@ fn lzScan(buf: &Array[u8], base: i64, cur: &uni i64, head: &uni List[u32], prev:
 // walked by position, not by distance, so a step is one 'prev' load and two subtractions; the
 // first two bytes here and the pair ending at bestLen are constants until bestLen grows.
 fn chainWalk(bp: *u8, prev: *u16, wm: usize, ci0: usize, slot0: usize, ib: usize, n: usize, left0: usize, best0: usize) u64 {
-  var ci = ci0;
   var slot = slot0;
   var left = left0;
   var bestLen = best0;
@@ -219,9 +218,12 @@ fn chainWalk(bp: *u8, prev: *u16, wm: usize, ci0: usize, slot0: usize, ib: usize
   var off = if bestLen > 0usize {bestLen - 1usize} else {0usize};
   let first = loadU16(bp + ib);
   var tail = loadU16(bp + (ib + off));
-  // The farthest back a candidate may lie: the window's edge, or the buffer's start
+  // The farthest back a candidate may lie: the window's edge, or the buffer's start. The candidate
+  // is 'low + room', so one test of a step ends the walk there
   let low = if ib > wm + 1usize {ib - (wm + 1usize)} else {0usize};
+  var room = ci0 - low;
   while true {
+    let ci = low + room;
     // Only a candidate that agrees at bestLen can beat bestLen
     // Bounds of the raw reads: as in 'lzScan'; with bestLen 0 the two bytes tested are the first two
     if loadU16(bp + (ci + off)) == tail && loadU16(bp + ci) == first {
@@ -237,10 +239,10 @@ fn chainWalk(bp: *u8, prev: *u16, wm: usize, ci0: usize, slot0: usize, ib: usize
     left -= 1usize;
     if left == 0usize { break; }
     let dl = usize.from(trust mem.readRaw[u16](prev + slot));
-    // ci >= low always, so this is the end of the chain or past the window's edge
-    if dl == 0usize || dl > ci - low { break; }
-    ci -= dl;
-    slot = (slot + 65536usize - dl) & wm;
+    // The end of the chain (0, which wraps to the largest) or past the edge
+    if dl - 1usize >= room { break; }
+    room -= dl;
+    slot = (slot - dl) & wm;
   }
   (u64.from(bestLen) << 32u64) | u64.from(bestDist)
 }
