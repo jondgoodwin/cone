@@ -130,7 +130,8 @@ What `fncall.c` lowers itself, each in a hook of `fnCallLowerMethodOn` or the di
   `VecLoadIntrinsic` and `VecStoreIntrinsic`. `load` belongs to the type, not a value: `vectorStaticCall`
   replaces the type and the name in the call with the name of that declaration, which `fnCallTypeCheck`
   then calls as it does any function (the declaration is marked type checked, having no body to check).
-  A mask has neither (`ErrorVectorSlice`).
+  The type may be named by an alias ([fncall](fncall.md), "The path collapse"). A mask has neither
+  (`ErrorVectorSlice`).
 - **A vector's contents**, `Vector[f32, 4]() <- 1.0, 2.0, ...` (`contentsLowerVector`): lowered as the
   array of the same lane type and count whose contents they are (`contentsArrayLit`: every form an
   array's contents take, a repeated value evaluated once for each lane), converted by a type

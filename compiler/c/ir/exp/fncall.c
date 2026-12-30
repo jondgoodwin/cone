@@ -6567,11 +6567,12 @@ static void fnCallTypeCheckNode(TypeCheckState *pstate, FnCallNode **nodep, INod
         }
         // A member named on a type is a path through that type's namespace, and
         // name resolution collapses every path whose base it can see: a module,
-        // a struct or a trait. One that arrives here is one it could not -- an
-        // alias, a number type's member other than 'from' (fnCallNumberFrom
-        // took that), a generic parameter, or a generic instance's member other
-        // than a function, const or alias (fnCallTypeInstancePath took those). Diagnosed rather
-        // than left to read as a bad call.
+        // a struct or a trait. One that arrives here is one it could not -- a
+        // member of a number or vector type no route above takes ('from', a
+        // vector's 'load' and 'gather'), a generic parameter's, or a generic
+        // instance's member other than a function, const or alias
+        // (fnCallTypeInstancePath took those), written directly or through an
+        // alias. Diagnosed rather than left to read as a bad call.
         if (node->methfld != NULL) {
             // A name a struct (a generic's instance, 'T.maxValue' at a struct) does
             // not declare: it is the struct that lacks it
@@ -6581,6 +6582,15 @@ static void fnCallTypeCheckNode(TypeCheckState *pstate, FnCallNode **nodep, INod
                 && actorOfHandle(owner) == NULL) {
                 errorMsgNode(node->methfld, ErrorUnkName, "%s has no constant or member named %s.",
                     &inodeGetName(owner)->namestr, &((NameUseNode*)node->methfld)->namesym->namestr);
+                node->vtype = errorType;
+                return;
+            }
+            // A bare generic alias names a template, whose members are not yet made
+            if (isNameUseNode(node->methfld) && owner && owner->tag == VectorTag
+                && !(isNameUseNode(node->objfn) && aliasDclGeneric(((NameUseNode*)node->objfn)->dclnode))
+                && iNsTypeFindFnField((INsTypeNode*)owner, ((NameUseNode*)node->methfld)->namesym) == NULL) {
+                errorMsgNode(node->methfld, ErrorUnkName, "%s has no member named %s.",
+                    itypeName(owner), &((NameUseNode*)node->methfld)->namesym->namestr);
                 node->vtype = errorType;
                 return;
             }

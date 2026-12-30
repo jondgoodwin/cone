@@ -190,18 +190,24 @@ of an operand: `&mut mymod.Gadget` and `(mymod.A, mymod.B)` are settled by
 `refNameRes` and `ttupleNameRes`, which run after this and need a resolved type
 name to look at.
 
-**What it does not reach** is a base that is not a namespace *yet* — an alias,
-a number type, a generic instance, a generic parameter. Those arrive at type
-check as member accesses. **An instance's path is collapsed there**, once the
+**What it does not reach** is a base that is not a namespace *yet* — a vector
+type, a number type, a generic instance, a generic parameter. Those arrive at
+type check as member accesses. An alias of a module, struct or trait is
+collapsed with what it names (`nameUseGetDcl` sees through it). A number's and a
+vector's members ask for the type behind the name (`itypeGetTypeDcl`), so an
+alias of either reaches what the type does; `vectorStaticCall` (`load`,
+`gather`) first expands a generic alias given its arguments.
+**An instance's path is collapsed there**, once the
 receiver's check has made the instance: a generic module's by
 `fnCallModuleInstancePath`, `stack[i64].push(3)`, and a generic type's by
 `fnCallTypeInstancePath`, `List[i64]()`, which looks the member up in the
 instance's namespace and applies the same privacy and abstract-method rules as
 above, the privacy judged against the instance's module. A generic type's path
-reaches only a function or an overload name. **A number type's path reaches
-only `from`**, its conversion, `u64.from(count)`, lowered by
-`fnCallNumberFrom` (Type check, stage 1). Any other member, and every other
-base, is refused by stage 2's type receiver.
+reaches only a function or an overload name. **A number type's path** reaches
+its conversion `from`, `u64.from(count)`, lowered by `fnCallNumberFrom` (Type
+check, stage 1), and its `parse`, `tryFrom`, constants and static functions.
+**A vector type's** reaches `from`, `load` and `gather`. What no route takes is
+refused by stage 2's type receiver.
 
 ## Type check
 
@@ -359,9 +365,10 @@ reject an overload name everywhere else. Bail if `objfn` is already marked
   Refused there, at type check, so a type reached through an alias or a type
   parameter is refused as one named directly.
 - **A type**, with a member name → a path the collapse could not take, because
-  the base is not a namespace until later: an alias, a number type's member
-  other than `from`, a generic instance, a generic parameter. `ErrorUnkName`,
-  naming what a path may pass through.
+  the base is not a namespace until later: a member of a number or vector type
+  that no route takes (a vector's method, say), a generic instance's, a generic
+  parameter's. `ErrorUnkName`, naming the member a struct or vector lacks, or
+  else what a path may pass through.
 - **A type**, with neither, called `Point(1, 2)` → a construction: the node is
   marked (`fnCallMarkConstruction`) and handed to `typeLitNewCheck` with its
   arguments checked. Name resolution marks the calls whose callee is a type
