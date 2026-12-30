@@ -5952,6 +5952,23 @@ int fnCallSoaRowBorrow(INode *place) {
     return 1;
 }
 
+// A path through an alias is a path through the type it names. Name resolution
+// sees through an alias of a module, struct or trait, and a number's members ask
+// for the type behind the name; a vector type is no declaration, so its routes
+// ('load', 'gather') need the type itself in 'objfn'. A generic alias, 'Four[f32]',
+// is expanded first: until then it is only a call
+static void fnCallPathThroughAlias(TypeCheckState *pstate, FnCallNode *node) {
+    if (node->methfld == NULL)
+        return;
+    if (node->objfn->tag == FnCallTag)
+        genericAliasExpand(pstate, (FnCallNode**)&node->objfn);
+    else if (isNameUseNode(node->objfn)) {
+        INode *named = nameUseGetDcl((NameUseNode*)node->objfn);
+        if (named && named->tag == VectorTag)
+            node->objfn = named;
+    }
+}
+
 static void fnCallTypeCheckNode(TypeCheckState *pstate, FnCallNode **nodep, INode *expectType) {
     FnCallNode *node = *nodep;
 
@@ -6101,6 +6118,9 @@ static void fnCallTypeCheckNode(TypeCheckState *pstate, FnCallNode **nodep, INod
     }
     if (fnCallRefusePermArg(nodep))
         return;
+
+    // Seen through here, once, ahead of every route a member of a type takes
+    fnCallPathThroughAlias(pstate, node);
 
     // 'Vector[f32, 4].load(s, at)': the vector type's function, named directly
     // from here on, so it is called as any function is
@@ -6581,6 +6601,13 @@ static void fnCallTypeCheckNode(TypeCheckState *pstate, FnCallNode **nodep, INod
                 && actorOfHandle(owner) == NULL) {
                 errorMsgNode(node->methfld, ErrorUnkName, "%s has no constant or member named %s.",
                     &inodeGetName(owner)->namestr, &((NameUseNode*)node->methfld)->namesym->namestr);
+                node->vtype = errorType;
+                return;
+            }
+            if (isNameUseNode(node->methfld) && owner && owner->tag == VectorTag
+                && iNsTypeFindFnField((INsTypeNode*)owner, ((NameUseNode*)node->methfld)->namesym) == NULL) {
+                errorMsgNode(node->methfld, ErrorUnkName, "%s has no member named %s.",
+                    itypeName(owner), &((NameUseNode*)node->methfld)->namesym->namestr);
                 node->vtype = errorType;
                 return;
             }

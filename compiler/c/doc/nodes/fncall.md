@@ -190,9 +190,13 @@ of an operand: `&mut mymod.Gadget` and `(mymod.A, mymod.B)` are settled by
 `refNameRes` and `ttupleNameRes`, which run after this and need a resolved type
 name to look at.
 
-**What it does not reach** is a base that is not a namespace *yet* — an alias,
-a number type, a generic instance, a generic parameter. Those arrive at type
-check as member accesses. **An instance's path is collapsed there**, once the
+**What it does not reach** is a base that is not a namespace *yet* — a vector
+type, a number type, a generic instance, a generic parameter. Those arrive at
+type check as member accesses. An alias of a module, struct or trait is
+collapsed with what it names (`nameUseGetDcl` sees through it). A vector type is
+no declaration, so `fnCallPathThroughAlias` puts it in place of an alias of one,
+and expands a generic alias, ahead of the routes: `V4.load` is then
+`Vector[f32, 4].load`. **An instance's path is collapsed there**, once the
 receiver's check has made the instance: a generic module's by
 `fnCallModuleInstancePath`, `stack[i64].push(3)`, and a generic type's by
 `fnCallTypeInstancePath`, `List[i64]()`, which looks the member up in the
@@ -359,9 +363,10 @@ reject an overload name everywhere else. Bail if `objfn` is already marked
   Refused there, at type check, so a type reached through an alias or a type
   parameter is refused as one named directly.
 - **A type**, with a member name → a path the collapse could not take, because
-  the base is not a namespace until later: an alias, a number type's member
-  other than `from`, a generic instance, a generic parameter. `ErrorUnkName`,
-  naming what a path may pass through.
+  the base is not a namespace until later: a number type's member other than
+  `from`, a generic instance, a generic parameter, a vector's method.
+  `ErrorUnkName`, naming the member a struct or vector lacks, or else what a
+  path may pass through.
 - **A type**, with neither, called `Point(1, 2)` → a construction: the node is
   marked (`fnCallMarkConstruction`) and handed to `typeLitNewCheck` with its
   arguments checked. Name resolution marks the calls whose callee is a type
