@@ -6585,7 +6585,9 @@ static void fnCallTypeCheckNode(TypeCheckState *pstate, FnCallNode **nodep, INod
                 node->vtype = errorType;
                 return;
             }
+            // A bare generic alias names a template, whose members are not yet made
             if (isNameUseNode(node->methfld) && owner && owner->tag == VectorTag
+                && !(isNameUseNode(node->objfn) && aliasDclGeneric(((NameUseNode*)node->objfn)->dclnode))
                 && iNsTypeFindFnField((INsTypeNode*)owner, ((NameUseNode*)node->methfld)->namesym) == NULL) {
                 errorMsgNode(node->methfld, ErrorUnkName, "%s has no member named %s.",
                     itypeName(owner), &((NameUseNode*)node->methfld)->namesym->namestr);
