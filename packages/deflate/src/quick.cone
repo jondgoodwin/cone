@@ -1,0 +1,216 @@
+// ======== Level 1's matcher ========
+//
+// One table and no chains: at each position one hash of four bytes, one look-up, one compare,
+// and the code goes straight to the output. The block is the one fixed block of RFC 1951
+// 3.2.6, so every code is known before matching starts and is a constant here: nothing is
+// built, gathered or allocated for a stream. The shape is that of deflate_quick of zlib-rs
+// 0.6.9 (deflate/algorithm/quick.rs), itself zlib-ng's deflate_quick.c (Copyright (C) 2013
+// Intel Corporation), written in Cone and altered (a match of 3 bytes is taken). Both are
+// under the zlib licence:
+//
+//   (C) 2024 Trifecta Tech Foundation
+//   This software is provided 'as-is', without any express or implied warranty.
+//   In no event will the authors be held liable for any damages arising from the
+//   use of this software. Permission is granted to anyone to use this software
+//   for any purpose, including commercial applications, and to alter it and
+//   redistribute it freely, subject to the following restrictions:
+//   1. The origin of this software must not be misrepresented; you must not claim
+//      that you wrote the original software.
+//   2. Altered source versions must be plainly marked as such, and must not be
+//      misrepresented as being the original software.
+//   3. This notice may not be removed or altered from any source distribution.
+
+// The most positions one call deals with, so that a 'pull' stays bounded. Where a
+// call stops changes nothing in the output
+fn quickRun() i64 { 32768i64 }
+
+// The position 'i' (the byte at 'ib' of the 'n' at 'bp') entered in the table 'hp' of wm + 1
+// entries, and what it writes: the bits (at most 31) in the low 32, their count in the byte
+// above, and from bit 48 how many bytes of input they cover
+fn quickCode(bp: *u8, hp: *u32, wm: usize, n: usize, i: i64, ib: usize) u64 inline {
+  // Bounds: the four bytes at 'ib' are read only when ib + 4 <= n
+  if ib + 4usize <= n {
+    let v = loadU32(bp + ib);
+    let h = hashWord(v, wm);
+    let d = distOf(trust mem.readRaw[u32](hp + h), i, wm);
+    trust mem.writeRaw(hp + h, headOf(i));
+    if d > 0i64 {
+      // The candidate is an earlier position within the window, which the buffer keeps
+      let dist = usize.from(d);
+      let ci = ib - dist;
+      if ((loadU32(bp + ci) ^ v) & 0xFFFFFFu32) == 0u32 {
+        let len = chainMatchLen(bp, ci, ib, n);
+        let e = quickCodes[(253usize + len) & 511usize];
+        let dm = dist - 1usize;
+        let di = if dm < 256usize {dm} else {256usize + (dm >> 7u32)};
+        let f = quickDist[usize.from(quickDistSym[di & 511usize]) & 31usize];
+        var bits = u64.from(e & 0xFFFFFFu32);
+        var count = u64.from(e >> 24u32);
+        bits = bits | (u64.from(f & 31u32) << count);
+        count += 5u64;
+        bits = bits | (u64.from(u32.from(dist) - (f >> 16u32)) << count);
+        count += u64.from((f >> 8u32) & 31u32);
+        return bits | (count << 32u64) | (u64.from(len) << 48u64);
+      }
+    }
+  }
+  // ib < n: the caller stays before the end of the data
+  let e = quickCodes[usize.from(trust mem.readRaw[u8](bp + ib))];
+  u64.from(e & 0xFFFFFFu32) | (u64.from(e >> 24u32) << 32u64) | (1u64 << 48u64)
+}
+
+// From position '*cur' (absolute, the byte at 'base' is buf[0]), match and write codes until
+// the data runs out (answers false; with 'final' false it stops while less than 'lookAhead()'
+// bytes remain) or 'quickRun()' bytes of input are dealt with and more are waiting (answers
+// true). 'head' holds by hash the newest position, as headOf writes it; a match enters only
+// its first position.
+fn lzQuick(buf: &Array[u8], base: i64, cur: &uni i64, head: &uni List[u32], wm: usize, w: &uni BitWriter, final: bool) bool {
+  let n = buf.len;
+  let bp = buf as *u8;
+  let hp = head.view() as *u32;
+  let endPos = base + i64.from(n);
+  // The positions before 'ready' may be decided now
+  let ready = if final {endPos} else {endPos - lookAhead() + 1i64};
+  var c = *cur;
+  let runEnd = if ready - c > quickRun() {c + quickRun()} else {ready};
+  while c < runEnd {
+    let room = w.out.room();
+    if room >= 256usize {
+      // With room in the buffer in use, the codes are stored into it 8 bytes at a time. A
+      // position covers one byte of input in at most 9 bits, a match at least three in at most
+      // 31, so 'k' bytes of input (and the last match, which may go past them) make under
+      // 1.3 k + 5 bytes, and the last store reaches 8 past that: within the room
+      let k = i64.from((room - 32usize) / 2usize);
+      let stop = if runEnd - c > k {c + k} else {runEnd};
+      let sp = w.out.spare() as *u8;
+      var acc = w.acc;
+      var held = u64.from(w.n);
+      var o = 0usize;
+      while c < stop {
+        let r = quickCode(bp, hp, wm, n, c, usize.from(c - base));
+        acc = acc | ((r & 0xFFFFFFFFu64) << held);
+        held += (r >> 32u64) & 0xFFu64;
+        // Bounds: o + 8 <= 1.3 k + 13 <= room
+        storeU64(sp + o, acc);
+        o += usize.from(held >> 3u64);
+        acc = acc >> (held & 56u64);
+        held = held & 7u64;
+        c += i64.from(r >> 48u64);
+      }
+      w.out.advance(o);
+      w.acc = acc;
+      w.n = u32.from(held);
+    } else {
+      // Little room left: a byte at a time, which goes on to a new buffer
+      let r = quickCode(bp, hp, wm, n, c, usize.from(c - base));
+      w.put(u32.from(r & 0xFFFFFFFFu64), u32.from((r >> 32u64) & 0xFFu64));
+      c += i64.from(r >> 48u64);
+    }
+  }
+  *cur = c;
+  c < ready
+}
+
+// The fixed code's words, bit-reversed as they are written, from RFC 1951 3.2.5 and 3.2.6.
+// 'quickCodes': by literal byte, then at 256 + length - 3 a match length's code with its extra
+// bits above it; the bits in the low 24, their count above. 'quickDistSym': the distance code
+// (0 to 29) of a distance d, at d - 1 up to 256, else at 256 + (d - 1) / 128. 'quickDist': by
+// distance code, the 5-bit code, from bit 8 how many extra bits follow, from bit 16 the code's
+// first distance.
+let quickCodes: Array[u32, 512] = [
+  0x0800000Cu32, 0x0800008Cu32, 0x0800004Cu32, 0x080000CCu32, 0x0800002Cu32, 0x080000ACu32, 0x0800006Cu32, 0x080000ECu32,
+  0x0800001Cu32, 0x0800009Cu32, 0x0800005Cu32, 0x080000DCu32, 0x0800003Cu32, 0x080000BCu32, 0x0800007Cu32, 0x080000FCu32,
+  0x08000002u32, 0x08000082u32, 0x08000042u32, 0x080000C2u32, 0x08000022u32, 0x080000A2u32, 0x08000062u32, 0x080000E2u32,
+  0x08000012u32, 0x08000092u32, 0x08000052u32, 0x080000D2u32, 0x08000032u32, 0x080000B2u32, 0x08000072u32, 0x080000F2u32,
+  0x0800000Au32, 0x0800008Au32, 0x0800004Au32, 0x080000CAu32, 0x0800002Au32, 0x080000AAu32, 0x0800006Au32, 0x080000EAu32,
+  0x0800001Au32, 0x0800009Au32, 0x0800005Au32, 0x080000DAu32, 0x0800003Au32, 0x080000BAu32, 0x0800007Au32, 0x080000FAu32,
+  0x08000006u32, 0x08000086u32, 0x08000046u32, 0x080000C6u32, 0x08000026u32, 0x080000A6u32, 0x08000066u32, 0x080000E6u32,
+  0x08000016u32, 0x08000096u32, 0x08000056u32, 0x080000D6u32, 0x08000036u32, 0x080000B6u32, 0x08000076u32, 0x080000F6u32,
+  0x0800000Eu32, 0x0800008Eu32, 0x0800004Eu32, 0x080000CEu32, 0x0800002Eu32, 0x080000AEu32, 0x0800006Eu32, 0x080000EEu32,
+  0x0800001Eu32, 0x0800009Eu32, 0x0800005Eu32, 0x080000DEu32, 0x0800003Eu32, 0x080000BEu32, 0x0800007Eu32, 0x080000FEu32,
+  0x08000001u32, 0x08000081u32, 0x08000041u32, 0x080000C1u32, 0x08000021u32, 0x080000A1u32, 0x08000061u32, 0x080000E1u32,
+  0x08000011u32, 0x08000091u32, 0x08000051u32, 0x080000D1u32, 0x08000031u32, 0x080000B1u32, 0x08000071u32, 0x080000F1u32,
+  0x08000009u32, 0x08000089u32, 0x08000049u32, 0x080000C9u32, 0x08000029u32, 0x080000A9u32, 0x08000069u32, 0x080000E9u32,
+  0x08000019u32, 0x08000099u32, 0x08000059u32, 0x080000D9u32, 0x08000039u32, 0x080000B9u32, 0x08000079u32, 0x080000F9u32,
+  0x08000005u32, 0x08000085u32, 0x08000045u32, 0x080000C5u32, 0x08000025u32, 0x080000A5u32, 0x08000065u32, 0x080000E5u32,
+  0x08000015u32, 0x08000095u32, 0x08000055u32, 0x080000D5u32, 0x08000035u32, 0x080000B5u32, 0x08000075u32, 0x080000F5u32,
+  0x0800000Du32, 0x0800008Du32, 0x0800004Du32, 0x080000CDu32, 0x0800002Du32, 0x080000ADu32, 0x0800006Du32, 0x080000EDu32,
+  0x0800001Du32, 0x0800009Du32, 0x0800005Du32, 0x080000DDu32, 0x0800003Du32, 0x080000BDu32, 0x0800007Du32, 0x080000FDu32,
+  0x09000013u32, 0x09000113u32, 0x09000093u32, 0x09000193u32, 0x09000053u32, 0x09000153u32, 0x090000D3u32, 0x090001D3u32,
+  0x09000033u32, 0x09000133u32, 0x090000B3u32, 0x090001B3u32, 0x09000073u32, 0x09000173u32, 0x090000F3u32, 0x090001F3u32,
+  0x0900000Bu32, 0x0900010Bu32, 0x0900008Bu32, 0x0900018Bu32, 0x0900004Bu32, 0x0900014Bu32, 0x090000CBu32, 0x090001CBu32,
+  0x0900002Bu32, 0x0900012Bu32, 0x090000ABu32, 0x090001ABu32, 0x0900006Bu32, 0x0900016Bu32, 0x090000EBu32, 0x090001EBu32,
+  0x0900001Bu32, 0x0900011Bu32, 0x0900009Bu32, 0x0900019Bu32, 0x0900005Bu32, 0x0900015Bu32, 0x090000DBu32, 0x090001DBu32,
+  0x0900003Bu32, 0x0900013Bu32, 0x090000BBu32, 0x090001BBu32, 0x0900007Bu32, 0x0900017Bu32, 0x090000FBu32, 0x090001FBu32,
+  0x09000007u32, 0x09000107u32, 0x09000087u32, 0x09000187u32, 0x09000047u32, 0x09000147u32, 0x090000C7u32, 0x090001C7u32,
+  0x09000027u32, 0x09000127u32, 0x090000A7u32, 0x090001A7u32, 0x09000067u32, 0x09000167u32, 0x090000E7u32, 0x090001E7u32,
+  0x09000017u32, 0x09000117u32, 0x09000097u32, 0x09000197u32, 0x09000057u32, 0x09000157u32, 0x090000D7u32, 0x090001D7u32,
+  0x09000037u32, 0x09000137u32, 0x090000B7u32, 0x090001B7u32, 0x09000077u32, 0x09000177u32, 0x090000F7u32, 0x090001F7u32,
+  0x0900000Fu32, 0x0900010Fu32, 0x0900008Fu32, 0x0900018Fu32, 0x0900004Fu32, 0x0900014Fu32, 0x090000CFu32, 0x090001CFu32,
+  0x0900002Fu32, 0x0900012Fu32, 0x090000AFu32, 0x090001AFu32, 0x0900006Fu32, 0x0900016Fu32, 0x090000EFu32, 0x090001EFu32,
+  0x0900001Fu32, 0x0900011Fu32, 0x0900009Fu32, 0x0900019Fu32, 0x0900005Fu32, 0x0900015Fu32, 0x090000DFu32, 0x090001DFu32,
+  0x0900003Fu32, 0x0900013Fu32, 0x090000BFu32, 0x090001BFu32, 0x0900007Fu32, 0x0900017Fu32, 0x090000FFu32, 0x090001FFu32,
+  0x07000040u32, 0x07000020u32, 0x07000060u32, 0x07000010u32, 0x07000050u32, 0x07000030u32, 0x07000070u32, 0x07000008u32,
+  0x08000048u32, 0x080000C8u32, 0x08000028u32, 0x080000A8u32, 0x08000068u32, 0x080000E8u32, 0x08000018u32, 0x08000098u32,
+  0x09000058u32, 0x090000D8u32, 0x09000158u32, 0x090001D8u32, 0x09000038u32, 0x090000B8u32, 0x09000138u32, 0x090001B8u32,
+  0x09000078u32, 0x090000F8u32, 0x09000178u32, 0x090001F8u32, 0x09000004u32, 0x09000084u32, 0x09000104u32, 0x09000184u32,
+  0x0A000044u32, 0x0A0000C4u32, 0x0A000144u32, 0x0A0001C4u32, 0x0A000244u32, 0x0A0002C4u32, 0x0A000344u32, 0x0A0003C4u32,
+  0x0A000024u32, 0x0A0000A4u32, 0x0A000124u32, 0x0A0001A4u32, 0x0A000224u32, 0x0A0002A4u32, 0x0A000324u32, 0x0A0003A4u32,
+  0x0A000064u32, 0x0A0000E4u32, 0x0A000164u32, 0x0A0001E4u32, 0x0A000264u32, 0x0A0002E4u32, 0x0A000364u32, 0x0A0003E4u32,
+  0x0A000014u32, 0x0A000094u32, 0x0A000114u32, 0x0A000194u32, 0x0A000214u32, 0x0A000294u32, 0x0A000314u32, 0x0A000394u32,
+  0x0B000054u32, 0x0B0000D4u32, 0x0B000154u32, 0x0B0001D4u32, 0x0B000254u32, 0x0B0002D4u32, 0x0B000354u32, 0x0B0003D4u32,
+  0x0B000454u32, 0x0B0004D4u32, 0x0B000554u32, 0x0B0005D4u32, 0x0B000654u32, 0x0B0006D4u32, 0x0B000754u32, 0x0B0007D4u32,
+  0x0B000034u32, 0x0B0000B4u32, 0x0B000134u32, 0x0B0001B4u32, 0x0B000234u32, 0x0B0002B4u32, 0x0B000334u32, 0x0B0003B4u32,
+  0x0B000434u32, 0x0B0004B4u32, 0x0B000534u32, 0x0B0005B4u32, 0x0B000634u32, 0x0B0006B4u32, 0x0B000734u32, 0x0B0007B4u32,
+  0x0B000074u32, 0x0B0000F4u32, 0x0B000174u32, 0x0B0001F4u32, 0x0B000274u32, 0x0B0002F4u32, 0x0B000374u32, 0x0B0003F4u32,
+  0x0B000474u32, 0x0B0004F4u32, 0x0B000574u32, 0x0B0005F4u32, 0x0B000674u32, 0x0B0006F4u32, 0x0B000774u32, 0x0B0007F4u32,
+  0x0C000003u32, 0x0C000103u32, 0x0C000203u32, 0x0C000303u32, 0x0C000403u32, 0x0C000503u32, 0x0C000603u32, 0x0C000703u32,
+  0x0C000803u32, 0x0C000903u32, 0x0C000A03u32, 0x0C000B03u32, 0x0C000C03u32, 0x0C000D03u32, 0x0C000E03u32, 0x0C000F03u32,
+  0x0D000083u32, 0x0D000183u32, 0x0D000283u32, 0x0D000383u32, 0x0D000483u32, 0x0D000583u32, 0x0D000683u32, 0x0D000783u32,
+  0x0D000883u32, 0x0D000983u32, 0x0D000A83u32, 0x0D000B83u32, 0x0D000C83u32, 0x0D000D83u32, 0x0D000E83u32, 0x0D000F83u32,
+  0x0D001083u32, 0x0D001183u32, 0x0D001283u32, 0x0D001383u32, 0x0D001483u32, 0x0D001583u32, 0x0D001683u32, 0x0D001783u32,
+  0x0D001883u32, 0x0D001983u32, 0x0D001A83u32, 0x0D001B83u32, 0x0D001C83u32, 0x0D001D83u32, 0x0D001E83u32, 0x0D001F83u32,
+  0x0D000043u32, 0x0D000143u32, 0x0D000243u32, 0x0D000343u32, 0x0D000443u32, 0x0D000543u32, 0x0D000643u32, 0x0D000743u32,
+  0x0D000843u32, 0x0D000943u32, 0x0D000A43u32, 0x0D000B43u32, 0x0D000C43u32, 0x0D000D43u32, 0x0D000E43u32, 0x0D000F43u32,
+  0x0D001043u32, 0x0D001143u32, 0x0D001243u32, 0x0D001343u32, 0x0D001443u32, 0x0D001543u32, 0x0D001643u32, 0x0D001743u32,
+  0x0D001843u32, 0x0D001943u32, 0x0D001A43u32, 0x0D001B43u32, 0x0D001C43u32, 0x0D001D43u32, 0x0D001E43u32, 0x0D001F43u32,
+  0x0D0000C3u32, 0x0D0001C3u32, 0x0D0002C3u32, 0x0D0003C3u32, 0x0D0004C3u32, 0x0D0005C3u32, 0x0D0006C3u32, 0x0D0007C3u32,
+  0x0D0008C3u32, 0x0D0009C3u32, 0x0D000AC3u32, 0x0D000BC3u32, 0x0D000CC3u32, 0x0D000DC3u32, 0x0D000EC3u32, 0x0D000FC3u32,
+  0x0D0010C3u32, 0x0D0011C3u32, 0x0D0012C3u32, 0x0D0013C3u32, 0x0D0014C3u32, 0x0D0015C3u32, 0x0D0016C3u32, 0x0D0017C3u32,
+  0x0D0018C3u32, 0x0D0019C3u32, 0x0D001AC3u32, 0x0D001BC3u32, 0x0D001CC3u32, 0x0D001DC3u32, 0x0D001EC3u32, 0x0D001FC3u32,
+  0x0D000023u32, 0x0D000123u32, 0x0D000223u32, 0x0D000323u32, 0x0D000423u32, 0x0D000523u32, 0x0D000623u32, 0x0D000723u32,
+  0x0D000823u32, 0x0D000923u32, 0x0D000A23u32, 0x0D000B23u32, 0x0D000C23u32, 0x0D000D23u32, 0x0D000E23u32, 0x0D000F23u32,
+  0x0D001023u32, 0x0D001123u32, 0x0D001223u32, 0x0D001323u32, 0x0D001423u32, 0x0D001523u32, 0x0D001623u32, 0x0D001723u32,
+  0x0D001823u32, 0x0D001923u32, 0x0D001A23u32, 0x0D001B23u32, 0x0D001C23u32, 0x0D001D23u32, 0x0D001E23u32, 0x080000A3u32];
+let quickDistSym: Array[u8, 512] = [
+  0u8, 1u8, 2u8, 3u8, 4u8, 4u8, 5u8, 5u8, 6u8, 6u8, 6u8, 6u8, 7u8, 7u8, 7u8, 7u8, 8u8, 8u8, 8u8, 8u8,
+  8u8, 8u8, 8u8, 8u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 10u8, 10u8, 10u8, 10u8, 10u8, 10u8, 10u8, 10u8,
+  10u8, 10u8, 10u8, 10u8, 10u8, 10u8, 10u8, 10u8, 11u8, 11u8, 11u8, 11u8, 11u8, 11u8, 11u8, 11u8, 11u8, 11u8, 11u8, 11u8,
+  11u8, 11u8, 11u8, 11u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8,
+  12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 12u8, 13u8, 13u8, 13u8, 13u8,
+  13u8, 13u8, 13u8, 13u8, 13u8, 13u8, 13u8, 13u8, 13u8, 13u8, 13u8, 13u8, 13u8, 13u8, 13u8, 13u8, 13u8, 13u8, 13u8, 13u8,
+  13u8, 13u8, 13u8, 13u8, 13u8, 13u8, 13u8, 13u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8,
+  14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8,
+  14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8,
+  14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 14u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8,
+  15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8,
+  15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8,
+  15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 0u8, 14u8, 16u8, 17u8,
+  18u8, 18u8, 19u8, 19u8, 20u8, 20u8, 20u8, 20u8, 21u8, 21u8, 21u8, 21u8, 22u8, 22u8, 22u8, 22u8, 22u8, 22u8, 22u8, 22u8,
+  23u8, 23u8, 23u8, 23u8, 23u8, 23u8, 23u8, 23u8, 24u8, 24u8, 24u8, 24u8, 24u8, 24u8, 24u8, 24u8, 24u8, 24u8, 24u8, 24u8,
+  24u8, 24u8, 24u8, 24u8, 25u8, 25u8, 25u8, 25u8, 25u8, 25u8, 25u8, 25u8, 25u8, 25u8, 25u8, 25u8, 25u8, 25u8, 25u8, 25u8,
+  26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 26u8,
+  26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 26u8, 27u8, 27u8, 27u8, 27u8, 27u8, 27u8, 27u8, 27u8,
+  27u8, 27u8, 27u8, 27u8, 27u8, 27u8, 27u8, 27u8, 27u8, 27u8, 27u8, 27u8, 27u8, 27u8, 27u8, 27u8, 27u8, 27u8, 27u8, 27u8,
+  27u8, 27u8, 27u8, 27u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8,
+  28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8,
+  28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8,
+  28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8,
+  29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8,
+  29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8,
+  29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8, 29u8];
+let quickDist: Array[u32, 32] = [
+  0x00010000u32, 0x00020010u32, 0x00030008u32, 0x00040018u32, 0x00050104u32, 0x00070114u32, 0x0009020Cu32, 0x000D021Cu32,
+  0x00110302u32, 0x00190312u32, 0x0021040Au32, 0x0031041Au32, 0x00410506u32, 0x00610516u32, 0x0081060Eu32, 0x00C1061Eu32,
+  0x01010701u32, 0x01810711u32, 0x02010809u32, 0x03010819u32, 0x04010905u32, 0x06010915u32, 0x08010A0Du32, 0x0C010A1Du32,
+  0x10010B03u32, 0x18010B13u32, 0x20010C0Bu32, 0x30010C1Bu32, 0x40010D07u32, 0x60010D17u32, 0x00000000u32, 0x00000000u32];

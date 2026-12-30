@@ -1,9 +1,7 @@
 // ======== The streaming deflater ========
 
-// The most tokens a level-2 block holds, and how many a level-1 deflater
-// gathers before it writes them
+// The most tokens a block of levels 2 to 9 holds
 fn blockTokens() usize { 32768usize }
-fn fixedFlushTokens() usize { 8192usize }
 
 // How many bytes of look-ahead the matcher wants before it decides a
 // position while more input may come: the longest match (258), and four for
@@ -23,25 +21,27 @@ fn levelOf(level: i32) i32 {
   level
 }
 
-// The three matchers, and which of them a level runs
+// The four matchers, and which of them a level runs
 enum Matcher {
+  // Level 1's (quick.cone): no chains and no tokens, codes written as matched
+  Quick;
   Greedy;
   Medium;
   Lazy;
 }
 
 fn matcherOf(level: i32) Matcher {
+  if level == 1 { return Matcher.Quick; }
   if level <= 3 { return Matcher.Greedy; }
   if level == 5 || level == 6 { return Matcher.Medium; }
   Matcher.Lazy
 }
 
 // Candidate positions the matcher looks at for one position, by level: the
-// probe counts miniz_oxide gives its levels 1 to 9 (1, 6, 32, 16, 32, 128,
-// 256, 512, 768).
+// probe counts miniz_oxide gives its levels 2 to 9 (6, 32, 16, 32, 128,
+// 256, 512, 768). Level 1 has no chains.
 fn chainLimitOf(level: i32) usize {
-  if level <= 1 { return 1usize; }
-  if level == 2 { return 6usize; }
+  if level <= 2 { return 6usize; }
   if level == 3 { return 32usize; }
   if level == 4 { return 16usize; }
   if level == 5 { return 32usize; }
@@ -79,7 +79,12 @@ fn chainMatchLen(bp: *u8, ci: usize, ib: usize, n: usize) usize inline {
 // 32767): the hash is under wm + 1, so a small window has a small 'head' table too.
 fn hash4p(bp: *u8, ib: usize, wm: usize) usize inline {
   // Bounds: ib + 4 <= n at every call
-  usize.from((u64.from(loadU32(bp + ib)) * 0x9E3779B97F4A7C15u64) >> 49u64) & wm
+  hashWord(loadU32(bp + ib), wm)
+}
+
+// The same of the four bytes already read
+fn hashWord(v: u32, wm: usize) usize inline {
+  usize.from((u64.from(v) * 0x9E3779B97F4A7C15u64) >> 49u64) & wm
 }
 
 // Enter position 'p' (the byte at 'pb', pb + 4 <= n) in the chains: 'prev' links back to the slot's old head
@@ -122,13 +127,12 @@ fn tokenRoom(tokens: &uni List[u32], nt: usize, maxTokens: usize) {
   tokens.resize(want, 0u32);
 }
 
-// The matcher: from position '*cur' (absolute, the byte at 'base' is buf[0]),
+// The greedy matcher of levels 2 and 3: from position '*cur' (absolute, the byte at 'base' is buf[0]),
 // turn bytes into tokens (a literal byte, or 0x80000000 | length << 16 |
 // distance) until the data runs out (answers false; with 'final' false it
 // stops while less than 'lookAhead()' bytes remain) or 'tokens' holds
-// 'maxTokens' and another position is waiting (answers true). With 'insertAll'
-// false a match enters only its first position in the hash chain, as miniz's
-// level 1 does; true enters every position it covers. 'head' and
+// 'maxTokens' and another position is waiting (answers true). A match enters
+// every position it covers in the hash chain. 'head' and
 // 'prev' are the hash chains: 'head' by hash the newest position, 'prev' by
 // position (modulo 32768) the one before it with the same hash.
 // The chain entries: 'head' holds a position plus one, modulo 2^32 (0 for none); 'prev' holds, by
@@ -151,7 +155,7 @@ fn linkOf(old: u32, p: i64, wm: usize) u16 {
 }
 
 fn lzScan(buf: &Array[u8], base: i64, cur: &uni i64, head: &uni List[u32], prev: *u16, wm: usize, tokens: &uni List[u32],
-  ntok: &uni usize, chainLimit: usize, insertAll: bool, maxTokens: usize, final: bool) bool {
+  ntok: &uni usize, chainLimit: usize, maxTokens: usize, final: bool) bool {
   let n = buf.len;
   let bp = buf as *u8;
   let hp = head.view() as *u32;
@@ -177,14 +181,7 @@ fn lzScan(buf: &Array[u8], base: i64, cur: &uni i64, head: &uni List[u32], prev:
       let h = hash4p(bp, ib, wm);
       let dist0 = distOf(trust mem.readRaw[u32](hp + h), i, wm);
       // The candidates left to try (ib + 4 <= n here, so the data does not end at bestLen 0)
-      if dist0 > 0i64 && chainLimit == 1usize {
-        // One candidate (level 1): no walk, the same test chainWalk makes of its first
-        let ci = ib - usize.from(dist0);
-        if loadU16(bp + ci) == loadU16(bp + ib) {
-          let l = chainMatchLen(bp, ci, ib, n);
-          if l > 0usize { bestLen = l; bestDist = ib - ci; }
-        }
-      } else if dist0 > 0i64 && chainLimit > 0usize {
+      if dist0 > 0i64 && chainLimit > 0usize {
         let r = chainWalk(bp, prev, wm, ib - usize.from(dist0), usize.from((i - dist0) & i64.from(wm)), ib, n, chainLimit, 0usize, 128usize);
         bestLen = usize.from(r >> 32u64);
         bestDist = usize.from(r & 0xFFFFFFFFu64);
@@ -194,9 +191,8 @@ fn lzScan(buf: &Array[u8], base: i64, cur: &uni i64, head: &uni List[u32], prev:
       // Room for two tokens was made above
       trust mem.writeRaw(tp + nt, 0x80000000u32 | (u32.from(bestLen) << 16u32) | u32.from(bestDist));
       nt += 1usize;
-      // Insert the positions the match covers: all of them, or just its first
-      let covered = if insertAll {bestLen} else {1usize};
-      enterRun(bp, hp, prev, wm, n, i, ib, i + i64.from(covered));
+      // Insert the positions the match covers
+      enterRun(bp, hp, prev, wm, n, i, ib, i + i64.from(bestLen));
       c = i + i64.from(bestLen);
     } else {
       // ib < n: the loop runs while c < endPos
@@ -644,9 +640,6 @@ pub struct Deflater {
   fixedOpen: bool;
   finishing: bool;
   done: bool;
-  fixLit: Code;
-  fixDist: Code;
-  haveFixed: bool;
   // The input's checksums and size, for the trailer
   adler: Adler32;
   crc: Crc32;
@@ -675,7 +668,8 @@ pub struct Deflater {
   ///
   /// The
   /// match finder looks back no farther than the window, and its two tables (4 and 2 bytes per entry) take its
-  /// size, so 9 bits costs 3 KiB of tables where 15 costs 192 KiB; the input buffer kept for matching shrinks too.
+  /// size, so 9 bits costs 3 KiB of tables where 15 costs 192 KiB (level 1 has only the first, a third less;
+  /// level 0 has neither); the input buffer kept for matching shrinks too.
   /// A zlib header says the window in its CINFO field. The output of a smaller window is larger, and any inflater
   /// reads it (a window under 32 KiB is within every inflater's). `make` is `makeWindow(format, level, 15)`, its
   /// bytes unchanged.
@@ -683,21 +677,16 @@ pub struct Deflater {
     let lv = levelOf(level);
     let wb = if windowBits < 9u32 {9u32} else if windowBits > 15u32 {15u32} else {windowBits};
     let wsize = 1usize << usize.from(wb);
+    // Level 0 matches nothing, so it holds neither table; level 1 follows no chain, so it holds no links
     var head = List[u32]();
-    // Level 0 never reads the chains, so it holds neither
     var prev = List[u16]();
-    if lv > 0 {
-      head.reserve(wsize);
-      prev.reserve(wsize);
-      var i = 0usize;
-      while i < wsize { head.push(0u32); prev.push(0u16); i += 1usize; }
-    }
+    if lv > 0 { head.resize(wsize, 0u32); }
+    if lv > 1 { prev.resize(wsize, 0u16); }
     let table = if format == Format.Gzip {Crc32.make()} else {Crc32(List[u32]())};
     var gz = GzipHeader.plain();
     gz.xfl = xflOf(lv);
     Deflater(format, lv, List[u8](), 0i64, 0i64, head, prev, wsize - 1usize, wb, List[u32](), 0usize, 0usize, 0usize,
       BitWriter(streams.Writer.tryEmpty(65536usize), 0u64, 0u32), false, false, DeflateError.make(ErrorKind.TooLarge, 0u64, ""), false, false, false,
-      Code(List[u8](), List[u32]()), Code(List[u8](), List[u32]()), false,
       Adler32.start(), table, 0u32, 0u64, gz, 0u64)
   }
 
@@ -743,9 +732,10 @@ pub struct Deflater {
   /// is ready; pull again), Done, or Failed (the buffer pool refused a block of
   /// output; `failure` says why).
   ///
-  /// The output of a block comes whole when the
+  /// The output of a block of levels 2 to 9 comes whole when the
   /// block is full, so the compressed bytes lag the input by up to 32768
-  /// tokens; the room bounds what one pull hands over, not what the deflater
+  /// tokens (level 0: by up to a block of 65535 bytes); level 1 writes as it
+  /// matches. The room bounds what one pull hands over, not what the deflater
   /// holds.
   pub fn pullBuf overload pull(self: &uni, out: &uni IoBuf) Status {
     let room = out.room();
@@ -823,15 +813,17 @@ pub struct Deflater {
     var full = false;
     let pp = prev.view() as *u16;
     let matcher = matcherOf(level);
-    full = if matcher == Matcher.Medium {
+    full = if matcher == Matcher.Quick {
+      self.openFixed();
+      lzQuick(buf.view(), base, &uni cur, &uni head, wm, &uni bw, finishing)
+    } else if matcher == Matcher.Medium {
       lzScanMedium(buf.view(), base, &uni cur, &uni head, pp, wm, &uni tokens, &uni ntok, chainLimitOf(level), &uni savedLen, &uni savedDist,
         blockTokens(), finishing, niceOf(level))
     } else if matcher == Matcher.Lazy {
       lzScanLazy(buf.view(), base, &uni cur, &uni head, pp, wm, &uni tokens, &uni ntok, chainLimitOf(level), &uni savedLen, &uni savedDist,
         blockTokens(), finishing)
     } else {
-      lzScan(buf.view(), base, &uni cur, &uni head, pp, wm, &uni tokens, &uni ntok, chainLimitOf(level), level > 1,
-        if level == 1 {fixedFlushTokens()} else {blockTokens()}, finishing)
+      lzScan(buf.view(), base, &uni cur, &uni head, pp, wm, &uni tokens, &uni ntok, chainLimitOf(level), blockTokens(), finishing)
     };
     if full {
       self.flushTokens();
@@ -862,15 +854,17 @@ pub struct Deflater {
       var full = false;
       let pp = prev.view() as *u16;
       let matcher = matcherOf(level);
-      full = if matcher == Matcher.Medium {
+      full = if matcher == Matcher.Quick {
+        self.openFixed();
+        lzQuick(data, base, &uni cur, &uni head, wm, &uni bw, true)
+      } else if matcher == Matcher.Medium {
         lzScanMedium(data, base, &uni cur, &uni head, pp, wm, &uni tokens, &uni ntok, chainLimitOf(level), &uni savedLen, &uni savedDist,
           blockTokens(), true, niceOf(level))
       } else if matcher == Matcher.Lazy {
         lzScanLazy(data, base, &uni cur, &uni head, pp, wm, &uni tokens, &uni ntok, chainLimitOf(level), &uni savedLen, &uni savedDist,
           blockTokens(), true)
       } else {
-        lzScan(data, base, &uni cur, &uni head, pp, wm, &uni tokens, &uni ntok, chainLimitOf(level), level > 1,
-          if level == 1 {fixedFlushTokens()} else {blockTokens()}, true)
+        lzScan(data, base, &uni cur, &uni head, pp, wm, &uni tokens, &uni ntok, chainLimitOf(level), blockTokens(), true)
       };
       if full { self.flushTokens(); } else { self.endStream(); }
       var more = true;
@@ -931,39 +925,28 @@ pub struct Deflater {
     cur = cur + i64.from(n);
   }
 
-  fn ensureFixed(self: &uni) {
-    if haveFixed { return; }
-    fixedCodes(&uni fixLit, &uni fixDist);
-    haveFixed = true;
+  // Level 1's one block, of the fixed code, the last: its header goes before the first code
+  fn openFixed(self: &uni) {
+    if fixedOpen { return; }
+    bw.put(1u32, 1u32);
+    bw.put(1u32, 2u32);
+    fixedOpen = true;
   }
 
-  // The tokens gathered are full: write them out (a level-2 block that is
-  // not the last, or a level-1 run of the one fixed block)
+  // The tokens gathered are full: write them out, a block that is not the last. Level 1 gathers
+  // none: its matcher writes each code as it finds it
   fn flushTokens(self: &uni) {
-    if level == 1 {
-      self.ensureFixed();
-      if !fixedOpen {
-        bw.put(1u32, 1u32);
-        bw.put(1u32, 2u32);
-        fixedOpen = true;
-      }
-      writeTokenCodes(&uni bw, tokens.view(), 0usize, ntok, &fixLit, &fixDist);
-    } else {
-      writeDynamicBlock(&uni bw, tokens.view(), 0usize, ntok, false);
-    }
+    if level == 1 { return; }
+    writeDynamicBlock(&uni bw, tokens.view(), 0usize, ntok, false);
     ntok = 0usize;
   }
 
-  // The last block, the padding, the trailer
+  // The last block (level 1: the end of the one block), the padding, the trailer
   fn endStream(self: &uni) {
     if level == 1 {
-      self.ensureFixed();
-      if !fixedOpen {
-        bw.put(1u32, 1u32);
-        bw.put(1u32, 2u32);
-        fixedOpen = true;
-      }
-      writeTokens(&uni bw, tokens.view(), 0usize, ntok, &fixLit, &fixDist);
+      self.openFixed();
+      // The end-of-block code, symbol 256 of the fixed code: seven zero bits
+      bw.put(0u32, 7u32);
     } else {
       writeDynamicBlock(&uni bw, tokens.view(), 0usize, ntok, true);
     }
