@@ -1589,7 +1589,8 @@ name and package; the second is told in any instance) are opt-in as `Hash` is. T
 are bodiless and required. A struct that declares `is Serialize` and writes no `serialize` is
 given one (`structSerializeCheck`, beside `structHashCheck`) that calls core's `serializeRecord`,
 the record walk over `#fields`; one that declares `Deserialize[Self]` and writes no `deserialize`
-is given a call of `deserializeRecord[Self]`. A method the generic writes under a `where` its
+is given a call of `deserializeRecord[Self]` (a float record is given the two float-record
+functions in their place: below). A method the generic writes under a `where` its
 instance does not satisfy is written all the same (`structTemplateWrites`): no body is supplied
 for it. (A static `deserialize` is not inherited like a
 method, so `structInheritTrait` makes the exception for this trait.) A field that is not

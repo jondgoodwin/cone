@@ -133,6 +133,14 @@ fn bytesOf(l: &List[u8], want: &Array[u8]) bool {
   true
 }
 
+fn add(l: &uni List[u8], more: &Array[u8]) {
+  var i = 0usize;
+  while i < more.len {
+    l.push(more[i]);
+    i = i + 1usize;
+  }
+}
+
 fn said[T](r: Result[T, DataError]) {
   match r {
     case is Ok { print <- "read\n"; }
@@ -193,10 +201,49 @@ fn main() i32 {
   expect(bytesOf(&toCompact(&named), &[0u8, 0u8, 128u8, 63u8, 2u8, 104u8, 105u8]), "a text is its length and bytes");
   expect(bytesOf(&toCompact(&holdsSwapped), &[0u8, 0u8, 0u8, 64u8, 0u8, 0u8, 128u8, 63u8, 0u8, 0u8, 64u8, 64u8]), "a written serialize is called");
   expect(bytesOf(&toCompact(&listOf[Vec3](v, v)), &[2u8, 0u8, 0u8, 128u8, 63u8, 0u8, 0u8, 0u8, 64u8, 0u8, 0u8, 64u8, 64u8, 0u8, 0u8, 128u8, 63u8, 0u8, 0u8, 0u8, 64u8, 0u8, 0u8, 64u8, 64u8]), "a list is its length and elements");
-  expectInt(i64.from(toCompact(&seg).len()), 24i64, "a Segment");
-  expectInt(i64.from(toCompact(&deep).len()), 36i64, "a Deep");
-  expectInt(i64.from(toCompact(&holds).len()), 24i64, "a Holds");
-  expectInt(i64.from(toCompact(&outer).len()), 16i64, "an Outer");
+
+  // Nested records, and lists of each: the same bytes, one after another
+  let vec3Bytes = [0u8, 0u8, 128u8, 63u8, 0u8, 0u8, 0u8, 64u8, 0u8, 0u8, 64u8, 64u8];
+  let segBytes = [0u8, 0u8, 128u8, 63u8, 0u8, 0u8, 0u8, 64u8, 0u8, 0u8, 64u8, 64u8, 0u8, 0u8, 192u8, 191u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 63u8];
+  let gapBytes = [0u8, 0u8, 192u8, 63u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 64u8];
+  let countedBytes = [0u8, 0u8, 128u8, 63u8, 7u8];
+  let namedBytes = [0u8, 0u8, 128u8, 63u8, 2u8, 104u8, 105u8];
+  expect(bytesOf(&toCompact(&seg), &segBytes), "a Segment");
+
+  var deepWant = List[u8]();
+  add(&uni deepWant, &segBytes);
+  add(&uni deepWant, &vec3Bytes);
+  expect(bytesOf(&toCompact(&deep), deepWant.view()), "a Deep");
+
+  var holdsWant = List[u8]();
+  add(&uni holdsWant, &gapBytes);
+  add(&uni holdsWant, &vec3Bytes);
+  expect(bytesOf(&toCompact(&holds), holdsWant.view()), "a Holds");
+  expect(bytesOf(&toCompact(&outer), &[0u8, 0u8, 128u8, 63u8, 0u8, 0u8, 0u8, 64u8, 0u8, 0u8, 64u8, 64u8, 0u8, 0u8, 128u8, 64u8]), "an Outer");
+
+  var segsWant = List[u8]();
+  add(&uni segsWant, &[2u8]);
+  add(&uni segsWant, &segBytes);
+  add(&uni segsWant, &segBytes);
+  expect(bytesOf(&toCompact(&listOf[Segment](seg, seg)), segsWant.view()), "a list of Segment");
+
+  var gapsWant = List[u8]();
+  add(&uni gapsWant, &[2u8]);
+  add(&uni gapsWant, &gapBytes);
+  add(&uni gapsWant, &gapBytes);
+  expect(bytesOf(&toCompact(&listOf[Gap](gap, gap)), gapsWant.view()), "a list of Gap");
+
+  var countedsWant = List[u8]();
+  add(&uni countedsWant, &[2u8]);
+  add(&uni countedsWant, &countedBytes);
+  add(&uni countedsWant, &countedBytes);
+  expect(bytesOf(&toCompact(&listOf[Counted](counted, counted)), countedsWant.view()), "a list of Counted");
+
+  var namedsWant = List[u8]();
+  add(&uni namedsWant, &[2u8]);
+  add(&uni namedsWant, &namedBytes);
+  add(&uni namedsWant, &namedBytes);
+  expect(bytesOf(&toCompact(&listOf[Named](Named(1.0f32, String.from("hi")), Named(1.0f32, String.from("hi")))), namedsWant.view()), "a list of Named");
 
   // Each comes back
   match fromCompact[Vec3](toCompact(&v).view()) {
