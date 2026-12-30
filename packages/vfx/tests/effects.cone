@@ -1,0 +1,332 @@
+// Pictures on particles and the soft edge of smoke, on a real GPU with no
+// window, drawn off screen and read back. Only a failure prints.
+//
+// 1. A picture from a sheet of 2 by 2 frames (red, green; blue, white), on one
+//    smoke particle born at once with its event: each quarter of its life
+//    shows the next frame, read across and then down. A picture takes the
+//    place of the round fall-off (the puff's corner is lit), and its top row
+//    is at the top.
+// 2. A soft edge: a puff of white smoke in front of a grey cube's top face,
+//    crossing it, drawn with a hard edge and with 'softEdge'. Where it meets
+//    the face the hard one ends at once and the soft one has faded; far from
+//    the face the two are the same. A glow drawn after the soft puff is hidden
+//    behind the cube still, and one in the open shows: the passes after a soft
+//    one have the depth again.
+// 3. No Vulkan call failed, and the validation layer said nothing.
+//
+// With VFX_PICTURES naming a folder, it writes there as PNGs: the sheet's
+// four frames, the puff hard and soft, and a plume of smoke without swirl
+// beside one with it.
+//
+// It needs a GPU driver with Vulkan 1.3 and SDL3.dll (which loads Vulkan);
+// no window, no display of its own, and no Vulkan SDK.
+// GPU_POWER_PREFERENCE=low-power tests the integrated GPU where there are
+// two.
+
+mod effects;
+
+import testing use *;
+import stdio use *;
+import libc;
+import geomath use *;
+import collections use *;
+import mesh use Mesh;
+import gpu use *;
+import render use *;
+import vfx use *;
+import fs;
+import path use Path;
+import imagedecode use encodePngSamples, PngWrite;
+
+const SIZE = 128u32;
+
+// Where the point 'p' is drawn, in pixels from the top left
+fn pixelOf(viewProjection: Mat4, p: Vec3, x: &uni usize, y: &uni usize) {
+  let clip = viewProjection * Vec4(p.x, p.y, p.z, 1.);
+  *x = usize.from((clip.x / clip.w + 1.) * 0.5 * f32.from(SIZE));
+  *y = usize.from((1. - clip.y / clip.w) * 0.5 * f32.from(SIZE));
+}
+
+// Channel 'c' of pixel ('x', 'y')
+fn channel(p: *u8, x: usize, y: usize, c: usize) i64 {
+  i64.from(trust *(p + (y * usize.from(SIZE) + x) * 4usize + c))
+}
+
+fn luma(p: *u8, x: usize, y: usize) i64 { channel(p, x, y, 0usize) + channel(p, x, y, 1usize) + channel(p, x, y, 2usize) }
+
+fn apart(a: i64, b: i64) i64 { if a > b { a - b } else { b - a } }
+
+// The picture 'p', as a PNG named 'name' in VFX_PICTURES' folder, if there is one
+fn keep(name: &str, p: *u8) {
+  let env = libc.getenv("VFX_PICTURES");
+  if (env as usize) == 0usize { return; }
+  var samples = List[u16]();
+  var i = 0usize;
+  while i < usize.from(SIZE * SIZE * 4u32) {
+    let alpha = (i & 3usize) == 3usize;
+    samples.push(if alpha { 255u16 } else { u16.from(trust *(p + i)) });
+    i = i + 1usize;
+  }
+  var how = PngWrite.make(6u8, 8u8);
+  let png = encodePngSamples(i32.from(SIZE), i32.from(SIZE), samples.view(), &how);
+  var full = String.fromCStr(cstr.fromPtr(env));
+  full <- "/";
+  full <- name;
+  let file = Path.from(full.view());
+  if let Err(e) = fs.writeFile(&file, png.view()) { print <- "could not write ", full.view(), ": ", e, "\n"; }
+}
+
+// Draw the scene (the cube, if 'list' has it) and the particles into 'target'
+// and leave it in 'readback'
+fn frame(device: &uni Device, renderer: &uni Renderer, particles: &uni ParticleRenderer, post: &uni Post, target: &Texture,
+    depth: &Texture, camera: &Camera, list: &DrawList, readback: &Buffer) {
+  let light = Light.directional(Vec3(-0.3, -1., -0.4), Color.gray(1.5707963), Color(0.2, 0.2, 0.2, 1.));
+  var encoder = device.createCommandEncoder();
+  renderer.render(device, &uni encoder, &post.hdr, depth, camera, &light, list);
+  particles.render(device, &uni encoder, &post.hdr, depth, camera);
+  post.apply(&uni encoder, target);
+  encoder.copyTextureToBuffer(target, readback);
+  device.queue.submit(encoder.finish());
+  device.endFrame();
+  device.waitIdle();
+}
+
+fn main() i32 trust {
+  var instance = Instance.create("vfx effects");
+  require(instance.isValid(), "a Vulkan 1.3 instance");
+  var none = Surface.none();
+  var preference = POWER_PREFERENCE_HIGH_PERFORMANCE;
+  let env = libc.getenv("GPU_POWER_PREFERENCE");
+  if (env as usize) != 0usize {
+    if libc.strcmp(cstr.fromPtr(env), "low-power") == 0i32 { preference = POWER_PREFERENCE_LOW_POWER; }
+  }
+  var adapter = instance.requestAdapter(&none, preference);
+  require(adapter.isValid(), "an adapter");
+  var device = adapter.requestDevice();
+  require(device.isValid(), "a device");
+
+  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  renderer.keepDepth = true;
+  var particles = ParticleRenderer.create(&uni device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var post = Post.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM, SIZE, SIZE);
+  post.bloom = 0.;
+  require(renderer.isValid() && particles.isValid() && post.isValid(), "the renderers");
+  let targetDesc = TextureDescriptor(SIZE, SIZE, TEXTURE_FORMAT_RGBA8_UNORM,
+    TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_COPY_SRC);
+  var target = device.createTexture(&targetDesc);
+  // A depth that can be read, which a soft edge needs
+  let depthDesc = TextureDescriptor(SIZE, SIZE, TEXTURE_FORMAT_DEPTH32_FLOAT,
+    TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_TEXTURE_BINDING);
+  var depth = device.createTexture(&depthDesc);
+  var readback = device.createBuffer(u64.from(SIZE * SIZE * 4u32), BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
+  let p = readback.mappedRange();
+
+  let cubeMesh = Mesh.cube(0.5);
+  let cube = renderer.addMesh(&uni device, &cubeMesh);
+  let grey = Material.plain(Color(0.3, 0.3, 0.3, 1.));
+  let greyM = renderer.addMaterial(&uni device, &grey);
+  var empty = DrawList();
+  var scene = DrawList();
+  scene.add(cube, greyM, Mat4.identity());
+
+  // ---- 1. A picture from a sheet ----
+  // 4 x 4: red top left, green top right, blue bottom left, white bottom right
+  var texels = Array[u8, 64]() <- fill 255u8;
+  var y = 0usize;
+  while y < 4usize {
+    var x = 0usize;
+    while x < 4usize {
+      let at = (y * 4usize + x) * 4usize;
+      let cell = y / 2usize * 2usize + x / 2usize;
+      if cell != 3usize {
+        texels[at] = if cell == 0usize { 255u8 } else { 0u8 };
+        texels[at + 1usize] = if cell == 1usize { 255u8 } else { 0u8 };
+        texels[at + 2usize] = if cell == 2usize { 255u8 } else { 0u8 };
+      }
+      x = x + 1usize;
+    }
+    y = y + 1usize;
+  }
+  let sheetDesc = TextureDescriptor(4u32, 4u32, TEXTURE_FORMAT_RGBA8_UNORM,
+    TEXTURE_USAGE_TEXTURE_BINDING | TEXTURE_USAGE_COPY_DST);
+  var sheet = device.createTexture(&sheetDesc);
+  device.queue.writeTexture(&sheet, &texels as *u8, 16u32);
+  let sheetView = sheet.createView();
+
+  var camera = Camera.make();
+  camera.lookAt(Vec3(0., 0., 4.), Vec3(0., 0., 0.), Vec3(0., 1., 0.));
+  var one = Emitter.make();
+  one.rate = 0.;
+  one.burst = 1u32;
+  one.speed = 0.;
+  one.sizeStart = 2.;
+  one.sizeEnd = 2.;
+  one.fadeOut = 0.;
+  let puff = particles.addEmitter(&uni device, STYLE_SMOKE);
+  particles.setPicture(&uni device, puff, &sheetView, 2u32, 2u32);
+  let event = Event.at(1u32, 0.0, Mat4.identity());
+  let viewProjection = camera.projectionMatrix(1.) * camera.viewMatrix();
+  var cx = 0usize;
+  var cy = 0usize;
+  pixelOf(viewProjection, Vec3(0., 0., 0.), &uni cx, &uni cy);
+  // Near the puff's corner, where the round fall-off would draw nothing
+  var ex = 0usize;
+  var ey = 0usize;
+  pixelOf(viewProjection, Vec3(0.85, 0.85, 0.), &uni ex, &uni ey);
+  let names: Array[&str, 4] = ["sheet-frame-1.png", "sheet-frame-2.png", "sheet-frame-3.png", "sheet-frame-4.png"];
+  var k = 0usize;
+  while k < 4usize {
+    particles.update(&uni device, puff, &one, &event, 0.125 + f64.from(u32.from(k)) * 0.25);
+    frame(&uni device, &uni renderer, &uni particles, &uni post, &target, &depth, &camera, &empty, &readback);
+    keep(names[k], p);
+    let r = channel(p, cx, cy, 0usize);
+    let g = channel(p, cx, cy, 1usize);
+    let b = channel(p, cx, cy, 2usize);
+    if k == 0usize { expect(r > 100i64 && g < 40i64 && b < 40i64, "the first frame: red"); }
+    else if k == 1usize { expect(g > 100i64 && r < 40i64 && b < 40i64, "the second frame: green"); }
+    else if k == 2usize { expect(b > 100i64 && r < 40i64 && g < 40i64, "the third frame: blue"); }
+    else { expect(r > 100i64 && g > 100i64 && b > 100i64, "the fourth frame: white"); }
+    expect(luma(p, ex, ey) > 90i64, "the picture in place of the round fall-off: its corner lit");
+    k = k + 1usize;
+  }
+  // The same sheet taken as one picture: its top at the top, its left at the left
+  particles.setPicture(&uni device, puff, &sheetView, 1u32, 1u32);
+  particles.update(&uni device, puff, &one, &event, 0.5);
+  frame(&uni device, &uni renderer, &uni particles, &uni post, &target, &depth, &camera, &empty, &readback);
+  var lx = 0usize;
+  var ly = 0usize;
+  pixelOf(viewProjection, Vec3(-0.5, 0.5, 0.), &uni lx, &uni ly);
+  expect(channel(p, lx, ly, 0usize) > 100i64 && channel(p, lx, ly, 1usize) < 40i64, "one picture: red at the top left");
+  pixelOf(viewProjection, Vec3(-0.5, -0.5, 0.), &uni lx, &uni ly);
+  expect(channel(p, lx, ly, 2usize) > 100i64 && channel(p, lx, ly, 0usize) < 40i64, "one picture: blue at the bottom left");
+
+  // ---- 2. A soft edge ----
+  var look = Camera.make();
+  look.lookAt(Vec3(0., 2.5, 3.), Vec3(0., 0.5, 0.), Vec3(0., 1., 0.));
+  let lookProjection = look.projectionMatrix(1.) * look.viewMatrix();
+  var smoke = Emitter.make();
+  smoke.rate = 0.;
+  smoke.burst = 1u32;
+  smoke.speed = 0.;
+  smoke.sizeStart = 0.8;
+  smoke.sizeEnd = 0.8;
+  smoke.fadeOut = 0.;
+  var glow = smoke;
+  glow.sizeStart = 0.3;
+  glow.sizeEnd = 0.3;
+  let smokeAt = Event.at(2u32, 0.0, Mat4.fromTranslation(Vec3(0., 0.55, 0.)));
+  let openAt = Event.at(3u32, 0.0, Mat4.fromTranslation(Vec3(1.2, 0.5, 0.)));
+  let hiddenAt = Event.at(4u32, 0.0, Mat4.fromTranslation(Vec3(0., -0.2, -1.)));
+  let first = particles.addEmitter(&uni device, STYLE_SPRITES);
+  let soft = particles.addEmitter(&uni device, STYLE_SMOKE);
+  let behind = particles.addEmitter(&uni device, STYLE_SPRITES);
+  // The puff of part 1 draws nothing from here: its event is in the future
+  particles.update(&uni device, puff, &one, &Event.at(1u32, 100.0, Mat4.identity()), 0.5);
+  // The camera's up, at the puff: above its middle, and below it (inside the cube)
+  let up = Vec3(0., 0.832, -0.555);
+  var tx = 0usize;
+  var ty = 0usize;
+  pixelOf(lookProjection, Vec3(0., 0.55, 0.) + up * 0.28, &uni tx, &uni ty);
+  var mx = 0usize;
+  var my = 0usize;
+  pixelOf(lookProjection, Vec3(0., 0.55, 0.), &uni mx, &uni my);
+  var ux = 0usize;
+  var uy = 0usize;
+  pixelOf(lookProjection, Vec3(0., 0.55, 0.) - up * 0.2, &uni ux, &uni uy);
+  var ox = 0usize;
+  var oy = 0usize;
+  pixelOf(lookProjection, Vec3(1.2, 0.5, 0.), &uni ox, &uni oy);
+  var hx = 0usize;
+  var hy = 0usize;
+  pixelOf(lookProjection, Vec3(0., -0.2, -1.), &uni hx, &uni hy);
+
+  frame(&uni device, &uni renderer, &uni particles, &uni post, &target, &depth, &look, &scene, &readback);
+  let bareBottom = luma(p, ux, uy);
+  var column = Array[i64, 128]() <- fill 0i64;
+  var hardStep = 0i64;
+  var softStep = 0i64;
+  var hardTop = 0i64;
+  var softTop = 0i64;
+  var hardMiddle = 0i64;
+  var softMiddle = 0i64;
+  var pass = 0;
+  while pass < 2 {
+    smoke.softEdge = if pass == 0 { 0. } else { 0.3 };
+    particles.update(&uni device, soft, &smoke, &smokeAt, 0.5);
+    particles.update(&uni device, first, &glow, &openAt, 0.5);
+    // The frame first without the hidden glow, for what its pixel is then
+    particles.update(&uni device, behind, &glow, &Event.at(4u32, 100.0, Mat4.identity()), 0.5);
+    frame(&uni device, &uni renderer, &uni particles, &uni post, &target, &depth, &look, &scene, &readback);
+    let without = luma(p, hx, hy);
+    particles.update(&uni device, behind, &glow, &hiddenAt, 0.5);
+    frame(&uni device, &uni renderer, &uni particles, &uni post, &target, &depth, &look, &scene, &readback);
+    keep(if pass == 0 { "puff-hard.png" } else { "puff-soft.png" }, p);
+    var step = 0i64;
+    var row = ty;
+    while row < uy {
+      let d = apart(luma(p, mx, row), luma(p, mx, row + 1usize));
+      if d > step { step = d; }
+      row = row + 1usize;
+    }
+    if pass == 0 {
+      hardStep = step;
+      hardTop = luma(p, tx, ty);
+      hardMiddle = luma(p, mx, my);
+    } else {
+      softStep = step;
+      softTop = luma(p, tx, ty);
+      softMiddle = luma(p, mx, my);
+    }
+    expectInt(luma(p, ux, uy), bareBottom, "below the face the cube hides the puff");
+    expectInt(luma(p, hx, hy), without, "a glow behind the cube hidden");
+    expect(luma(p, ox, oy) > 300i64, "a glow in the open shown");
+    expectUInt(u64.from(particles.drawCalls), 3u64, "three draws");
+    pass = pass + 1;
+  }
+  expect(hardMiddle > softMiddle + 40i64, "near the face the soft puff has faded");
+  expect(apart(hardTop, softTop) < 6i64, "far from the face the two are the same");
+  expect(hardStep > softStep + 40i64, "the hard one ends at once, the soft one by degrees");
+  // A new depth texture, as after a window's resize: the soft edge is made for it too
+  var depth2 = device.createTexture(&depthDesc);
+  frame(&uni device, &uni renderer, &uni particles, &uni post, &target, &depth2, &look, &scene, &readback);
+  expectInt(luma(p, mx, my), softMiddle, "soft against another depth texture");
+  // A depth that can only be drawn into: the edge stays hard
+  let plainDesc = TextureDescriptor(SIZE, SIZE, TEXTURE_FORMAT_DEPTH32_FLOAT, TEXTURE_USAGE_RENDER_ATTACHMENT);
+  var plainDepth = device.createTexture(&plainDesc);
+  frame(&uni device, &uni renderer, &uni particles, &uni post, &target, &plainDepth, &look, &scene, &readback);
+  expectInt(luma(p, mx, my), hardMiddle, "a depth that cannot be read: hard");
+
+  // ---- Pictures to look at: a plume without swirl, and with it ----
+  if (libc.getenv("VFX_PICTURES") as usize) != 0usize {
+    var view = Camera.make();
+    view.lookAt(Vec3(0., 1.6, 5.), Vec3(0., 1.6, 0.), Vec3(0., 1., 0.));
+    var plume = Emitter.make();
+    plume.rate = 90.;
+    plume.lifetime = 3.5;
+    plume.speed = 1.;
+    plume.spread = radians(6.);
+    plume.shape = SHAPE_DISC;
+    plume.radius = 0.08;
+    plume.sizeStart = 0.12;
+    plume.sizeEnd = 0.5;
+    plume.fadeOut = 0.6;
+    plume.colors = [Color(0.6, 0.6, 0.65, 0.3), Color(0.55, 0.55, 0.6, 0.3), Color(0.5, 0.5, 0.55, 0.3),
+      Color(0.45, 0.45, 0.5, 0.3)];
+    let rising = particles.addEmitter(&uni device, STYLE_SMOKE);
+    let from = Event.at(9u32, 0.0, Mat4.identity());
+    particles.update(&uni device, soft, &smoke, &Event.at(2u32, 100.0, Mat4.identity()), 0.5);
+    particles.update(&uni device, first, &glow, &Event.at(3u32, 100.0, Mat4.identity()), 0.5);
+    particles.update(&uni device, behind, &glow, &Event.at(4u32, 100.0, Mat4.identity()), 0.5);
+    particles.update(&uni device, rising, &plume, &from, 6.0);
+    frame(&uni device, &uni renderer, &uni particles, &uni post, &target, &depth, &view, &empty, &readback);
+    keep("plume-straight.png", p);
+    plume.swirl = 0.7;
+    particles.update(&uni device, rising, &plume, &from, 6.0);
+    frame(&uni device, &uni renderer, &uni particles, &uni post, &target, &depth, &view, &empty, &readback);
+    keep("plume-swirl.png", p);
+  }
+
+  expectUInt(u64.from(failures()), 0u64, "no Vulkan call failed");
+  expectUInt(u64.from(validationMessages()), 0u64, "no validation message");
+  done()
+}

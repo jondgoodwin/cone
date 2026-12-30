@@ -1,12 +1,25 @@
 //! Visual effects drawn by the GPU, beginning with particles.
 //!
-//! An [`Emitter`] is a stateless particle emitter: a rate and lifetimes, a spawn shape (a point,
-//! a disc, a sphere) and a launch cone, forces that each have a closed form (a constant
-//! acceleration such as gravity or wind, linear drag, buoyancy that fades as the particle cools,
-//! a widening horizontal wobble), and size and colour over life (four HDR colour keys, fades in
-//! and out). Nothing is simulated or stored: particle `i` is born `i / rate` seconds after its
-//! event, and everything about it at any age is a function of (event seed, layer seed, `i`,
-//! age), every random number an integer hash (the `noise` package's PCG).
+//! An [`Emitter`] is a stateless particle emitter: a rate and lifetimes, a burst born at once, a
+//! spawn shape (a point, a disc, a sphere) and a launch cone, forces that each have a closed form
+//! (a constant acceleration such as gravity or wind, linear drag, buoyancy that fades as the
+//! particle cools, a widening horizontal wobble), a swirl that curls the particles' paths, and
+//! size and colour over life (HDR colour keys, size keys, fades in and out). Nothing is simulated
+//! or stored: the `burst` particles are born with the event and particle `i` of the rest
+//! `(i - burst) / rate` seconds after it, and everything about one at any age is a function of
+//! (event seed, layer seed, `i`, age) and of where the emitter was at its birth, every random
+//! number an integer hash (the `noise` package's PCG).
+//!
+//! - A moving emitter: give [`ParticleRenderer.updatePosed`] where it was, as [`BirthPose`]s over
+//!   the last particle's lifetime, and each particle stays where it was born. Glowing particles
+//!   take on the emitter's speed at birth, smoke does not.
+//! - A burst: `burst` particles at the event's start, with a `rate` of 0 or beside it.
+//! - Curves: `sizeCurve` and `colorCurve`, up to [`MAX_CURVE_KEYS`] keys each.
+//! - Swirl: `swirl` is the speed of a divergence-free field each particle follows.
+//! - A picture: [`ParticleRenderer.setPicture`] draws a texture, or a sheet of frames played over
+//!   the particle's life, in place of the round fall-off.
+//! - A soft edge: smoke with a `softEdge` fades where it nears what is behind it, when the depth
+//!   it is drawn against can be read as a texture.
 //!
 //! - [`Event`] is what starts an effect: a seed, a start, a stop, a placement. It is the record
 //!   a world shares; every particle follows from it.
@@ -64,6 +77,6 @@ mod vfx;
 import libc;
 import geomath use *;
 import collections use *;
-import noise use pcg4d, toUnit, toSigned, UVec4;
+import noise use pcg4d, toUnit, toSigned, UVec4, gradient3Periodic, Noise3;
 import gpu use *;
 import render use Camera;

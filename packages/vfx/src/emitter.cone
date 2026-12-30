@@ -1,12 +1,18 @@
 // ======== The stateless emitter: what it is, and its CPU twin ========
 //
 // An emitter is a description, never a simulation: particle i of an event
-// is born 'i / rate' seconds after the event starts, and where it is, how
-// fast it moves, how big and what colour it is at any age are closed-form
-// functions of (event seed, layer seed, i, age). vfx.slang holds the same
-// arithmetic, in the same order, for the shaders that draw particles; this
-// file is the CPU's copy, which tests pin and the parity test compares with
-// the GPU's.
+// is born at once with the event if i is below the emitter's 'burst', and
+// (i - burst) / rate seconds after it otherwise, and where it is, how fast it
+// moves, how big and what colour it is at any age are closed-form functions
+// of (event seed, layer seed, i, age), and of where the emitter was at that
+// birth. vfx.slang holds the same arithmetic, in the same order, for the
+// shaders that draw particles; this file is the CPU's copy, which tests pin
+// and the parity test compares with the GPU's.
+//
+// Times in an EmitterParams are counted from the birth of the particle
+// 'counts.y' (the oldest drawn), worked out in f64, so that they stay small
+// however long the emitter has emitted: an f32 of seconds since the event
+// grows coarse after hours.
 
 /// Where an emitter's particles are born, in its own frame (y up): at a point.
 pub const SHAPE_POINT = 0u32;
@@ -23,11 +29,28 @@ const TAU: f32 = 6.28318530717958647692;
 /// The least difference kept between cooling and drag, per second.
 pub const COOLING_APART: f32 = 0.05;
 
+/// The most keys a size or colour curve has.
+pub const MAX_CURVE_KEYS = 8u32;
+
+/// The most birth poses an emitter is bound with.
+pub const MAX_BIRTH_POSES = 32usize;
+
+// The words of an EmitterParams before its poses, and with all of them
+const PARAM_WORDS = 160usize;
+const BLOCK_WORDS = 672usize;    // PARAM_WORDS + 16 * MAX_BIRTH_POSES
+
+// Swirl's field: lattice cells a metre, cells it drifts a second, the period
+// it repeats in (cells), the steps a particle follows it in
+const SWIRL_SCALE: f32 = 1.25;
+const SWIRL_DRIFT: f32 = 0.25;
+const SWIRL_PERIOD = 64i32;
+const SWIRL_STEPS = 4u32;
+
 /// A stateless particle emitter: the rate and lifetimes, the spawn shape and launch cone, the forces and the size and colour over life. Every particle draws its own lifetime, speed, direction, birthplace, wobble phase and size from hashes of its spawn index. Its numbers are general; an effect's are its own.
 pub struct Emitter {
   /// Seeds this layer apart from an effect's others.
   pub layer: u32;
-  /// Particles a second (more than 0).
+  /// Particles a second (0: only the burst).
   pub rate: f32;
   /// Seconds (more than 0).
   pub lifetime: f32;
@@ -73,12 +96,32 @@ pub struct Emitter {
   pub colorAt: Array[f32, 4];
   /// A ribbon trail's length, in seconds of the particle's path.
   pub trailTime: f32;
+  /// How many particles are born at once when the event starts, beside those of `rate`.
+  pub burst: u32;
+  /// How fast the air curls around the particles, in metres a second (0: still air). The curls are a smooth divergence-free field that changes with place and time, and each particle follows it.
+  pub swirl: f32;
+  /// How far in front of something solid a smoky particle (`STYLE_SMOKE`) starts to fade into it, in metres (0: a hard edge). It needs the depth given to [`ParticleRenderer.render`] to have `TEXTURE_USAGE_TEXTURE_BINDING`; without it the edge stays hard.
+  pub softEdge: f32;
+  /// How many keys of `colorCurve` are used, up to `MAX_CURVE_KEYS` (0: `colors` and `colorAt` are).
+  pub colorKeys: u32;
+  /// A colour curve's keys, as `colors`: linear rgb, and the intensity as alpha.
+  pub colorCurve: Array[Color, 8];
+  /// Each of those keys' fraction of life, ascending.
+  pub colorCurveAt: Array[f32, 8];
+  /// How many keys of `sizeCurve` are used, up to `MAX_CURVE_KEYS` (0: `sizeStart` to `sizeEnd`).
+  pub sizeKeys: u32;
+  /// A size curve's keys: widths in metres.
+  pub sizeCurve: Array[f32, 8];
+  /// Each of those keys' fraction of life, ascending.
+  pub sizeCurveAt: Array[f32, 8];
 
   /// An emitter of 100 white particles a second from a point, straight up at 1 m/s, living a second, under no force, 0.1 m across, fading out over the last half of life.
   pub fn make() Emitter {
     let white = Color(1., 1., 1., 1.);
     Emitter(0u32, 100., 1., 0., SHAPE_POINT, 0., 0., 1., 0., 0., Vec3(0., 0., 0.), 0., 1., 0., 0.,
-      0.1, 0.1, 0., 0., 0., 0.5, [white, white, white, white], [0., 0.33, 0.66, 1.], 0.25)
+      0.1, 0.1, 0., 0., 0., 0.5, [white, white, white, white], [0., 0.33, 0.66, 1.], 0.25, 0u32, 0., 0.,
+      0u32, [white, white, white, white, white, white, white, white], [0., 0., 0., 0., 0., 0., 0., 0.],
+      0u32, [0., 0., 0., 0., 0., 0., 0., 0.], [0., 0., 0., 0., 0., 0., 0., 0.])
   }
 
   /// The longest any of its particles lives.
@@ -100,6 +143,14 @@ pub struct Event {
   pub fn at(seed: u32, start: f64, placement: Mat4) Event { Event(seed, start, NEVER, placement) }
 }
 
+/// Where a moving emitter was at a time: each particle is born where the emitter was at its birth, and stays there as the emitter moves on. See [`EmitterParams.bindPosed`].
+pub struct BirthPose {
+  /// The time, in seconds on the event's clock.
+  pub time: f64;
+  /// The emitter's frame in the world then.
+  pub placement: Mat4;
+}
+
 /// What a particle is at an age.
 pub struct Particle {
   /// Where it is, in the world.
@@ -116,11 +167,11 @@ pub struct Particle {
   pub alive: bool;
 }
 
-/// An emitter bound to its event at a moment, as `vfx.slang`'s `EmitterParams` has it (17 vec4s and four words: 272 bytes), with the spawn indices drawn.
+/// An emitter bound to its event at a moment, as `vfx.slang`'s `EmitterParams` and poses have it, with the spawn indices drawn.
 pub struct EmitterParams {
   /// The placement's columns.
   pub column: Array[Vec4, 4];
-  /// Elapsed, interval (1 / rate), lifetime, lifetime jitter.
+  /// Elapsed (from the birth of particle `counts.y`), interval (1 / rate, 0 without a rate), lifetime, lifetime jitter.
   pub timing: Vec4;
   /// Shape, radius, cos(spread), speed.
   pub launch: Vec4;
@@ -132,14 +183,31 @@ pub struct EmitterParams {
   pub heat: Vec4;
   /// Size at birth, at death, 1 / fade in, 1 / fade out.
   pub sizes: Vec4;
-  /// The colour keys.
-  pub colors: Array[Vec4, 4];
+  /// The colour curve's keys.
+  pub colors: Array[Vec4, 8];
   /// Each key's fraction of life.
-  pub colorAt: Vec4;
+  pub colorAt: Array[f32, 8];
   /// The reciprocals of the gaps between the keys.
-  pub colorInv: Vec4;
+  pub colorInv: Array[f32, 8];
+  /// The size curve's keys.
+  pub sizeValues: Array[f32, 8];
+  /// Each one's fraction of life.
+  pub sizeAt: Array[f32, 8];
+  /// The reciprocals of the gaps between them.
+  pub sizeInv: Array[f32, 8];
+  /// When the burst was born on the clock of `timing.x`, swirl's speed, swirl's drift so far, whether the emitter's speed is inherited (1 or 0).
+  pub birth: Vec4;
+  /// Soft edge, the picture's columns and rows (0: none), how many poses.
+  pub look: Vec4;
   /// Event seed, layer seed, first index drawn, how many.
   pub seeds: UVec4;
+  /// The burst's size, the index born at the clock's zero, colour keys, size keys (0: none).
+  pub counts: UVec4;
+  /// Each birth pose's time, on the clock of `timing.x`.
+  pub poseAt: Array[f32, 32];
+  /// Each birth pose's placement, four columns.
+  pub poses: Array[Vec4, 128];
+  zero: f64;    // the clock's zero, in seconds since the event's start
 
   /// `emitter` started by `event`, at `now` (seconds, the event's clock): the particles to draw are those born from `first` on, `count` of them, the last born no later than now and before the event stopped.
   pub fn bind(emitter: &Emitter, event: &Event, now: f64) EmitterParams {
@@ -156,49 +224,147 @@ pub struct EmitterParams {
     if libc.fabsf(cooling - drag) < COOLING_APART {
       cooling = drag + COOLING_APART;
     }
+    var rate = 0.0;
+    var interval = 0f;
+    if emitter.rate > 0. {
+      rate = f64.from(emitter.rate);
+      interval = 1. / emitter.rate;
+    }
+    let burst = emitter.burst;
     var first = 0u32;
     var count = 0u32;
+    var base = burst;
+    var zero = 0.0;
     if elapsed >= 0.0 {
       var spawning = elapsed;
       if event.stop - event.start < spawning { spawning = event.stop - event.start; }
       // Once the last born has outlived the longest life, nothing is drawn
       if spawning >= 0.0 && elapsed - spawning <= f64.from(emitter.longestLife()) {
-        let last = libc.floor(spawning * f64.from(emitter.rate));
-        let window = libc.floor(f64.from(emitter.longestLife()) * f64.from(emitter.rate)) + 2.0;
-        if last + 1.0 > window { first = u32.from(last + 1.0 - window); }
-        count = u32.from(last + 1.0) - first;
+        // Of those the rate spawns: how many by now, and the first that may live
+        var born = 0u32;
+        var oldest = 0u32;
+        if rate > 0.0 {
+          let last = libc.floor(spawning * rate);
+          let window = libc.floor(f64.from(emitter.longestLife()) * rate) + 2.0;
+          if last + 1.0 > window { oldest = u32.from(last + 1.0 - window); }
+          born = u32.from(last + 1.0);
+        }
+        if oldest > 0u32 {
+          first = burst + oldest;
+          base = first;
+          zero = f64.from(oldest) / rate;
+        } else if elapsed > f64.from(emitter.longestLife()) {
+          first = burst;
+        }
+        count = burst + born - first;
       }
     }
-    let keys = emitter.colors;
-    let at = emitter.colorAt;
+    var colors = Array[Vec4, 8]() <- fill Vec4(0., 0., 0., 0.);
+    var colorAt = Array[f32, 8]() <- fill 0f;
+    var colorInv = Array[f32, 8]() <- fill 0f;
+    var colorKeys = emitter.colorKeys;
+    if colorKeys > MAX_CURVE_KEYS { colorKeys = MAX_CURVE_KEYS; }
+    var sizeValues = Array[f32, 8]() <- fill 0f;
+    var sizeAt = Array[f32, 8]() <- fill 0f;
+    var sizeInv = Array[f32, 8]() <- fill 0f;
+    var sizeKeys = emitter.sizeKeys;
+    if sizeKeys > MAX_CURVE_KEYS { sizeKeys = MAX_CURVE_KEYS; }
+    var i = 0usize;
+    if colorKeys == 0u32 {
+      let keys = emitter.colors;
+      let at = emitter.colorAt;
+      while i < 4usize {
+        colors[i] = colorVec(keys[i]);
+        colorAt[i] = at[i];
+        i = i + 1usize;
+      }
+      colorKeys = 4u32;
+    } else {
+      let keys = emitter.colorCurve;
+      let at = emitter.colorCurveAt;
+      while i < usize.from(colorKeys) {
+        colors[i] = colorVec(keys[i]);
+        colorAt[i] = at[i];
+        i = i + 1usize;
+      }
+    }
+    i = 0usize;
+    while i + 1usize < usize.from(colorKeys) {
+      colorInv[i] = inverse(colorAt[i + 1usize] - colorAt[i]);
+      i = i + 1usize;
+    }
+    let curve = emitter.sizeCurve;
+    let curveAt = emitter.sizeCurveAt;
+    i = 0usize;
+    while i < usize.from(sizeKeys) {
+      sizeValues[i] = curve[i];
+      sizeAt[i] = curveAt[i];
+      i = i + 1usize;
+    }
+    i = 0usize;
+    while i + 1usize < usize.from(sizeKeys) {
+      sizeInv[i] = inverse(sizeAt[i + 1usize] - sizeAt[i]);
+      i = i + 1usize;
+    }
+    // The field's drift by the clock's zero, wrapped to its period
+    let drifted = zero * f64.from(SWIRL_DRIFT);
+    let drift = drifted - libc.floor(drifted / f64.from(SWIRL_PERIOD)) * f64.from(SWIRL_PERIOD);
     EmitterParams(
       [Vec4(m[0], m[1], m[2], m[3]), Vec4(m[4], m[5], m[6], m[7]), Vec4(m[8], m[9], m[10], m[11]),
         Vec4(m[12], m[13], m[14], m[15])],
-      Vec4(f32.from(elapsed), 1. / emitter.rate, emitter.lifetime, emitter.lifetimeJitter),
+      Vec4(f32.from(elapsed - zero), interval, emitter.lifetime, emitter.lifetimeJitter),
       Vec4(f32.from(emitter.shape), emitter.radius, cos(emitter.spread), emitter.speed),
       Vec4(emitter.speedJitter, drag, emitter.stretch, emitter.sizeJitter),
       Vec4(emitter.gravity.x, emitter.gravity.y, emitter.gravity.z, emitter.buoyancy),
       Vec4(cooling, emitter.wobble, emitter.wobbleRate, emitter.trailTime),
       Vec4(emitter.sizeStart, emitter.sizeEnd, inverse(emitter.fadeIn), inverse(emitter.fadeOut)),
-      [colorVec(keys[0]), colorVec(keys[1]), colorVec(keys[2]), colorVec(keys[3])],
-      Vec4(at[0], at[1], at[2], at[3]),
-      Vec4(inverse(at[1] - at[0]), inverse(at[2] - at[1]), inverse(at[3] - at[2]), 0.),
-      UVec4(event.seed, emitter.layer, first, count))
+      colors, colorAt, colorInv, sizeValues, sizeAt, sizeInv,
+      Vec4(f32.from(0.0 - zero), emitter.swirl, f32.from(drift), 0.),
+      Vec4(emitter.softEdge, 0., 0., 0.),
+      UVec4(event.seed, emitter.layer, first, count),
+      UVec4(burst, base, colorKeys, sizeKeys),
+      Array[f32, 32]() <- fill 0f,
+      Array[Vec4, 128]() <- fill Vec4(0., 0., 0., 0.),
+      zero)
   }
 
-  /// The same, with the elapsed time `elapsed` since the event and every index from 0 drawn: the form a test evaluates particles in.
+  /// `bind`, for an emitter that has moved: `poses` are where it was, their times ascending, over the last particle's lifetime (the newest `MAX_BIRTH_POSES` are kept). A particle is born at the pose of its birth time, between two of them; born before the first, at the first; after the last, at the last (with the emitter's speed over the stretch next to it). Drawn in `style` (`STYLE_`...): a glowing particle also takes on the emitter's speed where it was born, a smoky one doesn't. With no poses the event's placement is used.
+  pub fn bindPosed(emitter: &Emitter, event: &Event, now: f64, poses: &Array[BirthPose], style: u32) EmitterParams {
+    var result = EmitterParams.bind(emitter, event, now);
+    var n = poses.len;
+    if n > MAX_BIRTH_POSES { n = MAX_BIRTH_POSES; }
+    let from = poses.len - n;
+    var i = 0usize;
+    while i < n {
+      let pose = &poses[from + i];
+      result.poseAt[i] = f32.from(pose.time - event.start - result.zero);
+      let m = pose.placement.m;
+      result.poses[4usize * i] = Vec4(m[0], m[1], m[2], m[3]);
+      result.poses[4usize * i + 1usize] = Vec4(m[4], m[5], m[6], m[7]);
+      result.poses[4usize * i + 2usize] = Vec4(m[8], m[9], m[10], m[11]);
+      result.poses[4usize * i + 3usize] = Vec4(m[12], m[13], m[14], m[15]);
+      i = i + 1usize;
+    }
+    result.look.w = f32.from(u32.from(n));
+    if style != STYLE_SMOKE { result.birth.w = 1.; }
+    result
+  }
+
+  /// The same as `bind`, with the elapsed time `elapsed` since the event and every index from 0 drawn: the form a test evaluates particles in.
   pub fn fixed(emitter: &Emitter, seed: u32, elapsed: f32) EmitterParams {
     let event = Event.at(seed, 0.0, Mat4.identity());
     EmitterParams.bind(emitter, &event, f64.from(elapsed))
   }
 
-  /// Its 68 words, as the GPU reads them.
-  pub fn words(self: &) Array[u32, 68] {
-    var w = Array[u32, 68]() <- fill 0u32;
+  /// How many of its words the GPU reads: the parameters, and the poses in use.
+  pub fn wordsUsed(self: &) usize { PARAM_WORDS + 16usize * usize.from(u32.from(look.w)) }
+
+  /// Its words, as the GPU reads them (those past `wordsUsed` are 0).
+  pub fn words(self: &) Array[u32, 672] {
+    var w = Array[u32, 672]() <- fill 0u32;
     var i = 0usize;
     while i < 4usize {
       putVec(&uni w, 4usize * i, column[i]);
-      putVec(&uni w, 40usize + 4usize * i, colors[i]);
       i = i + 1usize;
     }
     putVec(&uni w, 16usize, timing);
@@ -207,17 +373,41 @@ pub struct EmitterParams {
     putVec(&uni w, 28usize, gravity);
     putVec(&uni w, 32usize, heat);
     putVec(&uni w, 36usize, sizes);
-    putVec(&uni w, 56usize, colorAt);
-    putVec(&uni w, 60usize, colorInv);
-    w[64] = seeds.x;
-    w[65] = seeds.y;
-    w[66] = seeds.z;
-    w[67] = seeds.w;
+    i = 0usize;
+    while i < 8usize {
+      putVec(&uni w, 40usize + 4usize * i, colors[i]);
+      w[72usize + i] = colorAt[i].bits();
+      w[80usize + i] = colorInv[i].bits();
+      w[88usize + i] = sizeValues[i].bits();
+      w[96usize + i] = sizeAt[i].bits();
+      w[104usize + i] = sizeInv[i].bits();
+      i = i + 1usize;
+    }
+    putVec(&uni w, 112usize, birth);
+    putVec(&uni w, 116usize, look);
+    w[120] = seeds.x;
+    w[121] = seeds.y;
+    w[122] = seeds.z;
+    w[123] = seeds.w;
+    w[124] = counts.x;
+    w[125] = counts.y;
+    w[126] = counts.z;
+    w[127] = counts.w;
+    i = 0usize;
+    while i < 32usize {
+      w[128usize + i] = poseAt[i].bits();
+      i = i + 1usize;
+    }
+    i = 0usize;
+    while i < 4usize * usize.from(u32.from(look.w)) {
+      putVec(&uni w, PARAM_WORDS + 4usize * i, poses[i]);
+      i = i + 1usize;
+    }
     w
   }
 }
 
-fn putVec(w: &mut Array[u32, 68], at: usize, v: Vec4) {
+fn putVec(w: &mut Array[u32, 672], at: usize, v: Vec4) {
   w[at] = v.x.bits();
   w[at + 1usize] = v.y.bits();
   w[at + 2usize] = v.z.bits();
@@ -243,11 +433,59 @@ pub fn decay2(r: f32, t: f32) f32 {
   (t - decay1(r, t)) / r
 }
 
-fn place(e: &EmitterParams, p: Vec3, w: f32) Vec3 {
-  e.column[0].xyz() * p.x + e.column[1].xyz() * p.y + e.column[2].xyz() * p.z + e.column[3].xyz() * w
+// A point (w 1) or a direction (w 0) carried by four columns
+fn place(c0: Vec4, c1: Vec4, c2: Vec4, c3: Vec4, p: Vec3, w: f32) Vec3 {
+  c0.xyz() * p.x + c1.xyz() * p.y + c2.xyz() * p.z + c3.xyz() * w
+}
+
+// The same, carried by birth pose 'i'
+fn placePose(e: &EmitterParams, i: usize, p: Vec3, w: f32) Vec3 {
+  place(e.poses[4usize * i], e.poses[4usize * i + 1usize], e.poses[4usize * i + 2usize], e.poses[4usize * i + 3usize],
+    p, w)
 }
 
 fn mix(a: Vec4, b: Vec4, s: f32) Vec4 { a + (b - a) * s }
+
+// When particle 'index' was born, on the clock of 'timing.x'
+fn bornAt(e: &EmitterParams, index: u32) f32 {
+  if index < e.counts.x { return e.birth.x; }
+  f32.from(i64.from(index) - i64.from(e.counts.y)) * e.timing.y
+}
+
+// Where the closed form has a particle born at 'p0' with 'v0' at 't' seconds
+// of age: linear drag k, a constant acceleration g, buoyancy b e^(-c t)
+// upward, and the wobble, a horizontal spiral widening with age
+fn pathAt(e: &EmitterParams, p0: Vec3, v0: Vec3, phase: f32, t: f32) Vec3 {
+  let k = e.motion.y;
+  let c = e.heat.x;
+  let b = e.gravity.w;
+  let g = e.gravity.xyz();
+  let f1 = decay1(k, t);
+  let f2 = decay2(k, t);
+  let lift = b / (k - c);
+  let rise = lift * (decay1(c, t) - f1);
+  var position = p0 + v0 * f1 + g * f2;
+  position.y = position.y + rise;
+  let angle = e.heat.z * t + phase;
+  let reach = e.heat.y * t;
+  position.x = position.x + reach * cos(angle);
+  position.z = position.z + reach * sin(angle);
+  position
+}
+
+// The swirl's velocity field at 'x' and 'time' (the clock of 'timing.x'), for
+// a speed of 1: the curl of a potential of three gradient noises, each
+// drifting along an axis of its own, so it has no divergence
+fn curlAt(e: &EmitterParams, seed: UVec4, x: Vec3, time: f32) Vec3 {
+  // The drift, wrapped to the field's period: the same field, and small
+  var tau = e.birth.z + time * SWIRL_DRIFT;
+  tau = tau - libc.floorf(tau / f32.from(SWIRL_PERIOD)) * f32.from(SWIRL_PERIOD);
+  let q = x * SWIRL_SCALE;
+  let a = gradient3Periodic(Vec3(q.x, q.y + tau, q.z), SWIRL_PERIOD, seed.x).d;
+  let b = gradient3Periodic(Vec3(q.x, q.y, q.z + tau), SWIRL_PERIOD, seed.y).d;
+  let c = gradient3Periodic(Vec3(q.x + tau, q.y, q.z), SWIRL_PERIOD, seed.z).d;
+  Vec3(c.y - b.z, a.z - c.x, b.x - a.y)
+}
 
 /// Particle `index` of `e` at `age` seconds: the CPU's twin of the shaders' evaluation.
 pub fn particleAt(e: &EmitterParams, index: u32, age: f32) Particle {
@@ -279,11 +517,43 @@ pub fn particleAt(e: &EmitterParams, index: u32, age: f32) Particle {
     let psi = TAU * toUnit(h2.y);
     start = Vec3(ring * cos(psi), z, ring * sin(psi)) * e.launch.y;
   }
-  let p0 = place(e, start, 1.);
-  let v0 = place(e, direction * speed, 0.);
 
-  // The closed form: linear drag k, a constant acceleration g, buoyancy
-  // b e^(-c t) upward
+  // And in the world: by the placement, or by where the emitter was then
+  let born = bornAt(e, index);
+  var p0 = Vec3(0., 0., 0.);
+  var v0 = Vec3(0., 0., 0.);
+  let count = usize.from(u32.from(e.look.w));
+  if count == 0usize {
+    p0 = place(e.column[0], e.column[1], e.column[2], e.column[3], start, 1.);
+    v0 = place(e.column[0], e.column[1], e.column[2], e.column[3], direction * speed, 0.);
+  } else {
+    // The last pose at or before the birth, and the next
+    var lo = 0usize;
+    var hi = count - 1usize;
+    while hi - lo > 1usize {
+      let mid = (lo + hi) / 2usize;
+      if born >= e.poseAt[mid] { lo = mid; } else { hi = mid; }
+    }
+    var next = lo + 1usize;
+    if next >= count { next = count - 1usize; }
+    var blend = 0f;
+    var perSecond = 0f;
+    let dt = e.poseAt[next] - e.poseAt[lo];
+    if dt > 0. {
+      blend = (born - e.poseAt[lo]) / dt;
+      if blend < 0. { blend = 0.; }
+      if blend > 1. { blend = 1.; }
+      perSecond = e.birth.w / dt;
+    }
+    let pa = placePose(e, lo, start, 1.);
+    let pb = placePose(e, next, start, 1.);
+    let va = placePose(e, lo, direction * speed, 0.);
+    let vb = placePose(e, next, direction * speed, 0.);
+    p0 = pa + (pb - pa) * blend;
+    v0 = va + (vb - va) * blend + (pb - pa) * perSecond;
+  }
+
+  // The closed form
   var t = age;
   if t < 0. { t = 0.; }
   let k = e.motion.y;
@@ -291,47 +561,80 @@ pub fn particleAt(e: &EmitterParams, index: u32, age: f32) Particle {
   let b = e.gravity.w;
   let g = e.gravity.xyz();
   let f1 = decay1(k, t);
-  let f2 = decay2(k, t);
   let lift = b / (k - c);
-  let rise = lift * (decay1(c, t) - f1);
   let riseSpeed = lift * ((0. - c * t).exp() - (0. - k * t).exp());
-  var position = p0 + v0 * f1 + g * f2;
+  let phase = TAU * toUnit(h2.z);
+  var position = pathAt(e, p0, v0, phase, t);
   var velocity = v0 * (0. - k * t).exp() + g * f1;
-  position.y = position.y + rise;
   velocity.y = velocity.y + riseSpeed;
-
-  // The wobble: a horizontal spiral widening with age
-  let angle = e.heat.z * t + TAU * toUnit(h2.z);
+  let angle = e.heat.z * t + phase;
   let ca = cos(angle);
   let sa = sin(angle);
   let reach = e.heat.y * t;
-  position.x = position.x + reach * ca;
-  position.z = position.z + reach * sa;
   velocity.x = velocity.x + e.heat.y * ca - reach * e.heat.z * sa;
   velocity.z = velocity.z + e.heat.y * sa + reach * e.heat.z * ca;
+
+  // The swirl: the particle carried by the field along its path, in a few
+  // steps, each sampling the field where the steps before have brought it
+  if e.birth.y != 0. {
+    let seed = pcg4d(UVec4(e.seeds.x, e.seeds.y, 0u32, 2u32));
+    var carried = Vec3(0., 0., 0.);
+    let step = t * 0.25;
+    var n = 0u32;
+    while n < SWIRL_STEPS {
+      let at = (f32.from(n) + 0.5) * step;
+      let x = pathAt(e, p0, v0, phase, at) + carried;
+      carried = carried + curlAt(e, seed, x, born + at) * (e.birth.y * step);
+      n = n + 1u32;
+    }
+    position = position + carried;
+    velocity = velocity + curlAt(e, seed, position, born + t) * e.birth.y;
+  }
 
   // Colour and size over life
   let life = t / lifetime;
   var color = e.colors[0];
-  if life >= e.colorAt.w {
-    color = e.colors[3];
-  } else if life >= e.colorAt.z {
-    color = mix(e.colors[2], e.colors[3], (life - e.colorAt.z) * e.colorInv.z);
-  } else if life >= e.colorAt.y {
-    color = mix(e.colors[1], e.colors[2], (life - e.colorAt.y) * e.colorInv.y);
-  } else if life >= e.colorAt.x {
-    color = mix(e.colors[0], e.colors[1], (life - e.colorAt.x) * e.colorInv.x);
+  let lastColor = e.counts.z - 1u32;
+  var i = 0u32;
+  while i < MAX_CURVE_KEYS {
+    let at = usize.from(i);
+    if life >= e.colorAt[at] {
+      if i < lastColor {
+        color = mix(e.colors[at], e.colors[at + 1usize], (life - e.colorAt[at]) * e.colorInv[at]);
+      } else if i == lastColor {
+        color = e.colors[at];
+      }
+    }
+    i = i + 1u32;
   }
   var fade = 1f;
   if e.sizes.z > 0. { fade = fade.min(life * e.sizes.z); }
   if e.sizes.w > 0. { fade = fade.min((1. - life) * e.sizes.w); }
   if fade < 0. { fade = 0.; }
   color.w = color.w * fade;
-  let size = (e.sizes.x + (e.sizes.y - e.sizes.x) * life) * (1. + e.motion.w * toSigned(h2.w));
+  var width = e.sizes.x + (e.sizes.y - e.sizes.x) * life;
+  if e.counts.w > 0u32 {
+    width = e.sizeValues[0];
+    let lastSize = e.counts.w - 1u32;
+    i = 0u32;
+    while i < MAX_CURVE_KEYS {
+      let at = usize.from(i);
+      if life >= e.sizeAt[at] {
+        if i < lastSize {
+          width = e.sizeValues[at]
+            + (e.sizeValues[at + 1usize] - e.sizeValues[at]) * ((life - e.sizeAt[at]) * e.sizeInv[at]);
+        } else if i == lastSize {
+          width = e.sizeValues[at];
+        }
+      }
+      i = i + 1u32;
+    }
+  }
+  let size = width * (1. + e.motion.w * toSigned(h2.w));
   Particle(position, velocity, size, color, life, age >= 0. && age < lifetime)
 }
 
 /// Particle `index` at the elapsed time `e` was bound at.
 pub fn particleNow(e: &EmitterParams, index: u32) Particle {
-  particleAt(e, index, e.timing.x - f32.from(index) * e.timing.y)
+  particleAt(e, index, e.timing.x - bornAt(e, index))
 }

@@ -10,7 +10,7 @@
 
 import vfx;
 
-[[vk::binding(0, 0)]] ConstantBuffer<EmitterParams> emitter;
+[[vk::binding(0, 0)]] ConstantBuffer<VfxBlock> emitter;
 
 struct VertexOutput {
     float4 position : SV_Position;
@@ -26,7 +26,7 @@ VertexOutput vertexMain(uint id : SV_VulkanVertexID) {
 }
 
 // Row 'a' (0 to 255): its spawn index and its age, as parity.cone's
-uint sampleIndex(uint a) { return a * 37u + (a % 3u) * 1000000u; }
+uint sampleIndex(uint a) { return a * 37u + (a % 3u) * 1000000u + emitter.params.seeds.z; }
 float sampleAge(uint a) { return float(a % 16u) * 0.0625 - 0.0625; }
 
 float quantity(uint q, Particle p) {
@@ -46,17 +46,29 @@ float quantity(uint q, Particle p) {
     return 0.0;
 }
 
+// Where the emitter was when particle 'index' was born (as sprites.slang's)
+VfxBirth birthOf(uint index) {
+    VfxBirth birth = vfxStill(emitter.params);
+    if (emitter.params.look.w > 0.0) {
+        uint2 at = vfxSegment(emitter.params, index, birth);
+        birth.a = emitter.poses[at.x];
+        birth.b = emitter.poses[at.y];
+    }
+    return birth;
+}
+
 [shader("fragment")]
 float4 fragmentMain(VertexOutput input) : SV_Target {
     uint q = uint(input.position.x);
     uint a = uint(input.position.y);
+    uint index = sampleIndex(a);
     float value;
     if (q >= 13u) {
         // At the emitter's elapsed time, as the draw shaders evaluate
-        Particle now = particleNow(emitter, sampleIndex(a));
+        Particle now = particleAt(emitter.params, birthOf(index), index, vfxAge(emitter.params, index));
         value = (q == 13u) ? now.position.x : now.color.w;
     } else {
-        value = quantity(q, particleAt(emitter, sampleIndex(a), sampleAge(a)));
+        value = quantity(q, particleAt(emitter.params, birthOf(index), index, sampleAge(a)));
     }
     uint b = asuint(value);
     return float4(float(b & 255u), float((b >> 8u) & 255u), float((b >> 16u) & 255u), float(b >> 24u)) / 255.0;
