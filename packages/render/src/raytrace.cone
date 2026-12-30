@@ -18,6 +18,13 @@
 // is not glass, and textures (a record holds the base colour; the camera's own picture of a surface it sees is
 // used for the surface where it can be, rtglass.slang). A mesh with several material groups is one
 // instance with one material.
+//
+// The meshes' normals and indices go into two buffers of a fixed size, filled from the start and never freed one by
+// one. A mesh that no longer fits is left out of the rays (and counted in 'skipped') until the store is started
+// again, which stalls a frame and builds every structure anew. That happens only when it frees a lot: a mesh was
+// left out this frame for want of room, and at least half of the buffer that lacked the room holds meshes this
+// frame does not draw. A view that doesn't fit by itself therefore never stalls, and a mesh larger than the whole
+// store never asks.
 
 /// The most instances a frame's structure holds, and the room for meshes' normals (vertices) and indices.
 pub const RT_MAX_INSTANCES = 4096u32;
@@ -50,6 +57,18 @@ struct RtMesh {
   normalBase: u32;
   indexBase: u32;
   usable: bool;
+  noNormalRoom: bool;               // left out for want of room in the normals, in the indices: kept, so that the
+  noIndexRoom: bool;                // mesh still counts as left out when a later frame draws it again
+  counted: u32;                     // the last frame that counted it into what it draws (RtDrawn); 0: none
+}
+
+// What one frame draws of the store: the room its different usable meshes take, and whether a mesh was left out of
+// it for want of room
+struct RtDrawn {
+  normals: u32;
+  indices: u32;
+  noNormalRoom: bool;
+  noIndexRoom: bool;
 }
 
 /// The ray-traced scene: the acceleration structures of the frame's meshes and the records they are read through.
@@ -76,11 +95,14 @@ pub struct RtScene {
   pub built: u32;
   /// Structures built so far.
   pub frames: u32;
+  /// How many times the store of meshes has been emptied and started again, to take back room that meshes no
+  /// longer drawn were holding. A view that doesn't fit leaves it unchanged.
+  pub resets: u32;
 
   /// No ray tracing: not valid.
   pub fn none() RtScene {
     RtScene(AccelerationStructure.none(), Buffer.none(), Buffer.none(), Buffer.none(), 1u32, 0u32, 0u32,
-      List[AccelerationStructureInstance](), List[RtRecord](), false, 0u32, 0u32, 0u32, 0u32)
+      List[AccelerationStructureInstance](), List[RtRecord](), false, 0u32, 0u32, 0u32, 0u32, 0u32)
   }
 
   /// Whether the scene's structure and buffers were made.
@@ -106,7 +128,7 @@ pub struct RtScene {
       }
       else {}
     }
-    var entry = RtMesh(epoch, slot.version, AccelerationStructure.none(), 0u32, 0u32, false);
+    var entry = RtMesh(epoch, slot.version, AccelerationStructure.none(), 0u32, 0u32, false, false, false, 0u32);
     {
       let m = slot.current();
       let tracesIt = (m.positions.usage & BUFFER_USAGE_ACCELERATION_STRUCTURE_INPUT) != 0u32
@@ -126,9 +148,11 @@ pub struct RtScene {
           indexUsed = indexUsed + m.indexCount;
           built = built + 1u32;
         }
-      } else if tracesIt {
-        // The shared buffers are full: start them again next frame
-        resetNext = true;
+      } else if tracesIt && m.vertexCount <= RT_NORMAL_CAPACITY && m.indexCount <= RT_INDEX_CAPACITY {
+        // Left out for want of room ('update' decides whether to start the store again). A mesh larger than the
+        // whole store would not fit then either, so it is not noted.
+        entry.noNormalRoom = normalUsed + m.vertexCount > RT_NORMAL_CAPACITY;
+        entry.noIndexRoom = indexUsed + m.indexCount > RT_INDEX_CAPACITY;
       }
     }
     let usable = entry.usable;
@@ -157,10 +181,12 @@ pub struct RtScene {
       normalUsed = 0u32;
       indexUsed = 0u32;
       resetNext = false;
+      resets = resets + 1u32;
     }
     instanceList.clear();
     recordList.clear();
     skipped = 0u32;
+    var drawn = RtDrawn(0u32, 0u32, false, false);
     var k = 0usize;
     while k < mainEnd {
       let item = items[k];
@@ -183,7 +209,9 @@ pub struct RtScene {
         skipped = skipped + 1u32;
         continue;
       }
-      if !self.meshFor(device, encoder, slot) {
+      let usable = self.meshFor(device, encoder, slot);
+      rtCount(&uni drawn, slot, frames + 1u32);
+      if !usable {
         skipped = skipped + 1u32;
         continue;
       }
@@ -221,6 +249,29 @@ pub struct RtScene {
     }
     encoder.buildAccelerationStructure(&tlas, count);
     frames = frames + 1u32;
+    // Start the store again only if it takes back at least half of the room that ran out. Right after a reset
+    // nothing is stale, so a second one needs half the store to be left behind by a change of view.
+    resetNext = (drawn.noNormalRoom && normalUsed - drawn.normals >= RT_NORMAL_CAPACITY / 2u32)
+      || (drawn.noIndexRoom && indexUsed - drawn.indices >= RT_INDEX_CAPACITY / 2u32);
+  }
+}
+
+// Count the mesh in 'slot', drawn this frame ('frame'), into 'drawn': its room once, however many copies are drawn,
+// or why it is left out
+fn rtCount(drawn: &uni RtDrawn, slot: &mut MeshSlot, frame: u32) {
+  let vertexCount = slot.current().vertexCount;
+  let indexCount = slot.current().indexCount;
+  match &mut slot.rt {
+    case let &mut Some(e) {
+      if e.usable && e.counted != frame {
+        e.counted = frame;
+        drawn.normals = drawn.normals + vertexCount;
+        drawn.indices = drawn.indices + indexCount;
+      }
+      drawn.noNormalRoom = drawn.noNormalRoom || e.noNormalRoom;
+      drawn.noIndexRoom = drawn.noIndexRoom || e.noIndexRoom;
+    }
+    else {}
   }
 }
 
