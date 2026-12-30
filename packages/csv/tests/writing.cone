@@ -1,8 +1,9 @@
 // Writing: quoting only where needed (the delimiter, the quote, CR, LF) or
 // always, a quote written twice, CRLF or LF, a tab delimiter, empty fields and
 // records, 'record' and 'write', an illegal option remembered until 'finish',
-// 'field' into an 'out <- ...' (strings, numbers), and a round trip: 300
-// tables of hard fields written and read back the same.
+// 'field' into an 'out <- ...' (strings, numbers), a table past what a u32
+// counts, and a round trip: 300 tables of hard fields written and read back
+// the same.
 
 mod writing;
 
@@ -116,6 +117,29 @@ fn main() i32 {
   match csv.write(&odd) {
     case let Ok(t) { expectStr(t.view(), "\r\n\r\n", "write of empty rows"); }
     case is Err { expect(false, "write of empty rows"); }
+  }
+
+  // -------- a table past what a u32 counts --------
+  // The length of a field is checked before a byte of it is read, so a view
+  // that claims 4 GiB over one byte stands for a field that long
+  var one = 'x';
+  let huge = trust (mem.sliceFromParts(&one as *u8, 0x100000000usize) as &str);
+  var full = csv.Rows();
+  expect(!full.field("a").isTrue(), "a field that fits");
+  full.endRecord();
+  match full.field(huge) {
+    case let Some(e) {
+      expectStr(e.reason.view(), "the table is past what a u32 counts", "a field past a u32");
+      expectUInt(u64.from(e.record), 2u64, "its record is the row being built");
+    }
+    case is None { expect(false, "a field past a u32 is refused"); }
+  }
+  expect(full.field("b").isTrue(), "the table takes no more");
+  full.endRecord();
+  expectUInt(u64.from(full.len()), 1u64, "the row being built is not the table's");
+  match csv.write(&full) {
+    case let Ok(t) { expect(false, "write of a table past a u32"); }
+    case let Err(e) { expectStr(e.reason.view(), "the table is past what a u32 counts", "write answers the error"); }
   }
 
   // -------- field --------
