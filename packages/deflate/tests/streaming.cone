@@ -112,9 +112,9 @@ fn mixedData(n: usize) List[u8] {
   d
 }
 
-// A level-6 deflater given 'd' as [0, first) and then pieces of 'step' bytes, pulled after each
-fn fedIn(d: &Array[u8], windowBits: u32, first: usize, step: usize) List[u8] {
-  var def = Deflater.makeWindow(Format.Raw, 6, windowBits);
+// A deflater at 'level' given 'd' as [0, first) and then pieces of 'step' bytes, pulled after each
+fn fedIn(d: &Array[u8], level: i32, windowBits: u32, first: usize, step: usize) List[u8] {
+  var def = Deflater.makeWindow(Format.Raw, level, windowBits);
   var out = List[u8]();
   var pos = 0usize;
   var next = first;
@@ -309,11 +309,11 @@ fn main() i32 {
     var bad = 0usize;
     var at = 1usize;
     while at < d.len() {
-      if fedIn(d.view(), 15u32, at, d.len()).view() != whole.view() { bad += 1usize; }
+      if fedIn(d.view(), 6, 15u32, at, d.len()).view() != whole.view() { bad += 1usize; }
       at += 1usize;
     }
     expectInt(i64.from(bad), 0i64, "level 6: two pieces split at every offset write the whole input's bytes");
-    expect(fedIn(d.view(), 15u32, 1usize, 1usize).view() == whole.view(), "level 6: one byte at a time writes the whole input's bytes");
+    expect(fedIn(d.view(), 6, 15u32, 1usize, 1usize).view() == whole.view(), "level 6: one byte at a time writes the whole input's bytes");
     var used = 0usize;
     var back = false;
     match inflate(whole.view(), 0usize, 0usize, &uni used) {
@@ -327,9 +327,9 @@ fn main() i32 {
   // The same with a 512-byte window, where a deflater fed in pieces slides its input many times
   {
     let d = mixedData(60000usize);
-    let whole = fedIn(d.view(), 9u32, d.len(), d.len());
-    expect(fedIn(d.view(), 9u32, 97usize, 97usize).view() == whole.view(), "level 6, 512-byte window: 97 bytes at a time writes the whole input's bytes");
-    expect(fedIn(d.view(), 9u32, 1usize, 521usize).view() == whole.view(), "level 6, 512-byte window: 521 bytes at a time writes the whole input's bytes");
+    let whole = fedIn(d.view(), 6, 9u32, d.len(), d.len());
+    expect(fedIn(d.view(), 6, 9u32, 97usize, 97usize).view() == whole.view(), "level 6, 512-byte window: 97 bytes at a time writes the whole input's bytes");
+    expect(fedIn(d.view(), 6, 9u32, 1usize, 521usize).view() == whole.view(), "level 6, 512-byte window: 521 bytes at a time writes the whole input's bytes");
     var used = 0usize;
     var back = false;
     match inflate(whole.view(), 0usize, 0usize, &uni used) {
@@ -337,6 +337,58 @@ fn main() i32 {
       case let Err(e) { back = false; }
     }
     expect(back, "level 6, 512-byte window: reads back to the data");
+  }
+  // Level 1, whose matcher writes each code as it finds it: the same cuts
+  {
+    let d = mixedData(3000usize);
+    let whole = rawDeflate(d.view(), 1);
+    var bad = 0usize;
+    var at = 1usize;
+    while at < d.len() {
+      if fedIn(d.view(), 1, 15u32, at, d.len()).view() != whole.view() { bad += 1usize; }
+      at += 1usize;
+    }
+    expectInt(i64.from(bad), 0i64, "level 1: two pieces split at every offset write the whole input's bytes");
+    expect(fedIn(d.view(), 1, 15u32, 1usize, 1usize).view() == whole.view(), "level 1: one byte at a time writes the whole input's bytes");
+    var used = 0usize;
+    var back = false;
+    match inflate(whole.view(), 0usize, 0usize, &uni used) {
+      case let Ok(b) { back = b.view() == d.view(); }
+      case let Err(e) { back = false; }
+    }
+    expect(back, "level 1: the split stream reads back to the data");
+    // Golden: raw level 1 of mixedData(3000), decoded by Python's zlib to the data
+    expectUInt(u64.from(crc32(whole.view())), 0xdde7b2a7u64, "golden: mixedData(3000), raw level 1");
+  }
+  // Level 1 with a 512-byte window
+  {
+    let d = mixedData(60000usize);
+    let whole = fedIn(d.view(), 1, 9u32, d.len(), d.len());
+    expect(fedIn(d.view(), 1, 9u32, 97usize, 97usize).view() == whole.view(), "level 1, 512-byte window: 97 bytes at a time writes the whole input's bytes");
+    expect(fedIn(d.view(), 1, 9u32, 1usize, 521usize).view() == whole.view(), "level 1, 512-byte window: 521 bytes at a time writes the whole input's bytes");
+    var used = 0usize;
+    var back = false;
+    match inflate(whole.view(), 0usize, 0usize, &uni used) {
+      case let Ok(b) { back = b.view() == d.view(); }
+      case let Err(e) { back = false; }
+    }
+    expect(back, "level 1, 512-byte window: reads back to the data");
+  }
+  // Level 1 on an input of more than one matcher call (32768 bytes) and more output than one buffer of
+  // the writer (65536 bytes), in pieces that straddle both
+  {
+    let d = mixedData(300000usize);
+    let whole = rawDeflate(d.view(), 1);
+    expect(whole.len() > 65536usize, "level 1: the large input's stream is longer than a writer's buffer");
+    expect(fedIn(d.view(), 1, 15u32, 100000usize, 100000usize).view() == whole.view(), "level 1: 100000 bytes at a time writes the whole input's bytes");
+    expect(fedIn(d.view(), 1, 15u32, 40000usize, 70001usize).view() == whole.view(), "level 1: pieces of 40000 then 70001 write the whole input's bytes");
+    var used = 0usize;
+    var back = false;
+    match inflate(whole.view(), 0usize, 0usize, &uni used) {
+      case let Ok(b) { back = b.view() == d.view(); }
+      case let Err(e) { back = false; }
+    }
+    expect(back, "level 1: the large stream reads back to the data");
   }
   done()
 }
