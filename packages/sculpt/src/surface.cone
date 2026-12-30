@@ -69,6 +69,34 @@ pub struct SurfaceHit {
   pub fn found(self: &) bool { tri != NoIndex }
 }
 
+// A cell of a TriGrid, by its place each way
+struct GridCell { x: i32; y: i32; z: i32; }
+
+// Equal cells over a surface, each with the triangles whose boxes touch it (SurfaceIndex.makeGrid)
+struct TriGrid {
+  lo: DVec3;
+  per: f64;                  // cells a metre
+  nx: i32;
+  ny: i32;
+  nz: i32;
+  start: List[u32];          // per cell, and one more: where its triangles begin in 'items'
+  items: List[u32];
+  corner: List[DVec3];       // 3 a triangle: its corners, side by side
+
+  // The cell p is in, or the nearest one when p is outside
+  fn cellOf(self: &, p: DVec3) GridCell {
+    GridCell(gridAt((p.x - lo.x) * per, nx), gridAt((p.y - lo.y) * per, ny), gridAt((p.z - lo.z) * per, nz))
+  }
+  fn number(self: &, x: i32, y: i32, z: i32) usize { (usize.from(z) * usize.from(ny) + usize.from(y)) * usize.from(nx) + usize.from(x) }
+}
+
+// The whole number at or under x, from 0 to n - 1
+fn gridAt(x: f64, n: i32) i32 {
+  if !(x > 0.0) { return 0i32; }
+  if x >= f64.from(n) { return n - 1i32; }
+  i32.from(x)
+}
+
 /// A mesh's triangles and vertices, indexed for nearest-point, nearest-vertex and ray queries.
 pub struct SurfaceIndex {
   pos: List[DVec3];          // per vertex
@@ -82,6 +110,7 @@ pub struct SurfaceIndex {
   vlist: List[u32];          // the vertices some triangle uses
   vtree: Bvh;                // over those
   vtri: List[u32];           // per vertex: the first triangle using it, NoIndex for none
+  grid: List[TriGrid];       // one when makeGrid laid it, else none
 
   /// The index of a mesh
   pub fn of(m: &PolyMesh) SurfaceIndex {
@@ -147,7 +176,7 @@ pub struct SurfaceIndex {
       v = v + 1usize;
     }
     let vtree = Bvh.build(&vlo, &vlo);
-    SurfaceIndex(pos, m.vertexNormals(), tv, tc, tf, tlo, thi, tree, vlist, vtree, vtri)
+    SurfaceIndex(pos, m.vertexNormals(), tv, tc, tf, tlo, thi, tree, vlist, vtree, vtri, List[TriGrid]())
   }
 
   // The index over a TriMesh's triangles (voxel remesh's), sharing its
@@ -157,7 +186,7 @@ pub struct SurfaceIndex {
     SurfaceIndex(copyList(&t.pos), List[Vec3](), copyList(&t.tv), copyList(&t.tc), copyList(&t.tf),
       copyList(&t.tlo), copyList(&t.thi),
       Bvh(copyList(&tree.lo), copyList(&tree.hi), copyList(&tree.first), copyList(&tree.count), copyList(&tree.items)),
-      List[u32](), Bvh.build(&List[Vec3](), &List[Vec3]()), List[u32]())
+      List[u32](), Bvh.build(&List[Vec3](), &List[Vec3]()), List[u32](), List[TriGrid]())
   }
 
   /// The number of triangles indexed.
@@ -200,11 +229,159 @@ pub struct SurfaceIndex {
   /// The same with the walk's stack handed in (cleared first), so a loop of
   /// queries makes none
   pub fn nearestWith(self: &, p: Vec3, maxDistance: f32, stack: &uni List[u32]) SurfaceHit {
+    self.nearestFrom(p, maxDistance, NoIndex, stack)
+  }
+
+  // Lays a grid over the triangles for 'nearestFrom', worth it for many questions close to the surface with a hint. A surface whose
+  // triangles are of very different sizes gets none, and the tree answers
+  fn makeGrid(self: &uni) {
+    let n = tf.len();
+    if n < 64usize { return; }
+    var lo = *tlo[0usize];
+    var hi = *thi[0usize];
+    var sides = 0.0;
+    var t = 0usize;
+    while t < n {
+      lo = minVec(lo, *tlo[t]);
+      hi = maxVec(hi, *thi[t]);
+      let s = *thi[t] - *tlo[t];
+      sides = sides + f64.from(s.x.max(s.y).max(s.z));
+      t = t + 1usize;
+    }
+    var cell = 1.5 * sides / f64.from(n);
+    if !(cell > 0.0) { return; }
+    let size = DVec3.from(hi) - DVec3.from(lo);
+    // no more cells than 16 a triangle: a surface fills few of them
+    let most = 16.0 * f64.from(n) + 4096.0;
+    while (size.x / cell + 1.0) * (size.y / cell + 1.0) * (size.z / cell + 1.0) > most { cell = cell * 1.25; }
+    var g = TriGrid(DVec3.from(lo), 1.0 / cell, gridAt(size.x / cell, 1000000i32) + 1i32, gridAt(size.y / cell, 1000000i32) + 1i32,
+      gridAt(size.z / cell, 1000000i32) + 1i32, List[u32](), List[u32](), List[DVec3]());
+    let cells = usize.from(g.nx) * usize.from(g.ny) * usize.from(g.nz);
+    // how many triangles each cell has, then where each cell's end, then the triangles
+    var c = 0usize;
+    while c <= cells { g.start.push(0u32); c = c + 1usize; }
+    var total = 0usize;
+    var pass = 0u32;
+    while pass < 2u32 {
+      t = 0usize;
+      while t < n {
+        let a = g.cellOf(DVec3.from(*tlo[t]));
+        let b = g.cellOf(DVec3.from(*thi[t]));
+        var z = a.z;
+        while z <= b.z {
+          var y = a.y;
+          while y <= b.y {
+            var x = a.x;
+            while x <= b.x {
+              let i = g.number(x, y, z);
+              if pass == 0u32 { g.start.set(i, *g.start[i] + 1u32); total = total + 1usize; }
+              else {
+                let at = *g.start[i] - 1u32;           // filled from its end, so the start is right when it is full
+                g.start.set(i, at);
+                g.items.set(usize.from(at), u32.from(t));
+              }
+              x = x + 1i32;
+            }
+            y = y + 1i32;
+          }
+          z = z + 1i32;
+        }
+        t = t + 1usize;
+      }
+      if total > 16usize * n { return; }
+      if pass == 0u32 {
+        var sum = 0u32;
+        c = 0usize;
+        while c <= cells { sum = sum + *g.start[c]; g.start.set(c, sum); c = c + 1usize; }
+        var i = 0usize;
+        while i < total { g.items.push(0u32); i = i + 1usize; }
+      }
+      pass = pass + 1u32;
+    }
+    t = 0usize;
+    while t < 3usize * n { g.corner.push(*pos[usize.from(*tv[t])]); t = t + 1usize; }
+    grid.clear();
+    grid.push(g);
+  }
+
+  // nearestFrom by the grid: the hint's distance first, then p's own cell, then the cells the ball of that size touches. Nothing found
+  // when those are too many: the tree is better then
+  fn nearestInGrid(self: &, g: &TriGrid, p: DVec3, within: f64, hint: u32) SurfaceHit {
+    var bestD = within;
+    var best = NoIndex;
+    var bestW = DVec3(1.0, 0.0, 0.0);
+    self.nearerInCell(g, p, NoIndex, hint, &uni best, &uni bestD, &uni bestW);
+    if best == NoIndex { return SurfaceHit.none(); }
+    let own = g.cellOf(p);
+    let mine = g.number(own.x, own.y, own.z);
+    self.nearerInCell(g, p, u32.from(mine), NoIndex, &uni best, &uni bestD, &uni bestW);
+    let r = bestD.sqrt() * 1.000001 + 1.0e-12;
+    let a = g.cellOf(p - DVec3(r, r, r));
+    let b = g.cellOf(p + DVec3(r, r, r));
+    if (b.x - a.x + 1i32) * (b.y - a.y + 1i32) * (b.z - a.z + 1i32) > 64i32 { return SurfaceHit.none(); }
+    var z = a.z;
+    while z <= b.z {
+      var y = a.y;
+      while y <= b.y {
+        var x = a.x;
+        while x <= b.x {
+          let i = g.number(x, y, z);
+          if i != mine { self.nearerInCell(g, p, u32.from(i), NoIndex, &uni best, &uni bestD, &uni bestW); }
+          x = x + 1i32;
+        }
+        y = y + 1i32;
+      }
+      z = z + 1i32;
+    }
+    self.hitAt(usize.from(best), bestW, p, bestD.sqrt())
+  }
+
+  // The best so far against the triangles of a cell, or against the one triangle 'only' when 'cell' is NoIndex
+  fn nearerInCell(self: &, g: &TriGrid, p: DVec3, cell: u32, only: u32, best: &uni u32, bestD: &uni f64, bestW: &uni DVec3) {
+    var i = 0usize;
+    var end = 1usize;
+    if cell != NoIndex { i = usize.from(*g.start[usize.from(cell)]); end = usize.from(*g.start[usize.from(cell) + 1usize]); }
+    while i < end {
+      let s = if cell == NoIndex { only } else { *g.items[i] };
+      i = i + 1usize;
+      let t = usize.from(s);
+      // (a hair of room, so that rounding never leaves out a triangle the tree would have answered)
+      if s == *best || boxDist2(p, *tlo[t], *thi[t]) * 0.999999 > *bestD { continue; }
+      let a = *g.corner[3usize * t];
+      let b = *g.corner[3usize * t + 1usize];
+      let c = *g.corner[3usize * t + 2usize];
+      var w = DVec3(0.0, 0.0, 0.0);
+      nearestOnTriangle(p, a, b, c, &uni w);
+      let q = a * w.x + b * w.y + c * w.z;
+      let d = (p - q).lengthSquared();
+      if d <= *bestD && (*best == NoIndex || d < *bestD || s < *best) { *best = s; *bestD = d; *bestW = w; }
+    }
+  }
+
+  // The same, begun from a triangle thought to be near p ('hint', NoIndex for none): its distance bounds the walk from
+  // the start, so a good hint leaves little of the tree to look at. The least distance wins, and equal distances go
+  // to the lowest triangle number, whatever the hint; only two distances within a rounding of an f64 may fall either way.
+  fn nearestFrom(self: &, p: Vec3, maxDistance: f32, hint: u32, stack: &uni List[u32]) SurfaceHit {
     if tf.len() == 0usize { return SurfaceHit.none(); }
     let pd = DVec3.from(p);
     var bestD = if maxDistance > 0. { f64.from(maxDistance) * f64.from(maxDistance) } else { 1.0e300 };
+    if grid.len() > 0usize && usize.from(hint) < tf.len() {
+      let hit = self.nearestInGrid(&grid[0usize], pd, bestD, hint);
+      if hit.found() { return hit; }
+    }
     var best = NoIndex;
     var bestW = DVec3(1.0, 0.0, 0.0);
+    if usize.from(hint) < tf.len() {
+      var a = DVec3(0.0, 0.0, 0.0);
+      var b = a;
+      var c = a;
+      self.corners(usize.from(hint), &uni a, &uni b, &uni c);
+      var w = DVec3(0.0, 0.0, 0.0);
+      nearestOnTriangle(pd, a, b, c, &uni w);
+      let q = a * w.x + b * w.y + c * w.z;
+      let d = (pd - q).lengthSquared();
+      if d <= bestD { best = hint; bestD = d; bestW = w; }
+    }
     stack.clear();
     stack.push(0u32);
     while stack.len() > 0usize {
@@ -214,15 +391,17 @@ pub struct SurfaceIndex {
       let cnt = usize.from(*tree.count[node]);
       let f = *tree.first[node];
       if cnt == 0usize {
-        // The nearer child is walked first (pushed last)
+        // The nearer child is walked first (pushed last); one further than the best so far is not walked at all
         let l = usize.from(f);
         let r = l + 1usize;
-        if boxDist2(pd, *tree.lo[l], *tree.hi[l]) <= boxDist2(pd, *tree.lo[r], *tree.hi[r]) {
-          stack.push(f + 1u32);
-          stack.push(f);
+        let dl = boxDist2(pd, *tree.lo[l], *tree.hi[l]);
+        let dr = boxDist2(pd, *tree.lo[r], *tree.hi[r]);
+        if dl <= dr {
+          if dr <= bestD { stack.push(f + 1u32); }
+          if dl <= bestD { stack.push(f); }
         } else {
-          stack.push(f);
-          stack.push(f + 1u32);
+          if dl <= bestD { stack.push(f); }
+          if dr <= bestD { stack.push(f + 1u32); }
         }
       } else {
         var k = 0usize;
