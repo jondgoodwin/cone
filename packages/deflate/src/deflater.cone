@@ -90,13 +90,16 @@ fn enterRun(bp: *u8, hp: *u32, prev: *u16, wm: usize, n: usize, p0: i64, pb0: us
   var p = p0;
   var pb = pb0;
   if p < end && pb + 4usize <= n {
+    // The byte past the last position to enter: one test a position, not two
+    var stop = n - 3usize;
+    if usize.from(end - p) < stop - pb { stop = pb + usize.from(end - p); }
     while true {
       let h = hash4p(bp, pb, wm);
       trust mem.writeRaw(prev + usize.from(p & i64.from(wm)), linkOf(mem.readRaw[u32](hp + h), p, wm));
       trust mem.writeRaw(hp + h, headOf(p));
       p += 1i64;
       pb += 1usize;
-      if p >= end || pb + 4usize > n { break; }
+      if pb >= stop { break; }
     }
   }
 }
@@ -216,6 +219,8 @@ fn chainWalk(bp: *u8, prev: *u16, wm: usize, ci0: usize, slot0: usize, ib: usize
   var off = if bestLen > 0usize {bestLen - 1usize} else {0usize};
   let first = loadU16(bp + ib);
   var tail = loadU16(bp + (ib + off));
+  // The farthest back a candidate may lie: the window's edge, or the buffer's start
+  let low = if ib > wm + 1usize {ib - (wm + 1usize)} else {0usize};
   while true {
     // Only a candidate that agrees at bestLen can beat bestLen
     // Bounds of the raw reads: as in 'lzScan'; with bestLen 0 the two bytes tested are the first two
@@ -232,9 +237,8 @@ fn chainWalk(bp: *u8, prev: *u16, wm: usize, ci0: usize, slot0: usize, ib: usize
     left -= 1usize;
     if left == 0usize { break; }
     let dl = usize.from(trust mem.readRaw[u16](prev + slot));
-    if dl == 0usize { break; }
-    // dist > the window's size: its edge
-    if ib + dl > ci + wm + 1usize { break; }
+    // ci >= low always, so this is the end of the chain or past the window's edge
+    if dl == 0usize || dl > ci - low { break; }
     ci -= dl;
     slot = (slot + 65536usize - dl) & wm;
   }
