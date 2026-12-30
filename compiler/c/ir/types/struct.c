@@ -4998,8 +4998,9 @@ static void structCloneCheck(StructNode *node) {
 
 // Core's Serialize and Deserialize[T] are opt-in as Hash is, and the compiler gives a struct that
 // declares one and writes no body of its own the record walk (core's serializeRecord, deserializeRecord),
-// which serializeValue and deserializeValue reach through the type's own method. The trait methods stay
-// bodiless, so a type that declares neither lacks them and is refused at the bound.
+// which serializeValue and deserializeValue reach through the type's own method. A float record
+// (structFloatRecordCheck) is given serializeFloatRecord and deserializeFloatRecord instead. The trait
+// methods stay bodiless, so a type that declares neither lacks them and is refused at the bound.
 //
 // A field that is not Serialize is refused here, naming the field and its type. For Deserialize the
 // field must declare Deserialize of itself (or be a number or bool, granted), and the body is supplied
@@ -5056,7 +5057,7 @@ static int structTemplateWrites(StructNode *node, const char *name) {
 // around a record or between its fields. A variant keeps the walk (parsetype.c writes its enum's), as does a
 // 'unionc'. Answered from the fields alone: a field's struct was checked before the one holding it, and one
 // not yet checked counts as none, which only costs the block. Records the answer and the layout on the node.
-static int structFloatRecordCheck(StructNode *node, uint8_t use) {
+static int structFloatRecordCheck(StructNode *node, enum FloatRecordUse use) {
     if (node->isunionc || (node->basetrait && (structBaseTraitDcl(node)->flags & EnumType)))
         return 0;
     uint32_t size = 0;
@@ -5185,12 +5186,11 @@ static void structSerializeCheck(StructNode *node) {
                 result = (INode*)newULitNodeTC(0, (INode*)errorType);
             else {
                 // deserializeRecord[Self](d, r): the type argument is spelled as the parser spells 'f[T]'.
-                // Of a float record, deserializeFloatRecord, unless it has an 'init' of its own, which a
-                // value read into its memory would never have been through, or a 'final', which would run
-                // on the zeros made to be read into where the format declines them
+                // Of a float record, deserializeFloatRecord, unless it has a 'final', which would run on
+                // the zeros made to be read into where the format declines them. A declared 'init' is no
+                // matter: the walk builds its value field by name, which does not run it either
                 INode *floatfn = structCoreFn((INode*)desertrait, "deserializeFloatRecord");
-                if (floatfn && namespaceFind(&node->namespace, initName) == NULL
-                    && namespaceFind(&node->namespace, finalName) == NULL
+                if (floatfn && namespaceFind(&node->namespace, finalName) == NULL
                     && structFloatRecordCheck(node, FloatRecordRead))
                     recfn = floatfn;
                 FnSigNode *sig = (FnSigNode*)desfn->vtype;
