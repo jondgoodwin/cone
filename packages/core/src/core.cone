@@ -5883,19 +5883,25 @@ pub fn @needstrust writeDecimal(at: *u8, n: u64, count: usize) inline {
   // Written last first; 'left' is how many bytes are still to write, in front of those written
   var left = count;
   var rest = n;
-  // Remainders are taken with '%', not by multiply and subtract, so that the indexes are seen to be under 100
-  // and go unchecked.
+  // Below eight digits to a step, remainders are taken with '%', not by multiply and subtract, so that the
+  // indexes are seen to be under 100 and go unchecked.
   // Eight digits to a step: the remainder of a divide by 10^8 is written while the quotient goes on
   while rest >= 100000000u64 {
-    let v = u32.from(rest % 100000000u64);
+    let v = rest % 100000000u64;
     rest = rest / 100000000u64;
     left = left - 8usize;
-    let hi = v / 10000u32;
-    let lo = v % 10000u32;
-    storePair(at + left, digitPairs[usize.from(hi / 100u32)]);
-    storePair(at + left + 2usize, digitPairs[usize.from(hi % 100u32)]);
-    storePair(at + left + 4usize, digitPairs[usize.from(lo / 100u32)]);
-    storePair(at + left + 6usize, digitPairs[usize.from(lo % 100u32)]);
+    // 'y' is v / 10^6 with 32 bits after the point, a little high (281474977 is 2^48 / 10^6 rounded up):
+    // its whole part is the first pair of digits, and a hundred times its fraction holds the next pair in
+    // the whole part, and so on. A multiply a pair and no divide, exact for every v under 10^8. Each whole
+    // part is seen to be under 100, so the indexes go unchecked.
+    var y = ((v * 281474977u64) >> 16u64) + 1u64;
+    storePair(at + left, digitPairs[usize.from(y >> 32u64)]);
+    y = (y & 0xffffffffu64) * 100u64;
+    storePair(at + left + 2usize, digitPairs[usize.from(y >> 32u64)]);
+    y = (y & 0xffffffffu64) * 100u64;
+    storePair(at + left + 4usize, digitPairs[usize.from(y >> 32u64)]);
+    y = (y & 0xffffffffu64) * 100u64;
+    storePair(at + left + 6usize, digitPairs[usize.from(y >> 32u64)]);
   }
   // Under eight digits left: four to a step while more than four are left, then two if more than two are,
   // then the last one or two, which need no divide
