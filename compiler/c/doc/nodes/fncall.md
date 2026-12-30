@@ -365,10 +365,10 @@ reject an overload name everywhere else. Bail if `objfn` is already marked
   Refused there, at type check, so a type reached through an alias or a type
   parameter is refused as one named directly.
 - **A type**, with a member name → a path the collapse could not take, because
-  the base is not a namespace until later: a number type's member other than
-  `from`, a generic instance, a generic parameter, a vector's method.
-  `ErrorUnkName`, naming the member a struct or vector lacks, or else what a
-  path may pass through.
+  the base is not a namespace until later: a member of a number or vector type
+  that no route takes (a vector's method, say), a generic instance's, a generic
+  parameter's. `ErrorUnkName`, naming the member a struct or vector lacks, or
+  else what a path may pass through.
 - **A type**, with neither, called `Point(1, 2)` → a construction: the node is
   marked (`fnCallMarkConstruction`) and handed to `typeLitNewCheck` with its
   arguments checked. Name resolution marks the calls whose callee is a type
