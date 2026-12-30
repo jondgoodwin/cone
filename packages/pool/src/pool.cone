@@ -78,7 +78,7 @@
 //! before the block goes.
 //!
 //! `set` differs: the old value leaves the pool and the new one is in its slot before the old one's `final` runs, so
-//! to that `final` its `Ref` names the new value. It may add values, or remove that one (`set` then returns false).
+//! to that `final` its `Ref` names the new value. It may add values, or remove that one (`set` still returns true).
 //!
 //! A value assigned over through `&mut pool[r]` is finalized as it is replaced, as any value stored over is. A value
 //! typed as an enum is finalized as the variant it holds, a tuple element by element, and a fixed-size array in
@@ -316,17 +316,13 @@ pub struct Pool[T] is Default, ShapeChanging, CarriesRegion, GcTraceElements {
   /// Puts `value` in place of the one `r` names, finalizing the old one, and returns true.
   ///
   /// Returns false, and `value` dies, if the value `r` names has been removed. The new value is in place before the old
-  /// one's `final` runs; if that `final` removes the value `r` names, `value` dies with it and `set` returns false.
+  /// one's `final` runs; that `final` may remove the value `r` names, and `set` still returns true (`alive(r)` tells).
   pub fn set(self: &uni, r: Ref[T], value: T) bool {
     if !self.alive(r) { return false; }
     let p = trust (&slots[usize.from(r.slot())].value) as *T;
-    trust {
-      // the old value leaves the pool, to die as this block ends
-      let old = mem.readRaw[T](p);
-      mem.writeRaw(p, value);
-    }
-    // its final may have removed the entry, or moved the block
-    self.alive(r)
+    let old = trust mem.readRaw[T](p);   // the old value is finalized as set returns, the new one already in the slot
+    trust mem.writeRaw(p, value);
+    true
   }
 
   /// `pool[r]`: a borrow of the value `r` names.

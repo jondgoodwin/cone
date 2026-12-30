@@ -1791,8 +1791,8 @@ in safe code), so the promise "no other live reference reaches it" is false
 there: with it, LLVM keeps a pool's counters in registers across the finalizers
 and loses what they add (`packages/pools/tests/reentry.cone`, release). The
 checker's rules inside `final` are those of any `&uni`. A `&uni` method other
-than these that runs a value's `final` in the middle of its own work, such as
-`DensePool.clear`, still carries `noalias`.
+than these that runs a value's `final` in the middle of its own work still
+carries `noalias`. `DensePool.clear` was one; it takes `&mut` now.
 
 Everything this relies on is the checker's: a `&uni` lent beside a borrow of
 one of its parts, or a `&uni` or `&imm` of a global, is refused (cases
