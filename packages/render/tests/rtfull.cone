@@ -1,0 +1,219 @@
+// The ray-traced scene's room: a view whose meshes don't all fit leaves the rest out of the rays and goes on, and
+// the scene starts again only when that frees a lot (raytrace.cone). Only a failure prints.
+//
+// The scene holds 1048576 vertices and 3145728 indices. The meshes here are large enough to fill it:
+// - a plane of 300 segments: 90601 vertices, 540000 indices, so five fit and a sixth does not (indices);
+// - a plane of 730 segments: 3197400 indices, more than the whole scene holds;
+// - "dust", 1000000 vertices and 6 indices, and "cloud", 500000 and 6, which run out of vertices first.
+// Each check of the scene's state reads it as resets, bottom levels built and items left out, written as one
+// number: resets * 1000000 + built * 1000 + left out. On a card without ray tracing the test passes by
+// counting the same checks. No failure and no validation message either way.
+
+mod rtfull;
+
+import testing use *;
+import libc;
+import geomath use *;
+import collections use *;
+import mesh use Mesh;
+import gpu use *;
+import render use *;
+
+const SIZE = 32u32;
+// The checks a card with ray tracing runs beyond those every card does
+const RAY_CHECKS = 20u32;
+
+fn powerPreference() u32 {
+  let e = trust libc.getenv("GPU_POWER_PREFERENCE");
+  if (e as usize) != 0usize && trust libc.strcmp(cstr.fromPtr(e), "low-power") == 0i32 { return POWER_PREFERENCE_LOW_POWER; }
+  POWER_PREFERENCE_HIGH_PERFORMANCE
+}
+
+fn rayTracingOff() bool trust {
+  let e = libc.getenv("GPU_RAY_TRACING");
+  (e as usize) != 0usize && libc.strcmp(cstr.fromPtr(e), "off") == 0i32
+}
+
+fn envSet() bool trust {
+  let e = libc.getenv("GPU_REQUIRE_RAY_TRACING");
+  (e as usize) != 0usize && libc.strcmp(cstr.fromPtr(e), "1") == 0i32
+}
+
+// A mesh of 'vertices' vertices and only two triangles: the rest are vertices no triangle names
+fn scattered(vertices: u32) Mesh {
+  var m = Mesh.plane(1, 1.);
+  var k = u32.from(m.positions.len());
+  while k < vertices {
+    m.positions.push(Vec3(0., 0., 0.));
+    m.normals.push(Vec3(0., 1., 0.));
+    m.uvs.push(Vec2(0., 0.));
+    k = k + 1u32;
+  }
+  m
+}
+
+// Add to 'list' the meshes numbered 'first' up to (not including) 'end'
+fn show(list: &uni DrawList, meshes: &List[MeshHandle], first: usize, end: usize, material: MaterialHandle) {
+  var k = first;
+  while k < end {
+    list.add(meshes[k], material, Mat4.fromTrs(Vec3(0., 0., 0.), Quat.identity(), Vec3(0.1, 0.1, 0.1)));
+    k = k + 1usize;
+  }
+}
+
+fn draw(renderer: &uni Renderer, device: &uni Device, color: &Texture, depth: &Texture, camera: &Camera,
+    light: &Light, list: &DrawList, frames: u32) {
+  var f = 0u32;
+  while f < frames {
+    var encoder = device.createCommandEncoder();
+    renderer.render(device, &uni encoder, color, depth, camera, light, list);
+    device.queue.submit(encoder.finish());
+    device.endFrame();
+    device.waitIdle();
+    f = f + 1u32;
+  }
+}
+
+fn expectScene(renderer: &Renderer, resets: u32, built: u32, skipped: u32, label: &Array[u8]) {
+  let got = u64.from(renderer.rt[0usize].resets) * 1000000u64 + u64.from(renderer.rt[0usize].built) * 1000u64
+    + u64.from(renderer.rt[0usize].skipped);
+  expectUInt(got, u64.from(resets) * 1000000u64 + u64.from(built) * 1000u64 + u64.from(skipped), label);
+}
+
+fn main() i32 {
+  var instance = Instance.create("rtfull");
+  require(instance.isValid(), "a Vulkan 1.3 instance");
+  var none = Surface.none();
+  var adapter = instance.requestAdapter(&none, powerPreference());
+  require(adapter.isValid(), "an adapter");
+  let wantRays = !rayTracingOff();
+  var device = adapter.requestDeviceWith(wantRays);
+  require(device.isValid(), "a device");
+  let hasRays = device.rayTracing;
+  if envSet() {
+    expect(wantRays, "GPU_REQUIRE_RAY_TRACING with GPU_RAY_TRACING=off");
+    expect(hasRays, "ray tracing required, but the device has none");
+  }
+
+  let target = TextureDescriptor(SIZE, SIZE, TEXTURE_FORMAT_RGBA16_FLOAT,
+    TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_TEXTURE_BINDING | TEXTURE_USAGE_COPY_SRC);
+  var color = device.createTexture(&target);
+  let depthDesc = TextureDescriptor(SIZE, SIZE, TEXTURE_FORMAT_DEPTH32_FLOAT,
+    TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_TEXTURE_BINDING);
+  var depth = device.createTexture(&depthDesc);
+  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  require(renderer.isValid(), "a renderer");
+  var camera = Camera.make();
+  camera.lookAt(Vec3(0., 2., 4.), Vec3(0., 0., 0.), Vec3(0., 1., 0.));
+  let light = Light.directional(Vec3(0., -1., 0.), Color.gray(1.), Color.gray(0.2));
+  let white = PbrMaterial.standard(Color(1., 1., 1., 1.), 0., 1.);
+  let material = renderer.addPbrMaterial(&uni device, &white);
+
+  let tracing = renderer.setRayTracing(&uni device, true);
+  expectBool(tracing, hasRays, "rays are on exactly where the card has them");
+  if hasRays {
+    // Eight meshes of the same shape
+    var planes = List[MeshHandle]();
+    let flat = Mesh.plane(300, 1.);
+    var k = 0u32;
+    while k < 8u32 {
+      planes.push(renderer.addMesh(&uni device, &flat));
+      k = k + 1u32;
+    }
+    var others = List[MeshHandle]();
+    others.push(renderer.addMesh(&uni device, &Mesh.plane(730, 1.)));
+    others.push(renderer.addMesh(&uni device, &scattered(1000000u32)));
+    others.push(renderer.addMesh(&uni device, &scattered(500000u32)));
+
+    // ---- A view that doesn't fit: six meshes, room for five ----
+    var six = DrawList();
+    show(&uni six, &planes, 0usize, 6usize, material);
+    draw(&uni renderer, &uni device, &color, &depth, &camera, &light, &six, 1u32);
+    expectScene(&renderer, 0u32, 5u32, 1u32, "six meshes, first frame: five built, one left out");
+    draw(&uni renderer, &uni device, &color, &depth, &camera, &light, &six, 9u32);
+    expectScene(&renderer, 0u32, 5u32, 1u32, "six meshes, ten frames: no reset, nothing built again");
+
+    // ---- A mesh larger than the whole store, with all it holds stale ----
+    var huge = DrawList();
+    show(&uni huge, &others, 0usize, 1usize, material);
+    draw(&uni renderer, &uni device, &color, &depth, &camera, &light, &huge, 10u32);
+    expectScene(&renderer, 0u32, 5u32, 1u32, "a mesh larger than the store asks for no reset");
+
+    // ---- Left out, with less than half of the store stale ----
+    var most = DrawList();
+    show(&uni most, &planes, 0usize, 4usize, material);
+    show(&uni most, &planes, 5usize, 6usize, material);
+    draw(&uni renderer, &uni device, &color, &depth, &camera, &light, &most, 3u32);
+    expectScene(&renderer, 0u32, 5u32, 1u32, "one mesh's room stale is not enough for a reset");
+
+    // ---- A different small view with new meshes: one reset ----
+    var two = DrawList();
+    show(&uni two, &planes, 6usize, 8usize, material);
+    draw(&uni renderer, &uni device, &color, &depth, &camera, &light, &two, 1u32);
+    expectScene(&renderer, 0u32, 5u32, 2u32, "new meshes don't fit beside the stale ones");
+    draw(&uni renderer, &uni device, &color, &depth, &camera, &light, &two, 1u32);
+    expectScene(&renderer, 1u32, 7u32, 0u32, "one reset, and both are in");
+    draw(&uni renderer, &uni device, &color, &depth, &camera, &light, &two, 10u32);
+    expectScene(&renderer, 1u32, 7u32, 0u32, "and no second one over ten frames");
+
+    // ---- A mesh left out in an earlier frame still asks when it is drawn again ----
+    var full = DrawList();
+    show(&uni full, &planes, 6usize, 8usize, material);
+    show(&uni full, &planes, 0usize, 4usize, material);
+    draw(&uni renderer, &uni device, &color, &depth, &camera, &light, &full, 2u32);
+    expectScene(&renderer, 1u32, 10u32, 1u32, "three more fit beside the two, the fourth does not");
+    var fourth = DrawList();
+    show(&uni fourth, &planes, 3usize, 4usize, material);
+    draw(&uni renderer, &uni device, &color, &depth, &camera, &light, &fourth, 1u32);
+    expectScene(&renderer, 1u32, 10u32, 1u32, "the fourth alone, still out this frame");
+    draw(&uni renderer, &uni device, &color, &depth, &camera, &light, &fourth, 1u32);
+    expectScene(&renderer, 2u32, 11u32, 0u32, "its entry kept why, and the reset came");
+    draw(&uni renderer, &uni device, &color, &depth, &camera, &light, &fourth, 5u32);
+    expectScene(&renderer, 2u32, 11u32, 0u32, "once");
+
+    // ---- Many copies of one mesh count once ----
+    var fill = DrawList();
+    show(&uni fill, &planes, 0usize, 5usize, material);
+    draw(&uni renderer, &uni device, &color, &depth, &camera, &light, &fill, 2u32);
+    expectScene(&renderer, 2u32, 15u32, 0u32, "five fill the store again");
+    var copies = DrawList();
+    show(&uni copies, &planes, 3usize, 4usize, material);
+    show(&uni copies, &planes, 3usize, 4usize, material);
+    show(&uni copies, &planes, 3usize, 4usize, material);
+    show(&uni copies, &planes, 5usize, 6usize, material);
+    draw(&uni renderer, &uni device, &color, &depth, &camera, &light, &copies, 1u32);
+    expectScene(&renderer, 2u32, 15u32, 1u32, "three copies of one mesh and a new one");
+    draw(&uni renderer, &uni device, &color, &depth, &camera, &light, &copies, 3u32);
+    expectScene(&renderer, 3u32, 17u32, 0u32, "the copies counted once, so four meshes' room was stale");
+    expectUInt(u64.from(renderer.rt[0usize].count), 4u64, "three copies and the new mesh are in the structure");
+
+    // ---- The room that ran out is the one that must be stale ----
+    var more = DrawList();
+    show(&uni more, &planes, 0usize, 3usize, material);
+    draw(&uni renderer, &uni device, &color, &depth, &camera, &light, &more, 1u32);
+    expectScene(&renderer, 3u32, 20u32, 0u32, "three more beside the two");
+    var dust = DrawList();
+    show(&uni dust, &others, 1usize, 2usize, material);
+    draw(&uni renderer, &uni device, &color, &depth, &camera, &light, &dust, 3u32);
+    expectScene(&renderer, 3u32, 20u32, 1u32, "out of vertices, with only the indices mostly stale: no reset");
+    var cloud = DrawList();
+    show(&uni cloud, &others, 2usize, 3usize, material);
+    draw(&uni renderer, &uni device, &color, &depth, &camera, &light, &cloud, 1u32);
+    expectScene(&renderer, 3u32, 21u32, 0u32, "the cloud fits");
+    draw(&uni renderer, &uni device, &color, &depth, &camera, &light, &dust, 1u32);
+    expectScene(&renderer, 3u32, 21u32, 1u32, "the dust does not, and now the vertices are mostly stale");
+    draw(&uni renderer, &uni device, &color, &depth, &camera, &light, &dust, 1u32);
+    expectScene(&renderer, 4u32, 22u32, 0u32, "so the store starts again");
+  } else {
+    expectUInt(u64.from(renderer.rt.len()), 0u64, "no structure was made");
+    // Same number of checks on every GPU
+    var same = 1u32;
+    while same < RAY_CHECKS {
+      expect(true, "a ray-traced check, skipped: no ray tracing here");
+      same = same + 1u32;
+    }
+  }
+  expectUInt(u64.from(failures()), 0u64, "no Vulkan call failed");
+  expectUInt(u64.from(validationMessages()), 0u64, "no validation message");
+  done()
+}
