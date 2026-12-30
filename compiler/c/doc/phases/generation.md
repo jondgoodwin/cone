@@ -1782,6 +1782,18 @@ and a vtable thunk are made elsewhere and carry none. A method's `self` counts
 as any parameter. `genlAggSigAttrs` copies a pointer parameter's attributes
 across when it rewrites a signature, so they survive "Large aggregates".
 
+**The `self` of a `final` or of a drop gets no `noalias`** (`genlRunsDeaths`:
+a type's `final`, an enum's copy kept in a variant, and the compiler-made
+`-drop`; `nonnull`, `dereferenceable` and `align` stay). The deaths of what the
+value holds run inside them, and a value's `final` may reach its container again
+by a raw pointer made a reference, or by a shared reference (a `Gc` cycle does it
+in safe code), so the promise "no other live reference reaches it" is false
+there: with it, LLVM keeps a pool's counters in registers across the finalizers
+and loses what they add (`packages/pools/tests/reentry.cone`, release). The
+checker's rules inside `final` are those of any `&uni`. A `&uni` method other
+than these that runs a value's `final` in the middle of its own work, such as
+`DensePool.clear`, still carries `noalias`.
+
 Everything this relies on is the checker's: a `&uni` lent beside a borrow of
 one of its parts, or a `&uni` or `&imm` of a global, is refused (cases
 `ref_noalias_reject`), so a `noalias` cannot meet an alias. If a miscompile
@@ -3082,7 +3094,7 @@ compile writes its bitcode, and the objects are made at the link).
 | | `genlCAbiWalk`, `genlCAbiClassify`, `genlCAbiEightbyte` | SysV x86-64's classification of a struct of up to 16 bytes: its scalars, the class of each eightbyte, the scalar each crosses as |
 | | `genlCAbiExtend`, `genlCAbiMark` | the `zeroext` or `signext` a narrow integer crosses with, and the `sret` and `byval` marks, put on a declaration or a call |
 | | `genlFnDclType`, `genlCAbiFnType`, `genlCAbiDeclare`, `genlFnDclCall`, `genlFnPtrCall`, `genlFnDclParm`, `genlFnDclReturn` | a declared function's LLVM type (and a `ccall` signature's), its marks (and the `"cone-cabi"` mark `genlAggCopies` leaves alone), a direct call to it and a call through a reference to it, its prologue's parameters and its returns — lowered for a C-named one |
-| `genllvm/genllvm.c` | `genlBorrowKind`, `genlBorrowAttrs`, `genlBorrowDeref` | which borrowed parameters get `noalias` (a `&uni`, an `&imm` holding no atomic), marked at the symbol and, for `dereferenceable`, with the body (section 6, "noalias on a borrowed parameter") |
+| `genllvm/genllvm.c` | `genlBorrowKind`, `genlBorrowAttrs`, `genlRunsDeaths`, `genlBorrowDeref` | which borrowed parameters get `noalias` (a `&uni`, an `&imm` holding no atomic; not the `self` of a `final` or a drop), marked at the symbol and, for `dereferenceable`, with the body (section 6, "noalias on a borrowed parameter") |
 | `genllvm/genlvector.c` | `genlVectorIntrinsic`, `genlDivideCheck`, `genlVectorShift` | a vector's operator, math or reduction, over its first argument's lanes; the one check before an integer division; a shift defined past the width (section 3, "Vectors") |
 | | `genlVectorConvert`, `genlVectorLanes`, `genlVectorArray`, `genlVectorLane` | a vector's conversion, construction and select (a type literal); a lane type as another over whole vectors; an array as a vector and back; the address of a lane, bounds checked |
 | `genllvm/genlaggcopy.c` | `genlAggCopies`, `genlAggFn`, `genlAggRetClass` | once the module is generated, every struct, array or tuple of more than `GenlAggCopyMin` bytes moved into memory, function by function, and every smaller aggregate result returned as a vector, as integers or through a slot (section 6, "Large aggregates") |

@@ -1,0 +1,60 @@
+// Safe code reaches the case: a Gc Holder owns a GenPool whose entries hold a Gc reference back to it.
+// Collecting the cycle runs the pool's death, whose entries' finals add to the pool through that
+// reference. With 'noalias' on the dying pool's self, the three added were lost (release). Every entry
+// made, 16 and the 3 that entry 1's death adds, dies: 19.
+
+mod ref_noalias_final_reach;
+
+import collector use *;
+import pools use *;
+import stdio use *;
+
+var @threadlocal made = 0i64;
+var @threadlocal died = 0i64;
+
+struct Holder {
+  pub pool: GenPool[Entry];
+  pub total: i64;
+}
+alias HolderRef = Gc[mut, Holder];
+
+struct Entry {
+  pub n: i64;
+  pub home: Option[HolderRef];
+  pub fn final(self: &uni) {
+    died = died + 1;
+    if n == 1i64 {
+      match home {
+        case let Some(x) {
+          var h = x;
+          var k = 0;
+          while k < 3 {
+            h.pool.add(Entry(2, None));
+            made = made + 1;
+            k = k + 1;
+          }
+        }
+        case is None { }
+      }
+    }
+  }
+}
+
+fn build() {
+  let h = Gc[mut, Holder](GenPool[Entry](), 0);
+  h.pool.add(Entry(1, Some[HolderRef](h)));
+  made = made + 1;
+  var k = 0;
+  while k < 15 {
+    h.pool.add(Entry(3, None));
+    made = made + 1;
+    k = k + 1;
+  }
+}
+
+fn main() {
+  build();
+  Gc.collect();
+  Gc.collect();
+  print <- "made ", made, " died ", died, "\n";
+}
