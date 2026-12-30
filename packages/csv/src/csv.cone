@@ -36,10 +36,9 @@
 //! - A `Rows` holds all its fields in one buffer, so a field costs its bytes and four
 //!   more (eight more if it was written in quotes), and reading one allocates nothing. It
 //!   counts in `u32`: a table of more than about 4 GiB of field text, or more fields than
-//!   that, is a `CsvError` (of kind `FieldCount`): reading answers it, and by hand `field`
-//!   answers it, adds nothing more, and `write` answers it again. A row built by hand has no
-//!   line (`line()` is 0), and fields given without a closing `endRecord` are not a row of
-//!   the table.
+//!   that, is a `CsvError` when read (of kind `FieldCount`) and a program error when built
+//!   by hand. A row built by hand has no line (`line()` is 0), and fields given without a
+//!   closing `endRecord` are not a row of the table.
 //! - `rows[i][j]` reads a field in place (its length, a comparison, printing it). To hand one on
 //!   as a `&str`, hold the row first: `let row = rows[i];` then `&row[j]`.
 //! - The rules are RFC 4180's, with a bare LF accepted as a line end on reading (a lone CR is
@@ -64,7 +63,7 @@
 //!   (`Quoting.Necessary`), or always (`Quoting.Always`). It writes CRLF after a record
 //!   (`WriteOptions.crlf`, LF when false). A record of no fields and a record of one empty
 //!   field both write an empty line.
-//! - After a failure `next` answers the same failure again. A `Writer` today cannot fail:
+//! - After a failure `next` answers the same failure again. The writer today cannot fail:
 //!   `finish` answers a `Result` for a failure a later version may find in a field.
 //! - Not there: a typed layer (rows into structs), a spreadsheet formula guard on writing, a
 //!   backslash escape, skipping initial spaces, comment lines, lenient quotes, other line ends.
@@ -148,19 +147,18 @@ pub enum ErrorKind {
 /// Why a text could not be read or written.
 ///
 /// A reading failure holds where, in bytes from the start of the text, and the line and column
-/// of that byte (a quoted field may span lines), and the record, counted from 1. One from `write`
-/// or `Rows.field` (a table past what a `u32` counts) has no byte, line or column, all 0, and
-/// `record` is the row that was being built.
+/// of that byte (a quoted field may span lines), and the record, counted from 1; a writing one
+/// holds zeros.
 pub struct CsvError is Error {
   /// What kind of failure.
   pub kind: ErrorKind;
   /// Bytes from the start of the text to where it went wrong.
   pub offset: usize;
-  /// The line of that byte, from 1 (0 for one from `write` or `Rows.field`).
+  /// The line of that byte, from 1 (0 for a writing failure).
   pub line: u32;
-  /// The column of that byte, in bytes from 1 (0 for one from `write` or `Rows.field`).
+  /// The column of that byte, in bytes from 1 (0 for a writing failure).
   pub column: u32;
-  /// The record being read or built, counted from 1 (a header is record 1).
+  /// The record being read, counted from 1 (a header is record 1; 0 for a writing failure).
   pub record: u32;
   /// What was wrong, in words.
   pub reason: String;
