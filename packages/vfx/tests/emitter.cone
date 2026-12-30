@@ -14,6 +14,10 @@
 //   same (seed, index, age), another for another seed.
 // - The spawn window: which indices a moment draws, before and after the
 //   event stops.
+// - A moving emitter (birth poses): born where it was at its birth and stays
+//   there; glowing particles carry the emitter's speed, smoke does not.
+// - Bursts (with a rate of 0 and beside a rate), size and colour curves,
+//   swirl, and ages a day after the start.
 // - The pinned table: states this code computed when the test was written,
 //   so that a change to the arithmetic or the hashing shows. They are
 //   regression pins, not independent answers; the checks above are those.
@@ -217,6 +221,129 @@ fn main() i32 trust {
   let pp = EmitterParams.bind(&s10, &placed, 0.5);
   let born = particleAt(&pp, 2u32, 0.);
   expect(born.position.x == 1. && born.position.y == 2. && born.position.z == 3., "born where the event is placed");
+
+  // ---- A day after the start: ages stay sharp ----
+  var day = Emitter.make();
+  day.rate = 400.;
+  day.lifetime = 1.;
+  let now = 86400.4375;
+  let old = EmitterParams.bind(&day, &Event.at(1u32, 0.0, Mat4.identity()), now);
+  expectUInt(u64.from(old.seeds.w), 402u64, "a day on: how many");
+  var worst = 0.0;
+  n = 0u32;
+  while n < old.seeds.w {
+    let index = old.seeds.z + n;
+    let age = now - f64.from(index) / 400.0;
+    if age > 0.01 && age < 0.99 {
+      var off = f64.from(particleNow(&old, index).life) - age;
+      if off < 0.0 { off = -off; }
+      if off > worst { worst = off; }
+    }
+    n = n + 1u32;
+  }
+  expectFloat(worst, 0.0, 0.00001, "a day on: every age as sharp as at the start");
+
+  // ---- A moving emitter: born where it was then ----
+  var m = Emitter.make();
+  m.rate = 10.;
+  m.lifetime = 4.;
+  m.speed = 0.;
+  let started = Event.at(1u32, 0.0, Mat4.identity());
+  let moved: Array[BirthPose, 2] = [BirthPose(1.0, Mat4.identity()), BirthPose(2.0, Mat4.fromTranslation(Vec3(4., 0., 0.)))];
+  let glowing = EmitterParams.bindPosed(&m, &started, 3.0, &moved, STYLE_SPRITES);
+  let smoky = EmitterParams.bindPosed(&m, &started, 3.0, &moved, STYLE_SMOKE);
+  // Born at 0.5 (before the list), 1.5 (between) and 2.5 (after the last)
+  near(particleAt(&smoky, 5u32, 0.).position.x, 0.0, 0.000001, "moved: born before the first pose, at it");
+  near(particleAt(&smoky, 15u32, 0.).position.x, 2.0, 0.000002, "moved: born between two, between them");
+  near(particleAt(&smoky, 25u32, 0.).position.x, 4.0, 0.000001, "moved: born after the last, at it");
+  near(particleAt(&smoky, 5u32, 2.).position.x, 0.0, 0.000001, "moved: it stays where it was born");
+  // Born at 1.5, while the emitter moves at 4 m/s: a glowing particle goes on at that
+  near(particleAt(&smoky, 15u32, 0.5).velocity.x, 0.0, 0.0, "smoke: none of the emitter's speed");
+  near(particleAt(&smoky, 15u32, 0.5).position.x, 2.0, 0.000002, "smoke: still where it was born");
+  near(particleAt(&glowing, 15u32, 0.5).velocity.x, 4.0, 0.000002, "glowing: the emitter's speed");
+  near(particleAt(&glowing, 15u32, 0.5).position.x, 4.0, 0.000004, "glowing: and carried by it");
+  near(particleAt(&glowing, 5u32, 0.).velocity.x, 4.0, 0.000002, "glowing: before the list, the speed of its first stretch");
+  near(particleAt(&glowing, 25u32, 0.).velocity.x, 4.0, 0.000002, "glowing: after it, of its last");
+  near(particleAt(&glowing, 25u32, 0.).position.x, 4.0, 0.000002, "glowing: born at the last pose");
+  // One pose is the placement: what 'bind' with that placement gives
+  let one: Array[BirthPose, 1] = [BirthPose(0.0, Mat4.fromTranslation(Vec3(1., 2., 3.)))];
+  let posed = EmitterParams.bindPosed(&m, &started, 3.0, &one, STYLE_SPRITES);
+  let there = particleAt(&posed, 7u32, 0.5);
+  expect(there.position.x == 1. && there.position.y == 2. && there.position.z == 3. && there.velocity.x == 0.,
+    "one pose: born there, with no speed of the emitter's");
+  // More than MAX_BIRTH_POSES: the newest are kept
+  var many = List[BirthPose]();
+  var k = 0u32;
+  while k < 40u32 {
+    many.push(BirthPose(f64.from(k) * 0.1, Mat4.fromTranslation(Vec3(f32.from(k), 0., 0.))));
+    k = k + 1u32;
+  }
+  let newest = EmitterParams.bindPosed(&m, &started, 3.9, many.view(), STYLE_SMOKE);
+  expectUInt(u64.from(u32.from(newest.look.w)), 32u64, "many poses: how many are kept");
+  near(particleAt(&newest, 0u32, 0.).position.x, 8.0, 0.000001, "many poses: the oldest kept is the ninth");
+
+  // ---- Bursts ----
+  var b = Emitter.make();
+  b.burst = 20u32;
+  b.rate = 0.;
+  let burst = EmitterParams.fixed(&b, 4u32, 0.5);
+  expectUInt(u64.from(burst.seeds.z), 0u64, "burst: the first index");
+  expectUInt(u64.from(burst.seeds.w), 20u64, "burst: how many");
+  var together = true;
+  n = 0u32;
+  while n < 20u32 {
+    if particleNow(&burst, n).life != 0.5 { together = false; }
+    n = n + 1u32;
+  }
+  expect(together, "burst: all born at the start");
+  let spent = EmitterParams.fixed(&b, 4u32, 1.5);
+  expectUInt(u64.from(spent.seeds.w), 0u64, "burst: none left after the longest life");
+  b.burst = 5u32;
+  b.rate = 10.;
+  let both = EmitterParams.fixed(&b, 4u32, 0.35);
+  expectUInt(u64.from(both.seeds.w), 9u64, "a burst beside a rate: how many");
+  near(particleNow(&both, 4u32).life, 0.35, 0.000001, "a burst beside a rate: the burst's age");
+  near(particleNow(&both, 5u32).life, 0.35, 0.000001, "a burst beside a rate: the rate's first");
+  near(particleNow(&both, 8u32).life, 0.05, 0.000001, "a burst beside a rate: the rate's last");
+  // Long after, only the rate's are left, at their own ages
+  let later = EmitterParams.fixed(&b, 4u32, 7.55);
+  near(particleNow(&later, later.seeds.z + later.seeds.w - 1u32).life, 0.05, 0.00001, "a burst long gone: the last born");
+
+  // ---- Curves ----
+  var u = Emitter.make();
+  u.lifetime = 1.;
+  u.fadeOut = 0.;
+  u.sizeKeys = 3u32;
+  u.sizeCurve = [0.1, 0.5, 0.2, 0., 0., 0., 0., 0.];
+  u.sizeCurveAt = [0., 0.25, 1., 0., 0., 0., 0., 0.];
+  let red = Color(1., 0., 0., 1.);
+  let green = Color(0., 1., 0., 1.);
+  u.colorKeys = 8u32;
+  u.colorCurve = [red, red, red, red, red, red, green, Color(0., 0., 1., 1.)];
+  u.colorCurveAt = [0., 0.1, 0.2, 0.3, 0.4, 0.5, 0.75, 1.];
+  let curves = EmitterParams.fixed(&u, 2u32, 0.);
+  near(particleAt(&curves, 0u32, 0.).size, 0.1, 0.000001, "size curve: the first key");
+  near(particleAt(&curves, 0u32, 0.125).size, 0.3, 0.000001, "size curve: halfway to the second");
+  near(particleAt(&curves, 0u32, 0.25).size, 0.5, 0.000001, "size curve: the second");
+  near(particleAt(&curves, 0u32, 0.625).size, 0.35, 0.000001, "size curve: halfway to the last");
+  near(particleAt(&curves, 0u32, 0.625).color.x, 0.5, 0.000001, "colour curve: halfway from the sixth key, red");
+  near(particleAt(&curves, 0u32, 0.625).color.y, 0.5, 0.000001, "colour curve: and the seventh, green");
+  near(particleAt(&curves, 0u32, 0.875).color.z, 0.5, 0.000001, "colour curve: halfway to the eighth key");
+
+  // ---- Swirl ----
+  var sw = Emitter.make();
+  sw.lifetime = 3.;
+  let calm = EmitterParams.fixed(&sw, 5u32, 0.);
+  sw.swirl = 1.;
+  let curled = EmitterParams.fixed(&sw, 5u32, 0.);
+  let at0 = particleAt(&curled, 3u32, 0.);
+  near(at0.position.y, 0.0, 0.0, "swirl: born where it would be");
+  let a1 = particleAt(&curled, 3u32, 2.);
+  let a2 = particleAt(&curled, 3u32, 2.);
+  let straight = particleAt(&calm, 3u32, 2.);
+  expect((a1.position - straight.position).length() > 0.05, "swirl: the path is bent");
+  expect(a1.position.x.bits() == a2.position.x.bits() && a1.velocity.z.bits() == a2.velocity.z.bits(),
+    "swirl: the same for the same (seed, index, age)");
 
   // ---- The pinned table (regression pins) ----
   var flame = Emitter.make();
