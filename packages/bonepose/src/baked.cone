@@ -1,0 +1,325 @@
+// BakedClip: a motion at a fixed rate, held as 16-bit frames and sampled straight into a Pose.
+//
+// A block of four bones (Pose's BoneBlock) has its rotations, translations and scales each either still, held once in
+// `rest`, or moving, held in every frame. A frame is a run of i16 in `data`: x, y, z and w, four numbers each, for each
+// turning block, then x, y and z, four each, for each moving block and then each scaling one. A rotation's numbers are
+// the unit quaternion times 32767, on the same side as the frame before. A translation's or scale's are steps between
+// its bone's lowest and highest value on that axis. A looped clip stores its first frame again at the end, so a sample
+// always blends a frame with the next one.
+
+alias BlockNumbers = List[u32];
+alias BlockSpans = List[BlockSpan];
+
+const topStep = 32767.0f;
+// A block moves when a bone's number changes by more than two steps of a rotation's, or a translation by 0.01 mm
+const turnLimit = 2.0f / 32767.0f;
+const moveLimit = 0.00001f;
+
+// What a block's 16-bit numbers stand for, x, y and z: the value of 0 and of one step
+struct BlockSpan {
+  mx: Vector[f32, 4];
+  my: Vector[f32, 4];
+  mz: Vector[f32, 4];
+  sx: Vector[f32, 4];
+  sy: Vector[f32, 4];
+  sz: Vector[f32, 4];
+}
+
+/// A repeating or one-off motion, baked: a pose for each frame at a fixed rate, stored small and played from any moment.
+///
+/// Make one from any poses (a gait, a clip of keys sampled, an import) with `BakedClip.make`, then `sample` it into a `Pose`. A clip is never changed and keeps no playing state, so any number of characters and threads may play one. Bake what repeats and keep what made it for editing. 30 frames a second suits most motion; take more for sharp contacts, since what happens between two frames is blended away.
+pub struct BakedClip {
+  frames: usize;              // stored frames: a looped clip's poses and its first again
+  rate: f32;
+  looped: bool;
+  rest: Pose;                 // the first frame, and the whole of what is still
+  turning: BlockNumbers;
+  moving: BlockNumbers;
+  scaling: BlockNumbers;
+  moveSpans: BlockSpans;      // one for each of `moving`
+  scaleSpans: BlockSpans;     // one for each of `scaling`
+  stride: usize;              // numbers in a frame
+  data: List[i16];
+
+  /// A clip of one pose a frame, `rate` frames a second.
+  ///
+  /// A `looped` clip of n poses lasts n / rate seconds, the last blending into the first, so the first pose is not repeated at the end. One that isn't looped lasts (n - 1) / rate. Rotations need not be unit length. Panics on no poses, poses of different bone counts, or a rate that isn't above 0.
+  pub fn make(rate: f32, looped: bool, poses: &List[Pose], file: &Array[u8] = srcFile(), line: u32 = srcLine()) BakedClip {
+    let count = poses.len();
+    if count == 0usize { panic("bonepose: BakedClip.make needs a pose", file, line); }
+    if !(rate > 0.) { panic("bonepose: BakedClip.make needs a rate above 0", file, line); }
+    let n = poses[0usize].count();
+    var k = 1usize;
+    while k < count {
+      if poses[k].count() != n { panic("bonepose: BakedClip.make needs poses of one bone count", file, line); }
+      k = k + 1usize;
+    }
+    let frames = if looped { count + 1usize } else { count };
+
+    // every rotation of every frame, unit length and on the same side as the frame before's
+    var turns = List[Quat].withCapacity(frames * n);
+    k = 0usize;
+    while k < frames {
+      var j = 0usize;
+      while j < n {
+        var q = unitTurn(poses[k % count].rotation(j));
+        if k > 0usize && q.dot(*turns[(k - 1usize) * n + j]) < 0. { q = Quat(-q.x, -q.y, -q.z, -q.w); }
+        turns.push(q);
+        j = j + 1usize;
+      }
+      k = k + 1usize;
+    }
+
+    var rest = Pose.make(n);
+    var j = 0usize;
+    while j < n {
+      let first = poses[0usize][j];
+      rest.set(j, Transform3(first.translation, *turns[j], first.scale));
+      j = j + 1usize;
+    }
+
+    let groups = (n + 3usize) / 4usize;
+    var turning = BlockNumbers.withCapacity(groups);
+    var moving = BlockNumbers.withCapacity(groups);
+    var scaling = BlockNumbers.withCapacity(groups);
+    var g = 0usize;
+    while g < groups {
+      var turned = false;
+      var moved = false;
+      var scaled = false;
+      j = g * 4usize;
+      while j < n && j < g * 4usize + 4usize {
+        let was = rest[j];
+        k = 1usize;
+        while k < frames {
+          let q = *turns[k * n + j];
+          if (q.x - was.rotation.x).abs() > turnLimit || (q.y - was.rotation.y).abs() > turnLimit ||
+              (q.z - was.rotation.z).abs() > turnLimit || (q.w - was.rotation.w).abs() > turnLimit {
+            turned = true;
+          }
+          let now = poses[k % count][j];
+          if differs(now.translation, was.translation, moveLimit) { moved = true; }
+          if differs(now.scale, was.scale, turnLimit) { scaled = true; }
+          k = k + 1usize;
+        }
+        j = j + 1usize;
+      }
+      if turned { turning.push(u32.from(g)); }
+      if moved { moving.push(u32.from(g)); }
+      if scaled { scaling.push(u32.from(g)); }
+      g = g + 1usize;
+    }
+
+    var moveSpans = BlockSpans.withCapacity(moving.len());
+    var i = 0usize;
+    while i < moving.len() { moveSpans.push(spanOf(poses, usize.from(*moving[i]), false)); i = i + 1usize; }
+    var scaleSpans = BlockSpans.withCapacity(scaling.len());
+    i = 0usize;
+    while i < scaling.len() { scaleSpans.push(spanOf(poses, usize.from(*scaling[i]), true)); i = i + 1usize; }
+
+    let stride = turning.len() * 16usize + (moving.len() + scaling.len()) * 12usize;
+    var data = List[i16].withCapacity(frames * stride);
+    k = 0usize;
+    while k < frames {
+      i = 0usize;
+      while i < turning.len() {
+        var c = 0usize;
+        while c < 4usize {
+          var l = 0usize;
+          while l < 4usize {
+            let at = usize.from(*turning[i]) * 4usize + l;
+            let q = if at < n { *turns[k * n + at] } else { Quat.identity() };
+            data.push(toStep((if c == 0usize { q.x } else if c == 1usize { q.y } else if c == 2usize { q.z } else { q.w }) * topStep));
+            l = l + 1usize;
+          }
+          c = c + 1usize;
+        }
+        i = i + 1usize;
+      }
+      i = 0usize;
+      while i < moving.len() {
+        pushVectors(&uni data, &poses[k % count], usize.from(*moving[i]), moveSpans[i], false);
+        i = i + 1usize;
+      }
+      i = 0usize;
+      while i < scaling.len() {
+        pushVectors(&uni data, &poses[k % count], usize.from(*scaling[i]), scaleSpans[i], true);
+        i = i + 1usize;
+      }
+      k = k + 1usize;
+    }
+    BakedClip(frames, rate, looped, rest, turning, moving, scaling, moveSpans, scaleSpans, stride, data)
+  }
+
+  /// Writes the pose `t` seconds into the clip to `out`.
+  ///
+  /// A looped clip goes round, a negative `t` included; another holds its first pose before 0 and its last after its end. A `t` that isn't a number gives the first frame. Nothing is allocated when `out` has the clip's bone count; a pose of another count takes the clip's.
+  pub fn sample(self: &, t: f32, out: &uni Pose) {
+    if out.count() != rest.count() {
+      out.copyFrom(&rest);
+    } else {
+      // one copy of the whole, then the blocks that move are written over it
+      out.blocks.viewUni().copyFrom(rest.blocks.view());
+    }
+    if stride == 0usize { return; }
+
+    let last = f32.from(frames - 1usize);
+    var f = t * rate;
+    if looped { f = f - libc.floorf(f / last) * last; }
+    // (a time that isn't a number fails this test too)
+    if !(f > 0.) { f = 0.; }
+    if f > last { f = last; }
+    var k = usize.from(f);
+    if k > frames - 2usize { k = frames - 2usize; }
+    let a = f - f32.from(k);
+    let w8 = Vector[f32, 8]() <- fill a;
+
+    let d = data.view();
+    let o = out.blocks.viewUni();
+    var p = k * stride;
+    var q = p + stride;
+    let tv = turning.view();
+    var i = 0usize;
+    while i < tv.len {
+      let a0 = Vector[f32, 8].from(Vector[i16, 8].load(d, p));
+      let a1 = Vector[f32, 8].from(Vector[i16, 8].load(d, p + 8usize));
+      let r0 = a0 + (Vector[f32, 8].from(Vector[i16, 8].load(d, q)) - a0) * w8;
+      let r1 = a1 + (Vector[f32, 8].from(Vector[i16, 8].load(d, q + 8usize)) - a1) * w8;
+      let x = r0.(0, 1, 2, 3);
+      let y = r0.(4, 5, 6, 7);
+      let z = r1.(0, 1, 2, 3);
+      let w = r1.(4, 5, 6, 7);
+      // made unit length, which takes out the 16-bit scale too; the two frames are on the same side, so never zero
+      let inv = splat(1.) / (x * x + y * y + z * z + w * w).sqrt();
+      let b = &uni o[usize.from(tv[i])];
+      b.qx = x * inv;
+      b.qy = y * inv;
+      b.qz = z * inv;
+      b.qw = w * inv;
+      p = p + 16usize;
+      q = q + 16usize;
+      i = i + 1usize;
+    }
+    let mv = moving.view();
+    let ms = moveSpans.view();
+    i = 0usize;
+    while i < mv.len {
+      let a0 = Vector[f32, 8].from(Vector[i16, 8].load(d, p));
+      let a1 = Vector[f32, 4].from(Vector[i16, 4].load(d, p + 8usize));
+      let r0 = a0 + (Vector[f32, 8].from(Vector[i16, 8].load(d, q)) - a0) * w8;
+      let r1 = a1 + (Vector[f32, 4].from(Vector[i16, 4].load(d, q + 8usize)) - a1) * splat(a);
+      let s = &ms[i];
+      let b = &uni o[usize.from(mv[i])];
+      b.tx = s.mx + s.sx * r0.(0, 1, 2, 3);
+      b.ty = s.my + s.sy * r0.(4, 5, 6, 7);
+      b.tz = s.mz + s.sz * r1;
+      p = p + 12usize;
+      q = q + 12usize;
+      i = i + 1usize;
+    }
+    let sv = scaling.view();
+    let ss = scaleSpans.view();
+    i = 0usize;
+    while i < sv.len {
+      let a0 = Vector[f32, 8].from(Vector[i16, 8].load(d, p));
+      let a1 = Vector[f32, 4].from(Vector[i16, 4].load(d, p + 8usize));
+      let r0 = a0 + (Vector[f32, 8].from(Vector[i16, 8].load(d, q)) - a0) * w8;
+      let r1 = a1 + (Vector[f32, 4].from(Vector[i16, 4].load(d, q + 8usize)) - a1) * splat(a);
+      let s = &ss[i];
+      let b = &uni o[usize.from(sv[i])];
+      b.sx = s.mx + s.sx * r0.(0, 1, 2, 3);
+      b.sy = s.my + s.sy * r0.(4, 5, 6, 7);
+      b.sz = s.mz + s.sz * r1;
+      p = p + 12usize;
+      q = q + 12usize;
+      i = i + 1usize;
+    }
+  }
+
+  /// The clip's length in seconds
+  pub fn duration(self: &) f32 { f32.from(frames - 1usize) / rate }
+
+  /// How many bones its poses have
+  pub fn boneCount(self: &) usize { rest.count() }
+
+  /// The bytes the clip holds, itself and its lists, for a program that budgets memory
+  pub fn byteSize(self: &) usize {
+    mem.sizeof[BakedClip]() + data.capacity() * 2usize + rest.blocks.capacity() * mem.sizeof[BoneBlock]() +
+      (turning.capacity() + moving.capacity() + scaling.capacity()) * 4usize +
+      (moveSpans.capacity() + scaleSpans.capacity()) * mem.sizeof[BlockSpan]()
+  }
+}
+
+// The rotation at unit length; one of no length is no turn
+fn unitTurn(q: Quat) Quat {
+  let len = q.length();
+  if !(len > 0.) { return Quat.identity(); }
+  let inv = 1. / len;
+  Quat(q.x * inv, q.y * inv, q.z * inv, q.w * inv)
+}
+
+fn differs(a: Vec3, b: Vec3, limit: f32) bool {
+  (a.x - b.x).abs() > limit || (a.y - b.y).abs() > limit || (a.z - b.z).abs() > limit
+}
+
+// A number of 16-bit steps as stored
+fn toStep(x: f32) i16 { i16.from(i32.from(x.round().clamp(-topStep, topStep))) }
+
+// The values of 0 and of one step for block `g`'s translations (or scales), from each bone's lowest and highest
+fn spanOf(poses: &List[Pose], g: usize, scales: bool) BlockSpan {
+  let rest = if scales { 1.0f } else { 0.0f };
+  var mx = splat(rest);
+  var my = splat(rest);
+  var mz = splat(rest);
+  var sx = splat(0.);
+  var sy = splat(0.);
+  var sz = splat(0.);
+  let n = poses[0usize].count();
+  var l = 0usize;
+  while l < 4usize && g * 4usize + l < n {
+    let j = g * 4usize + l;
+    let first = poses[0usize][j];
+    var lo = if scales { first.scale } else { first.translation };
+    var hi = lo;
+    var k = 1usize;
+    while k < poses.len() {
+      let t = poses[k][j];
+      let v = if scales { t.scale } else { t.translation };
+      lo = Vec3(lo.x.min(v.x), lo.y.min(v.y), lo.z.min(v.z));
+      hi = Vec3(hi.x.max(v.x), hi.y.max(v.y), hi.z.max(v.z));
+      k = k + 1usize;
+    }
+    mx[l] = (lo.x + hi.x) * 0.5;
+    my[l] = (lo.y + hi.y) * 0.5;
+    mz[l] = (lo.z + hi.z) * 0.5;
+    sx[l] = (hi.x - lo.x) * (0.5 / topStep);
+    sy[l] = (hi.y - lo.y) * (0.5 / topStep);
+    sz[l] = (hi.z - lo.z) * (0.5 / topStep);
+    l = l + 1usize;
+  }
+  BlockSpan(mx, my, mz, sx, sy, sz)
+}
+
+// Block `g`'s translations (or scales) in one frame, x for the four bones, then y, then z. A lane past the last bone,
+// and an axis that never changes, have a step of 0.
+fn pushVectors(data: &uni List[i16], pose: &Pose, g: usize, span: &BlockSpan, scales: bool) {
+  var c = 0usize;
+  while c < 3usize {
+    var l = 0usize;
+    while l < 4usize {
+      let j = g * 4usize + l;
+      var x = 0.0f;
+      if j < pose.count() {
+        let t = pose[j];
+        let v = if scales { t.scale } else { t.translation };
+        let value = if c == 0usize { v.x } else if c == 1usize { v.y } else { v.z };
+        let mid = if c == 0usize { span.mx[l] } else if c == 1usize { span.my[l] } else { span.mz[l] };
+        let step = if c == 0usize { span.sx[l] } else if c == 1usize { span.sy[l] } else { span.sz[l] };
+        if step > 0. { x = (value - mid) / step; }
+      }
+      data.push(toStep(x));
+      l = l + 1usize;
+    }
+    c = c + 1usize;
+  }
+}
