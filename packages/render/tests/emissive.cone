@@ -1,0 +1,176 @@
+// The physically based material's `emissiveTexture` on a real GPU with no
+// window: a black square facing the camera, no sun, no ambient, no
+// environment light, so that only what it gives off shows. Drawn into a
+// Post's frame, not tone mapped, read back from a 64 x 64 rgba8unorm
+// texture. Only a failure prints.
+//
+// - With a picture white in its left half and black in its right, the left
+//   half shines as a material of that glow with no picture does, and the
+//   right half is black.
+// - A coloured `emissive` tints what the picture lets through, and the
+//   copy's tint multiplies it too.
+// - Without a picture the whole surface shines.
+// - `setPbrMaterial` changes the glow and keeps the picture.
+//
+// Each is drawn by the base pipeline, by the extended one, and by the ray
+// traced one (on a card without ray tracing, the extended one again).
+//
+// It needs a GPU driver with Vulkan 1.3 and SDL3.dll; with the Vulkan SDK,
+// validation and synchronization validation are on, and must say nothing.
+// GPU_POWER_PREFERENCE=low-power tests an integrated GPU where there are two.
+
+mod emissive;
+
+import testing use *;
+import libc;
+import collections use *;
+import geomath use *;
+import mesh use Mesh;
+import gpu use *;
+import render use *;
+
+fn px(p: *u8, x: usize, y: usize, c: usize) i64 { i64.from(trust *(p + (y * 64usize + x) * 4usize + c)) }
+
+// The summed channel 'c' over a 6 x 8 block of pixels whose left column is 'x0'
+fn block(p: *u8, x0: usize, c: usize) i64 {
+  var sum = 0i64;
+  var y = 28usize;
+  while y < 36usize {
+    var x = x0;
+    while x < x0 + 6usize {
+      sum = sum + px(p, x, y, c);
+      x = x + 1usize;
+    }
+    y = y + 1usize;
+  }
+  sum
+}
+
+// A 64 x 64 picture, its left half white and its right half black
+fn halves() Image {
+  var img = Image(64, 64, 3, List[u8]());
+  var y = 0;
+  while y < 64 {
+    var x = 0;
+    while x < 64 {
+      var v = 0u8;
+      if x < 32 { v = 255u8; }
+      img.pixels.push(v);
+      img.pixels.push(v);
+      img.pixels.push(v);
+      x = x + 1;
+    }
+    y = y + 1;
+  }
+  img
+}
+
+// What the square shows: the left half's red, green and blue, and the right
+// half's three summed (48 pixels each)
+struct Seen {
+  pub red: i64;
+  pub green: i64;
+  pub blue: i64;
+  pub right: i64;
+}
+
+fn draw(renderer: &uni Renderer, post: &uni Post, device: &uni Device, color: &Texture, depth: &Texture,
+    readback: &Buffer, camera: &Camera, light: &Light, square: MeshHandle, m: MaterialHandle, tint: Color) Seen trust {
+  var list = DrawList();
+  let facing = Mat4.fromTrs(Vec3(0., 0., 0.), Quat.angleAxis(radians(90.), Vec3(1., 0., 0.)), Vec3(1., 1., 1.));
+  list.addTinted(square, m, facing, tint);
+  var encoder = device.createCommandEncoder();
+  renderer.render(device, &uni encoder, &post.hdr, depth, camera, light, &list);
+  post.apply(&uni encoder, color);
+  encoder.copyTextureToBuffer(color, readback);
+  device.queue.submit(encoder.finish());
+  device.endFrame();
+  device.waitIdle();
+  let p = readback.mappedRange();
+  Seen(block(p, 21usize, 0usize), block(p, 21usize, 1usize), block(p, 21usize, 2usize),
+    block(p, 37usize, 0usize) + block(p, 37usize, 1usize) + block(p, 37usize, 2usize))
+}
+
+fn main() i32 trust {
+  var instance = Instance.create("emissive");
+  require(instance.isValid(), "a Vulkan 1.3 instance");
+  var none = Surface.none();
+  var preference = POWER_PREFERENCE_HIGH_PERFORMANCE;
+  let powerEnv = libc.getenv("GPU_POWER_PREFERENCE");
+  if (powerEnv as usize) != 0usize {
+    if libc.strcmp(cstr.fromPtr(powerEnv), "low-power") == 0i32 { preference = POWER_PREFERENCE_LOW_POWER; }
+  }
+  var adapter = instance.requestAdapter(&none, preference);
+  require(adapter.isValid(), "an adapter");
+  var device = adapter.requestDevice();
+  require(device.isValid(), "a device");
+
+  let target = TextureDescriptor(64u32, 64u32, TEXTURE_FORMAT_RGBA8_UNORM,
+    TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_COPY_SRC);
+  var color = device.createTexture(&target);
+  let depthDesc = TextureDescriptor(64u32, 64u32, TEXTURE_FORMAT_DEPTH32_FLOAT, TEXTURE_USAGE_RENDER_ATTACHMENT);
+  var depth = device.createTexture(&depthDesc);
+  var readback = device.createBuffer(16384u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
+  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var post = Post.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM, 64u32, 64u32);
+  require(renderer.isValid() && post.isValid(), "a renderer and its post-processing");
+  post.bloom = 0.;
+  post.toneMapper = TONE_MAP_NONE;
+  renderer.environmentStrength = 0.;
+
+  var camera = Camera.make();
+  camera.fov = radians(40.);
+  camera.lookAt(Vec3(0., 0., 3.), Vec3(0., 0., 0.), Vec3(0., 1., 0.));
+  let dark = Light.directional(Vec3(0., 0., -1.), Color.gray(0.), Color.gray(0.));
+  let plane = Mesh.plane(1, 1.);
+  let square = renderer.addMesh(&uni device, &plane);
+
+  let img = halves();
+  let picture = renderer.addTexture(&uni device, &img);
+  let black = PbrMaterial.standard(Color(0., 0., 0., 1.), 0., 1.);
+  let white = Color(1., 1., 1., 1.);
+  let glow = black.glowing(white, 0.5);
+  let redGlow = black.glowing(Color(1., 0., 0., 1.), 0.5);
+  var pictured = glow;
+  pictured.emissiveTexture = picture;
+  var picturedRed = redGlow;
+  picturedRed.emissiveTexture = picture;
+
+  var pipeline = 0;
+  while pipeline < 3 {
+    if pipeline == 1 { renderer.forceExtended(&uni device, true); }
+    if pipeline == 2 { renderer.setRayTracing(&uni device, true); }
+
+    let plain = renderer.addPbrMaterial(&uni device, &glow);
+    let whole = draw(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &dark, square, plain, white);
+    expectBool(whole.red > 48i64 * 60i64 && whole.red < 48i64 * 250i64, true, "without a picture it shines, unclipped");
+    expectInt(whole.right, 3i64 * whole.red, "without a picture the whole surface shines");
+
+    let half = renderer.addPbrMaterial(&uni device, &pictured);
+    let a = draw(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &dark, square, half, white);
+    expectInt(a.red, whole.red, "the picture's white half shines at the strength given");
+    expectInt(a.right, 0i64, "the picture's black half is black");
+
+    let tinted = renderer.addPbrMaterial(&uni device, &picturedRed);
+    let b = draw(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &dark, square, tinted, white);
+    expectBool(b.red == whole.red && b.green == 0i64 && b.blue == 0i64 && b.right == 0i64, true,
+      "a red emissive tints the white half");
+    let c = draw(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &dark, square, half,
+      Color(0., 1., 0., 1.));
+    expectBool(c.red == 0i64 && c.green == whole.red && c.blue == 0i64 && c.right == 0i64, true,
+      "the copy's tint multiplies it");
+
+    expectBool(renderer.setPbrMaterial(&uni device, half, &redGlow), true, "the material is changed");
+    let d = draw(&uni renderer, &uni post, &uni device, &color, &depth, &readback, &camera, &dark, square, half, white);
+    expectBool(d.red == whole.red && d.green == 0i64 && d.right == 0i64, true, "setPbrMaterial keeps the picture");
+
+    renderer.removeMaterial(&uni device, plain);
+    renderer.removeMaterial(&uni device, half);
+    renderer.removeMaterial(&uni device, tinted);
+    pipeline = pipeline + 1;
+  }
+
+  expectUInt(u64.from(failures()), 0u64, "no Vulkan call failed");
+  expectUInt(u64.from(validationMessages()), 0u64, "no validation message");
+  done()
+}

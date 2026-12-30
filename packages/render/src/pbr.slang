@@ -53,7 +53,7 @@
 //
 // Group 0 is the frame's (renderframe.slang), group 1 the material's (its
 // parameters, a texture that multiplies the base colour, a sampler, then
-// the metallic-roughness, normal and occlusion textures), group 2 the
+// the metallic-roughness, normal, occlusion and emissive textures), group 2 the
 // environment's (the sky's parameters, the cubes, the table and their
 // sampler). Each drawn copy's model matrix and tint are its instance's,
 // in group 0 (renderframe.slang).
@@ -111,10 +111,12 @@ static const uint ALPHA_BLEND = 2;
 // glTF 2.0's other maps, each white (or, the normal map, unread) when the
 // material has none: metallic-roughness (green roughness, blue metallic,
 // multiplying the parameters), a tangent-space normal map (+y towards +v),
-// occlusion (red)
+// occlusion (red), and the emissive picture (rgb, a colour, multiplying the
+// glow)
 [[vk::binding(3, 1)]] Texture2D metallicRoughnessTexture;
 [[vk::binding(4, 1)]] Texture2D normalTexture;
 [[vk::binding(5, 1)]] Texture2D occlusionTexture;
+[[vk::binding(6, 1)]] Texture2D emissiveTexture;
 // Group 2's uniform buffer: the sky's parameters, then, for a reflection
 // probe's group (views.cone), its box and position. boxMin.w is 1 for a
 // probe and 0 for the sky's own group (all of these zero).
@@ -485,9 +487,10 @@ float4 fragmentMain(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target
     float3 envCoat = coatPrefiltered * coatFv * (coatAb.x + coatAb.y);
     float3 ambient = (envBase + envCoat) * (strength * occlusion);
 
-    // What it gives off: radiance, not lit, so not divided by pi; the
-    // draw's tint multiplies it as it does the base
-    float3 emitted = material.emissive.rgb * input.tint.rgb;
+    // What it gives off: radiance, not lit, so not divided by pi; its picture
+    // (white when there is none) says where, and the draw's tint multiplies it
+    // as it does the base
+    float3 emitted = material.emissive.rgb * emissiveTexture.Sample(baseSampler, input.uv).rgb * input.tint.rgb;
     float3 color = direct + ambient + emitted;
     if (material.foliage.x > 0.0) {
         // Backlit translucency, the two-sided foliage model of Barré-Brisebois
@@ -918,7 +921,7 @@ float4 fragmentExtended(VertexOutput input, bool front : SV_IsFrontFace) : SV_Ta
     }
     float3 ambient = (envBase + envCoat + envSheen) * occlusion;
 
-    float3 emitted = material.emissive.rgb * input.tint.rgb;
+    float3 emitted = material.emissive.rgb * emissiveTexture.Sample(baseSampler, input.uv).rgb * input.tint.rgb;
     float3 color = direct + ambient + emitted;
     if (material.foliage.x > 0.0 && !isGlass) {
         float back = saturate(dot(-n, l));
