@@ -200,11 +200,29 @@ pub struct SurfaceIndex {
   /// The same with the walk's stack handed in (cleared first), so a loop of
   /// queries makes none
   pub fn nearestWith(self: &, p: Vec3, maxDistance: f32, stack: &uni List[u32]) SurfaceHit {
+    self.nearestFrom(p, maxDistance, NoIndex, stack)
+  }
+
+  // The same, begun from a triangle thought to be near p ('hint', NoIndex for none): its distance bounds the walk from
+  // the start, so a good hint leaves little of the tree to look at. The answer is the same whatever the hint: the least
+  // distance wins, and equal distances go to the lowest triangle number.
+  fn nearestFrom(self: &, p: Vec3, maxDistance: f32, hint: u32, stack: &uni List[u32]) SurfaceHit {
     if tf.len() == 0usize { return SurfaceHit.none(); }
     let pd = DVec3.from(p);
     var bestD = if maxDistance > 0. { f64.from(maxDistance) * f64.from(maxDistance) } else { 1.0e300 };
     var best = NoIndex;
     var bestW = DVec3(1.0, 0.0, 0.0);
+    if usize.from(hint) < tf.len() {
+      var a = DVec3(0.0, 0.0, 0.0);
+      var b = a;
+      var c = a;
+      self.corners(usize.from(hint), &uni a, &uni b, &uni c);
+      var w = DVec3(0.0, 0.0, 0.0);
+      nearestOnTriangle(pd, a, b, c, &uni w);
+      let q = a * w.x + b * w.y + c * w.z;
+      let d = (pd - q).lengthSquared();
+      if d <= bestD { best = hint; bestD = d; bestW = w; }
+    }
     stack.clear();
     stack.push(0u32);
     while stack.len() > 0usize {
@@ -214,15 +232,17 @@ pub struct SurfaceIndex {
       let cnt = usize.from(*tree.count[node]);
       let f = *tree.first[node];
       if cnt == 0usize {
-        // The nearer child is walked first (pushed last)
+        // The nearer child is walked first (pushed last); one further than the best so far is not walked at all
         let l = usize.from(f);
         let r = l + 1usize;
-        if boxDist2(pd, *tree.lo[l], *tree.hi[l]) <= boxDist2(pd, *tree.lo[r], *tree.hi[r]) {
-          stack.push(f + 1u32);
-          stack.push(f);
+        let dl = boxDist2(pd, *tree.lo[l], *tree.hi[l]);
+        let dr = boxDist2(pd, *tree.lo[r], *tree.hi[r]);
+        if dl <= dr {
+          if dr <= bestD { stack.push(f + 1u32); }
+          if dl <= bestD { stack.push(f); }
         } else {
-          stack.push(f);
-          stack.push(f + 1u32);
+          if dl <= bestD { stack.push(f); }
+          if dr <= bestD { stack.push(f + 1u32); }
         }
       } else {
         var k = 0usize;
