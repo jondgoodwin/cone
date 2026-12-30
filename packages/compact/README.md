@@ -101,7 +101,8 @@ The package tests read every prefix of encoded values and 20,000 randomly change
 Five new methods on core's traits, each with a default, so `json`, `toml` and every other format are unchanged: `Serializer.float32` (an `f32` is 4
 bytes, not 8), `Serializer.some` (called before the value of a Some, so a positional format can tell `Some(0)` from None), and on the reading
 side `Deserializer.readFloat32`, `readSome` and `beginRecordOf(typeName, count)` (the field count a type has, known at compile time, so a record
-needs no count byte).
+needs no count byte). Two more let a record made only of floats (`f32` and `f64` fields, or such records, with no padding) go as one piece,
+in the positional mode with the same bytes: `Serializer.floatBlock` and `Deserializer.floatBlockInto`.
 
 ## Schemas from types
 
