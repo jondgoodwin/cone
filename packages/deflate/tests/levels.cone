@@ -142,6 +142,82 @@ fn deepData(units: usize) List[u8] {
   d
 }
 
+// Level 1's one block is of the fixed code, whose words are constant tables: the entries are written
+// here and read back. 'level1Back' answers whether 'd' compressed at level 1 reads back
+fn level1Back(d: &Array[u8]) bool {
+  rawBack(rawDeflate(d, 1).view(), d)
+}
+
+// Every literal byte, every match length from 4 to 258, every distance code at both ends of its range,
+// and a match of 3 bytes
+fn level1Tables() {
+  // Every literal: 0 to 255 once each, with nothing to match
+  var all = List[u8].withCapacity(256usize);
+  var v = 0usize;
+  while v < 256usize { all.push(u8.from(v)); v += 1usize; }
+  expect(level1Back(all.view()), "level 1: every literal");
+
+  // Every match length: L random bytes, a byte, the same L bytes, another byte
+  let pool = data(0, 300usize);
+  var bad = 0usize;
+  var len = 4usize;
+  while len <= 258usize {
+    var d = List[u8]();
+    d.appendSlice(&pool.view()[0usize ..< len]);
+    d.push(7u8);
+    d.appendSlice(&pool.view()[0usize ..< len]);
+    d.push(8u8);
+    if !level1Back(d.view()) { bad += 1usize; }
+    len += 1usize;
+  }
+  expectInt(i64.from(bad), 0i64, "level 1: every match length from 4 to 258");
+
+  // Every distance code (RFC 1951 3.2.5) at its least and greatest distance. Below 4 the data repeats
+  // with that period; from 4 it is four bytes, zeros, and the four bytes again
+  let base: Array[usize, 31] = [1usize, 2usize, 3usize, 4usize, 5usize, 7usize, 9usize, 13usize, 17usize, 25usize,
+    33usize, 49usize, 65usize, 97usize, 129usize, 193usize, 257usize, 385usize, 513usize, 769usize, 1025usize,
+    1537usize, 2049usize, 3073usize, 4097usize, 6145usize, 8193usize, 12289usize, 16385usize, 24577usize, 32769usize];
+  let marker: Array[u8, 4] = [201u8, 202u8, 203u8, 204u8];
+  var badDist = 0usize;
+  var code = 0usize;
+  while code < 30usize {
+    var end = 0usize;
+    while end < 2usize {
+      let dist = if end == 0usize {base[code]} else {base[code + 1usize] - 1usize};
+      var d = List[u8]();
+      var i = 0usize;
+      if dist < 4usize {
+        while i < dist + 20usize { d.push(u8.from(65usize + i % dist)); i += 1usize; }
+      } else {
+        d.appendSlice(&marker);
+        while d.len() < dist { d.push(0u8); }
+        d.appendSlice(&marker);
+      }
+      if !level1Back(d.view()) { badDist += 1usize; }
+      end += 1usize;
+    }
+    code += 1usize;
+  }
+  expectInt(i64.from(badDist), 0i64, "level 1: every distance code at both ends of its range");
+
+  // A match of 3 bytes: the matcher finds it only where two four-byte keys share a table entry, as
+  // "abc" followed by 0 and by 179 do in a 512-byte window. The match takes the stream to 12 bytes,
+  // where four more literals would make it 14
+  let three: Array[u8, 12] = [97u8, 98u8, 99u8, 0u8, 113u8, 114u8, 115u8, 116u8, 97u8, 98u8, 99u8, 179u8];
+  var def = Deflater.makeWindow(Format.Raw, 1, 9u32);
+  def.feed(&three);
+  def.finish();
+  var out = List[u8]();
+  var st = Status.MoreOutput;
+  while st == Status.MoreOutput {
+    var buf = IoBuf(512usize);
+    st = def.pull(&uni buf);
+    out.appendSlice(buf.view());
+  }
+  expectInt(i64.from(out.len()), 12i64, "level 1: a match of 3 bytes is taken");
+  expect(rawBack(out.view(), &three), "level 1: a match of 3 bytes reads back");
+}
+
 fn gzipByte(d: &Array[u8], level: i32, at: usize) i64 {
   let z = gzipCompress(d, level);
   i64.from(*z[at])
@@ -225,10 +301,10 @@ fn main() i32 {
   let dd3 = rawDeflate(dd.view(), 3);
   expect(dd3.len() < dd2.len(), "deep data: level 3 is smaller than level 2");
   expect(rawBack(dd3.view(), dd.view()), "deep data: level 3 reads back to the data");
-  // The held match (the lazy matcher's, or the medium matcher's next one) is written the same
-  // however the input is cut (the deflater stops for want of look-ahead with a match held)
+  // Level 1, and the held match (the lazy matcher's, or the medium matcher's next one), are written
+  // the same however the input is cut (the deflater stops for want of look-ahead with a match held)
   var cutOk = true;
-  var cl = 4;
+  var cl = 1;
   while cl <= 9 {
     var def = Deflater.make(Format.Raw, cl);
     var out = List[u8]();
@@ -254,7 +330,8 @@ fn main() i32 {
     if out.view() != rawDeflate(ld.view(), cl).view() { cutOk = false; }
     cl += 1;
   }
-  expect(cutOk, "lazy data: feeding 97 bytes at a time writes the bytes the whole input does (levels 4 to 9)");
+  expect(cutOk, "lazy data: feeding 97 bytes at a time writes the bytes the whole input does (levels 1 to 9)");
+  level1Tables();
   // Golden: raw levels 4, 5 and 6 of lazyData(1000), each decoded by Python's zlib to the data
   expectUInt(u64.from(crc32(rawDeflate(ld.view(), 4).view())), 0x7434e97fu64, "golden: lazyData(1000), raw level 4");
   expectUInt(u64.from(crc32(rawDeflate(ld.view(), 5).view())), 0x3beed167u64, "golden: lazyData(1000), raw level 5");

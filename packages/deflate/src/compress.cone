@@ -10,10 +10,11 @@
 //
 // Levels (the same for every format):
 //   0  stored blocks of at most 65535 bytes (no compression)
-//   1  LZ77 with a hash chain of four-byte strings (one candidate a
-//      position, a match entering only its first position in the chain),
-//      coded with the fixed Huffman code of RFC 1951 3.2.6, in one block
-//   2 to 9  the same chain with more candidates the higher the level
+//   1  LZ77 with one table of four-byte strings and no chain (one candidate a
+//      position, a match entering only its first position), coded with the
+//      fixed Huffman code of RFC 1951 3.2.6, in one block, each code written
+//      as it is found (quick.cone)
+//   2 to 9  hash chains of the same strings, with more candidates the higher the level
 //      (6, 32, 16, 32, 128, 256, 512, 768: miniz_oxide's counts), lazy
 //      matching at levels 4 and 7 to 9, the medium matcher at levels 5 and 6
 //      (both below), every position a match covers entered in the chain (at
@@ -24,9 +25,11 @@
 //      until they fit
 // A negative level is the default, 6; a level over 9 acts as 9.
 //
-// The matcher of levels 1 to 3 is the classic greedy one (zlib's deflate_fast
-// without the level tuning): at each position the longest match within a chain
-// of candidates, taken if it is 3 bytes or longer. Levels 4 and 7 to 9 match
+// The matcher of level 1 takes the one candidate's match if it is 3 bytes or
+// longer (zlib-rs's deflate_quick, which asks for 4). That of levels 2 and 3
+// is the classic greedy one (zlib's deflate_fast without the level tuning): at
+// each position the longest match within a chain of candidates, taken if it is
+// 3 bytes or longer. Levels 4 and 7 to 9 match
 // lazily, as miniz_oxide does: a match of under 128 bytes is held back one
 // position, and if the next position has a longer match the byte here is a
 // literal and the longer match is taken (held in its turn). Levels 5 and 6, the
@@ -376,20 +379,6 @@ fn writeTokenCodes(w: &uni BitWriter, tokens: &Array[u32], from: usize, to: usiz
 fn writeTokens(w: &uni BitWriter, tokens: &Array[u32], from: usize, to: usize, lit: &Code, dist: &Code) {
   writeTokenCodes(w, tokens, from, to, lit, dist);
   w.putCode(*lit.codes[256usize], u32.from(*lit.lens[256usize]));
-}
-
-fn fixedCodes(lit: &uni Code, dist: &uni Code) {
-  var l = List[u8]();
-  var i = 0usize;
-  while i < 288usize {
-    l.push(if i < 144usize {8u8} else if i < 256usize {9u8} else if i < 280usize {7u8} else {8u8});
-    i += 1usize;
-  }
-  *lit = makeCode(l);
-  var d = List[u8]();
-  i = 0usize;
-  while i < 30usize { d.push(5u8); i += 1usize; }
-  *dist = makeCode(d);
 }
 
 // A dynamic block of tokens [from, to)
