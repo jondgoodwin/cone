@@ -103,7 +103,8 @@
   S(DrawIndirectCommand); O(DrawIndirectCommand, vertexCount); O(DrawIndirectCommand, instanceCount); O(DrawIndirectCommand, firstVertex); O(DrawIndirectCommand, firstInstance);
   S(DrawIndexedIndirectCommand); O(DrawIndexedIndirectCommand, indexCount); O(DrawIndexedIndirectCommand, instanceCount); O(DrawIndexedIndirectCommand, firstIndex); O(DrawIndexedIndirectCommand, vertexOffset); O(DrawIndexedIndirectCommand, firstInstance);
   S(QueryPoolCreateInfo); O(QueryPoolCreateInfo, sType); O(QueryPoolCreateInfo, pNext); O(QueryPoolCreateInfo, flags); O(QueryPoolCreateInfo, queryType); O(QueryPoolCreateInfo, queryCount); O(QueryPoolCreateInfo, pipelineStatistics);
-  S(PushConstantRange); O(PushConstantRange, stageFlags); O(PushConstantRange, offset); O(PushConstantRange, size);
+  S(PipelineCacheCreateInfo); O(PipelineCacheCreateInfo, sType); O(PipelineCacheCreateInfo, pNext); O(PipelineCacheCreateInfo, flags); O(PipelineCacheCreateInfo, initialDataSize); O(PipelineCacheCreateInfo, pInitialData);
+  S(PushConstantRange);O(PushConstantRange, stageFlags); O(PushConstantRange, offset); O(PushConstantRange, size);
   S(PipelineLayoutCreateInfo); O(PipelineLayoutCreateInfo, sType); O(PipelineLayoutCreateInfo, pNext); O(PipelineLayoutCreateInfo, flags); O(PipelineLayoutCreateInfo, setLayoutCount); O(PipelineLayoutCreateInfo, pSetLayouts); O(PipelineLayoutCreateInfo, pushConstantRangeCount); O(PipelineLayoutCreateInfo, pPushConstantRanges);
   S(DescriptorSetLayoutBinding); O(DescriptorSetLayoutBinding, binding); O(DescriptorSetLayoutBinding, descriptorType); O(DescriptorSetLayoutBinding, descriptorCount); O(DescriptorSetLayoutBinding, stageFlags); O(DescriptorSetLayoutBinding, pImmutableSamplers);
   S(DescriptorSetLayoutCreateInfo); O(DescriptorSetLayoutCreateInfo, sType); O(DescriptorSetLayoutCreateInfo, pNext); O(DescriptorSetLayoutCreateInfo, flags); O(DescriptorSetLayoutCreateInfo, bindingCount); O(DescriptorSetLayoutCreateInfo, pBindings);
