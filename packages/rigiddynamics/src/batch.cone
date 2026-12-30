@@ -9,6 +9,11 @@
 // contacts, made once a step (`buildRows`, `refreshRows`) and not once a pass; their accumulated impulses are
 // written back to the cache once, when the solve ends.
 //
+// What an impulse does to a body's spin is its inverse inertia times (arm cross direction), times the size of
+// the impulse. The first part, the row's 'angular direction', changes only when the body turns, so
+// `refreshRows` works it out once (rapier's `ii_torque_dir`) and the warm start and every pass multiply it by
+// their impulse.
+//
 // The arithmetic of each lane is in the order `solveContact` and `warmStartContact` use, so a lane's result is
 // the scalar solver's bit for bit (tests/batchedsolve.cone). A world with any active joint uses the scalar
 // solver (see World.solve), and so does a world with warm starting off.
@@ -61,19 +66,17 @@ const SMb = 1usize;
 const SBiasRate = 2usize;
 const SMassScale = 3usize;
 const SImpScale = 4usize;
-const SIa = 5usize;       // nine slots
-const SIb = 14usize;      // nine slots
-const SDpA = 23usize;     // three slots
-const SDpB = 26usize;
-const SDqA = 29usize;     // four slots (x, y, z, w)
-const SDqB = 33usize;
-const SN = 37usize;       // three slots each: the normal, the two tangents, the arms to the centre
-const ST1 = 40usize;
-const ST2 = 43usize;
-const SCa = 46usize;
-const SCb = 49usize;
-const SPoint = 52usize;   // PointSlots slots for each of four points
-const PointSlots = 11usize;
+const SDpA = 5usize;      // three slots
+const SDpB = 8usize;
+const SDqA = 11usize;     // four slots (x, y, z, w)
+const SDqB = 15usize;
+const SN = 19usize;       // three slots each: the normal, the two tangents, the arms to the centre
+const ST1 = 22usize;
+const ST2 = 25usize;
+const SCa = 28usize;
+const SCb = 31usize;
+const SPoint = 34usize;   // PointSlots slots for each of four points
+const PointSlots = 17usize;
 const PRa = 0usize;       // three slots
 const PRb = 3usize;       // three slots
 const PBaseSep = 6usize;
@@ -81,7 +84,9 @@ const PNMass = 7usize;
 const PNImp = 8usize;
 const PMaxN = 9usize;
 const PSep = 10usize;
-const SFric = 96usize;
+const PAngA = 11usize;    // three slots each: the angular directions of the normal row, I (r x n)
+const PAngB = 14usize;
+const SFric = 102usize;
 const FFm1 = 0usize;
 const FFm2 = 1usize;
 const FFmt = 2usize;
@@ -95,7 +100,18 @@ const FF2 = 9usize;
 const FFt = 10usize;
 const FR1 = 11usize;
 const FR2 = 12usize;
-const Slots = 109usize;
+// three slots each, the angular directions of the rows at the centre, body A's and body B's
+const FAng1A = 13usize;   // sliding along t1, I (c x t1)
+const FAng1B = 16usize;
+const FAng2A = 19usize;   // sliding along t2, I (c x t2)
+const FAng2B = 22usize;
+const FAngNA = 25usize;   // twist, I n
+const FAngNB = 28usize;
+const FRoll1A = 31usize;  // rolling about t1, I t1
+const FRoll1B = 34usize;
+const FRoll2A = 37usize;  // rolling about t2, I t2
+const FRoll2B = 40usize;
+const Slots = 145usize;
 // the columns of the body table
 const TInv = 0usize;       // the nine of the inverse inertia
 const TDp = 9usize;        // dpos
@@ -116,9 +132,10 @@ fn put(v: V4, f: &mut Array[f32], b: usize, s: usize) inline { v.store(f, (b * S
 
 fn slot3(f: &Array[f32], b: usize, s: usize) V3 inline { V3(slot(f, b, s), slot(f, b, s + 1usize), slot(f, b, s + 2usize)) }
 
-fn slotM(f: &Array[f32], b: usize, s: usize) M3 inline {
-  M3(slot(f, b, s), slot(f, b, s + 1usize), slot(f, b, s + 2usize), slot(f, b, s + 3usize), slot(f, b, s + 4usize),
-    slot(f, b, s + 5usize), slot(f, b, s + 6usize), slot(f, b, s + 7usize), slot(f, b, s + 8usize))
+fn put3(v: V3, f: &mut Array[f32], b: usize, s: usize) inline {
+  put(v.x, f, b, s);
+  put(v.y, f, b, s + 1usize);
+  put(v.z, f, b, s + 2usize);
 }
 
 fn vAdd(a: V3, b: V3) V3 inline { V3(a.x + b.x, a.y + b.y, a.z + b.z) }
@@ -317,6 +334,13 @@ fn tcol(r: &uni Rows, idx: IV4, col: usize) V4 inline {
   Vector[f32, 4].gather(r.bt.view(), idx + (IV4() <- fill (col * r.nb1)))
 }
 
+/// Reads the inverse inertias of the four rows `idx` of the table.
+fn tcolM(r: &uni Rows, idx: IV4) M3 inline {
+  M3(tcol(r, idx, TInv), tcol(r, idx, TInv + 1usize), tcol(r, idx, TInv + 2usize), tcol(r, idx, TInv + 3usize),
+    tcol(r, idx, TInv + 4usize), tcol(r, idx, TInv + 5usize), tcol(r, idx, TInv + 6usize), tcol(r, idx, TInv + 7usize),
+    tcol(r, idx, TInv + 8usize))
+}
+
 fn tset(r: &uni Rows, col: usize, i: usize, x: f32) inline {
   r.bt.set(col * r.nb1 + i, x);
 }
@@ -411,7 +435,7 @@ fn scatterVel(r: &uni Rows, b: usize, v: Vel) {
   scatterFour(r, ib, VAng, v.wb);
 }
 
-/// Reads the inverse inertias, displacements and separations as the bodies are now, into the table and the rows of every batch.
+/// Reads the inverse inertias and displacements as the bodies are now into the table, and works out from them the angular directions and the separations of every batch's rows.
 fn refreshRows(w: &uni World, r: &uni Rows) {
   let n = usize.from(w.bodies.bound());
   var i = 0usize;
@@ -435,15 +459,9 @@ fn refreshRows(w: &uni World, r: &uni Rows) {
   while b < r.n {
     let ia = Vector[usize, 4].load(r.ids.view(), b * 8usize);
     let ib = Vector[usize, 4].load(r.ids.view(), b * 8usize + 4usize);
+    let iA = tcolM(r, ia);
+    let iB = tcolM(r, ib);
     var j = 0usize;
-    while j < 9usize {
-      let ga = tcol(r, ia, TInv + j);
-      let gb = tcol(r, ib, TInv + j);
-      put(ga, r.f.viewMut(), b, SIa + j);
-      put(gb, r.f.viewMut(), b, SIb + j);
-      j = j + 1usize;
-    }
-    j = 0usize;
     while j < 3usize {
       let ga = tcol(r, ia, TDp + j);
       let gb = tcol(r, ib, TDp + j);
@@ -459,9 +477,24 @@ fn refreshRows(w: &uni World, r: &uni Rows) {
       put(gb, r.f.viewMut(), b, SDqB + j);
       j = j + 1usize;
     }
-    // the separation of each point now
+    // the angular directions of the rows at the centre
     let f = r.f.viewMut();
     let nn = slot3(f, b, SN);
+    let t1 = slot3(f, b, ST1);
+    let t2 = slot3(f, b, ST2);
+    let cA = slot3(f, b, SCa);
+    let cB = slot3(f, b, SCb);
+    put3(mulV(iA, vCross(cA, t1)), f, b, SFric + FAng1A);
+    put3(mulV(iB, vCross(cB, t1)), f, b, SFric + FAng1B);
+    put3(mulV(iA, vCross(cA, t2)), f, b, SFric + FAng2A);
+    put3(mulV(iB, vCross(cB, t2)), f, b, SFric + FAng2B);
+    put3(mulV(iA, nn), f, b, SFric + FAngNA);
+    put3(mulV(iB, nn), f, b, SFric + FAngNB);
+    put3(mulV(iA, t1), f, b, SFric + FRoll1A);
+    put3(mulV(iB, t1), f, b, SFric + FRoll1B);
+    put3(mulV(iA, t2), f, b, SFric + FRoll2A);
+    put3(mulV(iB, t2), f, b, SFric + FRoll2B);
+    // the normal row's angular directions and the separation of each point now
     let dpA = slot3(f, b, SDpA);
     let dpB = slot3(f, b, SDpB);
     let ra = V3(slot(f, b, SDqA), slot(f, b, SDqA + 1usize), slot(f, b, SDqA + 2usize));
@@ -473,6 +506,8 @@ fn refreshRows(w: &uni World, r: &uni Rows) {
       let p = SPoint + k * PointSlots;
       let rA = slot3(f, b, p + PRa);
       let rB = slot3(f, b, p + PRb);
+      put3(mulV(iA, vCross(rA, nn)), f, b, p + PAngA);
+      put3(mulV(iB, vCross(rB, nn)), f, b, p + PAngB);
       let d = vAdd(vSub(dpB, dpA), vSub(rotV(rb.x, rb.y, rb.z, wb, rB), rotV(ra.x, ra.y, ra.z, wa, rA)));
       let sep = vDot(d, nn) + slot(f, b, p + PBaseSep);
       put(sep, f, b, p + PSep);
@@ -492,8 +527,6 @@ fn warmBatch(f: &Array[f32], b: usize, cnt: usize, v: Vel) Vel {
   let t2 = slot3(f, b, ST2);
   let mA = slot(f, b, SMa);
   let mB = slot(f, b, SMb);
-  let iA = slotM(f, b, SIa);
-  let iB = slotM(f, b, SIb);
   var vA = v.va;
   var wA = v.wa;
   var vB = v.vb;
@@ -501,25 +534,31 @@ fn warmBatch(f: &Array[f32], b: usize, cnt: usize, v: Vel) Vel {
   var k = 0usize;
   while k < cnt {
     let p0 = SPoint + k * PointSlots;
-    let rA = slot3(f, b, p0 + PRa);
-    let rB = slot3(f, b, p0 + PRb);
-    let p = vScale(n, slot(f, b, p0 + PNImp));
+    let imp = slot(f, b, p0 + PNImp);
+    let p = vScale(n, imp);
     vA = vSub(vA, vScale(p, mA));
-    wA = vSub(wA, mulV(iA, vCross(rA, p)));
+    wA = vSub(wA, vScale(slot3(f, b, p0 + PAngA), imp));
     vB = vAdd(vB, vScale(p, mB));
-    wB = vAdd(wB, mulV(iB, vCross(rB, p)));
+    wB = vAdd(wB, vScale(slot3(f, b, p0 + PAngB), imp));
     k = k + 1usize;
   }
   let fr = SFric;
-  let pf = vAdd(vScale(t1, slot(f, b, fr + FF1)), vScale(t2, slot(f, b, fr + FF2)));
-  let roll = vAdd(vScale(t1, slot(f, b, fr + FR1)), vScale(t2, slot(f, b, fr + FR2)));
+  let f1 = slot(f, b, fr + FF1);
+  let f2 = slot(f, b, fr + FF2);
   let ft = slot(f, b, fr + FFt);
-  let cA = slot3(f, b, SCa);
-  let cB = slot3(f, b, SCb);
+  let r1 = slot(f, b, fr + FR1);
+  let r2 = slot(f, b, fr + FR2);
+  let pf = vAdd(vScale(t1, f1), vScale(t2, f2));
+  let turnA = vAdd(vAdd(vAdd(vScale(slot3(f, b, fr + FAng1A), f1), vScale(slot3(f, b, fr + FAng2A), f2)),
+    vScale(slot3(f, b, fr + FAngNA), ft)),
+    vAdd(vScale(slot3(f, b, fr + FRoll1A), r1), vScale(slot3(f, b, fr + FRoll2A), r2)));
+  let turnB = vAdd(vAdd(vAdd(vScale(slot3(f, b, fr + FAng1B), f1), vScale(slot3(f, b, fr + FAng2B), f2)),
+    vScale(slot3(f, b, fr + FAngNB), ft)),
+    vAdd(vScale(slot3(f, b, fr + FRoll1B), r1), vScale(slot3(f, b, fr + FRoll2B), r2)));
   vA = vSub(vA, vScale(pf, mA));
-  wA = vSub(wA, mulV(iA, vAdd(vAdd(vCross(cA, pf), vScale(n, ft)), roll)));
+  wA = vSub(wA, turnA);
   vB = vAdd(vB, vScale(pf, mB));
-  wB = vAdd(wB, mulV(iB, vAdd(vAdd(vCross(cB, pf), vScale(n, ft)), roll)));
+  wB = vAdd(wB, turnB);
   Vel(vA, wA, vB, wB)
 }
 
@@ -536,8 +575,8 @@ fn solveBatch(f: &mut Array[f32], b: usize, cnt: usize, v: Vel, useBias: bool, r
 }
 
 // The two halves are separate functions so that each keeps few vectors alive at once: the normal half holds the twelve velocity
-// vectors and the normal, and reads the inertia and the per-contact scales from the rows where it uses them, not up front;
-// the friction half holds the velocities and its own handful.
+// vectors and the normal, and reads the angular directions and the per-contact scales from the rows where it uses them, not up
+// front; the friction half holds the velocities and its own handful.
 
 /// The normal half of a pass: each point of the batch in turn, forward, then in reverse.
 fn solveNormal(f: &mut Array[f32], b: usize, cnt: usize, v: Vel, useBias: bool, reverse: bool, invH: f32, slop: f32, maxPush: f32) NormalOut {
@@ -584,9 +623,9 @@ fn solveNormal(f: &mut Array[f32], b: usize, cnt: usize, v: Vel, useBias: bool, 
       sumN = sumN + newImp;
       let p = vScale(n, delta);
       vA = vSub(vA, vScale(p, mA));
-      wA = vSub(wA, mulV(slotM(f, b, SIa), vCross(rA, p)));
+      wA = vSub(wA, vScale(slot3(f, b, p0 + PAngA), delta));
       vB = vAdd(vB, vScale(p, mB));
-      wB = vAdd(wB, mulV(slotM(f, b, SIb), vCross(rB, p)));
+      wB = vAdd(wB, vScale(slot3(f, b, p0 + PAngB), delta));
       k = k + 1usize;
     }
     pass = pass + 1;
@@ -601,8 +640,6 @@ fn solveFriction(f: &mut Array[f32], b: usize, v: Vel, sumN: V4) Vel {
   let t2 = slot3(f, b, ST2);
   let mA = slot(f, b, SMa);
   let mB = slot(f, b, SMb);
-  let iA = slotM(f, b, SIa);
-  let iB = slotM(f, b, SIb);
   let zero = splat(0.);
   var vA = v.va;
   var wA = v.wa;
@@ -624,19 +661,21 @@ fn solveFriction(f: &mut Array[f32], b: usize, v: Vel, sumN: V4) Vel {
   a2 = over.select(a2 * sc, a2);
   put(a1, f, b, fr + FF1);
   put(a2, f, b, fr + FF2);
-  let pf = vAdd(vScale(t1, a1 - old1), vScale(t2, a2 - old2));
+  let d1 = a1 - old1;
+  let d2 = a2 - old2;
+  let pf = vAdd(vScale(t1, d1), vScale(t2, d2));
   vA = vSub(vA, vScale(pf, mA));
-  wA = vSub(wA, mulV(iA, vCross(cA, pf)));
+  wA = vSub(wA, vAdd(vScale(slot3(f, b, fr + FAng1A), d1), vScale(slot3(f, b, fr + FAng2A), d2)));
   vB = vAdd(vB, vScale(pf, mB));
-  wB = vAdd(wB, mulV(iB, vCross(cB, pf)));
+  wB = vAdd(wB, vAdd(vScale(slot3(f, b, fr + FAng1B), d1), vScale(slot3(f, b, fr + FAng2B), d2)));
   let maxT = maxF * slot(f, b, fr + FRho);
   let oldT = slot(f, b, fr + FFt);
   let relSpin = vDot(n, vSub(wB, wA));
   let newT = (oldT - slot(f, b, fr + FFmt) * relSpin).clamp(-maxT, maxT);
   put(newT, f, b, fr + FFt);
   let dT = newT - oldT;
-  wA = vSub(wA, vScale(mulV(iA, n), dT));
-  wB = vAdd(wB, vScale(mulV(iB, n), dT));
+  wA = vSub(wA, vScale(slot3(f, b, fr + FAngNA), dT));
+  wB = vAdd(wB, vScale(slot3(f, b, fr + FAngNB), dT));
 
   // rolling resistance, in the lanes that have it
   let rolling = slot(f, b, fr + FRolling);
@@ -657,9 +696,10 @@ fn solveFriction(f: &mut Array[f32], b: usize, v: Vel, sumN: V4) Vel {
     b2 = rollOn.select(b2, oldR2);
     put(b1, f, b, fr + FR1);
     put(b2, f, b, fr + FR2);
-    let dr = vAdd(vScale(t1, b1 - oldR1), vScale(t2, b2 - oldR2));
-    wA = vSub(wA, mulV(iA, dr));
-    wB = vAdd(wB, mulV(iB, dr));
+    let d1r = b1 - oldR1;
+    let d2r = b2 - oldR2;
+    wA = vSub(wA, vAdd(vScale(slot3(f, b, fr + FRoll1A), d1r), vScale(slot3(f, b, fr + FRoll2A), d2r)));
+    wB = vAdd(wB, vAdd(vScale(slot3(f, b, fr + FRoll1B), d1r), vScale(slot3(f, b, fr + FRoll2B), d2r)));
   }
   Vel(vA, wA, vB, wB)
 }

@@ -203,13 +203,16 @@ pub struct World {
   records: List[PairRecord];
   recordsNext: List[PairRecord];
   stamps: List[u32];
+  // The angular directions of the contacts solved one at a time, kept so a step makes no list; a world whose
+  // contacts are always solved in batches never fills it.
+  angDirs: ContactDirs;
 
   /// Returns an empty world with gravity of 9.81 m/s^2 down and the standard settings.
   pub fn make() World {
     World(Vec3(0., -9.81, 0.), Settings.standard(), List[Shape](), Bodies(),
       Joints(), List[List[u32]](), SweepAndPrune(), List[Contact](), List[Contact](), List[BodyPair](),
       List[u32](), List[u32](), List[Event](), 0u32, 1u32, 1. / 60., 0., 0usize, 0usize, 0usize, 0, false, 0., List[u32](), List[u32](), List[i32](),
-      List[PairRecord](), List[PairRecord](), List[u32]())
+      List[PairRecord](), List[PairRecord](), List[u32](), ContactDirs())
   }
 
   // ------------------------------------------------------------------ shapes
@@ -1386,6 +1389,12 @@ pub struct World {
     }
   }
 
+  // `refreshAngDirs` for every contact of `active`
+  fn refreshActive(self: &uni) {
+    var a = 0usize;
+    while a < active.len() { let ci = usize.from(*active[a]); refreshAngDirs(self, ci); a = a + 1usize; }
+  }
+
   // sweepContacts over `active`, which is a field of self: a list passed in beside self would lend it twice
   fn sweepActive(self: &uni, useBias: bool, rev: bool, invH: f32, soft: Softness, softStatic: Softness) {
     var a = 0usize;
@@ -1408,7 +1417,7 @@ pub struct World {
     let jsoft = makeSoft(settings.jointHertz, settings.jointDamping, h);
     let sweeps = if settings.jointIterations < 1 { 1 } else { settings.jointIterations };
     var a = 0usize;
-    while a < active.len() { let ci = usize.from(*active[a]); prepareContact(self, ci); a = a + 1usize; }
+    while a < active.len() { let ci = usize.from(*active[a]); prepareMasses(self, ci); a = a + 1usize; }
     // The contacts of bodies on joints: a joint passes a contact's push along the chain one link a sweep, so
     // these and the joints are swept 'jointIterations' times a sub-step, the other contacts once
     var artic = List[u32]();
@@ -1436,6 +1445,8 @@ pub struct World {
     if batched {
       buildRows(self, &uni rows, soft, softStatic);
       refreshRows(self, &uni rows);
+    } else {
+      self.refreshActive();
     }
     var s = 0;
     while s < substeps {
@@ -1463,7 +1474,7 @@ pub struct World {
       }
       if batched { syncOut(self, &uni rows); }
       self.integratePositions(h);
-      if batched { refreshRows(self, &uni rows); }
+      if batched { refreshRows(self, &uni rows); } else { self.refreshActive(); }
       var r = 0;
       while r < settings.relaxIterations {
         self.sweepJoints(false, invH, h, jsoft);

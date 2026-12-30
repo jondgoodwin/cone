@@ -151,12 +151,76 @@ pub fn sameKey(c: &Contact, a: u32, b: u32, pa: u32, pb: u32, sa: u32, sb: u32) 
 }
 
 // ---------------------------------------------------------------------------
+// Angular directions
+
+/// The angular directions of one contact's rows: for each row, what an impulse of one adds to each body's
+/// spin, the inverse inertia times (arm cross direction). The rows of a batch keep the same in slots
+/// (batch.cone, `refreshRows`).
+struct AngDirs {
+  nA: Array[Vec3, 4];    // the normal row of each point, I (r x n)
+  nB: Array[Vec3, 4];
+  t1A: Vec3;             // sliding along t1 and t2, I (c x t)
+  t1B: Vec3;
+  t2A: Vec3;
+  t2B: Vec3;
+  twistA: Vec3;          // twist, I n
+  twistB: Vec3;
+  roll1A: Vec3;          // rolling about t1 and t2, I t
+  roll1B: Vec3;
+  roll2A: Vec3;
+  roll2B: Vec3;
+}
+
+/// The angular directions of the contacts of `World.cache`, by the same index.
+alias ContactDirs = List[AngDirs];
+
+fn blankAngDirs() AngDirs {
+  let z = zero3();
+  AngDirs([z, z, z, z], [z, z, z, z], z, z, z, z, z, z, z, z, z, z)
+}
+
+/// Works out the angular directions of the contact `ci` from the bodies' inverse inertia as it is now. It is
+/// called when the contact is prepared and again each time the bodies have turned.
+fn refreshAngDirs(w: &uni World, ci: usize) {
+  while w.angDirs.len() <= ci { w.angDirs.push(blankAngDirs()); }
+  let c = &w.cache[ci];
+  let iA = w.bodies.borrowAt(c.a).unwrap().invInertia;
+  let iB = w.bodies.borrowAt(c.b).unwrap().invInertia;
+  let n = c.normal;
+  let t1 = c.t1;
+  let t2 = c.t2;
+  let d = &uni w.angDirs[ci];
+  var k = 0usize;
+  while k < c.count {
+    d.nA[k] = iA * c.pts[k].rA.cross(n);
+    d.nB[k] = iB * c.pts[k].rB.cross(n);
+    k = k + 1usize;
+  }
+  d.t1A = iA * c.cA.cross(t1);
+  d.t1B = iB * c.cB.cross(t1);
+  d.t2A = iA * c.cA.cross(t2);
+  d.t2B = iB * c.cB.cross(t2);
+  d.twistA = iA * n;
+  d.twistB = iB * n;
+  d.roll1A = iA * t1;
+  d.roll1B = iB * t1;
+  d.roll2A = iA * t2;
+  d.roll2B = iB * t2;
+}
+
+// ---------------------------------------------------------------------------
 // Preparing
 
-/// Prepares the contact `ci` of the world's cache for the solve: the effective masses, the base separation and the closing speed of its points, from the bodies as the step begins.
+/// Prepares the contact `ci` of the world's cache for the solve: the effective masses, the base separation and the closing speed of its points, and what each of its impulses does to the bodies' spin, from the bodies as the step begins. [`warmStartContact`] and [`solveContact`] use what this leaves, so call it first.
 ///
 /// The bodies' world inverse inertia must be refreshed first, as [`World.refreshBodies`] does.
 pub fn prepareContact(w: &uni World, ci: usize) {
+  prepareMasses(w, ci);
+  refreshAngDirs(w, ci);
+}
+
+// All of `prepareContact` but the angular directions, which the rows of a batch work out for themselves
+fn prepareMasses(w: &uni World, ci: usize) {
   let c = &uni w.cache[ci];
   let bA = w.bodies.borrowAt(c.a).unwrap();
   let bB = w.bodies.borrowAt(c.b).unwrap();
@@ -229,36 +293,33 @@ pub fn prepareContact(w: &uni World, ci: usize) {
   c.rho = (sr * inv).max(w.settings.patchRadius);
 }
 
-/// Applies the impulses the contact `ci` kept to the two bodies.
+/// Applies the impulses the contact `ci` kept to the two bodies. The contact must have been prepared ([`prepareContact`]).
 pub fn warmStartContact(w: &uni World, ci: usize) {
   let c = &w.cache[ci];                            // by reference: a Contact is about 400 bytes
   let pa = w.bodies.borrowMutAt(c.a).unwrap();     // the body pointers, once per contact
   let pb = w.bodies.borrowMutAt(c.b).unwrap();
   let mA = pa.invMass;
   let mB = pb.invMass;
-  let iA = pa.invInertia;
-  let iB = pb.invInertia;
+  let d = &w.angDirs[ci];
   var vA = pa.linVel;
   var wA = pa.angVel;
   var vB = pb.linVel;
   var wB = pb.angVel;
   var k = 0usize;
   while k < c.count {
-    let rA = c.pts[k].rA;
-    let rB = c.pts[k].rB;
-    let p = c.normal * c.pts[k].nImp;
+    let imp = c.pts[k].nImp;
+    let p = c.normal * imp;
     vA = vA - p * mA;
-    wA = wA - iA * rA.cross(p);
+    wA = wA - d.nA[k] * imp;
     vB = vB + p * mB;
-    wB = wB + iB * rB.cross(p);
+    wB = wB + d.nB[k] * imp;
     k = k + 1usize;
   }
   let pf = c.t1 * c.f1 + c.t2 * c.f2;
-  let roll = c.t1 * c.r1 + c.t2 * c.r2;
   vA = vA - pf * mA;
-  wA = wA - iA * (c.cA.cross(pf) + c.normal * c.ft + roll);
+  wA = wA - (d.t1A * c.f1 + d.t2A * c.f2 + d.twistA * c.ft + (d.roll1A * c.r1 + d.roll2A * c.r2));
   vB = vB + pf * mB;
-  wB = wB + iB * (c.cB.cross(pf) + c.normal * c.ft + roll);
+  wB = wB + (d.t1B * c.f1 + d.t2B * c.f2 + d.twistB * c.ft + (d.roll1B * c.r1 + d.roll2B * c.r2));
   pa.linVel = vA;
   pa.angVel = wA;
   pb.linVel = vB;
@@ -270,6 +331,8 @@ pub fn warmStartContact(w: &uni World, ci: usize) {
 
 /// Makes one solver pass over the contact `ci` of the world's cache: non-penetration at each point, then friction at the centre.
 ///
+/// The contact must have been prepared ([`prepareContact`]): the change an impulse makes to a body's spin is the one worked out then, or when the bodies last turned inside [`World.solve`].
+///
 /// `useBias` is true in the main solve and false in the relax pass, `reverse` takes the points in the opposite order, `invH` is one over the sub-step's time, and `soft` softens the contact, or `softStatic` if one of the bodies has infinite mass.
 pub fn solveContact(w: &uni World, ci: usize, useBias: bool, reverse: bool, invH: f32, soft: Softness, softStatic: Softness) {
   let c = &uni w.cache[ci];
@@ -277,8 +340,7 @@ pub fn solveContact(w: &uni World, ci: usize, useBias: bool, reverse: bool, invH
   let pb = w.bodies.borrowMutAt(c.b).unwrap();
   let mA = pa.invMass;
   let mB = pb.invMass;
-  let iA = pa.invInertia;
-  let iB = pb.invInertia;
+  let d = &w.angDirs[ci];
   let dpA = pa.dpos;
   let dpB = pb.dpos;
   let dqA = pa.dq;
@@ -303,8 +365,8 @@ pub fn solveContact(w: &uni World, ci: usize, useBias: bool, reverse: bool, invH
   while k < c.count {
     // the separation now: its value when the manifold was made, moved by how
     // far the two bodies have since gone apart at their anchors
-    let d = (dpB - dpA) + (dqB * c.pts[k].rB - dqA * c.pts[k].rA);
-    let sep = d.dot(n) + c.pts[k].baseSep;
+    let moved = (dpB - dpA) + (dqB * c.pts[k].rB - dqA * c.pts[k].rA);
+    let sep = moved.dot(n) + c.pts[k].baseSep;
     if sep > 0. {
       biasOf[k] = sep * invH;
     } else if useBias {
@@ -336,9 +398,9 @@ pub fn solveContact(w: &uni World, ci: usize, useBias: bool, reverse: bool, invH
     sumN = sumN + newImp;
     let p = n * delta;
     vA = vA - p * mA;
-    wA = wA - iA * rA.cross(p);
+    wA = wA - d.nA[kk] * delta;
     vB = vB + p * mB;
-    wB = wB + iB * rB.cross(p);
+    wB = wB + d.nB[kk] * delta;
     k = k + 1usize;
   }
   pass = pass + 1;
@@ -363,19 +425,21 @@ pub fn solveContact(w: &uni World, ci: usize, useBias: bool, reverse: bool, invH
   }
   c.f1 = a1;
   c.f2 = a2;
-  let pf = t1 * (a1 - old1) + t2 * (a2 - old2);
+  let d1 = a1 - old1;
+  let d2 = a2 - old2;
+  let pf = t1 * d1 + t2 * d2;
   vA = vA - pf * mA;
-  wA = wA - iA * cA.cross(pf);
+  wA = wA - (d.t1A * d1 + d.t2A * d2);
   vB = vB + pf * mB;
-  wB = wB + iB * cB.cross(pf);
+  wB = wB + (d.t1B * d1 + d.t2B * d2);
   let maxT = maxF * c.rho;
   let oldT = c.ft;
   let relSpin = n.dot(wB - wA);
   let newT = (oldT - c.fmt * relSpin).clamp(-maxT, maxT);
   c.ft = newT;
   let dT = newT - oldT;
-  wA = wA - iA * n * dT;
-  wB = wB + iB * n * dT;
+  wA = wA - d.twistA * dT;
+  wB = wB + d.twistB * dT;
 
   // Rolling resistance (Box2D v3): the spin of one body relative to the other about the surface, about
   // the two tangents, is slowed by a torque of at most 'rolling' times the sum of the normal impulses
@@ -394,9 +458,10 @@ pub fn solveContact(w: &uni World, ci: usize, useBias: bool, reverse: bool, invH
     }
     c.r1 = b1;
     c.r2 = b2;
-    let dr = t1 * (b1 - oldR1) + t2 * (b2 - oldR2);
-    wA = wA - iA * dr;
-    wB = wB + iB * dr;
+    let d1r = b1 - oldR1;
+    let d2r = b2 - oldR2;
+    wA = wA - (d.roll1A * d1r + d.roll2A * d2r);
+    wB = wB + (d.roll1B * d1r + d.roll2B * d2r);
   }
 
   pa.linVel = vA;
