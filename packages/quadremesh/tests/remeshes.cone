@@ -18,6 +18,8 @@
 //   circle than without the guide.
 // - An open grid: the result keeps the boundary (boundary edges exist, every
 //   boundary vertex on the grid's edge) and stays in the plane.
+// - A coarse closed shape, a thin torus of 600 vertices remeshed to 200 faces:
+//   closed.
 // - Aiming by edge length: an edge of 0.2 on the unit sphere gives about
 //   4 pi / 0.04 faces.
 
@@ -127,6 +129,41 @@ fn box(n: usize) PolyMesh {
   PolyMesh.fromPolygons(pos.view(), counts.view(), idx.view(), &uni problems)
 }
 
+
+// A torus of major radius 1 and tube radius `r`, nu by nv quads
+fn torus(nu: usize, nv: usize, r: f32) PolyMesh {
+  var pos = List[Vec3]();
+  var i = 0usize;
+  while i < nu {
+    let ring = Vec2(1., 0.).rotate(6.2831853 * f32.from(i) / f32.from(nu));
+    var j = 0usize;
+    while j < nv {
+      let tube = Vec2(r, 0.).rotate(6.2831853 * f32.from(j) / f32.from(nv));
+      pos.push(Vec3(ring.x * (1. + tube.x), ring.y * (1. + tube.x), tube.y));
+      j = j + 1usize;
+    }
+    i = i + 1usize;
+  }
+  var counts = List[u32]();
+  var idx = List[u32]();
+  i = 0usize;
+  while i < nu {
+    var j = 0usize;
+    while j < nv {
+      let i1 = (i + 1usize) % nu;
+      let j1 = (j + 1usize) % nv;
+      counts.push(4u32);
+      idx.push(u32.from(i * nv + j));
+      idx.push(u32.from(i1 * nv + j));
+      idx.push(u32.from(i1 * nv + j1));
+      idx.push(u32.from(i * nv + j1));
+      j = j + 1usize;
+    }
+    i = i + 1usize;
+  }
+  var problems = List[String]();
+  PolyMesh.fromPolygons(pos.view(), counts.view(), idx.view(), &uni problems)
+}
 
 fn sound(m: &PolyMesh, label: &Array[u8]) {
   expectInt(i64.from(m.validate().len()), 0i64, label);
@@ -306,6 +343,14 @@ fn main() i32 {
   }
   expectInt(i64.from(stray), 0i64, "boundary vertices on the grid's edge");
   expect(so.quadFraction > 0.8, "the grid mostly quads");
+
+  // a coarse closed shape: a thin torus remeshed to a third as many faces as
+  // it has vertices
+  let tr = torus(60usize, 10usize, 0.15);
+  var oc = RemeshOptions.withFaces(200u32);
+  let rc = quadRemesh(&tr, &oc);
+  sound(&rc.mesh, "thin torus valid");
+  expectInt(i64.from(measure(&rc.mesh, &tr).boundaryEdges), 0i64, "thin torus result closed");
 
   // aiming by edge length
   let ol = RemeshOptions.withEdge(0.2);

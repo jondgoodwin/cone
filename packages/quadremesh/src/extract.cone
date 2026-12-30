@@ -278,6 +278,9 @@ fn extract(l: &Level, o: &List[Vec3], q: &List[Vec3], vfeat: &List[u32], tol: f3
   var seen = List[u32]();
   seen.resize(ne * 2usize, 0u32);
   var walk = List[u32]();
+  var open = List[u32]();      // the walk's vertices not yet in a loop
+  var openAt = List[u32]();    // where each is in 'open', or NoVertex
+  openAt.resize(ncl, NoVertex);
   var pts = List[Vec3]();
   var h = 0usize;
   while h < ne * 2usize {
@@ -295,48 +298,34 @@ fn extract(l: &Level, o: &List[Vec3], q: &List[Vec3], vfeat: &List[u32], tol: f3
         let at = usize.from(*slot[usize.from(cur ^ 1u32)]) - base;
         cur = *out[base + (at + dg - 1usize) % dg];
       }
-      let len = walk.len();
       // A closed walk only (it returned to where it began)
-      if cur == *walk[0usize] && len >= 3usize && len <= maxPoly {
-        pts.clear();
-        var simple = true;
-        var nsum = zero3();
+      if cur == *walk[0usize] {
+        // Cut into the simple loops it makes. A walk that passes a vertex again
+        // has been round a loop since it was there: a second face touching this
+        // one at that vertex, the outline of an island inside it (facing the
+        // wrong way, so dropped), or out along a dead end and back (two
+        // vertices). Kept whole, such a face would be dropped and leave a hole.
+        open.clear();
         var e = 0usize;
-        while e < len {
+        while e < walk.len() {
           let hh = usize.from(*walk[e]);
-          let kk = hh >> 1usize;
-          let tail = if (hh & 1usize) == 0usize { *fa[kk] } else { *fb[kk] };
-          pts.push(*cpos[usize.from(tail)]);
-          nsum = nsum + *cnrm[usize.from(tail)];
+          let v = if (hh & 1usize) == 0usize { *fa[hh >> 1usize] } else { *fb[hh >> 1usize] };
+          let at = *openAt[usize.from(v)];
+          if at == NoVertex {
+            openAt.set(usize.from(v), u32.from(open.len()));
+            open.push(v);
+          } else {
+            keepFace(&uni res, &open, usize.from(at), maxPoly, &uni pts);
+            while open.len() > usize.from(at) + 1usize {
+              openAt.set(usize.from(*open[open.len() - 1usize]), NoVertex);
+              open.pop();
+            }
+          }
           e = e + 1usize;
         }
-        // distinct vertices
+        keepFace(&uni res, &open, 0usize, maxPoly, &uni pts);
         e = 0usize;
-        while e < len && simple {
-          let hh = usize.from(*walk[e]);
-          let tail_e = if (hh & 1usize) == 0usize { *fa[hh >> 1usize] } else { *fb[hh >> 1usize] };
-          var f2 = e + 1usize;
-          while f2 < len {
-            let h2 = usize.from(*walk[f2]);
-            let tail_f = if (h2 & 1usize) == 0usize { *fa[h2 >> 1usize] } else { *fb[h2 >> 1usize] };
-            if tail_e == tail_f { simple = false; }
-            f2 = f2 + 1usize;
-          }
-          e = e + 1usize;
-        }
-        let nw = newell(&pts);
-        let area = nw.length() * 0.5;
-        let rmean = avgRho(&pts, &walk, &fa, &fb, &crho);
-        if simple && nw.dot(unit(nsum)) > 0.3 * nw.length() && area > 0.08 * rmean * rmean {
-          res.fcount.push(u32.from(len));
-          e = 0usize;
-          while e < len {
-            let hh = usize.from(*walk[e]);
-            let kk = hh >> 1usize;
-            res.fidx.push(if (hh & 1usize) == 0usize { *fa[kk] } else { *fb[kk] });
-            e = e + 1usize;
-          }
-        }
+        while e < open.len() { openAt.set(usize.from(*open[e]), NoVertex); e = e + 1usize; }
       }
     }
     h = h + 1usize;
@@ -344,17 +333,30 @@ fn extract(l: &Level, o: &List[Vec3], q: &List[Vec3], vfeat: &List[u32], tol: f3
   res
 }
 
-fn avgRho(pts: &List[Vec3], walk: &List[u32], fa: &List[u32], fb: &List[u32], crho: &List[f32]) f32 {
-  var s = 0.f;
-  var e = 0usize;
-  while e < walk.len() {
-    let hh = usize.from(*walk[e]);
-    let kk = hh >> 1usize;
-    let tail = if (hh & 1usize) == 0usize { *fa[kk] } else { *fb[kk] };
-    s = s + *crho[usize.from(tail)];
+// The loop of vertices 'walked' from 'from' to its end, added as a face if it has
+// three to maxPoly corners, faces out and is not a sliver
+fn keepFace(res: &uni Quads, walked: &List[u32], from: usize, maxPoly: usize, pts: &uni List[Vec3]) {
+  let len = walked.len() - from;
+  if len < 3usize || len > maxPoly { return; }
+  pts.clear();
+  var nsum = zero3();
+  var rsum = 0.f;
+  var e = from;
+  while e < walked.len() {
+    let v = usize.from(*walked[e]);
+    pts.push(*res.pos[v]);
+    nsum = nsum + *res.nrm[v];
+    rsum = rsum + *res.rho[v];
     e = e + 1usize;
   }
-  s / f32.from(walk.len())
+  let nw = newell(pts);
+  let area = nw.length() * 0.5;
+  let rmean = rsum / f32.from(len);
+  if nw.dot(unit(nsum)) > 0.3 * nw.length() && area > 0.08 * rmean * rmean {
+    res.fcount.push(u32.from(len));
+    e = from;
+    while e < walked.len() { res.fidx.push(*walked[e]); e = e + 1usize; }
+  }
 }
 
 // At every vertex, of two edges within 'gap' radians of each other the worse
