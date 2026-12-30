@@ -54,7 +54,7 @@ pub struct Device {
   /// Answers no device, what a field holds before one is made for it; it is not valid.
   pub fn none() Device {
     Device(DeviceBackend(0usize as vulkan.Device, noDevFns(), noInstFns(), 0usize as vulkan.PhysicalDevice, 0u32,
-      vulkan.RayFns()), CommandQueue(zeroed[QueueBackend](), noDevFns()), 0u64)
+      vulkan.RayFns(), vulkan.PipelineCache(0u64)), CommandQueue(zeroed[QueueBackend](), noDevFns()), 0u64)
   }
 
   /// Answers the device's Vulkan handle, for a runtime that is told it (OpenXR's session binding).
@@ -683,7 +683,7 @@ pub struct Device {
       layout: desc.layout.backend.layout, renderPass: vulkan.RenderPass(0u64),
       basePipelineHandle: vulkan.Pipeline(0u64));
     var pipeline = vulkan.Pipeline(0u64);
-    check(backend.fns.createGraphicsPipelines(backend.device, vulkan.PipelineCache(0u64), 1u32,
+    check(backend.fns.createGraphicsPipelines(backend.device, backend.pipelineCache, 1u32,
       &ci as *vulkan.GraphicsPipelineCreateInfo, nullp(), &uni pipeline as *vulkan.Pipeline), "vkCreateGraphicsPipelines");
     result.backend.pipeline = pipeline;
     result
@@ -700,10 +700,53 @@ pub struct Device {
     let ci = vulkan.ComputePipelineCreateInfo(stage: stage, layout: desc.layout.backend.layout,
       basePipelineHandle: vulkan.Pipeline(0u64));
     var pipeline = vulkan.Pipeline(0u64);
-    check(backend.fns.createComputePipelines(backend.device, vulkan.PipelineCache(0u64), 1u32,
+    check(backend.fns.createComputePipelines(backend.device, backend.pipelineCache, 1u32,
       &ci as *vulkan.ComputePipelineCreateInfo, nullp(), &uni pipeline as *vulkan.Pipeline), "vkCreateComputePipelines");
     result.backend.pipeline = pipeline;
     result
+  }
+
+  /// Answers the device's compiled pipelines as bytes, for a program to keep and give to
+  /// `setPipelineCacheData` on a later run, so that the GPU's compiler need not compile the same
+  /// shaders again. Ask after the pipelines are made. The bytes are for this GPU and driver only,
+  /// and carry their own length and checksum; where they are kept is the program's business, as
+  /// the package reads and writes no file. Empty when the device is not valid or the driver
+  /// cannot give them.
+  pub fn pipelineCacheData(self: &) List[u8] {
+    var bytes = List[u8]();
+    if !self.isValid() || backend.pipelineCache.h == 0u64 { return bytes; }
+    // The size, then the bytes: again if a pipeline made on another thread grew the cache between
+    var result = vulkan.INCOMPLETE;
+    var size = 0usize;
+    while result == vulkan.INCOMPLETE {
+      size = 0usize;
+      if !check(backend.fns.getPipelineCacheData(backend.device, backend.pipelineCache, &uni size, nullp()),
+          "vkGetPipelineCacheData") { return List[u8](); }
+      bytes.resize(CACHE_FRAME + size, 0u8);
+      result = backend.fns.getPipelineCacheData(backend.device, backend.pipelineCache, &uni size,
+        bytes.viewMut() as *u8 + CACHE_FRAME);
+    }
+    if !check(result, "vkGetPipelineCacheData") { return List[u8](); }
+    bytes.truncate(CACHE_FRAME + size);
+    frameCache(&uni bytes);
+    bytes
+  }
+
+  /// Gives the device the compiled pipelines of an earlier run: `data` as `pipelineCacheData`
+  /// answered it. Call it before the first pipeline is made, since it replaces what the device has
+  /// compiled so far. Answers whether the bytes were taken. Bytes for another GPU or driver, cut
+  /// short, damaged or empty are not: they never reach the driver, the device keeps the cache it
+  /// had, and pipelines are compiled as usual.
+  pub fn setPipelineCacheData(self: &uni, data: &Array[u8]) bool {
+    if !self.isValid() { return false; }
+    var props = zeroed[vulkan.PhysicalDeviceProperties]();
+    backend.ifns.getPhysicalDeviceProperties(backend.physical, &uni props);
+    if !cacheFits(data, &props) { return false; }
+    let cache = newPipelineCache(&*backend.fns, backend.device, &data[CACHE_FRAME] as *u8, data.len - CACHE_FRAME);
+    if cache.h == 0u64 { return false; }
+    backend.fns.destroyPipelineCache(backend.device, backend.pipelineCache, nullp());
+    backend.pipelineCache = cache;
+    true
   }
 
   /// Answers a query set of `count` queries (at most `MAX_QUERY_COUNT`) of `type`, which is
@@ -874,6 +917,7 @@ pub struct Device {
       i = i + 1usize;
     }
     if queue.backend.flushFence.h != 0u64 { backend.fns.destroyFence(backend.device, queue.backend.flushFence, nullp()); }
+    if backend.pipelineCache.h != 0u64 { backend.fns.destroyPipelineCache(backend.device, backend.pipelineCache, nullp()); }
     backend.fns.destroyDevice(backend.device, nullp());
   }
 }
