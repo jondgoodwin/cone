@@ -1,3 +1,6 @@
+// This covers packages/pool/src/pool.cone, 'set' too: an old value whose final
+// grows the block, removes another value, or removes the one being set.
+//
 // A value's 'final' that reaches back into the pool it is dying in: removing
 // another value, adding new ones, asking after itself. Expected logs are
 // worked out by hand from the rules:
@@ -121,6 +124,94 @@ fn spawnsInTeardown() {
   spawner(&uni p, 3, 0);
 }
 
+// Every Actor is counted by id as it dies, so each can be checked to die
+// exactly once. Its death removes its victim, if any, then adds 'grows' more
+// of its kind.
+var @threadlocal deaths: Array[u8, 128] = Array[u8, 128]() <- fill 0u8;
+var @threadlocal ids = 0i64;
+
+struct Actor {
+  pub id: i64;
+  pub home: *Pool[Actor];
+  pub grows: i64;
+  pub victim: Ref[Actor];
+  fn final(self: &uni) trust {
+    deaths[usize.from(id)] = deaths[usize.from(id)] + 1u8;
+    let p = home as &mut Pool[Actor];
+    p.remove(victim);
+    var k = 0i64;
+    while k < grows {
+      p.add(newActor(home, 0));
+      k = k + 1i64;
+    }
+  }
+}
+
+// A new one, not yet in any pool, with the next id
+fn newActor(home: *Pool[Actor], grows: i64) Actor {
+  let id = ids;
+  ids = ids + 1i64;
+  Actor(id, home, grows, Ref[Actor].none())
+}
+
+fn eachDiedOnce() {
+  var k = 0i64;
+  while k < ids {
+    expectInt(i64.from(deaths[usize.from(k)]), 1, "each value made is finalized exactly once");
+    deaths[usize.from(k)] = 0u8;
+    k = k + 1i64;
+  }
+  ids = 0;
+}
+
+fn put(p: &uni Pool[Actor], grows: i64) Ref[Actor] {
+  let home = p as *Pool[Actor];
+  p.add(newActor(home, grows))
+}
+
+fn idAt(p: &uni Pool[Actor], r: Ref[Actor]) i64 {
+  match p.get(r) {
+    case let Some(a) { a.id }
+    case is None { -1i64 }
+  }
+}
+
+// A full block of 4 slots. The value set over is in slot 1; its death adds
+// 'grows' after removing the value in slot 0 ('victim' 1), or itself
+// ('victim' 2), or nothing (0)
+fn setOver(grows: i64, victim: i64) {
+  var p = Pool[Actor]();
+  let home = &uni p as *Pool[Actor];
+  let b = put(&uni p, 0);
+  let a = put(&uni p, grows);
+  put(&uni p, 0);
+  put(&uni p, 0);
+  (&uni p[a]).victim = if victim == 1i64 {b} else if victim == 2i64 {a} else {Ref[Actor].none()};
+  let v = newActor(home, 0);
+  let vid = v.id;
+  let done = p.set(a, v);
+  let lost = if victim == 0i64 {0u64} else {1u64};
+  expectUInt(u64.from(p.len()), 4u64 + u64.from(grows) - lost, "length after set");
+  if victim == 2i64 {
+    expect(!done, "set answers false: the old value's final removed the entry");
+    expect(!p.alive(a), "and it stays removed");
+    // what the final added, in that slot or another, is not written over
+    var k = vid + 1i64;
+    while k < ids {
+      expectUInt(u64.from(deaths[usize.from(k)]), 0u64, "none of the added has died");
+      k = k + 1i64;
+    }
+    if grows > 0i64 {
+      expectInt(idAt(&uni p, Ref[Actor].of(1u32, 3u32)), vid + 1i64, "the first added holds the freed slot");
+    }
+  }
+  else {
+    expect(done, "set");
+    expectInt(idAt(&uni p, a), vid, "the value set is the one read back");
+    if victim == 1i64 { expectInt(idAt(&uni p, b), -1, "the victim is gone"); }
+  }
+}
+
 fn main() i32 {
   killsOnRemove();
   killsInTeardown();
@@ -134,5 +225,15 @@ fn main() i32 {
   spawnsInTeardown();
   expectInt(log, 13, "1, then 3");
   expectInt(spawned, 3, "and the three 1 added in its death, growing the block, in the same walk");
+  setOver(20, 0);
+  eachDiedOnce();
+  setOver(0, 1);
+  eachDiedOnce();
+  setOver(0, 2);
+  eachDiedOnce();
+  setOver(1, 2);
+  eachDiedOnce();
+  setOver(20, 2);
+  eachDiedOnce();
   done()
 }

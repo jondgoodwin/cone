@@ -77,6 +77,9 @@
 //! The dying value never moves under its own `final`. At the pool's death, values a `final` adds are finalized too,
 //! before the block goes.
 //!
+//! `set` differs: the old value leaves the pool and the new one is in its slot before the old one's `final` runs, so
+//! to that `final` its `Ref` names the new value. It may add values, or remove that one (`set` then returns false).
+//!
 //! A value assigned over through `&mut pool[r]` is finalized as it is replaced, as any value stored over is. A value
 //! typed as an enum is finalized as the variant it holds, a tuple element by element, and a fixed-size array in
 //! element order.
@@ -99,8 +102,9 @@
 // slot past any pool's end, so it is never alive, and a Ref made up with 'Ref.of' is given an odd generation, so it
 // can name only a value a pool holds, never a free or retired slot.
 //
-// If an add grows the block while a value is dying, the block is copied rather than moved and the old one kept until
-// the last 'final' running has returned.
+// If an add grows the block while a value is being finalized in its slot (by 'remove' or the pool's death, not 'set',
+// which moves it out first), the block is copied rather than moved and the old one kept until the last such 'final'
+// has returned.
 //
 // Where the checks are pinned: test/cases/region/region_flow_pool_escape.cone (each escape route),
 // region_flow_pool_twomut.cone (the shape-changing rule), tests/gaps.cone (the Ref and another pool).
@@ -311,13 +315,18 @@ pub struct Pool[T] is Default, ShapeChanging, CarriesRegion, GcTraceElements {
 
   /// Puts `value` in place of the one `r` names, finalizing the old one, and returns true.
   ///
-  /// Returns false, and `value` dies, if the value `r` names has been removed.
+  /// Returns false, and `value` dies, if the value `r` names has been removed. The new value is in place before the old
+  /// one's `final` runs; if that `final` removes the value `r` names, `value` dies with it and `set` returns false.
   pub fn set(self: &uni, r: Ref[T], value: T) bool {
     if !self.alive(r) { return false; }
     let p = trust (&slots[usize.from(r.slot())].value) as *T;
-    trust mem.finalize(p);
-    trust mem.writeRaw(p, value);
-    true
+    trust {
+      // the old value leaves the pool, to die as this block ends
+      let old = mem.readRaw[T](p);
+      mem.writeRaw(p, value);
+    }
+    // its final may have removed the entry, or moved the block
+    self.alive(r)
   }
 
   /// `pool[r]`: a borrow of the value `r` names.

@@ -1,3 +1,6 @@
+// This covers packages/pools/src/pools.cone: GenPool, with set, setAt, free and freeAt also checked one by one, each
+// with an old value whose final grows the block and one whose final removes another entry.
+//
 // An entry's 'final' that reaches back into the GenPool it is leaving, by a raw pointer made a reference in
 // 'final'. The rule (design chat, 16 Dec): an entry has left the pool before its finalizer runs, and each entry is
 // finalized exactly once. Expected logs are worked out by hand from it:
@@ -171,6 +174,85 @@ fn spawnsInTeardown() {
   fullBlock(&uni p, 1, 3);
 }
 
+// Every Actor is counted by id as it dies, so each can be checked to die exactly once. Its death removes its
+// victim, if any, then adds 'grows' more of its kind.
+var @threadlocal deaths: Array[u8, 128] = Array[u8, 128]() <- fill 0u8;
+var @threadlocal ids = 0i64;
+
+struct Actor {
+  pub id: i64;
+  pub home: *GenPool[Actor];
+  pub grows: i64;
+  pub victim: Handle;
+  fn final(self: &uni) trust {
+    deaths[usize.from(id)] = deaths[usize.from(id)] + 1u8;
+    let p = home as &mut GenPool[Actor];
+    p.remove(victim);
+    var k = 0i64;
+    while k < grows {
+      p.add(newActor(home, 0, Handle.none()));
+      k = k + 1i64;
+    }
+  }
+}
+
+// A new one, not yet in any pool, with the next id
+fn newActor(home: *GenPool[Actor], grows: i64, victim: Handle) Actor {
+  let id = ids;
+  ids = ids + 1i64;
+  Actor(id, home, grows, victim)
+}
+
+fn eachDiedOnce() {
+  var k = 0i64;
+  while k < ids {
+    expectInt(i64.from(deaths[usize.from(k)]), 1, "each entry made is finalized exactly once");
+    deaths[usize.from(k)] = 0u8;
+    k = k + 1i64;
+  }
+  ids = 0;
+}
+
+fn put(p: &uni GenPool[Actor], grows: i64, victim: Handle) Handle {
+  let home = p as *GenPool[Actor];
+  p.add(newActor(home, grows, victim))
+}
+
+fn idAt(p: &uni GenPool[Actor], h: Handle) i64 {
+  match p.borrow(h) {
+    case let Some(a) { a.id }
+    case is None { -1i64 }
+  }
+}
+
+// 'how' is 0 set, 1 setAt, 2 free, 3 freeAt. A full block of 16 cells; the entry worked on is in cell 1. Its death
+// adds 'grows', or removes the entry in cell 0 where 'removes' is set
+fn actOn(how: i64, grows: i64, removes: bool) {
+  var p = GenPool[Actor]();
+  let home = &uni p as *GenPool[Actor];
+  let b = put(&uni p, 0, Handle.none());
+  let victim = if removes {b} else {Handle.none()};
+  let a = put(&uni p, grows, victim);
+  var k = 2i64;
+  while k < 16i64 { put(&uni p, 0, Handle.none()); k = k + 1i64; }
+  let lost = if removes {1u64} else {0u64};
+  if how < 2i64 {
+    let v = newActor(home, 0, Handle.none());
+    let vid = v.id;
+    let done = if how == 0i64 {p.set(a, v)} else {p.setAt(1u32, v)};
+    expect(done, "set");
+    expectUInt(u64.from(p.len()), 16u64 + u64.from(grows) - lost, "length after set");
+    expectInt(idAt(&uni p, a), vid, "the value set is the one read back");
+  }
+  else {
+    expect(p.retire(a), "retired");
+    let done = if how == 2i64 {p.free(a)} else {p.freeAt(1u32)};
+    expect(done, "freed");
+    expectUInt(u64.from(p.len()), 15u64 + u64.from(grows) - lost, "length after free");
+  }
+  if removes { expectInt(idAt(&uni p, b), -1, "the victim is gone"); }
+}
+
 fn main() i32 {
   killsOnRemove();
   killsItself();
@@ -198,5 +280,21 @@ fn main() i32 {
   expectInt(log, 1333333333333333, "1, then the fifteen 3s");
   expectInt(spawned, 3, "and the three 1 added in its death");
   log = 0;
+  actOn(0, 20, false);
+  eachDiedOnce();
+  actOn(0, 0, true);
+  eachDiedOnce();
+  actOn(1, 20, false);
+  eachDiedOnce();
+  actOn(1, 0, true);
+  eachDiedOnce();
+  actOn(2, 20, false);
+  eachDiedOnce();
+  actOn(2, 0, true);
+  eachDiedOnce();
+  actOn(3, 20, false);
+  eachDiedOnce();
+  actOn(3, 0, true);
+  eachDiedOnce();
   done()
 }
