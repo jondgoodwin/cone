@@ -64,7 +64,7 @@ struct VfxBirth {
 static const float VFX_TAU = 6.28318530717958647692;
 static const uint VFX_SHAPE_DISC = 1u;
 static const uint VFX_SHAPE_SPHERE = 2u;
-static const float VFX_SWIRL_SCALE = 1.25;
+static const float VFX_SWIRL_SCALE = 0.8;
 static const float VFX_SWIRL_DRIFT = 0.25;
 static const int VFX_SWIRL_PERIOD = 64;
 static const uint VFX_SWIRL_STEPS = 4u;

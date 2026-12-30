@@ -2,7 +2,8 @@
 // drawn additively into the HDR frame after the opaque scene (depth tested
 // against it, not written) and before bloom and tone mapping, so what is
 // bright glows, and smoke, drawn over what is behind it. Compiled ahead of
-// time to sprites.spv by tools/shaders/shaders.py and embedded in vfx.cone.
+// time to sprites.spv by tools/shaders/shaders.py and embedded in
+// renderer.cone.
 //
 // Nothing is read from a vertex buffer and nothing is stored per particle:
 // instance i of a draw is particle (first + i) of its emitter, evaluated
@@ -73,12 +74,19 @@ VfxBirth birthOf(uint index) {
 }
 
 // Where 'corner' of the quad is in the picture: of a sheet, the frame a
-// particle of this life has reached, its rows read from the top
+// particle of this life has reached, its rows read from the top, from the
+// middle of its edge texels, so that sampling takes nothing of the frames
+// beside it
 float2 pictureAt(float2 corner, float life) {
     float columns = emitter.params.look.y;
     float rows = emitter.params.look.z;
     float2 within = float2(corner.x * 0.5 + 0.5, 0.5 - corner.y * 0.5);
     if (columns <= 0.0) { return within; }
+    float width;
+    float height;
+    picture.GetDimensions(width, height);
+    float2 inset = min(0.5 * float2(columns, rows) / float2(width, height), 0.5);
+    within = lerp(inset, 1.0 - inset, within);
     float shown = min(floor(life * columns * rows), columns * rows - 1.0);
     float row = floor((shown + 0.5) / columns);
     return (float2(shown - row * columns, row) + within) / float2(columns, rows);
