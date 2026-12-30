@@ -578,26 +578,50 @@ fn rmDeviation(w: &RmWork, v: u32, valence: i32) i32 {
 // touched by a flip (in the pass before, or earlier in this one) has the answer it had, no flip, and is not looked at
 // again: the same flips in the same order as a full pass over every edge, without the full passes that find nothing
 // (W112: a pass that flips 1 edge in 100,000 was read in full, 6 times, 10 times a call).
+// Nearly all of those edges are told by their two ends alone: beside each list of touched vertices goes one, its 'ring', of
+// those vertices and all they were joined to when touched. An edge with a touched vertex opposite it has both ends in the
+// ring (an end that came to be joined to that vertex later came by a flip that touched both), so one with an end outside
+// it needs no look at its triangles.
 fn rmFlipPasses(w: &uni RmWork, idx: &SurfaceIndex) {
   let n = w.pos.len();
-  var prev = List[bool].withCapacity(n);
-  var j = 0usize;
-  while j < n { prev.push(false); j = j + 1usize; }
+  var prev = rmFlags(n);
+  var prevRing = rmFlags(n);
   var pass = 0u32;
   var going = true;
   while pass < 6u32 && going {
-    var cur = List[bool].withCapacity(n);
-    j = 0usize;
-    while j < n { cur.push(false); j = j + 1usize; }
-    going = rmFlipPass(w, idx, &prev, pass == 0u32, &uni cur);
+    var cur = rmFlags(n);
+    var curRing = rmFlags(n);
+    going = rmFlipPass(w, idx, &prev, &prevRing, pass == 0u32, &uni cur, &uni curRing);
     prev = cur;
+    prevRing = curRing;
     pass = pass + 1u32;
+  }
+}
+
+// n flags, none set
+fn rmFlags(n: usize) List[bool] {
+  var out = List[bool].withCapacity(n);
+  var j = 0usize;
+  while j < n { out.push(false); j = j + 1usize; }
+  out
+}
+
+// v and every vertex joined to it, set in 'ring'
+fn rmMarkRing(w: &RmWork, v: u32, ring: &uni List[bool]) {
+  var i = 0usize;
+  while i < w.vtris[usize.from(v)].len() {
+    let t = usize.from(*w.vtris[usize.from(v)][i]);
+    ring.set(usize.from(rmTv(w, t, 0usize)), true);
+    ring.set(usize.from(rmTv(w, t, 1usize)), true);
+    ring.set(usize.from(rmTv(w, t, 2usize)), true);
+    i = i + 1usize;
   }
 }
 
 // One pass; 'all' looks at every edge, else only those with a corner in 'prev' (touched by a flip in the pass
 // before) or in 'cur' (touched in this pass, which this fills)
-fn rmFlipPass(w: &uni RmWork, idx: &SurfaceIndex, prev: &List[bool], all: bool, cur: &uni List[bool]) bool {
+fn rmFlipPass(w: &uni RmWork, idx: &SurfaceIndex, prev: &List[bool], prevRing: &List[bool], all: bool, cur: &uni List[bool],
+    curRing: &uni List[bool]) bool {
   var flipped = false;
   let edges = rmEdges(w);
   var ts = List[u32]();
@@ -608,6 +632,11 @@ fn rmFlipPass(w: &uni RmWork, idx: &SurfaceIndex, prev: &List[bool], all: bool, 
     let a = *edges[i];
     let b = *edges[i + 1usize];
     i = i + 2usize;
+    if !all {
+      let ea = usize.from(a);
+      let eb = usize.from(b);
+      if (!*prevRing[ea] && !*curRing[ea]) || (!*prevRing[eb] && !*curRing[eb]) { continue; }
+    }
     rmEdgeTris(w, a, b, &uni ts);
     if ts.len() != 2usize { continue; }
     if rmCrease(w, a, b) > 0. { continue; }
@@ -663,6 +692,7 @@ fn rmFlipPass(w: &uni RmWork, idx: &SurfaceIndex, prev: &List[bool], all: bool, 
     rmSetTri(w, t0, c, p, d);
     rmSetTri(w, t1, c, d, q);
     cur.set(usize.from(a), true); cur.set(usize.from(b), true); cur.set(usize.from(c), true); cur.set(usize.from(d), true);
+    rmMarkRing(w, a, curRing); rmMarkRing(w, b, curRing); rmMarkRing(w, c, curRing); rmMarkRing(w, d, curRing);
     flipped = true;
   }
   flipped
@@ -1008,11 +1038,15 @@ pub fn remeshRegion(m: &PolyMesh, faces: &Array[u32], edgeLength: f32, rounds: u
     vHeld.push(true);
     i = i + 1usize;
   }
+  // Each kind of value is looked up only when the mesh has a channel of that kind to fill from it
+  let vertexValues = hasChannelOf(m, VertexDomain);
+  let cornerValues = hasChannelOf(m, CornerDomain);
+  let faceValues = hasChannelOf(m, FaceDomain);
   var stack = List[u32]();
   lv = 0usize;
   while lv < w.pos.len() {
     let id = *outId[lv];
-    if *w.live[lv] && id != NoIndex && usize.from(id) >= usize.from(nA) {
+    if vertexValues && *w.live[lv] && id != NoIndex && usize.from(id) >= usize.from(nA) {
       if *w.kind[lv] != RmHeld || *w.orig[lv] == NoIndex {
         let hit = idx.nearestFrom(*w.pos[lv], 0., *w.hint[lv], &uni stack);
         if hit.found() {
@@ -1065,7 +1099,7 @@ pub fn remeshRegion(m: &PolyMesh, faces: &Array[u32], edgeLength: f32, rounds: u
       let b = rmTv(&w, t, 1usize);
       let c = rmTv(&w, t, 2usize);
       let centre = (rmP(&w, a) + rmP(&w, b) + rmP(&w, c)) * (1. / 3.);
-      let hc = idx.nearestFrom(centre, 0., *w.hint[usize.from(a)], &uni stack);
+      let hc = if faceValues { idx.nearestFrom(centre, 0., *w.hint[usize.from(a)], &uni stack) } else { SurfaceHit.none() };
       var srcF = 0u32;
       if hc.found() { srcF = *region[usize.from(hc.face)]; }
       counts.push(3u32);
@@ -1076,7 +1110,7 @@ pub fn remeshRegion(m: &PolyMesh, faces: &Array[u32], edgeLength: f32, rounds: u
         vidx.push(*outId[usize.from(lvq)]);
         // the corner's values: from the triangle nearest a point a twentieth of the way in
         let inward = rmP(&w, lvq) + (centre - rmP(&w, lvq)) * 0.05;
-        let hit = idx.nearestFrom(inward, 0., *w.hint[usize.from(lvq)], &uni stack);
+        let hit = if cornerValues { idx.nearestFrom(inward, 0., *w.hint[usize.from(lvq)], &uni stack) } else { SurfaceHit.none() };
         if hit.found() {
           let k = 3usize * usize.from(hit.tri);
           // the weights of the corner's own place on that triangle
@@ -1124,6 +1158,17 @@ pub fn remeshRegion(m: &PolyMesh, faces: &Array[u32], edgeLength: f32, rounds: u
     lv = lv + 1usize;
   }
   RegionRemesh(out, rf, free)
+}
+
+// Whether m has a channel of the domain
+fn hasChannelOf(m: &PolyMesh, domain: u32) bool {
+  var c = 0usize;
+  while c < m.floats.len() { if m.floats[c].domain == domain { return true; } c = c + 1usize; }
+  c = 0usize;
+  while c < m.vec2s.len() { if m.vec2s[c].domain == domain { return true; } c = c + 1usize; }
+  c = 0usize;
+  while c < m.vec3s.len() { if m.vec3s[c].domain == domain { return true; } c = c + 1usize; }
+  false
 }
 
 // The barycentric weights of p's projection on the triangle a b c (in f64; (1, 0, 0) for a triangle of no area)

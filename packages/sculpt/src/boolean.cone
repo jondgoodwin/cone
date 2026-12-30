@@ -1127,6 +1127,8 @@ struct OutVerts is Default {
   pub hz: List[List[f64]];
   /// Each vertex's exact weight w, as for hx.
   pub hw: List[List[f64]];
+  /// Each vertex's exact point to f64 precision (within NearErr of its size): most exact questions are settled on it
+  pub near: List[DVec3];
 
   // m's kept vertices, in order: each one's result number, NoIndex for one
   // not kept; 'jv' is m's first vertex in the join
@@ -1145,6 +1147,7 @@ struct OutVerts is Default {
         hy.push(expOf(p.y));
         hz.push(expOf(p.z));
         hw.push(expOf(1.0));
+        near.push(p);
       } else {
         out.push(NoIndex);
       }
@@ -1184,6 +1187,8 @@ struct OutVerts is Default {
         y = expNeg(&y);
         z = expNeg(&z);
       }
+      let ew = expEstimate(&w);
+      near.push(DVec3(expEstimate(&x) / ew, expEstimate(&y) / ew, expEstimate(&z) / ew));
       hx.push(x);
       hy.push(y);
       hz.push(z);
@@ -3151,10 +3156,26 @@ fn posOf(faces: &OutFaces, verts: &OutVerts, c: usize) Vec3 {*verts.pos[usize.fr
 // rounding, so a face flat in fact is recognised though rounding moved a
 // corner off its line, and one not flat is never taken for flat.
 
+//
+// Each question is first asked of the points to f64 precision ('near'), and answered there when the difference is
+// larger than their error can make it; only the rest is worked out with expansions. The answer is the exact one either way.
+
+// 2^-44: far above the error, relative to a coordinate, of a sum of an expansion's components and one division (a few
+// times 2^-53, with room for components that cancel)
+const NearErr = 0.000000000000056843418860808015;
+
 // The sign of coordinate k of exact point u minus that of v (hw > 0)
 fn exactCompare(verts: &OutVerts, u: u32, v: u32, k: u32) i32 {
+  if u == v { return 0i32; }
   let uu = usize.from(u);
   let vu = usize.from(v);
+  let nu = *verts.near[uu];
+  let nv = *verts.near[vu];
+  let cu = if k == 0u32 {nu.x} else if k == 1u32 {nu.y} else {nu.z};
+  let cv = if k == 0u32 {nv.x} else if k == 1u32 {nv.y} else {nv.z};
+  let room = (cu.abs() + cv.abs()) * NearErr;
+  if cu - cv > room { return 1i32; }
+  if cv - cu > room { return -1i32; }
   let xu = if k == 0u32 {&verts.hx[uu]} else if k == 1u32 {&verts.hy[uu]} else {&verts.hz[uu]};
   let xv = if k == 0u32 {&verts.hx[vu]} else if k == 1u32 {&verts.hy[vu]} else {&verts.hz[vu]};
   let l = expMul(xu, &verts.hw[vu]);
@@ -3185,6 +3206,21 @@ fn exactCollinear(verts: &OutVerts, u: u32, v: u32, w: u32) bool {
   let uu = usize.from(u);
   let vu = usize.from(v);
   let wu = usize.from(w);
+  // Certainly not, when a component of the cross product is further from 0 than the errors of its four differences
+  // (each at most e) can bring it
+  let pu = *verts.near[uu];
+  let pv = *verts.near[vu];
+  let pw = *verts.near[wu];
+  let a = pv - pu;
+  let b = pw - pu;
+  let big = maxd(maxd(maxd(pu.x.abs(), pu.y.abs()), pu.z.abs()), maxd(maxd(maxd(pv.x.abs(), pv.y.abs()), pv.z.abs()),
+    maxd(maxd(pw.x.abs(), pw.y.abs()), pw.z.abs())));
+  let e = 4.0 * NearErr * big;
+  let around = a.x.abs() + a.y.abs() + a.z.abs() + b.x.abs() + b.y.abs() + b.z.abs();
+  let room = 2.0 * e * around + 4.0 * e * e;
+  if (a.y * b.z - a.z * b.y).abs() > room || (a.z * b.x - a.x * b.z).abs() > room || (a.x * b.y - a.y * b.x).abs() > room {
+    return false;
+  }
   let d2x = scaledDiff(&verts.hx[vu], &verts.hw[uu], &verts.hx[uu], &verts.hw[vu]);
   let d2y = scaledDiff(&verts.hy[vu], &verts.hw[uu], &verts.hy[uu], &verts.hw[vu]);
   let d2z = scaledDiff(&verts.hz[vu], &verts.hw[uu], &verts.hz[uu], &verts.hw[vu]);
