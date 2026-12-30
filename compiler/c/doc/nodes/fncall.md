@@ -193,19 +193,21 @@ name to look at.
 **What it does not reach** is a base that is not a namespace *yet* — a vector
 type, a number type, a generic instance, a generic parameter. Those arrive at
 type check as member accesses. An alias of a module, struct or trait is
-collapsed with what it names (`nameUseGetDcl` sees through it). A vector type is
-no declaration, so `fnCallPathThroughAlias` puts it in place of an alias of one,
-and expands a generic alias, ahead of the routes: `V4.load` is then
-`Vector[f32, 4].load`. **An instance's path is collapsed there**, once the
+collapsed with what it names (`nameUseGetDcl` sees through it). A number's and a
+vector's members ask for the type behind the name (`itypeGetTypeDcl`), so an
+alias of either reaches what the type does; `vectorStaticCall` (`load`,
+`gather`) first expands a generic alias given its arguments.
+**An instance's path is collapsed there**, once the
 receiver's check has made the instance: a generic module's by
 `fnCallModuleInstancePath`, `stack[i64].push(3)`, and a generic type's by
 `fnCallTypeInstancePath`, `List[i64]()`, which looks the member up in the
 instance's namespace and applies the same privacy and abstract-method rules as
 above, the privacy judged against the instance's module. A generic type's path
-reaches only a function or an overload name. **A number type's path reaches
-only `from`**, its conversion, `u64.from(count)`, lowered by
-`fnCallNumberFrom` (Type check, stage 1). Any other member, and every other
-base, is refused by stage 2's type receiver.
+reaches only a function or an overload name. **A number type's path** reaches
+its conversion `from`, `u64.from(count)`, lowered by `fnCallNumberFrom` (Type
+check, stage 1), and its `parse`, `tryFrom`, constants and static functions.
+**A vector type's** reaches `from`, `load` and `gather`. What no route takes is
+refused by stage 2's type receiver.
 
 ## Type check
 

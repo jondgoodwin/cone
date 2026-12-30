@@ -913,21 +913,32 @@ int vectorJoinLower(TypeCheckState *pstate, FnCallNode *callnode) {
 
 // 'Vector[f32, 4].load(s, at)': a function of the vector type, found in its
 // namespace and named directly in the call from here on, so the call is checked
-// as any function's is. A mask has none. Answers 1 when it refused the call.
+// as any function's is. The type is named directly or by an alias. A mask has
+// none. Answers 1 when it refused the call.
 int vectorStaticCall(TypeCheckState *pstate, FnCallNode *node) {
-    if (node->objfn == NULL || node->objfn->tag != VectorTag || node->methfld == NULL || node->args == NULL
+    if (node->objfn == NULL || node->methfld == NULL || node->args == NULL
         || !isNameUseNode(node->methfld) || (node->flags & (FlagIndex | FlagOperator)))
         return 0;
     Name *name = ((NameUseNode*)node->methfld)->namesym;
     if (strcmp(&name->namestr, "load") != 0 && strcmp(&name->namestr, "gather") != 0)
+        return 0;
+    // 'Four[f32]' over a generic alias is only a call until it is expanded
+    if (node->objfn->tag == FnCallTag)
+        genericAliasExpand(pstate, (FnCallNode**)&node->objfn);
+    // A generic alias without its arguments is a template, no type to look in
+    if (!isTypeNode(node->objfn)
+        || (isNameUseNode(node->objfn) && aliasDclGeneric(((NameUseNode*)node->objfn)->dclnode)))
+        return 0;
+    // An alias declared further down is checked by the check of its name
+    if (isNameUseNode(node->objfn))
+        inodeTypeCheckAny(pstate, &node->objfn);
+    if (itypeGetTypeDcl(node->objfn)->tag != VectorTag)
         return 0;
     if (!itypeTypeCheck(pstate, &node->objfn)) {
         node->vtype = errorType;
         return 1;
     }
     INode *vectype = itypeGetTypeDcl(node->objfn);
-    if (vectype->tag != VectorTag)
-        return 0;
     if (vectorIsMask(vectype)) {
         errorMsgNode((INode*)node, ErrorVectorSlice,
             "A mask has no `%s`: its lanes are bits, with no form in memory. Load the numbers, 'Vector[u8, %llu].load(s, at)', and compare them.",
