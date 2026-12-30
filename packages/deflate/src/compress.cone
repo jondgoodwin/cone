@@ -5,7 +5,8 @@
 // answers the compressed bytes a bounded piece at a time. The compressed
 // bytes are the same however the input was split: only the data decides them,
 // not the pieces it came in (the matcher waits for 262 bytes of look-ahead
-// before it decides a position, unless the input is finished).
+// before it decides a position, 520 at levels 5 and 6, unless the input is
+// finished).
 //
 // Levels (the same for every format):
 //   0  stored blocks of at most 65535 bytes (no compression)
@@ -14,9 +15,10 @@
 //      coded with the fixed Huffman code of RFC 1951 3.2.6, in one block
 //   2 to 9  the same chain with more candidates the higher the level
 //      (6, 32, 16, 32, 128, 256, 512, 768: miniz_oxide's counts), lazy
-//      matching from level 4 (below), every
-//      position a match covers entered in the chain, coded with a dynamic
-//      Huffman code per block of 32768 tokens (RFC 1951 3.2.7), the code
+//      matching at levels 4 and 7 to 9, the medium matcher at levels 5 and 6
+//      (both below), every position a match covers entered in the chain (at
+//      levels 5 and 6 only the last of a match over 256 long), coded with a
+//      dynamic Huffman code per block of 32768 tokens (RFC 1951 3.2.7), the code
 //      lengths built by the two-lightest merge of Huffman 1952 and limited
 //      to 15 bits (7 for the code-length code) by flattening the frequencies
 //      until they fit
@@ -24,11 +26,15 @@
 //
 // The matcher of levels 1 to 3 is the classic greedy one (zlib's deflate_fast
 // without the level tuning): at each position the longest match within a chain
-// of candidates, taken if it is 3 bytes or longer. Levels 4 to 9 match lazily,
-// as miniz_oxide does: a match of under 128 bytes is held back one position, and
-// if the next position has a longer match the byte here is a literal and the
-// longer match is taken (held in its turn). The window is the full 32 KiB.
-// It is neither as fast as zlib nor as small, but a stream any inflater reads.
+// of candidates, taken if it is 3 bytes or longer. Levels 4 and 7 to 9 match
+// lazily, as miniz_oxide does: a match of under 128 bytes is held back one
+// position, and if the next position has a longer match the byte here is a
+// literal and the longer match is taken (held in its turn). Levels 5 and 6, the
+// default among them, run zlib-rs's medium matcher: a match of 4 bytes or more
+// found at one position is taken, the next search is where it ends, and the
+// boundary between the two moves back when that leaves at most one byte of the
+// first. It searches far fewer positions than the lazy matcher. The window is
+// the full 32 KiB. The streams are ones any inflater reads.
 //
 // What a streaming deflater does not do, and the one-shot helpers do: a
 // stream whose compressed form is bigger than the data is not turned into
