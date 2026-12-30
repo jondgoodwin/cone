@@ -48,7 +48,7 @@ DOMAINS = [
    ("pbrmaterial", "What goes into a physically based material: its parameters, and textures of them baked from procedural noise."),
   ]),
   ("Animation and rigs", [
-   ("bonepose", "A skeleton as data, a pose of it, forward kinematics and two-bone inverse kinematics."),
+   ("bonepose", "A skeleton as data, a pose of it, baked motion, forward kinematics and two-bone inverse kinematics."),
    ("poseik", "Inverse kinematics, foot placement, look-at, hand reach, pose blending and a small animation state machine."),
    ("animlayers", "Layered animation on top of a base pose."),
    ("keyframetracks", "Property animation: keyframes with easing, grouped into clips, played with cross-fades, layers and events."),
