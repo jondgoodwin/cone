@@ -86,6 +86,50 @@ fn splitRun(fmt: Format, s: &Array[u8], split: usize, maxPull: usize, want: &Arr
   st == Status.Done && out.view() == want && inf.totalOut() == u64.from(want.len)
 }
 
+// Data for the deflater's cuts: runs from a four-letter alphabet (many short matches, and boundaries
+// between them to move) and copies of earlier bytes, 4 to 300 long (matches up to the longest)
+fn mixedData(n: usize) List[u8] {
+  var d = List[u8].withCapacity(n + 400usize);
+  var s = 192837465u64;
+  while d.len() < n {
+    s = s * 6364136223846793005u64 + 1442695040888963407u64;
+    if d.len() > 300usize && (s >> 63u64) == 0u64 {
+      let len = 4usize + usize.from((s >> 30u64) % 300u64);
+      let from = usize.from((s >> 12u64) % u64.from(d.len()));
+      var k = 0usize;
+      while k < len { d.push(*d[from + k]); k += 1usize; }
+    } else {
+      let len = 1usize + usize.from((s >> 30u64) % 40u64);
+      var k = 0usize;
+      while k < len {
+        s = s * 6364136223846793005u64 + 1442695040888963407u64;
+        d.push(u8.from(97u64 + ((s >> 40u64) % 4u64)));
+        k += 1usize;
+      }
+    }
+  }
+  d.truncate(n);
+  d
+}
+
+// A level-6 deflater given 'd' as [0, first) and then pieces of 'step' bytes, pulled after each
+fn fedIn(d: &Array[u8], windowBits: u32, first: usize, step: usize) List[u8] {
+  var def = Deflater.makeWindow(Format.Raw, 6, windowBits);
+  var out = List[u8]();
+  var pos = 0usize;
+  var next = first;
+  while pos < d.len {
+    let e = if d.len - pos > next {pos + next} else {d.len};
+    def.feed(&d[pos ..< e]);
+    pos = e;
+    next = step;
+    pullN(&uni def, &uni out, 2000000usize);
+  }
+  def.finish();
+  pullN(&uni def, &uni out, 2000000usize);
+  out
+}
+
 // Every split of 's', and one byte at a time
 fn everySplit(fmt: Format, s: &Array[u8], want: &Array[u8], label: &str) {
   var bad = 0usize;
@@ -256,6 +300,43 @@ fn main() i32 {
     again.finish();
     pullN(&uni again, &uni whole, 100000usize);
     expectInt(i64.from(whole.len()), i64.from(total + 2usize), "the pieces total the stream (less the 2 header bytes pulled first)");
+  }
+
+  // The deflater's input split anywhere writes the same bytes (level 6, the default)
+  {
+    let d = mixedData(3000usize);
+    let whole = rawDeflate(d.view(), 6);
+    var bad = 0usize;
+    var at = 1usize;
+    while at < d.len() {
+      if fedIn(d.view(), 15u32, at, d.len()).view() != whole.view() { bad += 1usize; }
+      at += 1usize;
+    }
+    expectInt(i64.from(bad), 0i64, "level 6: two pieces split at every offset write the whole input's bytes");
+    expect(fedIn(d.view(), 15u32, 1usize, 1usize).view() == whole.view(), "level 6: one byte at a time writes the whole input's bytes");
+    var used = 0usize;
+    var back = false;
+    match inflate(whole.view(), 0usize, 0usize, &uni used) {
+      case let Ok(b) { back = b.view() == d.view(); }
+      case let Err(e) { back = false; }
+    }
+    expect(back, "level 6: the split stream reads back to the data");
+    // Golden: raw level 6 of mixedData(3000), decoded by Python's zlib to the data
+    expectUInt(u64.from(crc32(whole.view())), 0xfca3b56fu64, "golden: mixedData(3000), raw level 6");
+  }
+  // The same with a 512-byte window, where a deflater fed in pieces slides its input many times
+  {
+    let d = mixedData(60000usize);
+    let whole = fedIn(d.view(), 9u32, d.len(), d.len());
+    expect(fedIn(d.view(), 9u32, 97usize, 97usize).view() == whole.view(), "level 6, 512-byte window: 97 bytes at a time writes the whole input's bytes");
+    expect(fedIn(d.view(), 9u32, 1usize, 521usize).view() == whole.view(), "level 6, 512-byte window: 521 bytes at a time writes the whole input's bytes");
+    var used = 0usize;
+    var back = false;
+    match inflate(whole.view(), 0usize, 0usize, &uni used) {
+      case let Ok(b) { back = b.view() == d.view(); }
+      case let Err(e) { back = false; }
+    }
+    expect(back, "level 6, 512-byte window: reads back to the data");
   }
   done()
 }

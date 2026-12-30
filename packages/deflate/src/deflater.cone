@@ -10,6 +10,10 @@ fn fixedFlushTokens() usize { 8192usize }
 // the hash of the last position it enters (262 is enough)
 fn lookAhead() i64 { 262i64 }
 
+// The same for the medium matcher, which also searches where the match it is
+// about to write ends (up to 258 bytes on): two longest matches and four
+fn mediumAhead() i64 { 520i64 }
+
 // The level a deflater runs at: 0 stores, 1 to 9 are themselves (1 the
 // fastest, 9 the smallest), a negative number is zlib's default, 6, and
 // anything above 9 is 9
@@ -17,6 +21,19 @@ fn levelOf(level: i32) i32 {
   if level < 0 { return 6; }
   if level > 9 { return 9; }
   level
+}
+
+// The three matchers, and which of them a level runs
+enum Matcher {
+  Greedy;
+  Medium;
+  Lazy;
+}
+
+fn matcherOf(level: i32) Matcher {
+  if level <= 3 { return Matcher.Greedy; }
+  if level == 5 || level == 6 { return Matcher.Medium; }
+  Matcher.Lazy
 }
 
 // Candidate positions the matcher looks at for one position, by level: the
@@ -32,6 +49,13 @@ fn chainLimitOf(level: i32) usize {
   if level == 7 { return 256usize; }
   if level == 8 { return 512usize; }
   768usize
+}
+
+// The length that ends a medium matcher's walk, by level: zlib's nice length (32 at level 5,
+// 128 at level 6). The greedy and lazy matchers' walks end at 128
+fn niceOf(level: i32) usize {
+  if level == 5 { return 32usize; }
+  128usize
 }
 
 // The length (at most 258) of the common run of the bytes at 'ci' and 'ib' (ci < ib) in the
@@ -73,13 +97,16 @@ fn enterRun(bp: *u8, hp: *u32, prev: *u16, wm: usize, n: usize, p0: i64, pb0: us
   var p = p0;
   var pb = pb0;
   if p < end && pb + 4usize <= n {
+    // The byte past the last position to enter: one test a position, not two
+    var stop = n - 3usize;
+    if usize.from(end - p) < stop - pb { stop = pb + usize.from(end - p); }
     while true {
       let h = hash4p(bp, pb, wm);
       trust mem.writeRaw(prev + usize.from(p & i64.from(wm)), linkOf(mem.readRaw[u32](hp + h), p, wm));
       trust mem.writeRaw(hp + h, headOf(p));
       p += 1i64;
       pb += 1usize;
-      if p >= end || pb + 4usize > n { break; }
+      if pb >= stop { break; }
     }
   }
 }
@@ -158,7 +185,7 @@ fn lzScan(buf: &Array[u8], base: i64, cur: &uni i64, head: &uni List[u32], prev:
           if l > 0usize { bestLen = l; bestDist = ib - ci; }
         }
       } else if dist0 > 0i64 && chainLimit > 0usize {
-        let r = chainWalk(bp, prev, wm, ib - usize.from(dist0), usize.from((i - dist0) & i64.from(wm)), ib, n, chainLimit, 0usize);
+        let r = chainWalk(bp, prev, wm, ib - usize.from(dist0), usize.from((i - dist0) & i64.from(wm)), ib, n, chainLimit, 0usize, 128usize);
         bestLen = usize.from(r >> 32u64);
         bestDist = usize.from(r & 0xFFFFFFFFu64);
       }
@@ -184,14 +211,14 @@ fn lzScan(buf: &Array[u8], base: i64, cur: &uni i64, head: &uni List[u32], prev:
   more
 }
 
-// The chain walk of the lazy matcher, in a function of its own so its few values stay in
-// registers: from the candidate at 'ci' (its 'prev' slot is 'slot'), at most 'left' candidates,
-// the best match longer than 'bestLen' for the bytes at 'ib'. Answers the best length << 32 |
-// its distance (distance 0 when none beat 'bestLen', the length then 'bestLen'). The chain is
-// walked by position, not by distance, so a step is one 'prev' load and two subtractions; the
-// first two bytes here and the pair ending at bestLen are constants until bestLen grows.
-fn chainWalk(bp: *u8, prev: *u16, wm: usize, ci0: usize, slot0: usize, ib: usize, n: usize, left0: usize, best0: usize) u64 {
-  var ci = ci0;
+// The chain walk of the three matchers, in a function of its own so its few values stay in
+// registers: from the candidate at 'ci0' (its 'prev' slot is 'slot0'), at most 'left0' candidates,
+// the best match longer than 'best0' for the bytes at 'ib'; a match of 'nice' bytes ends it.
+// Answers the best length << 32 | its distance (distance 0 when none beat 'best0', the length
+// then 'best0'). The chain is walked by position, not by distance, so a step is one 'prev' load
+// and two subtractions; the first two bytes here and the pair ending at the best length are
+// constants until that grows.
+fn chainWalk(bp: *u8, prev: *u16, wm: usize, ci0: usize, slot0: usize, ib: usize, n: usize, left0: usize, best0: usize, nice: usize) u64 {
   var slot = slot0;
   var left = left0;
   var bestLen = best0;
@@ -199,7 +226,12 @@ fn chainWalk(bp: *u8, prev: *u16, wm: usize, ci0: usize, slot0: usize, ib: usize
   var off = if bestLen > 0usize {bestLen - 1usize} else {0usize};
   let first = loadU16(bp + ib);
   var tail = loadU16(bp + (ib + off));
+  // The farthest back a candidate may lie: the window's edge, or the buffer's start. The candidate
+  // is 'low + room', so one test of a step ends the walk there
+  let low = if ib > wm + 1usize {ib - (wm + 1usize)} else {0usize};
+  var room = ci0 - low;
   while true {
+    let ci = low + room;
     // Only a candidate that agrees at bestLen can beat bestLen
     // Bounds of the raw reads: as in 'lzScan'; with bestLen 0 the two bytes tested are the first two
     if loadU16(bp + (ci + off)) == tail && loadU16(bp + ci) == first {
@@ -207,7 +239,7 @@ fn chainWalk(bp: *u8, prev: *u16, wm: usize, ci0: usize, slot0: usize, ib: usize
       if l > bestLen {
         bestLen = l;
         bestDist = ib - ci;
-        if l >= 128usize || ib + bestLen >= n { break; }
+        if l >= nice || ib + bestLen >= n { break; }
         off = bestLen - 1usize;
         tail = loadU16(bp + (ib + off));
       }
@@ -215,16 +247,15 @@ fn chainWalk(bp: *u8, prev: *u16, wm: usize, ci0: usize, slot0: usize, ib: usize
     left -= 1usize;
     if left == 0usize { break; }
     let dl = usize.from(trust mem.readRaw[u16](prev + slot));
-    if dl == 0usize { break; }
-    // dist > the window's size: its edge
-    if ib + dl > ci + wm + 1usize { break; }
-    ci -= dl;
-    slot = (slot + 65536usize - dl) & wm;
+    // The end of the chain (0, which wraps to the largest) or past the edge
+    if dl - 1usize >= room { break; }
+    room -= dl;
+    slot = (slot - dl) & wm;
   }
   (u64.from(bestLen) << 32u64) | u64.from(bestDist)
 }
 
-// The lazy matcher of levels 4 to 9, after miniz_oxide's compress_normal. Where
+// The lazy matcher of levels 4 and 7 to 9, after miniz_oxide's compress_normal. Where
 // 'lzScan' takes the match it finds, this one holds a match of under 128 bytes
 // back for one position: if the next position has a longer match, the byte
 // here goes out as a literal and the longer match is held in its turn;
@@ -275,7 +306,7 @@ fn lzScanLazy(buf: &Array[u8], base: i64, cur: &uni i64, head: &uni List[u32], p
       // The candidates left to try; none when the data already ends at the held match's length
       var left = if ib + bestLen < n {limit} else {0usize};
       if dist0 > 0i64 && left > 0usize {
-        let r = chainWalk(bp, prev, wm, ib - usize.from(dist0), usize.from((i - dist0) & i64.from(wm)), ib, n, left, bestLen);
+        let r = chainWalk(bp, prev, wm, ib - usize.from(dist0), usize.from((i - dist0) & i64.from(wm)), ib, n, left, bestLen, 128usize);
         bestLen = usize.from(r >> 32u64);
         bestDist = usize.from(r & 0xFFFFFFFFu64);
       }
@@ -321,6 +352,150 @@ fn lzScanLazy(buf: &Array[u8], base: i64, cur: &uni i64, head: &uni List[u32], p
         c = i + 1i64;
       }
     }
+  }
+  *cur = c;
+  *savedLen = sl;
+  *savedDist = sd;
+  *ntok = nt;
+  more
+}
+
+// The medium matcher of levels 5 and 6, after deflate_medium of zlib-rs 0.6.9
+// (deflate/algorithm/medium.rs), itself zlib-ng's medium.c (Copyright (C) 2013
+// Intel Corporation, Arjan van de Ven), rewritten in Cone and altered. Both are
+// under the zlib licence:
+//
+//   (C) 2024 Trifecta Tech Foundation
+//   This software is provided 'as-is', without any express or implied warranty.
+//   In no event will the authors be held liable for any damages arising from the
+//   use of this software. Permission is granted to anyone to use this software
+//   for any purpose, including commercial applications, and to alter it and
+//   redistribute it freely, subject to the following restrictions:
+//   1. The origin of this software must not be misrepresented; you must not
+//      claim that you wrote the original software. If you use this software in
+//      a product, an acknowledgment in the product documentation would be
+//      appreciated but is not required.
+//   2. Altered source versions must be plainly marked as such, and must not be
+//      misrepresented as being the original software.
+//   3. This notice may not be removed or altered from any source distribution.
+//
+// It searches at one position, takes that match, and searches next where the
+// match ends, not at every position. When the second match can be extended
+// backwards until at most one byte of the first is left, the boundary moves
+// ('fizzleBack'). A match under four bytes is a literal. The longest chain
+// ('chainLimitOf': 32 at level 5, 128 at level 6) and the length that ends a walk
+// ('niceOf') are zlib's for the level; zlib's good length has no part in this
+// matcher. A match of up to 256 bytes (zlib's 16 times its max_lazy, at both
+// levels) enters every position it covers, a longer one its last.
+
+// One search: position 'i' (the byte at 'ib') is entered in the chains, and the
+// answer is the length << 32 | distance of the longest match of four bytes or
+// more, or 1 << 32 for none
+fn mediumSearch(bp: *u8, hp: *u32, prev: *u16, wm: usize, n: usize, i: i64, ib: usize, chainLimit: usize, nice: usize) u64 inline {
+  var found = 1u64 << 32u64;
+  // Bounds: the hash and chainWalk's reads want ib + 4 <= n
+  if ib + 4usize <= n {
+    let h = hash4p(bp, ib, wm);
+    let hv = trust mem.readRaw[u32](hp + h);
+    let dist0 = distOf(hv, i, wm);
+    if dist0 > 0i64 {
+      // Started as if 3 bytes were matched: only a candidate that agrees on the first four is measured
+      let r = chainWalk(bp, prev, wm, ib - usize.from(dist0), usize.from((i - dist0) & i64.from(wm)), ib, n, chainLimit, 3usize, nice);
+      if (r & 0xFFFFFFFFu64) != 0u64 { found = r; }
+    }
+    trust mem.writeRaw(prev + usize.from(i & i64.from(wm)), linkOf(hv, i, wm));
+    trust mem.writeRaw(hp + h, headOf(i));
+  }
+  found
+}
+
+// How far the start of the next match (at ib + len, its source 'dist' back) can
+// move left into the match of 'len' at 'ib', if that leaves at most one byte of
+// it; else 0. The next match stops at 256. Its source goes no farther back than
+// the window behind 'ib' (all of which a slide keeps, so a slide changes nothing)
+fn fizzleBack(bp: *u8, wm: usize, ib: usize, len: usize, nextLen: usize, dist: usize) usize {
+  let low = if ib > wm + 1usize {ib - (wm + 1usize)} else {0usize};
+  let at = ib + len;
+  // The source: at least 'low', since dist <= wm + 1
+  let src = at - dist;
+  // Bounds of the raw reads: low <= src - k - 1 and src < at < n
+  if len - 1usize > src - low { return 0usize; }
+  // The farthest byte that has to agree, tried first
+  if trust mem.readRaw[u8](bp + (src + 1usize - len)) != trust mem.readRaw[u8](bp + (at + 1usize - len)) { return 0usize; }
+  var k = 0usize;
+  while k < len && nextLen + k < 256usize && src - k > low && trust mem.readRaw[u8](bp + (src - k - 1usize)) == trust mem.readRaw[u8](bp + (at - k - 1usize)) {
+    k += 1usize;
+  }
+  if len - k <= 1usize {k} else {0usize}
+}
+
+// The matcher of levels 5 and 6 (see above). '*savedLen' and '*savedDist' are the next
+// match, found already at 'cur' (savedLen 0 for none): savedLen is its length
+// (1 for a literal) plus 65536 times the number of positions after its start
+// that are in the chains already, which a moved boundary leaves. Otherwise as
+// 'lzScan', but with 'final' false it waits for 'mediumAhead()' bytes.
+fn lzScanMedium(buf: &Array[u8], base: i64, cur: &uni i64, head: &uni List[u32], prev: *u16, wm: usize, tokens: &uni List[u32],
+  ntok: &uni usize, chainLimit: usize, savedLen: &uni usize, savedDist: &uni usize, maxTokens: usize, final: bool, nice: usize) bool {
+  let n = buf.len;
+  let bp = buf as *u8;
+  let hp = head.view() as *u32;
+  let endPos = base + i64.from(n);
+  var c = *cur;
+  var sl = *savedLen;
+  var sd = *savedDist;
+  var nt = *ntok;
+  var tlen = tokens.len();
+  var tp = tokens.view() as *u32;
+  var more = false;
+  while c < endPos {
+    if !final && endPos - c < mediumAhead() { break; }
+    if nt >= maxTokens { more = true; break; }
+    if nt + 2usize > tlen {
+      tokenRoom(tokens, nt, maxTokens);
+      tlen = tokens.len();
+      tp = tokens.view() as *u32;
+    }
+    let i = c;
+    let ib = usize.from(i - base);
+    // The match at i: the one found last time, or a search
+    var len = sl & 0xFFFFusize;
+    var dist = sd;
+    let entered = sl >> 16usize;
+    if sl == 0usize {
+      let r = mediumSearch(bp, hp, prev, wm, n, i, ib, chainLimit, nice);
+      len = usize.from(r >> 32u64);
+      dist = usize.from(r & 0xFFFFFFFFu64);
+    }
+    sl = 0usize;
+    // Enter the positions it covers that are not in the chains yet, before the next search
+    if len >= 4usize {
+      let skip = if len <= 256usize {1usize + entered} else {len - 1usize};
+      enterRun(bp, hp, prev, wm, n, i + i64.from(skip), ib + skip, i + i64.from(len));
+    }
+    // Look one match ahead, except near the end of the input, as zlib does. i + len < endPos here
+    if endPos - i > lookAhead() {
+      let r = mediumSearch(bp, hp, prev, wm, n, i + i64.from(len), ib + len, chainLimit, nice);
+      var nextLen = usize.from(r >> 32u64);
+      let nextDist = usize.from(r & 0xFFFFFFFFu64);
+      var moved = 0usize;
+      if nextLen >= 4usize && len > 1usize {
+        moved = fizzleBack(bp, wm, ib, len, nextLen, nextDist);
+        len -= moved;
+        nextLen += moved;
+      }
+      sl = nextLen + (moved << 16usize);
+      sd = nextDist;
+    }
+    // Write the match at i: a match, a literal, or nothing (all of it moved into the next).
+    // Room for two tokens was made above
+    if len >= 4usize {
+      trust mem.writeRaw(tp + nt, 0x80000000u32 | (u32.from(len) << 16u32) | u32.from(dist));
+      nt += 1usize;
+    } else if len == 1usize {
+      trust mem.writeRaw(tp + nt, u32.from(mem.readRaw[u8](bp + ib)));
+      nt += 1usize;
+    }
+    c = i + i64.from(len);
   }
   *cur = c;
   *savedLen = sl;
@@ -452,8 +627,9 @@ pub struct Deflater {
   // The matcher's tokens: a sized buffer, of which the first 'ntok' are in use
   tokens: List[u32];
   ntok: usize;
-  // Levels 4 to 9: the lazy matcher's held match, found at position cur - 1
-  // (length 0 for none) and not yet written
+  // Levels 4 to 9, the match held between calls and not yet written (savedLen 0
+  // for none): the lazy matcher's (levels 4 and 7 to 9) was found at cur - 1;
+  // the medium matcher's (levels 5 and 6) is at cur (see lzScanMedium)
   savedLen: usize;
   savedDist: usize;
   // The output not yet delivered: bw.out holds it, in pool buffers. A streaming
@@ -482,6 +658,11 @@ pub struct Deflater {
   /// A deflater for `format` at `level` (0 stored; 1 fixed Huffman and the
   /// fewest candidates; 2 to 9 dynamic Huffman and more candidates the higher;
   /// a negative level is the default, 6, and above 9 is 9).
+  ///
+  /// Levels 1 to 3 take the longest match at each position. Levels 4 and 7 to 9
+  /// look for a longer one at the next position before taking it, so they write
+  /// less and take longer. Levels 5 and 6 search next where the match ends, which
+  /// takes far less time than searching at every position.
   ///
   /// A gzip stream gets
   /// a plain header (no time, no name, system 255) unless `setGzipHeader` is
@@ -641,7 +822,11 @@ pub struct Deflater {
     if level == 0 { return self.stepStored(); }
     var full = false;
     let pp = prev.view() as *u16;
-    full = if level >= 4 {
+    let matcher = matcherOf(level);
+    full = if matcher == Matcher.Medium {
+      lzScanMedium(buf.view(), base, &uni cur, &uni head, pp, wm, &uni tokens, &uni ntok, chainLimitOf(level), &uni savedLen, &uni savedDist,
+        blockTokens(), finishing, niceOf(level))
+    } else if matcher == Matcher.Lazy {
       lzScanLazy(buf.view(), base, &uni cur, &uni head, pp, wm, &uni tokens, &uni ntok, chainLimitOf(level), &uni savedLen, &uni savedDist,
         blockTokens(), finishing)
     } else {
@@ -676,7 +861,11 @@ pub struct Deflater {
     while !done && !failed {
       var full = false;
       let pp = prev.view() as *u16;
-      full = if level >= 4 {
+      let matcher = matcherOf(level);
+      full = if matcher == Matcher.Medium {
+        lzScanMedium(data, base, &uni cur, &uni head, pp, wm, &uni tokens, &uni ntok, chainLimitOf(level), &uni savedLen, &uni savedDist,
+          blockTokens(), true, niceOf(level))
+      } else if matcher == Matcher.Lazy {
         lzScanLazy(data, base, &uni cur, &uni head, pp, wm, &uni tokens, &uni ntok, chainLimitOf(level), &uni savedLen, &uni savedDist,
           blockTokens(), true)
       } else {

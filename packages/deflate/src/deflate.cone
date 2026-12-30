@@ -63,7 +63,8 @@
 //! `expected` is the output size if known (0 if not): it reserves room and is also the most output
 //! allowed (0 allows 1 GiB), so a stream that claims to be small and is not is refused as
 //! TooLarge. `level` is 0 to 9: 0 stores, 1 is the fastest and 9 the smallest; a negative level is
-//! the default, 6, and a level over 9 acts as 9.
+//! the default, 6, and a level over 9 acts as 9. Levels 1 to 3 match greedily, 4 and 7 to 9 lazily,
+//! and 5 and 6 with zlib-rs's medium matcher.
 //!
 //! Streaming:
 //!
@@ -134,7 +135,7 @@
 //!   bytes a 64 KiB block and the framing.
 //! - Deflating, levels 0 to 9, as zlib and miniz_oxide number them: 0 stores, in blocks of 65535;
 //!   1 is the fastest, coded with the fixed Huffman code in one block; 2 to 9 use a dynamic
-//!   Huffman code per block of 32768 tokens, slower and smaller the higher. The window is 32 KiB
+//!   Huffman code per block of 32768 tokens, more candidates the higher. The window is 32 KiB
 //!   (`makeWindow` takes 9 to 15 bits; the output of a smaller window is larger, and any inflater
 //!   reads it). A block's type is not chosen by cost (zlib picks the smallest of stored, fixed and
 //!   dynamic per block).
@@ -179,14 +180,12 @@
 //! text (words, repeated phrases and short runs of noise), compress time only, release builds, a
 //! 13th-gen Core i7-13700HX with the machine 40 to 60 per cent busy. Each line is the level,
 //! Cone's time, miniz's time, and the compressed size as a share of the input, Cone's then
-//! miniz's:
+//! miniz's (levels 5 and 6, which run the medium matcher, are not in it):
 //!
 //! - level 1: 994 ms, 401 ms, 33.80 %, 34.11 %
 //! - level 2: 2420 ms, 632 ms, 26.39 %, 26.75 %
 //! - level 3: 3626 ms, 1204 ms, 26.07 %, 26.05 %
 //! - level 4: 2658 ms, 1181 ms, 25.96 %, 26.02 %
-//! - level 5: 3262 ms, 1528 ms, 25.92 %, 25.96 %
-//! - level 6: 4065 ms, 2178 ms, 25.89 %, 25.90 %
 //! - level 7: 3967 ms, 2295 ms, 25.89 %, 25.90 %
 //! - level 8: 4266 ms, 2358 ms, 25.89 %, 25.90 %
 //! - level 9: 3913 ms, 2072 ms, 25.89 %, 25.90 %
@@ -194,8 +193,9 @@
 //! Inflating runs at 60 to 120 per cent of zlib's speed (measured earlier on small files of this
 //! repository) and the Adler-32 at 3.8 GB/s (zlib's: 2.4 to 3.2). The CRC-32 folds by carry-less
 //! multiply where the processor has it, and takes sixteen bytes a step by table elsewhere.
-//! `examples/bench.cone` times a file at levels 1, 6 and 9. Apart from the checksums, nothing here
-//! has been tuned for speed past the shape of the algorithms.
+//! `examples/bench.cone` times a file at levels 1, 6 and 9. Apart from the checksums, the medium
+//! matcher of levels 5 and 6 and the chain walk the levels share, nothing here has been tuned for
+//! speed past the shape of the algorithms.
 
 // Implementation notes (how the package is written; the guide above says what it does).
 //
@@ -227,26 +227,33 @@
 //   bytes 128 a step with VPCLMULQDQ and AVX2, or from 2048 bytes 256 a step with AVX-512 too.
 // - Deflating: level 1 is LZ77 with a hash chain of four-byte strings (32768 buckets of the 15
 //   top bits of a multiplicative hash of the four bytes), one candidate a position, a match entering only
-//   its first position in the chain (as miniz's level 1 does). 2 to 9 are the same matcher, every
+//   its first position in the chain (as miniz's level 1 does). 2 to 9 use the same chains, every
 //   position a match covers entered in the chain, and these candidates a position: 6, 32, 16, 32,
 //   128, 256, 512, 768 (miniz_oxide's NUM_PROBES for its levels 2 to 9; a probe here is one chain
 //   step, miniz's counts groups of up to three). The dynamic code's lengths come from Huffman's
 //   merge of the two lightest, limited to 15 bits (7 for the code-length code) by halving the
 //   frequencies until they fit, run-length coded with symbols 16, 17 and 18. Levels 1 to 3 match
 //   greedily (zlib's deflate_fast without its tuning): the longest match in the chain, taken if 3
-//   or more. Levels 4 to 9 match lazily, as miniz's compress_normal does: a match of under 128
+//   or more. Levels 4 and 7 to 9 match lazily, as miniz's compress_normal does: a match of under 128
 //   bytes is held back one position, and if the next position has a longer match the byte here is
 //   written as a literal and the longer one is held in its turn (so a run of improving matches
-//   costs a literal each); a match of 128 or more is taken at once. While a held match is 32 or
+//   costs a literal each); a match of 128 or more is taken at once. While a held match is 8 or
 //   more long the search for a longer one at the next position looks at a quarter of the
 //   candidates (miniz's second probe count), and a match of 3 bytes more than 8192 away is
 //   dropped (miniz's far_and_small; only the lazy levels do it, so levels 1 to 3 are as they
 //   were). No chain limit shrinks after a good match, as zlib's does. A negative level is zlib's
 //   default, 6 (before levels 3 to 9 existed, the default was 2, and any level over 2 acted as
 //   2).
+// - Levels 5 and 6 run zlib-rs's medium matcher (zlib-ng's medium.c), not miniz's lazy one, as it
+//   searches far fewer positions: a match at one position, the next where it ends, and the
+//   boundary between them moved back when that leaves at most one byte of the first. Their longest
+//   chain and nice length are zlib's (32 and 32 at level 5, 128 and 128 at 6), so level 5 can
+//   write slightly more than level 4 does. Level 4 stays lazy: the medium matcher made a drawing
+//   5 % larger there.
 // - The compressed bytes are fixed by the data and the level: the matcher waits for 262 bytes of
 //   look-ahead before it decides a position (258 for the longest match, 3 for the hash of the
-//   last position a match covers) unless the input is finished, so cutting the input differently
+//   last position a match covers) unless the input is finished, and the medium matcher for 520
+//   (it also searches where its match ends, up to 258 bytes on), so cutting the input differently
 //   changes nothing (a test cuts it five ways at every size and shape and compares).
 // - No global and no thread-local. The constant tables of RFC 1951 (lengths, distances,
 //   code-length order: the arrays in tables.cone) are the ones imagedecode had; the CRC
@@ -264,13 +271,12 @@
 // box.) The scripts that make test data (imagedecode's and this package's tests/data/*.py) use
 // Python's zlib, as an oracle that no test runs.
 //
-// SPEED. The probe counts and the lazy matching are miniz's, so the sizes match closely (levels 4
-// to 9 are 0.01 to 0.06 points smaller, as a probe here is one chain step where miniz's is up to
-// three); the time is the byte-at-a-time compare and the bit writer. Both matchers skip a
-// candidate without a compare when it differs from the best so far at that length's offset (the
-// greedy one, levels 1 to 3, also checks the byte before it and the first two: miniz's quick
+// SPEED. The probe counts and the lazy matching are miniz's, so the lazy levels' sizes match
+// closely (levels 4 and 7 to 9 are 0.01 to 0.06 points smaller, as a probe here is one chain step
+// where miniz's is up to three). The matchers skip a candidate without a compare unless it agrees
+// in its first two bytes and in the two that end one past the best length so far (miniz's quick
 // reject; the output is the same). On this text the chain seldom fills the longer limits, so
-// levels 6 to 9 cost about the same. Before the levels were numbered this way, level 1 probed 16
+// levels 7 to 9 cost about the same. Before the levels were numbered this way, level 1 probed 16
 // candidates and entered every position of a match (29.7 % of the input, 2.7 s) and level 2, the
 // default, probed 48 (26.1 %, 4.8 s). The benchmark's Cone side feeds the Deflater 1 MiB at a
 // time, with one swapped run per side and the generator's 0.31 s taken off.
