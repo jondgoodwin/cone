@@ -319,8 +319,12 @@ float3 mapNormal(float3 n, float3 world, float2 uv) {
     return normalize(t * (k * tn.x) + b * (k * tn.y) + n * tn.z);
 }
 
-[shader("fragment")]
-float4 fragmentMain(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target {
+// fragmentMain's work. 'glowPicture' is what the emissive picture shows here,
+// white for a material that has none: fragmentMain passes white and so has no
+// lookup in its program, and fragmentGlow samples the picture. The lookup costs
+// GPU time in every fragment when it is merely compiled in, skipped or not, so
+// the two are separate programs.
+float4 shadeBase(VertexOutput input, bool front, float3 glowPicture) {
     fadeClip(input.fade, input.position.xy);
     // The back face of a two-sided material (the only one the pipelines let
     // through; a single-sided material culls it) is lit by the normal flipped,
@@ -490,7 +494,7 @@ float4 fragmentMain(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target
     // What it gives off: radiance, not lit, so not divided by pi; its picture
     // (white when there is none) says where, and the draw's tint multiplies it
     // as it does the base
-    float3 emitted = material.emissive.rgb * emissiveTexture.Sample(baseSampler, input.uv).rgb * input.tint.rgb;
+    float3 emitted = material.emissive.rgb * glowPicture * input.tint.rgb;
     float3 color = direct + ambient + emitted;
     if (material.foliage.x > 0.0) {
         // Backlit translucency, the two-sided foliage model of Barré-Brisebois
@@ -555,6 +559,17 @@ float4 backgroundFragment(SkyOutput input) : SV_Target {
     float4 far = mul(frame.inverseViewProjection, float4(ndc, 1.0, 1.0));
     float3 dir = far.xyz / far.w - frame.cameraPosition.xyz;
     return float4(skyRadiance(dir, envParams.sky, true) * frame.exposure.x, 1.0);
+}
+
+// The physically based material with no emissive picture, and with one
+[shader("fragment")]
+float4 fragmentMain(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target {
+    return shadeBase(input, front, float3(1.0, 1.0, 1.0));
+}
+
+[shader("fragment")]
+float4 fragmentGlow(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target {
+    return shadeBase(input, front, emissiveTexture.Sample(baseSampler, input.uv).rgb);
 }
 
 #ifdef PBR_EXTENDED
@@ -694,8 +709,7 @@ RtRecord rtSelfRecord(float4 base, float roughness, bool thinFilm) {
 }
 #endif
 
-[shader("fragment")]
-float4 fragmentExtended(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target {
+float4 shadeExtended(VertexOutput input, bool front, float3 glowPicture) {
     fadeClip(input.fade, input.position.xy);
     // Derivatives first, while every fragment of the quad is still here
     float curvature = min(length(fwidth(normalize(input.normal))) / max(length(fwidth(input.world)), 1e-6), 4000.0);
@@ -921,7 +935,7 @@ float4 fragmentExtended(VertexOutput input, bool front : SV_IsFrontFace) : SV_Ta
     }
     float3 ambient = (envBase + envCoat + envSheen) * occlusion;
 
-    float3 emitted = material.emissive.rgb * emissiveTexture.Sample(baseSampler, input.uv).rgb * input.tint.rgb;
+    float3 emitted = material.emissive.rgb * glowPicture * input.tint.rgb;
     float3 color = direct + ambient + emitted;
     if (material.foliage.x > 0.0 && !isGlass) {
         float back = saturate(dot(-n, l));
@@ -1013,6 +1027,18 @@ float4 fragmentExtended(VertexOutput input, bool front : SV_IsFrontFace) : SV_Ta
         color = color - (directDiffuse + envDiffuse) * (1.0 - base.a);
     }
     return float4(color * frame.exposure.x, outAlpha);
+}
+
+// The extended material with no emissive picture, and with one, as
+// fragmentMain and fragmentGlow
+[shader("fragment")]
+float4 fragmentExtended(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target {
+    return shadeExtended(input, front, float3(1.0, 1.0, 1.0));
+}
+
+[shader("fragment")]
+float4 fragmentExtendedGlow(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target {
+    return shadeExtended(input, front, emissiveTexture.Sample(baseSampler, input.uv).rgb);
 }
 
 #endif
