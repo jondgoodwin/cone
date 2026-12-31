@@ -438,6 +438,95 @@ const BOUND_PBRX_BLEND_TWO = 25u32;
 const BOUND_PBRX_SKINNED_BLEND_TWO = 26u32;
 const BOUND_PBRX_TANGENT_TWO = 27u32;
 const BOUND_PBRX_GLASS_TWO = 28u32;
+// Added to a physically based code for a material with an emissive picture: the same pipeline, its fragment stage
+// the one that samples the picture
+const BOUND_GLOW = 32u32;
+
+// A pipeline that draws materials with an emissive picture, under the code a draw is bound to it by
+struct KeyedPipeline {
+  pub code: u32;
+  pub pipeline: RenderPipeline;
+}
+
+// The physically based pipeline a draw is bound to by `code` (BOUND_PBR... and BOUND_PBRX..., plus BOUND_GLOW for a
+// material with an emissive picture): its vertex stage and buffers, culling, depth and blending all follow from the
+// code. `layout` and `shader` are the base material's or the extended one's, as the code is; `traced`, the latter
+// made over a ray-traced scene.
+fn physicalPipeline(device: &uni Device, layout: &PipelineLayout, shader: &ShaderModule, colorFormat: u32,
+    depthFormat: u32, code: u32, traced: bool) RenderPipeline {
+  let glow = code >= BOUND_GLOW;
+  var kind = if glow { code - BOUND_GLOW } else { code };
+  let extended = (kind >= BOUND_PBRX && kind <= BOUND_PBRX_GLASS) || kind >= BOUND_PBRX_TWO;
+  let two = kind >= BOUND_PBR_TWO;
+  // The one-sided code of the same pipeline
+  if kind >= BOUND_PBRX_TWO { kind = kind - (BOUND_PBRX_TWO - BOUND_PBRX); }
+  else if kind == BOUND_PBR_TWO { kind = BOUND_PBR; }
+  else if kind == BOUND_PBR_SWAY_TWO { kind = BOUND_PBR_SWAY; }
+  else if kind == BOUND_PBR_SKINNED_TWO { kind = BOUND_PBR_SKINNED; }
+  else if kind == BOUND_PBR_BLEND_TWO { kind = BOUND_PBR_BLEND; }
+  else if kind == BOUND_PBR_SKINNED_BLEND_TWO { kind = BOUND_PBR_SKINNED_BLEND; }
+  let skinned = kind == BOUND_PBR_SKINNED || kind == BOUND_PBR_SKINNED_BLEND || kind == BOUND_PBRX_SKINNED
+    || kind == BOUND_PBRX_SKINNED_BLEND;
+  let sway = kind == BOUND_PBR_SWAY;
+  let tangent = kind == BOUND_PBRX_TANGENT;
+  let glass = kind == BOUND_PBRX_GLASS;
+  let blend = kind == BOUND_PBR_BLEND || kind == BOUND_PBR_SKINNED_BLEND || kind == BOUND_PBRX_BLEND
+    || kind == BOUND_PBRX_SKINNED_BLEND || glass;
+
+  let positionAttr = [VertexAttribute(VERTEX_FORMAT_FLOAT32X3, 0u64, 0u32)];
+  let normalAttr = [VertexAttribute(VERTEX_FORMAT_FLOAT32X3, 0u64, 1u32)];
+  let uvAttr = [VertexAttribute(VERTEX_FORMAT_FLOAT32X2, 0u64, 2u32)];
+  let jointsAttr = [VertexAttribute(VERTEX_FORMAT_UINT8X4, 0u64, 3u32)];
+  let weightsAttr = [VertexAttribute(VERTEX_FORMAT_UNORM8X4, 0u64, 4u32)];
+  // A sway mesh's colors, or a mesh's tangents: a fourth buffer, read at location 3
+  let fourthAttr = [VertexAttribute(VERTEX_FORMAT_FLOAT32X4, 0u64, 3u32)];
+  let plainBuffers = [VertexBufferLayout(arrayStride: 12u64, attributes: &positionAttr),
+    VertexBufferLayout(arrayStride: 12u64, attributes: &normalAttr),
+    VertexBufferLayout(arrayStride: 8u64, attributes: &uvAttr)];
+  let fourBuffers = [VertexBufferLayout(arrayStride: 12u64, attributes: &positionAttr),
+    VertexBufferLayout(arrayStride: 12u64, attributes: &normalAttr),
+    VertexBufferLayout(arrayStride: 8u64, attributes: &uvAttr),
+    VertexBufferLayout(arrayStride: 16u64, attributes: &fourthAttr)];
+  let skinnedBuffers = [VertexBufferLayout(arrayStride: 12u64, attributes: &positionAttr),
+    VertexBufferLayout(arrayStride: 12u64, attributes: &normalAttr),
+    VertexBufferLayout(arrayStride: 8u64, attributes: &uvAttr),
+    VertexBufferLayout(arrayStride: 4u64, attributes: &jointsAttr),
+    VertexBufferLayout(arrayStride: 4u64, attributes: &weightsAttr)];
+  var desc = RenderPipelineDescriptor(layout: layout, vertexModule: shader, buffers: &plainBuffers,
+    fragmentModule: shader, colorFormat: colorFormat, cullMode: CULL_MODE_BACK,
+    depthFormat: depthFormat, depthWriteEnabled: !blend, depthCompare: COMPARE_FUNCTION_LESS);
+  if skinned {
+    desc.vertexEntryPoint = "vertexSkinned";
+    desc.buffers = &skinnedBuffers;
+  } else if sway {
+    desc.vertexEntryPoint = "vertexSway";
+    desc.buffers = &fourBuffers;
+  } else if tangent {
+    desc.vertexEntryPoint = "vertexTangent";
+    desc.buffers = &fourBuffers;
+  }
+  if extended { desc.fragmentEntryPoint = if glow { "fragmentExtendedGlow" } else { "fragmentExtended" }; }
+  else if glow { desc.fragmentEntryPoint = "fragmentGlow"; }
+  // Ray-traced glass: found by rays through the whole scene, it replaces what is behind it, so it writes depth
+  // (the glass nearest the eye wins whatever the order they are drawn in); the blend is as the see-through one's
+  if glass { desc.depthWriteEnabled = traced; }
+  if blend {
+    desc.blendEnabled = true;
+    desc.colorSrcFactor = BLEND_FACTOR_ONE;
+    desc.colorDstFactor = BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    desc.alphaSrcFactor = BLEND_FACTOR_ONE;
+    desc.alphaDstFactor = BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+  }
+  if two { desc.cullMode = CULL_MODE_NONE; }
+  device.createRenderPipeline(&desc)
+}
+
+// The pipeline `code` names among `set`
+fn keyedPipeline(set: &List[KeyedPipeline], code: u32) &RenderPipeline {
+  var k = 0usize;
+  while k + 1usize < set.len() && set[k].code != code { k = k + 1usize; }
+  &set[k].pipeline
+}
 
 // The draw list's layers, in the order they are drawn: opaque meshes, then
 // lines, then (after the sky) what is see-through
@@ -636,6 +725,8 @@ pub struct Renderer {
   // The fragment shading rate image the view's main lit pass is shaded by ('setShadingRate': foveation.cone), none
   // (empty) unless a program sets one for the one 'render' it is about to call. Empty, the pass is the plain one.
   rateViews: List[TextureView];
+  // The pipelines that draw physically based materials with an emissive picture: none until the first one is added
+  glow: List[KeyedPipeline];
   /// Whether the extended material is ray-traced where it can be: set by `setRayTracing`; and which of `ext`
   /// the render in progress draws with (0 raster, 1 ray-traced).
   pub rayTracing: bool = false;
@@ -758,21 +849,9 @@ pub struct Renderer {
     var linesPipeline = device.createRenderPipeline(&linesDesc);
 
     // Physically based: the lit material's vertex buffers, culling and depth
-    let pbrDesc = RenderPipelineDescriptor(layout: &pbrLayout, vertexModule: &pbrShader, buffers: &litBuffers,
-      fragmentModule: &pbrShader, colorFormat: colorFormat, cullMode: CULL_MODE_BACK,
-      depthFormat: depthFormat, depthWriteEnabled: true, depthCompare: COMPARE_FUNCTION_LESS);
-    var pbrPipeline = device.createRenderPipeline(&pbrDesc);
-    // The same for a mesh with a sway stream, drawn with a flutter material:
-    // the colors as a fourth buffer, read at location 3
-    let swayAttr = [VertexAttribute(VERTEX_FORMAT_FLOAT32X4, 0u64, 3u32)];
-    let swayBuffers = [VertexBufferLayout(arrayStride: 12u64, attributes: &positionAttr),
-      VertexBufferLayout(arrayStride: 12u64, attributes: &normalAttr),
-      VertexBufferLayout(arrayStride: 8u64, attributes: &uvAttr),
-      VertexBufferLayout(arrayStride: 16u64, attributes: &swayAttr)];
-    let pbrSwayDesc = RenderPipelineDescriptor(layout: &pbrLayout, vertexModule: &pbrShader,
-      vertexEntryPoint: "vertexSway", buffers: &swayBuffers, fragmentModule: &pbrShader, colorFormat: colorFormat,
-      cullMode: CULL_MODE_BACK, depthFormat: depthFormat, depthWriteEnabled: true, depthCompare: COMPARE_FUNCTION_LESS);
-    var pbrSwayPipeline = device.createRenderPipeline(&pbrSwayDesc);
+    var pbrPipeline = physicalPipeline(device, &pbrLayout, &pbrShader, colorFormat, depthFormat, BOUND_PBR, false);
+    // The same for a mesh with a sway stream, drawn with a flutter material
+    var pbrSwayPipeline = physicalPipeline(device, &pbrLayout, &pbrShader, colorFormat, depthFormat, BOUND_PBR_SWAY, false);
     // Their skinned variants: the same three buffers, then the joints (four
     // bytes read as integers) and the weights (four bytes read as 0 to 1)
     let jointsAttr = [VertexAttribute(VERTEX_FORMAT_UINT8X4, 0u64, 3u32)];
@@ -786,10 +865,8 @@ pub struct Renderer {
       vertexEntryPoint: "vertexSkinned", buffers: &skinnedBuffers, fragmentModule: &litShader, colorFormat: colorFormat,
       cullMode: CULL_MODE_BACK, depthFormat: depthFormat, depthWriteEnabled: true, depthCompare: COMPARE_FUNCTION_LESS);
     var litSkinnedPipeline = device.createRenderPipeline(&litSkinnedDesc);
-    let pbrSkinnedDesc = RenderPipelineDescriptor(layout: &pbrLayout, vertexModule: &pbrShader,
-      vertexEntryPoint: "vertexSkinned", buffers: &skinnedBuffers, fragmentModule: &pbrShader, colorFormat: colorFormat,
-      cullMode: CULL_MODE_BACK, depthFormat: depthFormat, depthWriteEnabled: true, depthCompare: COMPARE_FUNCTION_LESS);
-    var pbrSkinnedPipeline = device.createRenderPipeline(&pbrSkinnedDesc);
+    var pbrSkinnedPipeline = physicalPipeline(device, &pbrLayout, &pbrShader, colorFormat, depthFormat,
+      BOUND_PBR_SKINNED, false);
     // The see-through variants: the same, but blended with premultiplied
     // alpha (src + (1 - src alpha) x dst, the alpha likewise), the depth
     // tested and not written, so what is behind one pane still shows through
@@ -800,41 +877,27 @@ pub struct Renderer {
       blendEnabled: true, colorSrcFactor: BLEND_FACTOR_ONE, colorDstFactor: BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
       alphaSrcFactor: BLEND_FACTOR_ONE, alphaDstFactor: BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
     var litBlendPipeline = device.createRenderPipeline(&litBlendDesc);
-    let pbrBlendDesc = RenderPipelineDescriptor(layout: &pbrLayout, vertexModule: &pbrShader, buffers: &litBuffers,
-      fragmentModule: &pbrShader, colorFormat: colorFormat, cullMode: CULL_MODE_BACK,
-      depthFormat: depthFormat, depthWriteEnabled: false, depthCompare: COMPARE_FUNCTION_LESS,
-      blendEnabled: true, colorSrcFactor: BLEND_FACTOR_ONE, colorDstFactor: BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
-      alphaSrcFactor: BLEND_FACTOR_ONE, alphaDstFactor: BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
-    var pbrBlendPipeline = device.createRenderPipeline(&pbrBlendDesc);
+    var pbrBlendPipeline = physicalPipeline(device, &pbrLayout, &pbrShader, colorFormat, depthFormat, BOUND_PBR_BLEND,
+      false);
     let litSkinnedBlendDesc = RenderPipelineDescriptor(layout: &layout, vertexModule: &litShader,
       vertexEntryPoint: "vertexSkinned", buffers: &skinnedBuffers, fragmentModule: &litShader, colorFormat: colorFormat,
       cullMode: CULL_MODE_BACK, depthFormat: depthFormat, depthWriteEnabled: false, depthCompare: COMPARE_FUNCTION_LESS,
       blendEnabled: true, colorSrcFactor: BLEND_FACTOR_ONE, colorDstFactor: BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
       alphaSrcFactor: BLEND_FACTOR_ONE, alphaDstFactor: BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
     var litSkinnedBlendPipeline = device.createRenderPipeline(&litSkinnedBlendDesc);
-    let pbrSkinnedBlendDesc = RenderPipelineDescriptor(layout: &pbrLayout, vertexModule: &pbrShader,
-      vertexEntryPoint: "vertexSkinned", buffers: &skinnedBuffers, fragmentModule: &pbrShader, colorFormat: colorFormat,
-      cullMode: CULL_MODE_BACK, depthFormat: depthFormat, depthWriteEnabled: false, depthCompare: COMPARE_FUNCTION_LESS,
-      blendEnabled: true, colorSrcFactor: BLEND_FACTOR_ONE, colorDstFactor: BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
-      alphaSrcFactor: BLEND_FACTOR_ONE, alphaDstFactor: BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
-    var pbrSkinnedBlendPipeline = device.createRenderPipeline(&pbrSkinnedBlendDesc);
+    var pbrSkinnedBlendPipeline = physicalPipeline(device, &pbrLayout, &pbrShader, colorFormat, depthFormat,
+      BOUND_PBR_SKINNED_BLEND, false);
     // Their two-sided twins (`PbrMaterial.twoSided`): the same pipelines, with
     // no face culled; a back face's normal is flipped by the shader
-    var pbrTwoDesc = pbrDesc;
-    pbrTwoDesc.cullMode = CULL_MODE_NONE;
-    var pbrTwoPipeline = device.createRenderPipeline(&pbrTwoDesc);
-    var pbrSwayTwoDesc = pbrSwayDesc;
-    pbrSwayTwoDesc.cullMode = CULL_MODE_NONE;
-    var pbrSwayTwoPipeline = device.createRenderPipeline(&pbrSwayTwoDesc);
-    var pbrSkinnedTwoDesc = pbrSkinnedDesc;
-    pbrSkinnedTwoDesc.cullMode = CULL_MODE_NONE;
-    var pbrSkinnedTwoPipeline = device.createRenderPipeline(&pbrSkinnedTwoDesc);
-    var pbrBlendTwoDesc = pbrBlendDesc;
-    pbrBlendTwoDesc.cullMode = CULL_MODE_NONE;
-    var pbrBlendTwoPipeline = device.createRenderPipeline(&pbrBlendTwoDesc);
-    var pbrSkinnedBlendTwoDesc = pbrSkinnedBlendDesc;
-    pbrSkinnedBlendTwoDesc.cullMode = CULL_MODE_NONE;
-    var pbrSkinnedBlendTwoPipeline = device.createRenderPipeline(&pbrSkinnedBlendTwoDesc);
+    var pbrTwoPipeline = physicalPipeline(device, &pbrLayout, &pbrShader, colorFormat, depthFormat, BOUND_PBR_TWO, false);
+    var pbrSwayTwoPipeline = physicalPipeline(device, &pbrLayout, &pbrShader, colorFormat, depthFormat,
+      BOUND_PBR_SWAY_TWO, false);
+    var pbrSkinnedTwoPipeline = physicalPipeline(device, &pbrLayout, &pbrShader, colorFormat, depthFormat,
+      BOUND_PBR_SKINNED_TWO, false);
+    var pbrBlendTwoPipeline = physicalPipeline(device, &pbrLayout, &pbrShader, colorFormat, depthFormat,
+      BOUND_PBR_BLEND_TWO, false);
+    var pbrSkinnedBlendTwoPipeline = physicalPipeline(device, &pbrLayout, &pbrShader, colorFormat, depthFormat,
+      BOUND_PBR_SKINNED_BLEND_TWO, false);
     // The sky: one triangle at the far plane, where nothing nearer was
     // drawn (depth tested less or equal against the cleared 1, not written)
     let skyBuffers = [VertexBufferLayout(arrayStride: 12u64, attributes: &positionAttr)];
@@ -878,7 +941,7 @@ pub struct Renderer {
       pbrSwayPipeline, pbrTwoPipeline, pbrSwayTwoPipeline, pbrSkinnedTwoPipeline, pbrBlendTwoPipeline,
       pbrSkinnedBlendTwoPipeline, shadow, lights, List[ProbeSlot](), Visibility.create(0.25), List[HiZ](),
       List[DrawItem](), List[SceneCapture](), ReflectionSettings.medium(), List[RtScene](),
-      CausticVolume.none(), List[TextureView]());
+      CausticVolume.none(), List[TextureView](), List[KeyedPipeline]());
     var w = Image(1, 1, 3, List[u8]());
     w.pixels.push(255u8);
     w.pixels.push(255u8);
@@ -1522,6 +1585,9 @@ pub struct Renderer {
     let normalView = textures[self.orWhite(material.normalTexture).slot].texture.createView();
     let occlusionView = textures[self.orWhite(material.occlusionTexture).slot].texture.createView();
     let emissiveView = textures[self.orWhite(material.emissiveTexture).slot].texture.createView();
+    // The first material with an emissive picture makes the pipelines that sample one
+    let pictured = textures.alive(material.emissiveTexture.slot);
+    if pictured { self.ensureGlow(device); }
     let entries = [BindGroupEntry.buffer(0u32, &uniforms), BindGroupEntry.texture(1u32, &view),
       BindGroupEntry.sampler(2u32, &sampler), BindGroupEntry.texture(3u32, &mrView),
       BindGroupEntry.texture(4u32, &normalView), BindGroupEntry.texture(5u32, &occlusionView),
@@ -1529,7 +1595,7 @@ pub struct Renderer {
     var group = device.createBindGroup(&pbrMaterialLayout, &entries);
     let plain = Material.plain(material.baseColor);
     MaterialHandle(materials.add(MaterialSlot(plain, uniforms, group, MATERIAL_PBR, *material,
-      PipelineHandle.none(), material.alphaMode == ALPHA_BLEND)))
+      PipelineHandle.none(), material.alphaMode == ALPHA_BLEND, pictured)))
   }
 
   /// Change a physically based material's parameters (not its textures,
@@ -1562,6 +1628,29 @@ pub struct Renderer {
     let noRays = RtScene.none();
     ext.push(SceneCapture.create(device, colorFormat, depthFormat, &frameLayout, &pbrMaterialLayout, &environmentLayout,
       &reflections, &noRays));
+    if glow.len() > 0usize { self.ensureGlow(device); }
+  }
+
+  // Make the pipelines that draw materials with an emissive picture, those of them not made yet: the base ones,
+  // and each set of extended ones there is
+  fn ensureGlow(self: &uni, device: &uni Device) {
+    if glow.len() == 0usize {
+      let codes = [BOUND_PBR, BOUND_PBR_SWAY, BOUND_PBR_SKINNED, BOUND_PBR_BLEND, BOUND_PBR_SKINNED_BLEND,
+        BOUND_PBR_TWO, BOUND_PBR_SWAY_TWO, BOUND_PBR_SKINNED_TWO, BOUND_PBR_BLEND_TWO, BOUND_PBR_SKINNED_BLEND_TWO];
+      var k = 0usize;
+      while k < codes.len() {
+        let code = codes[k] + BOUND_GLOW;
+        glow.push(KeyedPipeline(code, physicalPipeline(device, &pbrLayout, &pbrShader, colorFormat, depthFormat, code,
+          false)));
+        k = k + 1usize;
+      }
+    }
+    var s = 0usize;
+    while s < ext.len() {
+      var e = &uni ext.viewUni()[s];
+      e.ensureGlow(device, colorFormat, depthFormat);
+      s = s + 1usize;
+    }
   }
 
   /// Cast rays where the card can (ray-traced glass, soap film, reflections of what is off the screen, glass-tinted
@@ -1584,6 +1673,7 @@ pub struct Renderer {
       traced.forceAll = ext[0usize].forceAll;
       traced.setCaustics(device, &causticVolume);
       ext.push(traced);
+      if glow.len() > 0usize { self.ensureGlow(device); }
     }
     rayTracing = true;
     true
@@ -2210,8 +2300,13 @@ pub struct Renderer {
             else if sway { if two { BOUND_PBR_SWAY_TWO } else { BOUND_PBR_SWAY } }
             else { if two { BOUND_PBR_TWO } else { BOUND_PBR } }
           };
-          if bound != want {
-            if want == BOUND_PBR_TWO { pass.setPipeline(&pbrTwoPipeline); }
+          // A material with an emissive picture is drawn by the same pipeline's program that samples it
+          let program = if mslot.pictured { want + BOUND_GLOW } else { want };
+          if bound != program {
+            if program >= BOUND_GLOW {
+              pass.setPipeline(keyedPipeline(if extended { &ext[extActive].glow } else { &glow }, program));
+            }
+            else if want == BOUND_PBR_TWO { pass.setPipeline(&pbrTwoPipeline); }
             else if want == BOUND_PBR_SWAY_TWO { pass.setPipeline(&pbrSwayTwoPipeline); }
             else if want == BOUND_PBR_SKINNED_TWO { pass.setPipeline(&pbrSkinnedTwoPipeline); }
             else if want == BOUND_PBR_BLEND_TWO { pass.setPipeline(&pbrBlendTwoPipeline); }
@@ -2239,7 +2334,7 @@ pub struct Renderer {
               pass.setBindGroup(3u32, if sceneLive { &ext[extActive].group } else { &ext[extActive].standInGroup });
             }
             boundProbe = 0u32;
-            bound = want;
+            bound = program;
             boundMaterial = Ref[MaterialSlot].none();
           }
         } else {
