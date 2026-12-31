@@ -15,10 +15,11 @@ $work = Join-Path $pkg 'build\shim'
 $py = if ($env:CONGO_PYTHON) { $env:CONGO_PYTHON } else { 'python' }
 New-Item -ItemType Directory -Force $work, (Join-Path $Out 'cn') | Out-Null
 Push-Location $pkg
-if ($CongoExe) { & $CongoExe build --release --no-cnmalloc } else { & $py $congo build --release --no-cnmalloc }
+# --no-lto: cn.lib takes an object, and a release build optimised across packages writes bitcode
+if ($CongoExe) { & $CongoExe build --release --no-lto --no-cnmalloc } else { & $py $congo build --release --no-lto --no-cnmalloc }
 if ($LASTEXITCODE -ne 0) { Pop-Location; throw 'congo build failed' }
 Pop-Location
-$obj = Join-Path $pkg 'build\release\cnmalloc.obj'
+$obj = Join-Path $pkg 'build\release-nolto\cnmalloc.obj'
 $bat = Join-Path $work 'build-cn.bat'
 Set-Content $bat @"
 cd /d $work

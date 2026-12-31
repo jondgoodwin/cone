@@ -2367,9 +2367,10 @@ The debug pipeline promotes no slot (section on the pass pipeline), so each decl
 object and a debugger reads the variable from its stack slot anywhere in the function.
 
 The environment variable `CONE_LLVM_OPTIONS` hands LLVM command-line options,
-separated by spaces, parsed in `genSetup` before the LLVM context exists. It is
-a testing aid, for LLVM's own debugging options, which the C API has no call
-for.
+separated by spaces, parsed by `genlLLVMOptions` before any LLVM context
+exists: in `genSetup` for a compile, and in `genlLtoLink` for the ThinLTO
+link, whose code generation they then reach too. It is a testing aid, for
+LLVM's own debugging options, which the C API has no call for.
 
 **Cross-module linking works for a library built on its own, and nothing
 else.** A symbol is spelled from its owner chain, and the root module
@@ -2938,10 +2939,12 @@ the variables of numbers, `bool`, `char` and plain structs only (above).
 
 ### Link-time optimisation (`--lto`)
 
-`--lto` is opt-in and release-and-native only (`genSetup` clears it for a debug,
-WebAssembly or SPIR-V compile); without it nothing here runs and the objects
-are the same. Congo's `--release --lto` passes it to every compile of the build
-and then runs `conec --lto-link` over their outputs (`tools/congo/README.md`).
+`conec`'s `--lto` is opt-in and release-and-native only (`genSetup` clears it
+for a debug, WebAssembly or SPIR-V compile, so a kernel is built as ever);
+without it nothing here runs and the objects are the same. Congo's
+`build --release` and `run --release` pass it to every compile of the build and
+then run `conec --lto-link` over their outputs, unless told `--no-lto`; its
+other commands do so only when told `--lto` (`tools/congo/README.md`).
 
 **A compile** runs `thinlto-pre-link<O3>` where it would run `default<O3>`, and
 writes `<name>.bc` in place of the object: bitcode with the ThinLTO module
@@ -3045,7 +3048,7 @@ of them (2.6 to 3.7 times `--release`'s rebuild).
 | --- | --- | --- |
 | `conec.c` | `main` | calls `genSetup` **before** parsing, for target pointer size |
 | `genllvm/genllvm.c` | `genSetup`, `genClose` | target machine, data layout, context, `%void`; LLVM's pretty stack trace, for a crash inside LLVM |
-| | `genlLLVMOptions` | the LLVM options `CONE_LLVM_OPTIONS` names, and a GPU target's own (the flat address space; machine CSE, loop strength reduction and CodeGenPrepare off), parsed before the context exists |
+| | `genlLLVMOptions` | the LLVM options `CONE_LLVM_OPTIONS` names, and a GPU target's own (the flat address space; machine CSE, loop strength reduction and CodeGenPrepare off), parsed before the context exists; a compile and the ThinLTO link both call it |
 | | `genlCheckBlockEnds` | every block of every defined function ends in its one terminator, else a compiler defect reported per block (section 6) |
 | | `genpgm` | generate, settle the blocks no path reaches and check every block's terminator, move large aggregates into memory (not on a GPU target), verify, dump, optimize (release: LLVM's `default<O2>` for the target machine; a GPU target's pipeline inlines, breaks up aggregates and infers address spaces, then the kernels are settled, then the control flow is structured, at every level), emit; nothing past generation once it reported an error, nor once a kernel's slice was refused |
 | | `genlGpuCalls`, `genlCallWalk`, `genlRecursion` | on a GPU target, every defined function but a kernel marked `alwaysinline`, and a cycle of calls refused (section 7) |

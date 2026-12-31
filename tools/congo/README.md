@@ -12,7 +12,7 @@ congo new geometry --lib   make a library package
 congo init                 make a package of the folder you are in, named by the folder
 congo init name --lib      the same, with a name (a file already there is not overwritten)
 congo build                build the package this folder is in (debug)
-congo build --release      the same, optimised
+congo build --release      the same, optimised, across its packages too (ThinLTO)
 congo check                report the package's errors as a build would, writing nothing for it
 congo native               say where each native library comes from, and its version and licence ("Native libraries")
 congo run                  build it and run it
@@ -35,7 +35,8 @@ congo run -D FAST -D N=2   a constant for #defined and #define
 congo build --no-cache     compile everything, whatever an earlier build left
 congo build --no-cnmalloc  Windows: link the C runtime's heap, not cnmalloc (build, run, test, check, bench)
 congo build --release --strip   no debug info, and no .pdb beside the .exe
-congo build --release --lto     optimise across the packages at link time (ThinLTO)
+congo build --release --no-lto  optimise each package alone, not across them at link time
+congo test --release --lto      optimise across the packages in a test build too
 congo test --allmethods         check every method of every instance, used or not
 congo test --sanitize=address   build under a sanitizer (address, thread or leak; Linux only for now)
 congo layout               build the package and print each struct's size, alignment, field offsets and
@@ -86,20 +87,35 @@ WebAssembly or SPIR-V release build carries none either way. A debug build also
 describes parameters and locals, and keeps each in its stack slot (conec's debug
 passes promote none), so a debugger reads it anywhere in its function.
 
-`--lto`, given to `build`, `run` or `test` together with `--release` (alone it
-is refused), is link-time optimisation, never the default. Every native compile
-is passed `--lto` and writes ThinLTO bitcode, `<name>.bc`, where it would write
-an object, into `build/release-lto/` (the release build keeps its own
-`build/release/`); the link is then preceded by one `conec --lto-link` over all
-the packages' bitcode, which writes the objects (`<program>.lto/<i>.obj`) the
-linker takes. The program is optimised as one: a call into another package is
-inlined, a generic instance only one module uses is the program's own and
-specialised, and what nothing reaches is dropped. A clean build is quicker and
-the program smaller than without it. It costs a longer relink where much of the
-program imports from what changed (the link makes those modules' objects again,
-and keeps the rest in `<program>.lto/cache`); the measurements are in
+**Link-time optimisation** (ThinLTO) is on in a release build that `build` or
+`run` makes, of a package, an example or a lone file. Every native compile is
+passed `--lto` and writes ThinLTO bitcode, `<name>.bc`, where it would write an
+object; the link is then preceded by one `conec --lto-link` over all the
+packages' bitcode, which writes the objects (`<program>.lto/<i>.obj`) the linker
+takes. The program is optimised as one: a call into another package is inlined,
+a generic instance only one module uses is the program's own and specialised,
+and what nothing reaches is dropped. A clean build is quicker and the program
+smaller than without it. It costs a longer relink where much of the program
+imports from what changed (the link makes those modules' objects again, and
+keeps the rest in `<program>.lto/cache`); the measurements are in
 `compiler/c/doc/phases/generation.md`, "Link-time optimisation". The GPU kernels
 of a package are built as ever.
+
+What decides, and where the build goes:
+
+| Command | ThinLTO | Folder |
+|---|---|---|
+| `build --release`, `run --release` | yes, unless `--no-lto` or `--sanitize` | `build/release/` |
+| `test --release`, `layout --release`, a `--sanitize` release build | only with `--lto` | `build/release-nolto/`, with `--lto` `build/release/` |
+| `bench`, `check --release` | no (`--lto` is not taken) | `build/release-nolto/` |
+| any debug build | no (`--lto` is refused; `--no-lto` changes nothing) | `build/debug/` |
+
+A release build without ThinLTO has its own folder, `build/release-nolto/`, so
+that neither build's files are the other's to rebuild, and a built program's
+path is `build/release/` unless it was built without. `test` links one program
+for each test and each would take its own ThinLTO link, so it leaves it off.
+`--lto` with `--no-lto` is refused. `conec` run by hand keeps its own default,
+off.
 
 A build shows the warnings of the project's own packages and none of the library's (the
 install's `packages` folder, or Congo's home), as Cargo does for dependencies; errors are always
@@ -195,7 +211,7 @@ hello/
     gpu/                optional: modules that run on the GPU too (below, "A package's gpu/ folder")
     tests/              the package's tests, one program each (congo test runs them)
     examples/           programs showing the package's API, each a lone file
-    build/debug/        what a build writes; build/release/ for --release
+    build/debug/        what a build writes; build/release/ for --release (release-nolto/ without ThinLTO)
 ```
 
 There is no include file to write: a library's build generates it (below,

@@ -166,10 +166,9 @@ STRIP_DEBUG = [False]
 # prints each struct and enum's size, alignment, field offsets and padding
 LAYOUT = [False]
 
-# '--lto' given to build, run or test with --release: every native compile writes
-# ThinLTO bitcode (<name>.bc) in place of an object, and the link is preceded by
-# conec's ThinLTO link of them all, whose objects the linker takes. Into a build
-# folder of its own, so that neither build's files are the other's to rebuild
+# A release build optimised across its packages (lto_wanted): every native compile
+# writes ThinLTO bitcode (<name>.bc) in place of an object, and the link is
+# preceded by conec's ThinLTO link of them all, whose objects the linker takes
 LTO = [False]
 
 # '--allmethods' given to build, run or test: every compile makes and checks every
@@ -3555,8 +3554,10 @@ def validate_kernels(spv: Path) -> tuple[bool | None, str]:
 
 
 def mode_folder(mode: str) -> str:
-    """The folder name of a build mode: an --lto build has a folder of its own."""
-    return mode + "-lto" if LTO[0] else mode
+    """The folder name of a build mode: a release build that is not optimised
+    across its packages has a folder of its own, so that neither build's files
+    are the other's to rebuild."""
+    return mode + "-nolto" if mode == "release" and not LTO[0] else mode
 
 
 def build_folder(pkg: Package, mode: str) -> Path:
@@ -6205,11 +6206,23 @@ def add_allmethods_argument(parser: argparse.ArgumentParser) -> None:
 
 
 def add_lto_argument(parser: argparse.ArgumentParser) -> None:
-    """'--lto': a release build optimised across its packages by ThinLTO."""
+    """'--lto' and '--no-lto': whether a release build is optimised across its
+    packages by ThinLTO (lto_wanted)."""
     parser.add_argument("--lto", action="store_true",
                         help="with --release, optimise across the packages at link time"
-                             " (ThinLTO): a slower link, a larger program, a faster one;"
-                             " built in build/release-lto")
+                             " (ThinLTO), as build and run do without being told")
+    parser.add_argument("--no-lto", action="store_true",
+                        help="do not optimise across the packages; a release build then goes"
+                             " in build/release-nolto")
+
+
+def lto_wanted(command: str, release: bool, lto: bool, no_lto: bool,
+               sanitize: str | None) -> bool:
+    """Whether a build optimises across its packages at link time (ThinLTO):
+    'build' and 'run' of a release build do, unless told --no-lto or built
+    under a sanitizer; the other commands only when told --lto. --lto without
+    --release, or with --no-lto, is refused before this is asked."""
+    return release and not no_lto and (lto or (command in ("build", "run") and not sanitize))
 
 
 def add_cache_argument(parser: argparse.ArgumentParser) -> None:
@@ -6377,7 +6390,6 @@ def main(argv: list[str] | None = None) -> int:
     USE_CACHE[0] = not getattr(args, "no_cache", False)
     CNMALLOC[0] = not getattr(args, "no_cnmalloc", False)
     STRIP_DEBUG[0] = getattr(args, "strip", False)
-    LTO[0] = getattr(args, "lto", False)
     ALL_METHODS[0] = getattr(args, "allmethods", False)
     ALL_WARNINGS[0] = getattr(args, "all_warnings", False)
     NO_RUN[0] = getattr(args, "no_run", False)
@@ -6387,9 +6399,14 @@ def main(argv: list[str] | None = None) -> int:
     if refusal:
         print(f"congo: error: {refusal}", file=sys.stderr)
         return 1
-    if LTO[0] and not args.release:
+    lto, no_lto = getattr(args, "lto", False), getattr(args, "no_lto", False)
+    if lto and no_lto:
+        print("congo: error: --lto and --no-lto contradict each other", file=sys.stderr)
+        return 1
+    if lto and not args.release:
         print("congo: error: --lto optimises a release build: add --release", file=sys.stderr)
         return 1
+    LTO[0] = lto_wanted(args.command, getattr(args, "release", False), lto, no_lto, SANITIZE[0])
     try:
         return args.func(args)
     except CongoError as exc:

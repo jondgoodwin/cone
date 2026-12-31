@@ -3734,7 +3734,8 @@ static int genlComdatSupport(char *triple) {
 // Hand LLVM the command-line options named by the environment variable
 // CONE_LLVM_OPTIONS, separated by spaces, as a testing aid: for instance
 // '-force-opaque-pointers', which LLVM 13 reads when it creates its context.
-// So this runs before anything creates one.
+// So this runs before anything creates one.  A compile (genSetup) and the
+// ThinLTO link (genlLtoLink) both call it.
 //
 // A GPU target adds one of its own. Every Cone reference is in address space
 // 0, and a global's address is cast there where it is taken (genlVarSym), for
@@ -3876,6 +3877,8 @@ void genClose(GenState *gen) {
 // address in a vtable, does).
 // Returns 0, or 1 after reporting an error.
 int genlLtoLink(ConeOptions *opt, int nfiles, char **files) {
+    // The code the link generates takes CONE_LLVM_OPTIONS as a compile's does
+    genlLLVMOptions(0);
     // The same target, CPU and relocation model a compile gets (this fills
     // opt->triple, cpu and features in)
     LLVMTargetMachineRef machine = genlCreateMachine(opt);
