@@ -67,7 +67,7 @@ src/analysis.cone    rms, zero-crossing frequency, FFT, spectrum, centroid (for 
   every recipe) while commands arrive, voices are stolen and stopped: **zero
   allocations**. (The heap region is what every collection allocates from;
   the spsc ring allocates only when made.) There are no locks: the only shared
-  state is the ring.
+  state is the ring and the count of removals applied.
 * `examples/bench.cone`, release build on the author's i7-13700HX: one 10 ms block
   (480 frames at 48 kHz) of 32 voices costs about **0.19 ms for plain sample
   voices** (1.9 % of real time), **0.25 ms for fully spatial ones** (2.5 %) and
@@ -140,7 +140,11 @@ Not tried: nothing here has been compiled for WebAssembly.
    and atomics support in the Cone wasm target) and `Engine` runs unchanged on the
    ring `sync` provides, or, simpler, the main thread `postMessage`s each `Cmd`
    (16 numbers and two addresses) to the worklet, which calls `Mixer.apply`. The
-   `Control` API is the same either way; only `commandQueue` changes.
+   `Control` API is the same either way; only `commandQueue` changes. The one
+   exception is removal under `postMessage`: `CMD_REMOVE_SOUND` carries the
+   address of a counter in the game side's memory, which an unshared worklet
+   cannot write, so `reclaim` would never free; the worklet would have to post
+   the count back.
 3. **Starting**: an `AudioContext` starts only after a user gesture; the page must
    call `audioContext.resume()` from a click or key handler, and until then the
    game's `Control` should queue (or drop) commands.
