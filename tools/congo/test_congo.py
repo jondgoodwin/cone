@@ -1154,7 +1154,7 @@ class Scenarios(unittest.TestCase):
 
     def lt_package(self) -> Path:
         """A program whose String crosses into collections and whose trait
-        object is called through its vtable, with a test and an example."""
+        object is called through its vtable, with an example."""
         self.congo("new", "lt", cwd=self.root)
         pkg = self.root / "lt"
         write(pkg / "src" / "lt.cone", """
@@ -1188,17 +1188,16 @@ class Scenarios(unittest.TestCase):
               0i32
             }
             """)
-        program = """
+        write(pkg / "examples" / "shown.cone", """
+            mod shown;
+
             import stdio use *;
 
             fn main() i32 {
               print <- "ran\\n";
               0i32
             }
-            """
-        write(pkg / "tests" / "plain.cone", program)
-        write(pkg / "tests" / "plain.out", "ran\n")
-        write(pkg / "examples" / "shown.cone", program)
+            """)
         return pkg
 
     def built(self, pkg: Path, *args: str) -> tuple[set[str], bool, str]:
@@ -1233,7 +1232,6 @@ class Scenarios(unittest.TestCase):
         debug = ({"debug"}, False)
         for expected, args in ((on, ("build", "--release")),
                                (on, ("run", "--release")),
-                               (on, ("run", "--release", "--example", "shown")),
                                (on, ("build", "--release", "--lto")),
                                (off, ("build", "--release", "--no-lto")),
                                (off, ("run", "--release", "--no-lto")),
@@ -1251,9 +1249,12 @@ class Scenarios(unittest.TestCase):
                 self.assertEqual((folders, bitcode), expected)
                 self.assertEqual("Optimising" in out, bitcode)
 
-        # A lone file is run as a package is
+        # An example and a lone file are run as a package is; each builds under
+        # the Congo home, in the same folder names
         lone = self.root / "lone" / "alone.cone"
         write(lone, """
+            mod alone;
+
             import stdio use *;
 
             fn main() i32 {
@@ -1261,10 +1262,14 @@ class Scenarios(unittest.TestCase):
               0i32
             }
             """)
-        run = self.congo("run", "--release", "alone.cone", cwd=lone.parent)
-        self.assertIn("Optimising", run.stdout)
-        run = self.congo("run", "--release", "--no-lto", "alone.cone", cwd=lone.parent)
-        self.assertNotIn("Optimising", run.stdout)
+        builds = self.root / "home" / "lone"
+        for run_args, cwd in ((("--example", "shown"), pkg), (("alone.cone",), lone.parent)):
+            for extra, folder, optimised in (((), "release", True), (("--no-lto",), "release-nolto", False)):
+                with self.subTest(" ".join(("run", "--release", *extra, *run_args))):
+                    shutil.rmtree(builds, ignore_errors=True)
+                    run = self.congo("run", "--release", *extra, *run_args, cwd=cwd)
+                    self.assertEqual({f.name for f in builds.glob("*/*/*") if f.is_dir()}, {folder})
+                    self.assertEqual("Optimising" in run.stdout, optimised)
 
         for args, said in ((("build", "--lto"), "--lto optimises a release build"),
                            (("build", "--release", "--lto", "--no-lto"),
@@ -1278,8 +1283,10 @@ class Scenarios(unittest.TestCase):
     def test_cone_llvm_options_reaches_the_thin_lto_link(self):
         """Covers compiler/c/genllvm (genlLtoLink): the options the environment
         variable CONE_LLVM_OPTIONS names are read by 'conec --lto-link' as a
-        compile reads them, shown by one LLVM does not know stopping the link.
-        The bitcode is made without the variable, so only the link sees it."""
+        compile reads them, shown by LLVM's '-version', which prints LLVM's
+        version and ends the run. The bitcode is made without the variable, so
+        only the link sees it. (An option LLVM does not know is ignored without
+        a word: LLVM's C call discards the complaint.)"""
         pkg = self.lt_package()
         self.congo("build", "--release", "--lto", cwd=pkg)
         bitcode = sorted((pkg / "build").rglob("*.bc"))
@@ -1291,10 +1298,10 @@ class Scenarios(unittest.TestCase):
         env.pop("CONE_LLVM_OPTIONS", None)
         plain = subprocess.run(link, env=env, capture_output=True, text=True)
         self.assertEqual(plain.returncode, 0, plain.stdout + plain.stderr)
-        env["CONE_LLVM_OPTIONS"] = "-no-such-llvm-option"
+        self.assertNotIn("LLVM version", plain.stdout + plain.stderr)
+        env["CONE_LLVM_OPTIONS"] = "-version"
         named = subprocess.run(link, env=env, capture_output=True, text=True)
-        self.assertNotEqual(named.returncode, 0, "the link never read the variable")
-        self.assertIn("no-such-llvm-option", named.stdout + named.stderr)
+        self.assertIn("LLVM version", named.stdout + named.stderr, "the link never read the variable")
 
     @unittest.skipUnless(sys.platform.startswith("linux") and (shutil.which("clang-23") or shutil.which("clang")), "--sanitize links with clang on Linux")
     def test_sanitize_address_instruments_conestd(self):
