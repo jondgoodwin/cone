@@ -2995,12 +2995,12 @@ from how each works and has no numbers behind it yet. The measurements are liste
 in the branch's `build/HANDOVER.md`, and the change to the gate's default (PR
 #1050) alters the answer, so they are taken with it. The gate costs no link time.
 
-A build made so has a quicker clean build and a smaller program (row 1761,
-26 December 2026: 0.70-0.81 of the time on three programs, executables 14-36%
-smaller). Its link is slower: the ThinLTO step keeps a cache of the objects it
-made (`<output>/cache`), so a relink makes again only the modules that changed
-or that import from what did, which after an edit to `String.len` is nearly all
-of them (2.6 to 3.7 times `--release`'s rebuild).
+A build made so has a quicker clean build and a smaller program (measured
+26 December 2026: 0.70-0.81 of the clean-build time on three programs,
+executables 14-36% smaller). Its link is slower: the ThinLTO step keeps a cache
+of the objects it made (`<output>/cache`), so a relink makes again only the
+modules that changed or that import from what did, which after an edit to
+`String.len` is nearly all of them (up to 3.7 times the rebuild without it).
 
 ## 8. Hazards
 

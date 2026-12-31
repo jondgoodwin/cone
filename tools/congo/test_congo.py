@@ -3437,6 +3437,8 @@ class Testing(unittest.TestCase):
         return pkg
 
     def test_a_debug_only_test(self):
+        """Covers tools/congo (test.cone under CONGO_EXE): a test marked debug
+        only is not built or run by 'test --release', and runs in a debug one."""
         pkg = self.halver(self.root)
         # Released, it is not built or run, and so --bless writes nothing for
         # it: a release build would not panic, and its status is not the
