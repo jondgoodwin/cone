@@ -31,6 +31,17 @@ src/analysis.cone    rms, zero-crossing frequency, FFT, spectrum, centroid (for 
 * **Audio thread** holds an `Engine`: at the start of each block it takes up to
   512 waiting commands, applies them, then renders. `Mixer.render(out, frames)`
   fills interleaved stereo f32.
+* **Sounds**: `Control.addSound` takes a decoded `Sound` and answers its number
+  in a table of 256. `Control.removeSound(number)` lets it go: the mixer, applying
+  the command, ends every voice that plays it, empties the slot and adds one to a
+  counter the `Control` owns (with release; the game side reads it with acquire).
+  `Control.reclaim()`, which `addSound` calls, then frees the samples and makes the
+  number free, and answers how many removals are still waiting. Nothing is freed
+  after a fixed time. A removal that a full ring refuses (`false`) frees nothing:
+  try again.
+* **Starting part way in**: `Control.playAtFrom` and `playFadingFrom` are `playAt`
+  and `playFading` with a last argument `start`, 0 to 1 of the sound's length (in
+  `f5` of `CMD_PLAY`), so copies of one loop need not play in step.
 * **Voices** (fixed count, made up front) play a sound from the table or a
   procedural `Synth`, through gain (a straight-line ramp, so fades and gain
   changes do not click), pitch, pan or 3-D placement, into a bus (music, effects,

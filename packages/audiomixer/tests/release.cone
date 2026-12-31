@@ -1,0 +1,339 @@
+// Letting a sound go, and starting a loop part way in. No audio device is
+// opened: the engine renders on this thread, then on a second one.
+//
+// Removal: a removed sound's voices stop and the others' samples are what they
+// would have been; its samples are freed only once the audio side has applied
+// the removal (the heap region's release is wrapped to count live bytes); a
+// full ring refuses and frees nothing; slots are used again; and 2,000 rounds
+// of add, play, remove across two threads hold no more memory than the first
+// few. Run it under AddressSanitizer to see that no freed sample is read.
+mod release;
+
+import testing use *;
+import collections use *;
+import geomath use *;
+import thread;
+import sync use Receiver, Arc;
+import audiomixer use *;
+
+const R = 48000.f;
+// frames of the sounds used here
+const N = 4800usize;
+// a centred voice's gain on each side: cos 45 degrees
+const K = 0.70710678f;
+
+// bytes of heap held, and bytes ever given back
+let liveBytes: Atomic[u64];
+let freedBytes: Atomic[u64];
+let realAlloc: &fn(r: *MemRegion, bytes: usize, align: usize) *u8;
+let realResize: &fn(r: *MemRegion, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8;
+let realRelease: &fn(r: *MemRegion, block: *u8, bytes: usize);
+
+fn @initpure init() trust {
+  liveBytes = Atomic[u64].of(0u64);
+  freedBytes = Atomic[u64].of(0u64);
+  realAlloc = heapRegion().allocFn;
+  realResize = heapRegion().resizeFn;
+  realRelease = heapRegion().releaseFn;
+}
+
+fn countingAlloc(r: *MemRegion, bytes: usize, align: usize) *u8 {
+  liveBytes.add(u64.from(bytes));
+  let f = realAlloc;
+  f(r, bytes, align)
+}
+
+fn countingResize(r: *MemRegion, block: *u8, oldBytes: usize, newBytes: usize, align: usize) *u8 {
+  liveBytes.add(u64.from(newBytes));
+  liveBytes.sub(u64.from(oldBytes));
+  let f = realResize;
+  f(r, block, oldBytes, newBytes, align)
+}
+
+fn countingRelease(r: *MemRegion, block: *u8, bytes: usize) {
+  liveBytes.sub(u64.from(bytes));
+  freedBytes.add(u64.from(bytes));
+  let f = realRelease;
+  f(r, block, bytes);
+}
+
+fn near(got: f32, want: f32, label: &Array[u8]) bool {
+  expectFloat(f64.from(got), f64.from(want), 0.0001, label)
+}
+
+// N mono frames all of 'level'
+fn flat(level: f32) Sound {
+  var s = List[f32].withCapacity(N);
+  var i = 0usize;
+  while i < N { s.push(level); i = i + 1usize; }
+  Sound(48000u32, 1u32, s)
+}
+
+// N mono frames rising from 0 toward 0.5
+fn ramp() Sound {
+  var s = List[f32].withCapacity(N);
+  var i = 0usize;
+  while i < N { s.push(f32.from(i) / f32.from(N) * 0.5); i = i + 1usize; }
+  Sound(48000u32, 1u32, s)
+}
+
+fn rampAt(i: usize) f32 { f32.from(i % N) / f32.from(N) * 0.5 * K }
+
+fn silence(frames: usize) List[f32] {
+  var buf = List[f32].withCapacity(frames * 2usize);
+  var i = 0usize;
+  while i < frames * 2usize { buf.push(0.); i = i + 1usize; }
+  buf
+}
+
+// ---- the audio thread of the two-thread run ----
+
+struct Feed {
+  rx: Receiver[Cmd];
+  // voices begun so far, published after every block
+  began: Arc[imm, Atomic[u64]];
+}
+
+fn audioThread(feed: Feed) u64 {
+  var f = feed;
+  let began = f.began;
+  var rx: Receiver[Cmd] = f.(rx);
+  var e = Engine.make(R, 8usize, rx);
+  var buf = silence(480usize);
+  while !e.quit {
+    e.render(buf.viewUni(), 480usize);
+    began.store(u64.from(e.mixer.counter));
+    thread.yieldNow();
+  }
+  u64.from(e.mixer.activeVoices())
+}
+
+// ---- one thread ----
+
+fn manySounds() {
+  var c: Control;
+  var rx: Receiver[Cmd];
+  c, rx = commandQueue(64u64);
+  var e = Engine.make(R, 8usize, rx);
+  var out = silence(64usize);
+  var heard = 0u32;
+  var highest = 0u32;
+  var k = 0u32;
+  while k < 300u32 {
+    let level = 0.1 + f32.from(k) * 0.001;
+    let slot = c.addSound(flat(level));
+    if slot > highest { highest = slot; }
+    c.play(slot, BUS_EFFECTS, 1., 1., 0., true, 0i32);
+    e.render(out.viewUni(), 64usize);
+    let got = *out[10usize];
+    if got > level * K - 0.0001 && got < level * K + 0.0001 { heard = heard + 1u32; }
+    expect(c.removeSound(slot), "a sound just added can be removed");
+    e.render(out.viewUni(), 64usize);
+    k = k + 1u32;
+  }
+  expectUInt(u64.from(heard), 300u64, "300 sounds added and removed one after another all play");
+  expectUInt(u64.from(highest), 0u64, "and each takes the slot the last one left");
+  expectUInt(u64.from(e.mixer.activeVoices()), 0u64, "no voice is left");
+}
+
+fn othersUnchanged() {
+  var c: Control;
+  var rx: Receiver[Cmd];
+  c, rx = commandQueue(64u64);
+  var e = Engine.make(R, 8usize, rx);
+  var c2: Control;
+  var rx2: Receiver[Cmd];
+  c2, rx2 = commandQueue(64u64);
+  var e2 = Engine.make(R, 8usize, rx2);
+
+  // slot 0 is the one removed: a synth voice's slot field is 0 too
+  let gone = c.addSound(flat(0.2));
+  let kept = c.addSound(ramp());
+  c2.addSound(flat(0.2));
+  let kept2 = c2.addSound(ramp());
+  c.play(gone, BUS_EFFECTS, 0.5, 1., 0., true, 0i32);
+  c.play(gone, BUS_EFFECTS, 0.5, 1.5, -0.5, true, 0i32);
+  c.play(kept, BUS_EFFECTS, 0.5, 1.1, 0.4, true, 0i32);
+  c.playSynth(SYNTH_WIND, 7u32, BUS_AMBIENCE, 0.5, 0.5, 0., 0i32);
+  c2.play(kept2, BUS_EFFECTS, 0.5, 1.1, 0.4, true, 0i32);
+  c2.playSynth(SYNTH_WIND, 7u32, BUS_AMBIENCE, 0.5, 0.5, 0., 0i32);
+
+  var a = silence(480usize);
+  var b = silence(480usize);
+  e.render(a.viewUni(), 480usize);
+  e2.render(b.viewUni(), 480usize);
+  expectUInt(u64.from(e.mixer.activeVoices()), 4u64, "four voices before the removal");
+  c.removeSound(gone);
+  var differ = 0u32;
+  var loud = 0u32;
+  var block = 0;
+  while block < 5 {
+    e.render(a.viewUni(), 480usize);
+    e2.render(b.viewUni(), 480usize);
+    var i = 0usize;
+    while i < 960usize {
+      if *a[i] != *b[i] { differ = differ + 1u32; }
+      if *a[i] != 0. { loud = loud + 1u32; }
+      i = i + 1usize;
+    }
+    block = block + 1;
+  }
+  expectUInt(u64.from(e.mixer.activeVoices()), 2u64, "the removed sound's voices stop");
+  expectUInt(u64.from(differ), 0u64, "and the others' samples are as if it had never played");
+  expect(loud > 0u32, "which are not silence");
+}
+
+fn freedOnlyWhenApplied() {
+  var c: Control;
+  var rx: Receiver[Cmd];
+  c, rx = commandQueue(1024u64);
+  var e = Engine.make(R, 8usize, rx);
+  var out = silence(64usize);
+  let slot = c.addSound(flat(0.3));
+  c.play(slot, BUS_EFFECTS, 1., 1., 0., true, 0i32);
+  e.render(out.viewUni(), 64usize);
+
+  // more commands ahead of the removal than one block takes, so the mixer
+  // renders the voice once more after the game has asked
+  var i = 0;
+  while i < 512 { c.setPan(99u32, 0.); i = i + 1; }
+  let before = freedBytes.load();
+  expect(c.removeSound(slot), "removal asked");
+  expectUInt(u64.from(c.reclaim()), 1u64, "one removal waits on the audio side");
+  expectUInt(freedBytes.load() - before, 0u64, "nothing is freed before it is applied");
+  // would take over the sound's block, had it been freed
+  let other = flat(0.9);
+  e.render(out.viewUni(), 64usize);
+  near(*out[10usize], 0.3 * K, "the voice still reads its own samples");
+  expectUInt(u64.from(c.reclaim()), 1u64, "still waiting after that block");
+  e.render(out.viewUni(), 64usize);
+  let unfreed = freedBytes.load();
+  expectUInt(u64.from(c.reclaim()), 0u64, "applied: none waits");
+  expectUInt(freedBytes.load() - unfreed, u64.from(N * 4usize), "and its samples are freed");
+  expectUInt(u64.from(e.mixer.activeVoices()), 0u64, "its voice has ended");
+  expect(!c.removeSound(slot), "a slot already removed answers false");
+  expect(!c.removeSound(200u32), "as does one never used");
+  expectUInt(u64.from(other.frames()), u64.from(N), "the other sound is whole");
+}
+
+fn fullRingRefuses() {
+  var c: Control;
+  var rx: Receiver[Cmd];
+  c, rx = commandQueue(4u64);
+  var e = Engine.make(R, 4usize, rx);
+  var out = silence(64usize);
+  let slot = c.addSound(flat(0.3));
+  e.render(out.viewUni(), 64usize);
+  var i = 0;
+  while i < 4 { c.setPan(99u32, 0.); i = i + 1; }
+  let before = freedBytes.load();
+  expect(!c.removeSound(slot), "a full ring refuses a removal");
+  expectUInt(u64.from(c.reclaim()), 0u64, "and nothing waits");
+  expectUInt(freedBytes.load() - before, 0u64, "and nothing is freed");
+  e.render(out.viewUni(), 64usize);
+  c.play(slot, BUS_EFFECTS, 1., 1., 0., true, 0i32);
+  e.render(out.viewUni(), 64usize);
+  near(*out[10usize], 0.3 * K, "the sound stays");
+  expect(c.removeSound(slot), "and the caller's next try is taken");
+  e.render(out.viewUni(), 64usize);
+  expectUInt(u64.from(c.reclaim()), 0u64, "and applied");
+}
+
+fn startingPartWay() {
+  var c: Control;
+  var rx: Receiver[Cmd];
+  c, rx = commandQueue(64u64);
+  var e = Engine.make(R, 8usize, rx);
+  let slot = c.addSound(ramp());
+  var out = silence(N);
+  let att = Attenuation.inverse(1., 100., 1.);
+  let ahead = Vec3(0., 0., -1.);
+  let still = Vec3(0., 0., 0.);
+
+  c.playAtFrom(slot, BUS_EFFECTS, 1., true, 0i32, ahead, still, &att, 0.5);
+  e.render(out.viewUni(), N);
+  near(*out[0usize], rampAt(N / 2usize), "playAtFrom 0.5 gives the ramp's middle first");
+  near(*out[(N / 2usize - 1usize) * 2usize], rampAt(N - 1usize), "goes on to its end");
+  near(*out[(N / 2usize + 1usize) * 2usize], rampAt(1usize), "and loops to its start");
+  c.stopAll(0.);
+
+  c.playFadingFrom(slot, BUS_EFFECTS, 1., 1., 0., true, 0i32, 0., 0.25);
+  e.render(out.viewUni(), N);
+  near(*out[0usize], rampAt(N / 4usize), "playFadingFrom 0.25 begins a quarter in");
+  near(*out[(N - 1usize) * 2usize], rampAt(N / 4usize - 1usize), "and comes round");
+  c.stopAll(0.);
+
+  c.playFadingFrom(slot, BUS_EFFECTS, 1., 1., 0., true, 0i32, 0.05, 0.5);
+  e.render(out.viewUni(), N);
+  near(*out[0usize], rampAt(N / 2usize) / 2400., "with its fade in");
+  near(*out[2400usize * 2usize], rampAt(N / 2usize + 2400usize), "done at 0.05 s");
+  c.stopAll(0.);
+
+  c.playAt(slot, BUS_EFFECTS, 1., true, 0i32, ahead, still, &att);
+  e.render(out.viewUni(), 64usize);
+  near(*out[20usize], rampAt(10usize), "playAt still starts at the first sample");
+  c.stopAll(0.);
+
+  c.playAtFrom(slot, BUS_EFFECTS, 1., true, 0i32, ahead, still, &att, 1.);
+  e.render(out.viewUni(), 64usize);
+  near(*out[20usize], rampAt(10usize), "a loop started at 1 is at its start");
+  c.stopAll(0.);
+  e.render(out.viewUni(), 64usize);
+  c.playAtFrom(slot, BUS_EFFECTS, 1., false, 0i32, ahead, still, &att, 1.);
+  e.render(out.viewUni(), 64usize);
+  expectUInt(u64.from(e.mixer.activeVoices()), 0u64, "a one-shot started at 1 has ended");
+}
+
+// ---- two threads ----
+
+fn manyRounds() {
+  var c: Control;
+  var rx: Receiver[Cmd];
+  c, rx = commandQueue(64u64);
+  let began = Arc[imm, Atomic[u64]](Atomic[u64].of(0u64));
+  // two sounds at once, so the table has its size before anything is measured
+  let x = c.addSound(flat(0.1));
+  let y = c.addSound(flat(0.1));
+  c.removeSound(x);
+  c.removeSound(y);
+  let audio = thread.start(Feed(rx, began), &audioThread);
+  var early = 0u64;
+  var late = 0u64;
+  var removed = 0u32;
+  var round = 0u64;
+  while round < 2000u64 {
+    let slot = c.addSound(flat(0.2));
+    while c.send(Cmd.play(u32.from(round) + 1u32, slot, BUS_EFFECTS, 0.5, 1., 0., true, 0i32, 0.)) == false { thread.yieldNow(); }
+    // its voice is playing before it is removed
+    while began.load() < round + 1u64 { thread.yieldNow(); }
+    while !c.removeSound(slot) { thread.yieldNow(); }
+    removed = removed + 1u32;
+    if round == 9u64 || round == 1999u64 {
+      while c.reclaim() > 0u32 { thread.yieldNow(); }
+      if round == 9u64 { early = liveBytes.load(); } else { late = liveBytes.load(); }
+    }
+    round = round + 1u64;
+  }
+  while !c.quit() { thread.yieldNow(); }
+  expectUInt(audio.join(), 0u64, "every removed sound's voice has stopped");
+  expectUInt(u64.from(removed), 2000u64, "2,000 rounds of add, play, remove across two threads");
+  expect(late <= early, "no more memory at the end than after the first ten");
+}
+
+fn main() i32 trust {
+  initAll();
+  let heap = heapRegion();
+  heap.allocFn = &countingAlloc;
+  heap.resizeFn = &countingResize;
+  heap.releaseFn = &countingRelease;
+  startingPartWay();
+  manySounds();
+  othersUnchanged();
+  freedOnlyWhenApplied();
+  fullRingRefuses();
+  manyRounds();
+  heap.allocFn = realAlloc;
+  heap.resizeFn = realResize;
+  heap.releaseFn = realRelease;
+  done()
+}
