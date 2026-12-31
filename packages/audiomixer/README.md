@@ -31,6 +31,17 @@ src/analysis.cone    rms, zero-crossing frequency, FFT, spectrum, centroid (for 
 * **Audio thread** holds an `Engine`: at the start of each block it takes up to
   512 waiting commands, applies them, then renders. `Mixer.render(out, frames)`
   fills interleaved stereo f32.
+* **Sounds**: `Control.addSound` takes a decoded `Sound` and answers its number
+  in a table of 256. `Control.removeSound(number)` lets it go: the mixer, applying
+  the command, ends every voice that plays it, empties the slot and adds one to a
+  counter the `Control` owns (with release; the game side reads it with acquire).
+  `Control.reclaim()`, which `addSound` calls, then frees the samples and makes the
+  number free, and answers how many removals are still waiting. Nothing is freed
+  after a fixed time. A removal that a full ring refuses (`false`) frees nothing:
+  try again.
+* **Starting part way in**: `Control.playAtFrom` and `playFadingFrom` are `playAt`
+  and `playFading` with a last argument `start`, 0 to 1 of the sound's length (in
+  `f5` of `CMD_PLAY`), so copies of one loop need not play in step.
 * **Voices** (fixed count, made up front) play a sound from the table or a
   procedural `Synth`, through gain (a straight-line ramp, so fades and gain
   changes do not click), pitch, pan or 3-D placement, into a bus (music, effects,
@@ -56,7 +67,7 @@ src/analysis.cone    rms, zero-crossing frequency, FFT, spectrum, centroid (for 
   every recipe) while commands arrive, voices are stolen and stopped: **zero
   allocations**. (The heap region is what every collection allocates from;
   the spsc ring allocates only when made.) There are no locks: the only shared
-  state is the ring.
+  state is the ring and the count of removals applied.
 * `examples/bench.cone`, release build on the author's i7-13700HX: one 10 ms block
   (480 frames at 48 kHz) of 32 voices costs about **0.19 ms for plain sample
   voices** (1.9 % of real time), **0.25 ms for fully spatial ones** (2.5 %) and
@@ -129,7 +140,11 @@ Not tried: nothing here has been compiled for WebAssembly.
    and atomics support in the Cone wasm target) and `Engine` runs unchanged on the
    ring `sync` provides, or, simpler, the main thread `postMessage`s each `Cmd`
    (16 numbers and two addresses) to the worklet, which calls `Mixer.apply`. The
-   `Control` API is the same either way; only `commandQueue` changes.
+   `Control` API is the same either way; only `commandQueue` changes. The one
+   exception is removal under `postMessage`: `CMD_REMOVE_SOUND` carries the
+   address of a counter in the game side's memory, which an unshared worklet
+   cannot write, so `reclaim` would never free; the worklet would have to post
+   the count back.
 3. **Starting**: an `AudioContext` starts only after a user gesture; the page must
    call `audioContext.resume()` from a click or key handler, and until then the
    game's `Control` should queue (or drop) commands.

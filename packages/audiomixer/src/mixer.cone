@@ -45,7 +45,8 @@ pub const SRC_SYNTH = 1u32;
 pub const CMD_NONE = 0u32;
 /// a: slot, p0: data address, p1: frames, b: channels, c: rate
 pub const CMD_ADD_SOUND = 1u32;
-/// id, a: sound, b: bus, c: flags (1 loop, 2 spatial); f0 gain, f1 pitch, f2 pan, f3 fade in s, f4 priority
+/// id, a: sound, b: bus, c: flags (1 loop, 2 spatial); f0 gain, f1 pitch, f2 pan, f3 fade in s, f4 priority,
+/// f5 where in the sound to start, 0 to 1 of its length
 pub const CMD_PLAY = 2u32;
 /// id, a: SYNTH_..., b: bus, c: seed; f0 gain, f3 fade in s, f4 priority, f5 f6 f7: recipe parameters
 pub const CMD_PLAY_SYNTH = 3u32;
@@ -73,6 +74,8 @@ pub const CMD_STOP_ALL = 13u32;
 pub const CMD_ENV = 14u32;
 /// the engine's feeder should end (the mixer itself ignores it)
 pub const CMD_QUIT = 15u32;
+/// a: slot, p0: address of the `Atomic[u32]` the mixer adds one to once the slot is empty
+pub const CMD_REMOVE_SOUND = 16u32;
 
 /// A command from the game thread to the mixer. Its meaning of `a`, `b`, `c` and the `f` and `p` slots depends on `kind`.
 /// Build one with the constructors rather than by hand.
@@ -132,6 +135,16 @@ pub struct Cmd {
       c.p0 = (&v[0usize] as *f32) as usize;
     }
     c.p1 = sound.frames();
+    c
+  }
+
+  /// End every voice that plays the sound at 'slot' and empty the slot, then add one to 'applied' with release
+  /// ordering, so that a game side which reads it with acquire may then free the samples. 'applied' must
+  /// outlive the mixer. `Control.removeSound` sends this.
+  pub fn removeSound(slot: u32, applied: &opaq Atomic[u32]) Cmd trust {
+    var c = Cmd.of(CMD_REMOVE_SOUND, 0u32);
+    c.a = slot;
+    c.p0 = (applied as *Atomic[u32]) as usize;
     c
   }
 
@@ -435,6 +448,26 @@ pub struct Mixer {
     voices.set(slot, v);
   }
 
+  // End the voices of the sound at 'slot' and empty it, then count it done for
+  // the game side, which frees the samples when it sees the count: a release,
+  // so that every read of them here comes first. A synth voice's 'sound' is 0
+  // and means nothing.
+  fn forget(self: &uni, slot: u32, applied: usize) {
+    if usize.from(slot) < MAX_SOUNDS {
+      var i = 0usize;
+      while i < voices.len() {
+        var v = &uni voices.viewUni()[i];
+        if v.source == SRC_SAMPLE && v.sound == slot { v.active = false; }
+        i = i + 1usize;
+      }
+      sounds.set(usize.from(slot), SoundRef(0usize, 0usize, 1u32, 44100u32));
+    }
+    if applied != 0usize {
+      let count = trust (applied as *Atomic[u32]);
+      trust (&*count).addOrdered(1u32, MemOrder.Release);
+    }
+  }
+
   /// Apply one command from the game thread
   pub fn apply(self: &uni, cmd: &Cmd) {
     let k = cmd.kind;
@@ -442,6 +475,8 @@ pub struct Mixer {
       if usize.from(cmd.a) < MAX_SOUNDS {
         sounds.set(usize.from(cmd.a), SoundRef(cmd.p0, cmd.p1, cmd.b, cmd.c));
       }
+    } else if k == CMD_REMOVE_SOUND {
+      self.forget(cmd.a, cmd.p0);
     } else if k == CMD_PLAY {
       if usize.from(cmd.a) >= MAX_SOUNDS { return; }
       let slot = self.allocate(i32.from(cmd.f4));
@@ -453,6 +488,12 @@ pub struct Mixer {
       v.spatial = (cmd.c & 2u32) != 0u32;
       v.pitch = cmd.f1;
       v.pan = cmd.f2;
+      if cmd.f5 > 0. {
+        let frames = f64.from((*sounds[usize.from(cmd.a)]).frames);
+        v.pos = f64.from(cmd.f5.clamp(0., 1.)) * frames;
+        // a loop's end is its start
+        if v.loops && v.pos >= frames { v.pos = 0.0; }
+      }
     } else if k == CMD_PLAY_SYNTH {
       let slot = self.allocate(i32.from(cmd.f4));
       if slot == voices.len() { return; }

@@ -15,11 +15,21 @@
 // A sound's samples are read by the audio thread through the address the
 // command carried, so the `Sound` must not move or die while it is in the
 // mixer's table: `Control` takes ownership of every sound added and keeps
-// it for its own life. Keep the `Control` alive until the audio thread has
-// stopped.
+// it until `removeSound` lets it go. Keep the `Control` alive until the audio
+// thread has stopped.
+//
+// Letting a sound go takes two steps, because the audio thread may be reading
+// it: `removeSound` sends the command, and the mixer, applying it, ends the
+// slot's voices and adds one to the `applied` counter. Commands arrive in
+// order, so a count of n means the first n removals sent are done with, and
+// `reclaim` frees those. Nothing is freed after a fixed time: a held-up audio
+// thread would read freed memory.
 
 /// The command queue's default size, in commands.
 pub const DEFAULT_QUEUE = 1024u64;
+
+// sound-table slots
+alias Slots = List[u32];
 
 /// The game thread's handle on an engine: it sends commands that the audio thread applies between blocks.
 /// Keep it alive until the audio thread has stopped.
@@ -27,11 +37,22 @@ pub struct Control {
   tx: SoloSender[Cmd];
   nextId: u32;
   sounds: List[Sound];
+  // per slot: it holds a sound that has not been removed
+  held: List[bool];
+  // slots whose removal was sent and not yet reclaimed, oldest first
+  removing: Slots;
+  // slots that may be used again
+  spare: Slots;
+  // removals the mixer has applied, in a block of its own so that its address
+  // holds wherever the Control moves
+  applied: Arc[imm, Atomic[u32]];
+  // removals reclaimed
+  reclaimed: u32;
   /// commands the full ring turned away
   pub refused: u32;
 
   fn made(tx: SoloSender[Cmd]) Control {
-    Control(tx, 0u32, List[Sound](), 0u32)
+    Control(tx, 0u32, List[Sound](), List[bool](), Slots(), Slots(), Arc[imm, Atomic[u32]](Atomic[u32].of(0u32)), 0u32, 0u32)
   }
 
   /// Send one command; false if the ring was full
@@ -42,12 +63,55 @@ pub struct Control {
     }
   }
 
-  /// Hand a decoded sound over; its table number for `play`
+  /// Hand a decoded sound over; its table number for `play`. The table holds 256 sounds at once. A removed
+  /// sound's number is used again once its removal has been applied (this calls `reclaim`).
   pub fn addSound(self: &uni, s: Sound) u32 {
-    let slot = u32.from(sounds.len());
-    sounds.push(s);
+    self.reclaim();
+    var slot = u32.from(sounds.len());
+    match spare.pop() {
+      case let Some(free) {
+        slot = free;
+        sounds.set(usize.from(slot), s);
+        held.set(usize.from(slot), true);
+      }
+      case is None[u32] {
+        sounds.push(s);
+        held.push(true);
+      }
+    }
     self.send(Cmd.addSound(slot, &sounds[usize.from(slot)]));
     slot
+  }
+
+  /// Let the sound at 'slot' go: the mixer ends every voice that plays it, at once (to fade one out, `stop` it
+  /// with a fade first, and remove the sound when the fade is over). Its samples are freed by a later `reclaim`
+  /// or `addSound`, once the audio thread has applied the removal. The number may then be given to another
+  /// sound, so forget it now.
+  ///
+  /// False, with nothing changed, if the queue was full (try again) or 'slot' holds no sound.
+  pub fn removeSound(self: &uni, slot: u32) bool {
+    let at = usize.from(slot);
+    if at >= held.len() || !*held[at] { return false; }
+    if !self.send(Cmd.removeSound(slot, &*applied)) { return false; }
+    held.set(at, false);
+    removing.push(slot);
+    true
+  }
+
+  /// Free the sounds whose removal the audio thread has applied, and make their numbers free for `addSound`.
+  /// Answers the number of removals still waiting for the audio thread. It never waits.
+  pub fn reclaim(self: &uni) u32 {
+    // acquire: the mixer's last read of the samples comes before the free
+    let done = (*applied).loadOrdered(MemOrder.Acquire) - reclaimed;
+    var i = 0u32;
+    while i < done {
+      let slot = removing.remove(0usize);
+      sounds.set(usize.from(slot), Sound(48000u32, 1u32, List[f32]()));
+      spare.push(slot);
+      i = i + 1u32;
+    }
+    reclaimed = reclaimed + done;
+    u32.from(removing.len())
   }
 
   fn fresh(self: &uni) u32 {
@@ -77,6 +141,27 @@ pub struct Control {
     self.send(Cmd.play(id, sound, bus, gain, 1., 0., loops, priority, 0.));
     self.send(Cmd.spatial(id, pos, vel));
     self.send(Cmd.attenuation(id, att));
+    id
+  }
+
+  /// As `playAt`, beginning 'start' of the way into the sound, 0 (its beginning) to 1 (its end). A loop goes on
+  /// from its end to its beginning, so copies of one loop started apart need not play in step.
+  pub fn playAtFrom(self: &uni, sound: u32, bus: u32, gain: f32, loops: bool, priority: i32, pos: Vec3, vel: Vec3, att: &Attenuation, start: f32) u32 {
+    let id = self.fresh();
+    var c = Cmd.play(id, sound, bus, gain, 1., 0., loops, priority, 0.);
+    c.f5 = start;
+    self.send(c);
+    self.send(Cmd.spatial(id, pos, vel));
+    self.send(Cmd.attenuation(id, att));
+    id
+  }
+
+  /// As `playFading`, beginning 'start' of the way into the sound, 0 to 1 of its length
+  pub fn playFadingFrom(self: &uni, sound: u32, bus: u32, gain: f32, pitch: f32, pan: f32, loops: bool, priority: i32, fadeIn: f32, start: f32) u32 {
+    let id = self.fresh();
+    var c = Cmd.play(id, sound, bus, gain, pitch, pan, loops, priority, fadeIn);
+    c.f5 = start;
+    self.send(c);
     id
   }
 
