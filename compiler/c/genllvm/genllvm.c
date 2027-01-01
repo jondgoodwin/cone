@@ -3484,16 +3484,18 @@ static void genlDropZeroAccesses(GenState *gen) {
 // only one its link takes, lacks the functions a check calls. A GPU target has
 // no runtime for a check to call.
 //
-// A --lto pre-link then gives a GUID to what the sanitizer's pass made (its
-// module constructor): the module summary, written afterwards, needs one on
-// every value it lists, and LLVM assigns them early in the pre-link pipeline
+// A --lto pre-link does again, after the sanitizer's pass, what LLVM's pre-link
+// pipeline does for the ThinLTO link: names the globals that pass left unnamed
+// and gives a GUID to what it made. Without the names the link crashes, and
+// without the GUIDs the module summary's writer does
+#define LTO_LINK_PASSES ",canonicalize-aliases,name-anon-globals,assign-guid"
 static const char *genlSanitizePasses(ConeOptions *opt) {
     if (!opt->sanitize || opt->gpu)
         return "";
     if (strcmp(opt->sanitize, "address") == 0)
-        return opt->lto ? ",asan,assign-guid" : ",asan";
+        return opt->lto ? ",asan" LTO_LINK_PASSES : ",asan";
     if (strcmp(opt->sanitize, "thread") == 0)
-        return opt->lto ? ",tsan-module,function(tsan),assign-guid" : ",tsan-module,function(tsan)";
+        return opt->lto ? ",tsan-module,function(tsan)" LTO_LINK_PASSES : ",tsan-module,function(tsan)";
     return "";
 }
 

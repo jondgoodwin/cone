@@ -1339,7 +1339,9 @@ class Scenarios(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux") and (shutil.which("clang-23") or shutil.which("clang")), "--sanitize links with clang on Linux")
     def test_sanitize_address_checks_cone_code(self):
         """A heap use-after-free in the program's own Cone code is reported
-        under --sanitize=address, naming the Cone function that reads."""
+        under --sanitize=address, naming the Cone function that reads, and is
+        reported too from a --lto build, whose instrumented modules are linked
+        by ThinLTO."""
         write(self.root / "uafcone.cone", """
             mod uafcone;
 
@@ -1362,6 +1364,10 @@ class Scenarios(unittest.TestCase):
         self.assertIn("ERROR: AddressSanitizer: heap-use-after-free", report)
         # The frame that read is the Cone function's
         self.assertRegex(report, r"#0 0x[0-9a-f]+ in \S*readFreed")
+        # (inlined into 'main' there, so only the report is asked for)
+        lto = self.congo("run", "--release", "--lto", "--sanitize=address", "uafcone.cone",
+                         cwd=self.root, ok=False)
+        self.assertIn("ERROR: AddressSanitizer: heap-use-after-free", lto.stdout + lto.stderr)
 
     @unittest.skipUnless(sys.platform.startswith("linux") and (shutil.which("clang-23") or shutil.which("clang")), "--sanitize links with clang on Linux")
     def test_sanitize_thread_finds_a_data_race(self):
