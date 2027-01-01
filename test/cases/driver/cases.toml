@@ -114,12 +114,16 @@ tags        = ["genllvm"]
 argv        = ["--check", "--emit-include", "-o", "test/cases/array", "test/cases/array/array_success.cone"]
 exit        = 1
 
-# '--sanitize=<kind>' marks every function the compile defines, so clang
-# instruments it: 'main', a plain function and a generic's instance alike (the
-# instance is where a mutant that marks only written functions would show). The
-# marking is the function's attribute group, which these two lines name for
-# 'main' and for the instance 'twice[u32]'. 'leak' marks nothing but needs the
-# link flag, so it takes the address attribute. Only the IR is read.
+# '--sanitize=<kind>' marks every function the compile defines, and under
+# 'address' and 'thread' the sanitizer's LLVM pass, at the end of the pipeline,
+# then adds the checks to every marked function's loads and stores. The marking
+# is the function's attribute group, which the '.preir' lines name for 'main'
+# and for the instance 'twice[u32]' (the instance is where a mutant that marks
+# only written functions would show). The attribute alone checks nothing, so the
+# final '.ir' must call the sanitizer's runtime. 'leak' takes the address
+# attribute and the link flag and runs no pass: it looks for lost blocks at
+# exit, and a check's call would not link. Only the IR is read. The '-lto' runs
+# are a ThinLTO pre-link, whose module summary must list what the pass made.
 [scenario.driver_sanitize_ir]
 category    = "compile"
 description = "--sanitize=address puts sanitize_address on main and on a generic function's instance"
@@ -128,6 +132,10 @@ tags        = ["genllvm"]
 [[scenario.driver_sanitize_ir.run]]
 name    = "address"
 options = ["--sanitize=address"]
+
+[[scenario.driver_sanitize_ir.run]]
+name    = "address-lto"
+options = ["--sanitize=address", "--lto"]
 
 [[scenario.driver_sanitize_ir.check]]
 name     = "main-and-the-instance-carry-the-attribute"
@@ -139,6 +147,12 @@ contains = [
 ]
 excludes = ["sanitize_thread"]
 
+[[scenario.driver_sanitize_ir.check]]
+name     = "the-load-is-checked"
+target   = "llvmir"
+contains = ["__asan_report_load"]
+excludes = ["__tsan_"]
+
 [scenario.driver_sanitize_thread]
 category    = "compile"
 description = "--sanitize=thread puts sanitize_thread on main and on a generic function's instance"
@@ -147,6 +161,10 @@ tags        = ["genllvm"]
 [[scenario.driver_sanitize_thread.run]]
 name    = "thread"
 options = ["--sanitize=thread"]
+
+[[scenario.driver_sanitize_thread.run]]
+name    = "thread-lto"
+options = ["--sanitize=thread", "--lto"]
 
 [[scenario.driver_sanitize_thread.check]]
 name     = "main-and-the-instance-carry-the-attribute"
@@ -158,6 +176,32 @@ contains = [
 ]
 excludes = ["sanitize_address"]
 
+[[scenario.driver_sanitize_thread.check]]
+name     = "the-load-is-checked"
+target   = "llvmir"
+contains = ["__tsan_read"]
+excludes = ["__asan_"]
+
+[scenario.driver_sanitize_leak]
+category    = "compile"
+description = "--sanitize=leak takes the address attribute and adds no check to the code"
+tags        = ["genllvm"]
+
+[[scenario.driver_sanitize_leak.run]]
+name    = "leak"
+options = ["--sanitize=leak"]
+
+[[scenario.driver_sanitize_leak.check]]
+name     = "the-address-attribute"
+target   = "preir"
+contains = ["attributes #0 = { sanitize_address }"]
+
+[[scenario.driver_sanitize_leak.check]]
+name     = "nothing-is-checked"
+target   = "llvmir"
+contains = ["@getenv"]
+excludes = ["__asan_", "__tsan_"]
+
 [scenario.driver_sanitize_none]
 category    = "compile"
 description = "Without --sanitize no function is marked for a sanitizer"
@@ -168,6 +212,12 @@ name     = "no-attribute"
 target   = "preir"
 contains = ["define i32 @main(i32 %0, ptr %1)"]
 excludes = ["sanitize_address", "sanitize_thread"]
+
+[[scenario.driver_sanitize_none.check]]
+name     = "nothing-is-checked"
+target   = "llvmir"
+contains = ["@getenv"]
+excludes = ["__asan_", "__tsan_"]
 
 [scenario.driver_sanitize_bogus]
 category    = "driver"

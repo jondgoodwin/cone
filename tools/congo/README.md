@@ -131,8 +131,9 @@ option every one is made and checked.
 
 `--sanitize=address|thread|leak`, given to `build`, `run` or `test`, passes `--sanitize=<kind>`
 to every `conec` compile, which marks each function it defines with `sanitize_address` or
-`sanitize_thread` (`leak` takes the address mark, and checks only at exit), and adds
-`-fsanitize=<kind>` to the link line. The kind is on `conec`'s command line, so it is part of
+`sanitize_thread` and adds that sanitizer's checks to the loads and stores in Cone code
+(`leak` takes the address mark and checks none: it only looks for lost blocks at exit), and
+adds `-fsanitize=<kind>` to the link line. The kind is on `conec`'s command line, so it is part of
 every compile's build-cache key, and of the name of the shared build folder: a sanitized build
 never stands in for a plain one. Linux only for now: on Windows Congo stops with "--sanitize is
 Linux only for now". `conestd` is instrumented too: Congo builds a second copy beside the plain

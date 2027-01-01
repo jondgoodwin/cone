@@ -178,9 +178,11 @@ ALL_METHODS = [False]
 ALL_WARNINGS = [False]
 
 # '--sanitize=<kind>' (address, thread or leak) given to build, run or test: every
-# package's compile passes it to conec (which marks each function it defines), and
-# the link takes -fsanitize=<kind>. Linux only for now. Part of every compile's
-# key (it is on conec's command line) and of the shared build folder's name
+# package's compile passes it to conec (which marks each function it defines and,
+# but under leak, checks their loads and stores), and the link takes
+# -fsanitize=<kind>. leak only looks for lost blocks at exit. Linux only for now.
+# Part of every compile's key (it is on conec's command line) and of the shared
+# build folder's name
 SANITIZE: list[str | None] = [None]
 SANITIZE_KINDS = ("address", "thread", "leak")
 # '--no-run' given to test: tests are built as a run builds them, and never run
@@ -6370,7 +6372,8 @@ def add_sanitize_argument(parser: argparse.ArgumentParser) -> None:
     """'--sanitize=<kind>': a sanitizer build (Linux only for now)."""
     parser.add_argument("--sanitize", choices=SANITIZE_KINDS, default=None, metavar="KIND",
                         help="build under a sanitizer: address, thread or leak (Linux only for now);"
-                             " every compile marks its functions, the link takes -fsanitize=KIND")
+                             " loads and stores in Cone code are checked, except under leak,"
+                             " which only looks for lost blocks at exit; the link takes -fsanitize=KIND")
 
 
 def sanitize_refusal(kind: str | None, host: str) -> str | None:

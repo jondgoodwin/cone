@@ -3693,8 +3693,10 @@ class Runner:
             result.problems.append("warnings, where the category expects zero:\n" + indent(
                 "\n".join(d.describe(self.by_number) for d in extra)))
         obj = out_dir / f"{scenario.source.stem}.{object_extension(spec.options)}"
-        # (A described build of a debug program writes an object even so)
-        if self.lto_for(scenario, spec) and obj.with_suffix(".bc").exists():
+        # (A described build of a debug program writes an object even so). A
+        # compile run that names --lto itself writes bitcode as a run does
+        lto = "--lto" in spec.options or self.lto_for(scenario, spec)
+        if lto and obj.with_suffix(".bc").exists():
             obj = obj.with_suffix(".bc")
         if result.status == PASS and not obj.exists():
             result.status = FAIL

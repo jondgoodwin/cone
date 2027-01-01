@@ -3477,6 +3477,26 @@ static void genlDropZeroAccesses(GenState *gen) {
     }
 }
 
+// The passes '--sanitize' adds to the end of the module's pipeline, as text
+// that follows the pipeline's own, "" for none. A sanitizer's pass adds its
+// checks to the loads and stores of every function that carries its attribute.
+// 'leak' has none: it only looks for lost blocks at exit, and its runtime, the
+// only one its link takes, lacks the functions a check calls. A GPU target has
+// no runtime for a check to call.
+//
+// A --lto pre-link then gives a GUID to what the sanitizer's pass made (its
+// module constructor): the module summary, written afterwards, needs one on
+// every value it lists, and LLVM assigns them early in the pre-link pipeline
+static const char *genlSanitizePasses(ConeOptions *opt) {
+    if (!opt->sanitize || opt->gpu)
+        return "";
+    if (strcmp(opt->sanitize, "address") == 0)
+        return opt->lto ? ",asan,assign-guid" : ",asan";
+    if (strcmp(opt->sanitize, "thread") == 0)
+        return opt->lto ? ",tsan-module,function(tsan),assign-guid" : ",tsan-module,function(tsan)";
+    return "";
+}
+
 // Generate IR nodes into LLVM IR using LLVM
 void genpgm(GenState *gen, ProgramNode *pgm) {
     char *err;
@@ -3517,10 +3537,12 @@ void genpgm(GenState *gen, ProgramNode *pgm) {
     // No load or store of a zero-size value is left, on any target
     genlDropZeroAccesses(gen);
 
-    // --sanitize: clang instruments only the functions that carry the sanitizer's
-    // attribute, so every function this module defines (generic instances, the C
-    // entry and helpers included) takes it. 'leak' checks heap blocks at exit and
-    // instruments nothing, so it takes the address attribute and the link flag.
+    // --sanitize: a sanitizer's pass instruments only the functions that carry
+    // its attribute, so every function this module defines (generic instances,
+    // the C entry and helpers included) takes it. The pass runs at the end of
+    // the pipeline below (genlSanitizePasses). 'leak' checks heap blocks at exit
+    // and instruments nothing, so it has no pass: it takes the address attribute
+    // and the link flag.
     if (gen->opt->sanitize) {
         const char *attrname = strcmp(gen->opt->sanitize, "thread") == 0? "sanitize_thread" : "sanitize_address";
         LLVMAttributeRef attr = LLVMCreateEnumAttribute(gen->context,
@@ -3613,6 +3635,10 @@ void genpgm(GenState *gen, ProgramNode *pgm) {
     // (genlGpuEntries): once everything is inlined into it, and before its
     // control flow is structured, since a failed check's record ends in a
     // return of its own. What that leaves unused goes with it.
+    //
+    // '--sanitize' adds its pass to the end of whichever CPU pipeline runs, as
+    // clang places it: what the optimizer removes is not checked, and the
+    // optimizer does not see the checks (genlSanitizePasses).
     timerBegin(OptTimer);
     const char *pipeline = gen->opt->gpu
         ? (gen->opt->release
@@ -3621,8 +3647,10 @@ void genpgm(GenState *gen, ProgramNode *pgm) {
         : gen->opt->release
         ? (gen->opt->lto ? "thinlto-pre-link<O3>" : "default<O3>")
         : "globaldce,function(simplifycfg)";
+    char passes[256];
+    snprintf(passes, sizeof(passes), "%s%s", pipeline, genlSanitizePasses(gen->opt));
     LLVMPassBuilderOptionsRef passopts = LLVMCreatePassBuilderOptions();
-    LLVMErrorRef passerr = LLVMRunPasses(gen->module, pipeline,
+    LLVMErrorRef passerr = LLVMRunPasses(gen->module, passes,
         gen->opt->gpu || gen->opt->release ? gen->machine : NULL, passopts);
     int refused = 0;
     if (gen->opt->gpu && !passerr) {
