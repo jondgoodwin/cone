@@ -5138,8 +5138,11 @@ const parkNotified = 2u32;
 // stopping, spinning, injectLen, extStarted, the test hook's parkHold words,
 // stealRot, liveScheduled), each used with the ordering its site names
 struct Sched {
+  /// THE WATCHER'S SLEEP: 1 while the watcher sleeps on this word, or is about to (watcherSleep); 0 otherwise.
+  /// At the front, a line apart from every field an owner's push reads or writes
+  pub watcherWord: Atomic[u32];
   /// Padding in front of the scheduler, so its fields do not share a cache line with its neighbour's.
-  pub before: Array[u8, 64];
+  pub before: Array[u8, 60];
   /// workers in the idle path, asleep or about to be
   pub sleepers: Atomic[u32];
   /// 1 while a woken worker looks for work
@@ -5558,6 +5561,11 @@ const stealCostNanos = 24000u64;
 // watch each queue afresh never gets that many chances (without it `many` with 1 us work at 8 cores 0.68 s
 // against 0.20 s). 100, 200 and 400 us were all close
 const stealOpenMicros = 200u64;
+// How long the watcher asks to sleep between its looks on Linux, in microseconds (THE WATCHER'S SLEEP); the
+// kernel adds its timer slack to it, 50 us by default
+const watcherSleepMicros = 50u64;
+// The same in nanoseconds, as the watcher reads it (setWatcherSleep, a test hook)
+let watcherSleepNanos: Atomic[u64];
 // THE STEAL RULE's check on itself (steerTick): the length of an epoch in microseconds, how many epochs a verdict
 // holds before the other setting is tried again, the fewest messages an epoch must handle for its rate to count,
 // and how much faster (percent) the program must run with every queue open for the rule to be set aside.
@@ -6272,14 +6280,23 @@ fn spin(w: *Worker) bool trust {
           break;
         }
       }
-      // The watcher looks again in a quarter of stealWatchMicros, no sooner: a look at
-      // the same queues earlier cannot say more (ageOk), and reads the lines the owners write
-      let until = now + (*s).ageTicks / 4u64;
-      var c = clockTicks();
-      while c < until {
-        c = clockTicks();
+      // The watcher looks again no sooner than a quarter of stealWatchMicros: a look at the same
+      // queues earlier cannot say more (ageOk), and reads the lines the owners write. On Linux it
+      // sleeps between the two (THE WATCHER'S SLEEP), elsewhere it waits on the clock
+      var slept = false;
+      #if #os == .linux {
+        // Only a worker alone in 'spinning': the others that see state 2 wait on the clock, and leave
+        // by the compare above. Not while the worker port needs a spinner to look into it (busyPoll)
+        if np.loadOrdered(MemOrder.Relaxed) == 1u32 && !portUnwatched(portHere()) {
+          watcherSleep(w);
+          slept = true;
+        }
       }
-      now = c;
+      if !slept {
+        let until = now + (*s).ageTicks / 4u64;
+        while clockTicks() < until {}
+      }
+      now = clockTicks();
       steerTick(now);
     } else if now - start >= (*s).spinTicks {
       break;
@@ -6296,6 +6313,49 @@ fn spin(w: *Worker) bool trust {
     tally(&(*stat).spinsOut, 1u64);
   }
   found
+}
+
+// THE WATCHER'S SLEEP (Linux): the watcher, still counted in 'spinning', sleeps on the Sched's 'watcherWord'
+// between two looks. It stores 1, looks once more, then sleeps: work made visible before the store is seen by
+// that look, and whoever brings it later reads the 1 (all sequentially consistent). The sleep always ends by
+// its length, which is all that a push to a worker's own queue and the stop need
+fn watcherSleep(w: *Worker) trust {
+  let s = (*w).sched;
+  let word = &(*s).watcherWord;
+  word.store(1u32);
+  if workState(w, clockTicks()) != 1u32 {
+    let length = time.Duration.fromNanos(i64.from(watcherSleepNanos.loadOrdered(MemOrder.Relaxed)));
+    sleepMark((*w).stat);
+    sync.futexWaitTimeout(word, 1u32, length);
+    sleepMark((*w).stat);
+  }
+  word.store(0u32);
+}
+
+// The worker whose slot this is falls asleep, or wakes: the slot's time asleep (StatSlot.asleep) is turned
+// from one form to the other, for steerTick's count of busy workers. Only that worker writes it. Both forms
+// come of one sum: asleep, twice (now less the ticks slept so far) plus one; awake again, twice (now less
+// that), which is the ticks slept before and the sleep just ended. The clock is never behind either, so no
+// subtraction goes below zero
+fn sleepMark(stat: *StatSlot) {
+  let word = trust (*stat).asleep.loadOrdered(MemOrder.Relaxed);
+  trust (*stat).asleep.store((clockTicks() - word / 2u64) * 2u64 + (1u64 - word % 2u64));
+}
+
+// ---- A TEST HOOK: the watcher's sleep ----
+//
+// Not part of the API (tests/watchsleep.cone)
+
+/// A test hook, not part of the API: how long the watcher asks to sleep between its looks on Linux, in
+/// nanoseconds, from its next sleep on
+pub fn setWatcherSleep(nanos: u64) {
+  watcherSleepNanos.store(nanos);
+}
+
+/// A test hook, not part of the API: whether the watcher is asleep, or on its way (Linux; false elsewhere)
+pub fn watcherAsleep() bool {
+  let s = running.load() as *Sched;
+  s as usize != 0usize && trust (*s).watcherWord.load() != 0u32
 }
 
 // ---- A TEST HOOK: a worker held on its way to park ----
@@ -6585,14 +6645,10 @@ fn idle(w: *Worker) bool trust {
     cnWorkerPark();
   }
   let watch = watchDue();
-  // The time asleep, in the worker's slot, for steerTick's count of busy workers (StatSlot.asleep). The clock is
-  // never behind the ticks slept before, so the subtraction cannot go below zero
-  let stat = (*w).stat;
-  let total = (*stat).asleep.loadOrdered(MemOrder.Relaxed) / 2u64;
-  let from = clockTicks();
-  (*stat).asleep.store((from - total) * 2u64 + 1u64);
+  // The time asleep, in the worker's slot, for steerTick's count of busy workers (StatSlot.asleep)
+  sleepMark((*w).stat);
   let more = if poller {pollerPark(s, w, port, parkMs, watch)} else {sleepOnWord(s, w, port, parkMs, watch, due)};
-  (*stat).asleep.store((total + (clockTicks() - from)) * 2u64);
+  sleepMark((*w).stat);
   more
 }
 
@@ -7294,6 +7350,7 @@ fn @initpure init() {
   portOnce = sync.Once.make();
   portHookAt = Atomic[usize].of(0usize);
   seemWork = Atomic[u32].of(0u32);
+  watcherSleepNanos = Atomic[u64].of(watcherSleepMicros * 1000u64);
   chosenMonitorMicros = Atomic[u32].of(defaultMonitorMicros);
   monitorFindsTotal = Atomic[u64].of(0u64);
   monitorMovedTotal = Atomic[u64].of(0u64);
