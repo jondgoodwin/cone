@@ -1133,8 +1133,8 @@ so, and still builds its examples.
   excused: one of those missing fails as any link does. So a machine without
   SDL3 still runs every test that does not link it. `vulkan` and `openxr` link
   nothing and open their loader at run time, so nothing is skipped for them
-  here. `congo build` and `congo run` fail as before. One is also skipped when
-  the library's pinned download fails and no copy is cached, and its line then
+  here. `congo build` and `congo run` fail as before. A test or example is also
+  skipped when the library's pinned download fails and no copy is cached, and its line then
   says why the download failed:
   `needs openssl <version>: the download failed (<why>), and no copy is cached`.
 
