@@ -5716,7 +5716,7 @@ fn injectPush(s: *Sched, first: *Header, last: *Header, count: u64) trust {
   (*s).injectTail = last;
   (*s).lock.unlock();
   (*s).injectLen.add(count);
-  notify(s);
+  notifyAtOnce(s);
 }
 
 // Take an actor from the inject queue, and move a few more onto w's own
@@ -5779,6 +5779,26 @@ fn notify(s: *Sched) bool {
   wakeOne(s, 0u32)
 }
 
+// Wake the watcher if it sleeps (THE WATCHER'S SLEEP): true if it did. The work it is woken for is visible
+// already, by a sequentially consistent store
+fn wakeWatcher(s: *Sched) bool {
+  let word = trust &(*s).watcherWord;
+  if word.load() == 0u32 || word.swap(0u32) == 0u32 {
+    return false;
+  }
+  sync.futexWake(word);
+  true
+}
+
+// For work a worker could take at once, whatever the steal rule says of the queues (the inject queue, a loop
+// piece, the rest of the port): wake the watcher if it sleeps, and otherwise notify, which wakes nobody while
+// a spinner is counted, asleep or not
+fn notifyAtOnce(s: *Sched) {
+  if !wakeWatcher(s) {
+    notify(s);
+  }
+}
+
 // THE WAKE TREE. A worker that starts a piece of a 'parallel each' loop, and
 // splits it, wakes up to two sleepers (the loop's caller for its first piece,
 // a thief for a stolen one), so the arrival of workers grows with log2 of their
@@ -5787,8 +5807,11 @@ fn notify(s: *Sched) bool {
 // woke it ('hint': its index + 1, or hintExt for the shared deque). As many as
 // already spin are not woken (they find the pieces themselves). Ordinary sends
 // go through notify and keep the one-searcher rule; each worker so woken is one
-// more searcher, and clears 'searching' as any woken worker does.
+// more searcher, and clears 'searching' as any woken worker does. A sleeping
+// watcher is woken too: it is one of those counted in 'spinning', so it is one of
+// the two.
 fn notifyTree(s: *Sched, hint: u32) {
+  wakeWatcher(s);
   let sp = trust (*s).spinning.load();
   if sp >= 2u32 {
     return;
@@ -5885,8 +5908,9 @@ fn foundAway(w: *Worker) {
   let s = trust (*w).sched;
   trust (*w).woken = 0u32;
   trust (*s).searching.store(0u32);
-  if trust (*s).injectLen.load() != 0u64 || trust (*w).tail.load() != trust (*w).head.load()
-      || taskWork(s) || anyWork(s) {
+  if trust (*s).injectLen.load() != 0u64 || taskWork(s) {
+    notifyAtOnce(s);
+  } else if trust (*w).tail.load() != trust (*w).head.load() || anyWork(s) {
     notify(s);
   }
 }
