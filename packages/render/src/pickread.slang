@@ -7,7 +7,7 @@
 [[vk::binding(1, 0)]] RWStructuredBuffer<float> depths;
 
 [shader("compute")]
-[numthreads(16, 1, 1)]
+[numthreads(64, 1, 1)]
 void readDepths(uint3 id : SV_DispatchThreadID) {
     depths[id.x] = depth.Load(int3(int(id.x), 0, 0));
 }
