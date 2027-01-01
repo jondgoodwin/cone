@@ -14,6 +14,8 @@ every program's output. It skips what cannot be so built (a scenario with a debu
 build description, WebAssembly, GPU, library) and the checks of the optimised IR
 and the assembly, which are a different pipeline's under `--lto`. A scenario whose
 options name `--lto` is built so in every run (`module_lto`). Both runs must pass.
+A `compile` run that names `--lto` is expected to write bitcode, not an object
+(`driver_sanitize_ir`).
 
 `python test/run.py --debug` builds the whole suite as debug builds: it adds `--debug`
 to each compile whose options do not already carry `--debug` or `-d`, and to the

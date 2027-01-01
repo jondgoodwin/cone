@@ -405,6 +405,22 @@ so every variable stays in its slot for a debugger to read (section 3,
 "Variables"). A GPU target's pipeline is its own, at every level (section 7). **There is no
 `--release` flag** — release is the default and `--debug` turns it off.
 
+**`--sanitize` adds one pass to the end of the CPU pipeline**, whichever it is:
+`asan` under `address`, `tsan-module,function(tsan)` under `thread`, as text appended
+to the pipeline handed to `LLVMRunPasses` (`genlSanitizePasses`). The pass adds the
+checks to the loads and stores of every function carrying the sanitizer's attribute,
+which generation puts on every function it defines; the attribute alone checks
+nothing. At the end, as clang places it, so that an access the optimizer removes is
+not checked and the optimizer does not see the checks. `leak` runs no pass: it only
+looks for lost blocks at exit, and its link takes `-fsanitize=leak`, which lacks the
+functions a check calls. A GPU target runs none.
+
+A `--lto` pre-link follows the sanitizer's pass with
+`canonicalize-aliases,name-anon-globals,assign-guid`, which LLVM's pre-link pipeline
+runs at its end for the ThinLTO link: the address pass leaves globals unnamed, on which
+that link crashes, and both passes make functions with no GUID, on which the module
+summary's writer does.
+
 **Only what live code reaches is emitted**, in a debug build as in a release
 one. `.preir` is what generation wrote, every function included; the `globaldce`
 that opens the debug pipeline (it is in `default<O3>` already) deletes each

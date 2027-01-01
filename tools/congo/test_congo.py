@@ -1336,6 +1336,139 @@ class Scenarios(unittest.TestCase):
         self.assertTrue((congo.conestd_path(congo.find_conec()).parent
                          / "conestd-sanitize-address" / "libconestd.a").is_file())
 
+    @unittest.skipUnless(sys.platform.startswith("linux") and (shutil.which("clang-23") or shutil.which("clang")), "--sanitize links with clang on Linux")
+    def test_sanitize_address_checks_cone_code(self):
+        """A heap use-after-free in the program's own Cone code is reported
+        under --sanitize=address, naming the Cone function that reads, and is
+        reported too from a --lto build, whose instrumented modules are linked
+        by ThinLTO."""
+        write(self.root / "uafcone.cone", """
+            mod uafcone;
+
+            import libc;
+            import stdio use *;
+
+            fn readFreed(p: *u64) u64 { *p }
+
+            fn main() i32 {
+              let p = libc.malloc(8usize) as *u64;
+              *p = 5u64;
+              libc.free(p as *u8);
+              printUInt(readFreed(p));
+              0i32
+            }
+            """)
+        san = self.congo("run", "--sanitize=address", "uafcone.cone", cwd=self.root, ok=False)
+        report = san.stdout + san.stderr
+        self.assertNotEqual(san.returncode, 0, report)
+        self.assertIn("ERROR: AddressSanitizer: heap-use-after-free", report)
+        # The frame that read is the Cone function's
+        self.assertRegex(report, r"#0 0x[0-9a-f]+ in \S*readFreed")
+        # (inlined into 'main' there, so only the report is asked for)
+        lto = self.congo("run", "--release", "--lto", "--sanitize=address", "uafcone.cone",
+                         cwd=self.root, ok=False)
+        self.assertIn("ERROR: AddressSanitizer: heap-use-after-free", lto.stdout + lto.stderr)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and (shutil.which("clang-23") or shutil.which("clang")), "--sanitize links with clang on Linux")
+    def test_sanitize_thread_finds_a_data_race(self):
+        """Two threads that write one place with nothing between them are
+        reported as a data race under --sanitize=thread, naming the Cone
+        function."""
+        write(self.root / "racecone.cone", """
+            mod racecone;
+
+            import libc;
+            import thread;
+
+            struct Tally is trust Sendable { pub count: *u64; }
+
+            fn bump(t: Tally) {
+              var i = 0u64;
+              while i < 100000u64 {
+                *t.count = *t.count + 1u64;
+                i = i + 1u64;
+              }
+            }
+
+            fn main() i32 {
+              let count = libc.malloc(8usize) as *u64;
+              *count = 0u64;
+              let a = thread.start(Tally(count), &bump);
+              let b = thread.start(Tally(count), &bump);
+              a.join();
+              b.join();
+              libc.free(count as *u8);
+              0i32
+            }
+            """)
+        san = self.congo("run", "--sanitize=thread", "racecone.cone", cwd=self.root, ok=False)
+        report = san.stdout + san.stderr
+        self.assertNotEqual(san.returncode, 0, report)
+        self.assertIn("WARNING: ThreadSanitizer: data race", report)
+        self.assertRegex(report, r"#0 (0x[0-9a-f]+ in )?\S*bump")
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and (shutil.which("clang-23") or shutil.which("clang")), "--sanitize links with clang on Linux")
+    def test_sanitize_passes_a_clean_program(self):
+        """A program with no fault (two threads, a lock, a channel, the heap)
+        links and exits 0 with no report under each of the three kinds."""
+        write(self.root / "cleancone.cone", """
+            mod cleancone;
+
+            import libc;
+            import stdio use *;
+            import thread;
+            import sync use Arc, Mutex, Channel, Sender, Receiver;
+
+            struct Teller {
+              pub total: Arc[Mutex, u64];
+              pub tx: Sender[u64];
+            }
+
+            fn work(t: Teller) {
+              let tx = &t.tx;
+              var k = 1u64;
+              while k <= 1000u64 {
+                (&uni *t.total) += k;
+                tx <- k;
+                k = k + 1u64;
+              }
+            }
+
+            fn main() i32 {
+              var tx: Sender[u64];
+              var rx: Receiver[u64];
+              tx, rx = Channel[u64].make();
+              let total = Arc[Mutex, u64](0u64);
+              let a = thread.start(Teller(total, tx.clone()), &work);
+              let b = thread.start(Teller(total, tx), &work);
+              var got = 0u64;
+              var open = true;
+              while open {
+                match rx.recv() {
+                  case let Some(k) { got = got + k; }
+                  case is None[u64] { open = false; }
+                }
+              }
+              a.join();
+              b.join();
+              let count = libc.malloc(8usize) as *u64;
+              *count = got;
+              printUInt(*count);
+              printStr(" ");
+              printUInt(*(&*total));
+              printStr("\\n");
+              libc.free(count as *u8);
+              0i32
+            }
+            """)
+        for kind in ("address", "thread", "leak"):
+            with self.subTest(kind):
+                san = self.congo("run", f"--sanitize={kind}", "cleancone.cone", cwd=self.root, ok=False)
+                report = san.stdout + san.stderr
+                self.assertEqual(san.returncode, 0, report)
+                self.assertIn("1001000 1001000", san.stdout)
+                self.assertNotIn("Sanitizer", report)
+
     def test_a_lone_file(self):
         write(self.root / "lone.cone", """
             mod lone;
