@@ -72,8 +72,16 @@ fn zeroed[T]() T trust {
 }
 
 // The debug messenger's callback: the loader or the validation layer calls
-// it with a warning or an error, so it is a C-named function: '@c'
+// it with a warning or an error, so it is a C-named function: '@c'.
+// One warning is no fault, and is dropped: a fragment stage writes a colour
+// the pass has no target for. Vulkan discards the write, and it is what a
+// program's own stages do when they are drawn for their depth alone (render's
+// pick).
 fn @c onDebugMessage(severity: u32, types: u32, data: *vulkan.DebugUtilsMessengerCallbackDataEXT, user: *u8) u32 trust {
+  if (data.pMessageIdName as usize) != 0usize && libc.strcmp(cstr.fromPtr(data.pMessageIdName),
+      "Undefined-Value-ShaderOutputNotConsumed-DynamicRendering") == 0i32 {
+    return vulkan.FALSE;
+  }
   if (types & vulkan.DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT) == 0u32 { messageCount.add(1u32); }
   var m = String.from("gpu: Vulkan ");
   if severity >= vulkan.DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT {

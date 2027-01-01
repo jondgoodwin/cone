@@ -39,6 +39,9 @@
 //! - Image quality: `ImageFx.render` draws the scene with optional passes around it (temporal anti-aliasing, FXAA,
 //!   auto-exposure, ambient occlusion, depth of field, volumetric fog, decals), all off by default, with quality
 //!   tiers for a discrete and an integrated GPU.
+//! - The pick pass: `askPick` says which of a few things a ray meets first, and how far away, as they are drawn
+//!   (pose, flutter, cut-out holes, custom pipelines' own stages; see-through and glass count); `takePick` gives the
+//!   answer a frame or more later. Lines, vfx, ground cover, hair, decals and the sky are not met.
 //! - Sun shadows: `setShadows` with a `ShadowSettings` (`high`, `medium`, `low`, `off`) switches on cascaded
 //!   shadow maps for the directional light. Cut-out, skinned and flutter meshes cast what they show; see-through
 //!   and custom-pipeline draws cast nothing, nor does an item marked `dontCastShadow`.
@@ -349,6 +352,8 @@
 //   morph.cone     Morpher, MorphMixer; morph.slang's SPIR-V
 //   shadow.cone    ShadowSettings, the cascades' maths, the shadow map and its casters' pipelines and passes;
 //                  shadowcast.slang's, shadowcutlit.slang's and shadowcutpbr.slang's SPIR-V
+//   pick.cone      PickAnswer and the pick pass: which of a few things a ray meets first, as drawn; pick.slang's
+//                  and pickread.slang's SPIR-V
 //   fx.cone        ImageFx and FxSettings (the passes' order and tiers); taa.cone, fxaa.cone, exposure.cone,
 //                  ssao.cone, dof.cone, fog.cone, decal.cone: each pass and its settings, with its shader's SPIR-V
 //                  (taa.slang, taavelocity*.slang, fxaa.slang, autoexposure.slang, ssao.slang, dof.slang,
@@ -727,6 +732,8 @@ pub struct Renderer {
   rateViews: List[TextureView];
   // The pipelines that draw physically based materials with an emissive picture: none until the first one is added
   glow: List[KeyedPipeline];
+  // The pick pass's own target, buffers and pipelines (pick.cone): none until the first `askPick`
+  picker: List[Picker];
   /// Whether the extended material is ray-traced where it can be: set by `setRayTracing`; and which of `ext`
   /// the render in progress draws with (0 raster, 1 ray-traced).
   pub rayTracing: bool = false;
@@ -941,7 +948,7 @@ pub struct Renderer {
       pbrSwayPipeline, pbrTwoPipeline, pbrSwayTwoPipeline, pbrSkinnedTwoPipeline, pbrBlendTwoPipeline,
       pbrSkinnedBlendTwoPipeline, shadow, lights, List[ProbeSlot](), Visibility.create(0.25), List[HiZ](),
       List[DrawItem](), List[SceneCapture](), ReflectionSettings.medium(), List[RtScene](),
-      CausticVolume.none(), List[TextureView](), List[KeyedPipeline]());
+      CausticVolume.none(), List[TextureView](), List[KeyedPipeline](), List[Picker]());
     var w = Image(1, 1, 3, List[u8]());
     w.pixels.push(255u8);
     w.pixels.push(255u8);
@@ -973,6 +980,10 @@ pub struct Renderer {
       BindGroupEntry.buffer(8u32, &lights.rowBuffer), BindGroupEntry.buffer(9u32, &lights.clusterBuffer),
       BindGroupEntry.texture(10u32, &lightShadowView)];
     frameGroup = device.createBindGroup(&frameLayout, &entries);
+    if picker.len() > 0usize {
+      var p = &uni picker.viewUni()[0usize];
+      p.stale = true;
+    }
     shadow.remakeCasterGroup(device, &frameUniforms, &instances, &bones, &boneBases);
   }
 
@@ -1800,7 +1811,8 @@ pub struct Renderer {
       alphaSrcFactor: BLEND_FACTOR_ONE, alphaDstFactor: dstFactor);
     var pipeline = device.createRenderPipeline(&pipelineDesc);
     PipelineHandle(pipelines.add(PipelineSlot(shader, materialLayout, layout, pipeline, u32.from(desc.textures.len),
-      desc.paramBytes, desc.environment, blend)))
+      desc.paramBytes, desc.environment, blend, String.from(desc.vertexEntryPoint),
+      String.from(desc.fragmentEntryPoint), streams, desc.cullMode)))
   }
 
   /// Whether `h` names a pipeline that was made.
@@ -2426,6 +2438,34 @@ pub struct Renderer {
     frameItemsLive = sceneOn;
     if sceneOn { frameItems <-> sceneList.items; }
     frameNumber = frameNumber + 1u32;
+  }
+
+  /// Ask which of a few things a ray meets first, and how far away, as they are drawn: a doorway, a hole in a
+  /// cut-out leaf, a body its bones have bent, glass and water included. The ray runs from `origin` along `direction`
+  /// (a unit vector) from `near` (above 0) to `far`; `eye` is the viewer's, which shaders read as the camera's place.
+  /// `list` holds the candidates, and is all that is drawn: nothing of the scene's items. Thing `i` is the items from
+  /// the end of thing `i - 1` (0 for the first) up to `ends[i]`, so a thing may be several meshes; items past the last
+  /// end are not drawn. `tag` comes back with the answer, which `takePick` gives.
+  ///
+  /// Drawn, with its vertex work as in the picture: lit and physically based materials on plain, skinned, flutter
+  /// (at `time`) and morphed meshes; a cut-out one through its alpha test; a see-through one and glass whatever
+  /// their alpha; a custom pipeline by its own stages and cull mode, with depth written. A fading copy counts as
+  /// whole. NOT drawn: lines, vfx, ground cover, hair, decals and the sky.
+  ///
+  /// The answer comes a frame or more later. The cost is one depth-only pass of `ends.len` pixels, a draw for each
+  /// mesh group of the items, and a submission; nothing is made until the first ask. At most 16 things, and 12 asks
+  /// waiting to be taken: past either, or for `ends` that run backwards or past the list, it answers false and draws
+  /// nothing. It may be asked several times a frame, and changes nothing of a picture.
+  pub fn askPick(self: &uni, device: &uni Device, origin: Vec3, direction: Vec3, near: f32, far: f32, eye: Vec3,
+      list: &DrawList, ends: &Array[u32], tag: u64) bool {
+    pickAsk(self, device, origin, direction, near, far, eye, list, ends, tag)
+  }
+
+  /// The oldest answer `askPick` has ready, or none; it never waits for the GPU. An answer is ready once the device's
+  /// frame it was asked in is done (`device.frameDone`): a frame ends when a swapchain presents, or at
+  /// `device.endFrame`.
+  pub fn takePick(self: &uni, device: &Device) Option[PickAnswer] {
+    pickTake(self, device)
   }
 
   // Which captures the batches before 'end' want (scenecapture.cone): bit 0, an opaque batch that reflects
