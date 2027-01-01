@@ -2633,8 +2633,9 @@ def download_checked(url: str, target: Path, digest: str, native: Native, folder
         text = (f"cannot download {url}: {exc}\n{native.name} {native.fetch.version} is needed,"
                 f" and no copy of it is cached. With a network Congo fetches it. Without one,"
                 f" download {url} (SHA-256 {digest}) and put it in {folder}")
-        raise MissingLibrary(text, f"needs {native.name} {native.fetch.version}: no download"
-                                   " and no cached copy") from None
+        why = " ".join(str(exc).split())    # on one line: congo test prints it in brackets
+        raise MissingLibrary(text, f"needs {native.name} {native.fetch.version}: the download failed"
+                                   f" ({why}), and no copy is cached") from None
     if hasher.hexdigest() != digest:
         part.unlink(missing_ok=True)
         try:

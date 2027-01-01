@@ -4450,6 +4450,15 @@ class NativeLibraries(unittest.TestCase):
         for text in (url + "libtri.so", digest, str(self.cache), "tri", "1.2.3"):
             self.assertIn(text, said)
         self.assertTrue(gone.exception.needs.startswith("needs tri"))
+        # The skip line says why the download failed, on one line
+        with self.mock.patch.object(congo, "pkgconfig_probe", return_value=None), \
+                self.mock.patch.object(congo, "linker_search", return_value=None), \
+                self.mock.patch.object(congo.urllib.request, "urlopen",
+                                       side_effect=OSError("name not\nresolved")):
+            with self.assertRaises(congo.MissingLibrary) as offline:
+                congo.resolve_native(tri, "linux")
+        self.assertTrue(offline.exception.needs.startswith("needs tri"))
+        self.assertIn("the download failed (name not resolved)", offline.exception.needs)
 
     @unittest.skipUnless(sys.platform == "win32", "Authenticode signatures are Windows'")
     def test_an_unsigned_dll_is_refused_where_a_signer_is_named(self):
