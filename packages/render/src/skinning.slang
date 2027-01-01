@@ -1,6 +1,6 @@
 // The render package's skinning, a Slang module ('import skinning;'):
-// linear blend skinning, read by the skinned vertex stages of lit.slang and
-// pbr.slang.
+// linear blend skinning, read by the skinned vertex stages of lit.slang,
+// pbr.slang, the shadow casters and the pick (pick.slang).
 //
 // A SKINNED MESH carries two more vertex streams beside its positions,
 // normals and uvs: each vertex's four joints (bone numbers, a byte each,

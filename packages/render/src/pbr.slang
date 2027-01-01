@@ -249,7 +249,8 @@ VertexOutput vertexSkinned(SkinnedVertexInput input, uint id : SV_VulkanInstance
 //
 // A mesh drawn with a flutter material carries a fourth vertex stream
 // (location 3, the mesh's colors, gpumesh.cone): each leaf's turn about its
-// pivot, 'flutterLeaf' in flutter.slang, which the shadow's casters share.
+// pivot, 'flutterLeaf' in flutter.slang, which the shadow's casters and the
+// pick (pick.slang) share.
 
 struct SwayInput {
     float3 position : POSITION;

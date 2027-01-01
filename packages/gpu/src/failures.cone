@@ -22,7 +22,8 @@ fn noDevFns() DevFns { Arc[imm, vulkan.DeviceFns](vulkan.DeviceFns()) }
 pub fn failures() u32 { failureCount.load() }
 
 /// Answers how many warnings and errors the validation layer has reported, not counting the
-/// loader's own messages about its configuration, which are printed and not counted.
+/// loader's own messages about its configuration, which are printed and not counted, nor its
+/// warning that a fragment stage's colour at location 0 has no target, which is dropped.
 pub fn validationMessages() u32 { messageCount.load() }
 
 // Whether 'r' is success; if not, report it, naming 'what', and count it
@@ -71,9 +72,25 @@ fn zeroed[T]() T trust {
   v
 }
 
+extern {
+  fn @c("strstr") findText(hay: *u8, needle: cstr) *u8;
+}
+
+// Whether a warning is the one that is no fault: a fragment stage writes a
+// colour to location 0 and the pass has no target there. Vulkan discards the
+// write, and it is what a program's own stages do when they are drawn for
+// their depth alone (render's pick). A write a colour pass leaves unused at a
+// later location is still reported.
+fn unusedColourAtZero(data: *vulkan.DebugUtilsMessengerCallbackDataEXT) bool trust {
+  (data.pMessageIdName as usize) != 0usize && libc.strcmp(cstr.fromPtr(data.pMessageIdName),
+      "Undefined-Value-ShaderOutputNotConsumed-DynamicRendering") == 0i32 &&
+    (findText(data.pMessage, "pColorAttachments[0]") as usize) != 0usize
+}
+
 // The debug messenger's callback: the loader or the validation layer calls
 // it with a warning or an error, so it is a C-named function: '@c'
 fn @c onDebugMessage(severity: u32, types: u32, data: *vulkan.DebugUtilsMessengerCallbackDataEXT, user: *u8) u32 trust {
+  if unusedColourAtZero(data) { return vulkan.FALSE; }
   if (types & vulkan.DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT) == 0u32 { messageCount.add(1u32); }
   var m = String.from("gpu: Vulkan ");
   if severity >= vulkan.DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT {
