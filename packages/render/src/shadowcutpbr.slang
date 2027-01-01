@@ -8,7 +8,9 @@
 // pbr.slang's vertexSway calls too). Compiled ahead of time to
 // shadowcutpbr.spv by tools/shaders/shaders.py and embedded in shadow.cone.
 // '-fp-mode precise' makes the flutter's arithmetic agree with pbr.slang's.
-// Group 1 is pbr.slang's material group.
+// Group 1 is pbr.slang's material group. The pick (pick.cone) draws cut-out
+// physically based materials with 'fragmentCut' too, after pick.slang's own
+// vertex stages.
 
 import renderframe;
 import skinning;

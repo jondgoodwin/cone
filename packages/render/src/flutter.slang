@@ -1,8 +1,8 @@
 // The render package's flutter, a Slang module ('import flutter;'): each leaf
 // of a tree turning a few degrees about its stem on its own phase. Read by
-// pbr.slang's vertexSway and by shadowcutpbr.slang's, so that a leaf's
-// shadow moves as the leaf does (both compile with -fp-mode precise, so the
-// two agree to the last bit).
+// pbr.slang's vertexSway, by shadowcutpbr.slang's and by pick.slang's, so
+// that a leaf's shadow moves as the leaf does and a pick meets it where it is
+// drawn (all compile with -fp-mode precise, so they agree to the last bit).
 //
 // A mesh drawn with a flutter material carries, in a fourth vertex stream
 // (the mesh's colors, gpumesh.cone), for each vertex: xyz its offset from its

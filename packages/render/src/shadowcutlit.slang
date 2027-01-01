@@ -5,7 +5,9 @@
 // alpha times the texture's times the copy's tint, so the shadow has the
 // holes the surface has. Compiled ahead of time to shadowcutlit.spv by
 // tools/shaders/shaders.py and embedded in shadow.cone. Group 1 is lit.slang's
-// material group (the parameters, the texture, the sampler).
+// material group (the parameters, the texture, the sampler). The pick
+// (pick.cone) draws cut-out lit materials with 'fragmentCut' too, after
+// pick.slang's own vertex stages.
 
 import renderframe;
 import skinning;
