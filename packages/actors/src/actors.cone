@@ -1098,7 +1098,7 @@
 // queued the lone searcher burns about one core on Windows and macOS, which wait on the clock (a futex
 // timeout on Windows counts whole milliseconds, far over the bound). On Linux it costs a sleep and its wake
 // every 100 us or so (row 1787, 16-core VM: the pipeline of small pieces at 64 B on 8 workers went from
-// 10.0 s of CPU to 5.6), and the wait above is longer by up to one sleep. Fitted on `many` (one driver, 100 hot cells)
+// 11.0 s of CPU to 6.0), and the wait above is longer by up to one sleep. Fitted on `many` (one driver, 100 hot cells)
 // and checked on skew, fan-in, burst, parbench and pingpong; not on many producers with long
 // queues. On one CPU (16 workers time-sliced) the watcher costs 3 to 6% in rows with steals (`many`
 // with no work: +5.7%, 0.56 against 0.53 s, 21 rounds); the controller costs nothing that shows there
@@ -5588,7 +5588,8 @@ const stealOpenMicros = 200u64;
 // medians, the pipeline of small pieces at 64 B and 1 KiB): asking 25, 50 and 100 us slept 83, 106 and 157 us
 // and took 5.65, 5.57 and 5.52 s of CPU at 64 B (10.05 on the clock; 1.2 times one worker's is 5.58) and 1.10,
 // 1.06 and 1.07 s at 1 KiB (1.97; 1.09): 50 is the shortest within 1.2 times at both. 50 with the thread's
-// timer slack at 1 us took more CPU (5.77 and 1.07 s)
+// timer slack at 1 us took more CPU (5.77 and 1.07 s). Those runs counted the sleep as time asleep (see
+// watcherSleep)
 const watcherSleepMicros = 50u64;
 // The same in nanoseconds, as the watcher reads it (setWatcherSleep, a test hook)
 let watcherSleepNanos: Atomic[u64];
@@ -6368,28 +6369,19 @@ fn spin(w: *Worker) bool trust {
 // THE WATCHER'S SLEEP (Linux): the watcher, still counted in 'spinning', sleeps on the Sched's 'watcherWord'
 // between two looks. It stores 1, looks once more, then sleeps: work made visible before the store is seen by
 // that look, and whoever brings it later reads the 1 (all sequentially consistent). The sleep always ends by
-// its length, which is all that a push to a worker's own queue and the stop need
+// its length, which is all that a push to a worker's own queue and the stop need.
+// To steerTick's count of busy workers the sleep is time awake (StatSlot.asleep is not written): the watcher
+// is a spinner still. Counted as asleep, some runs of a chain on 8 workers were up to 36% slower (row 1787,
+// 16-core VM)
 fn watcherSleep(w: *Worker) trust {
   let s = (*w).sched;
   let word = &(*s).watcherWord;
   word.store(1u32);
   if workState(w, clockTicks()) != 1u32 {
     let length = time.Duration.fromNanos(i64.from(watcherSleepNanos.loadOrdered(MemOrder.Relaxed)));
-    sleepMark((*w).stat);
     sync.futexWaitTimeout(word, 1u32, length);
-    sleepMark((*w).stat);
   }
   word.store(0u32);
-}
-
-// The worker whose slot this is falls asleep, or wakes: the slot's time asleep (StatSlot.asleep) is turned
-// from one form to the other, for steerTick's count of busy workers. Only that worker writes it. Both forms
-// come of one sum: asleep, twice (now less the ticks slept so far) plus one; awake again, twice (now less
-// that), which is the ticks slept before and the sleep just ended. The clock is never behind either, so no
-// subtraction goes below zero
-fn sleepMark(stat: *StatSlot) {
-  let word = trust (*stat).asleep.loadOrdered(MemOrder.Relaxed);
-  trust (*stat).asleep.store((clockTicks() - word / 2u64) * 2u64 + (1u64 - word % 2u64));
 }
 
 // ---- A TEST HOOK: the watcher's sleep ----
@@ -6695,10 +6687,14 @@ fn idle(w: *Worker) bool trust {
     cnWorkerPark();
   }
   let watch = watchDue();
-  // The time asleep, in the worker's slot, for steerTick's count of busy workers (StatSlot.asleep)
-  sleepMark((*w).stat);
+  // The time asleep, in the worker's slot, for steerTick's count of busy workers (StatSlot.asleep). The clock is
+  // never behind the ticks slept before, so the subtraction cannot go below zero
+  let stat = (*w).stat;
+  let total = (*stat).asleep.loadOrdered(MemOrder.Relaxed) / 2u64;
+  let from = clockTicks();
+  (*stat).asleep.store((from - total) * 2u64 + 1u64);
   let more = if poller {pollerPark(s, w, port, parkMs, watch)} else {sleepOnWord(s, w, port, parkMs, watch, due)};
-  sleepMark((*w).stat);
+  (*stat).asleep.store((total + (clockTicks() - from)) * 2u64);
   more
 }
 
