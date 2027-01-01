@@ -625,6 +625,31 @@ class Sanitize(unittest.TestCase):
         self.assertIn("address", err.getvalue())
 
 
+class LtoDecision(unittest.TestCase):
+    """Covers tools/congo/congo.py, lto_wanted: whether a build optimises
+    across its packages. A sanitizer build does not unless told (only Linux
+    can run one, so the decision is checked here on every system)."""
+
+    def test_the_table(self):
+        for command, release, lto, no_lto, sanitize, wanted in (
+                ("build", True, False, False, None, True),
+                ("run", True, False, False, None, True),
+                ("test", True, False, False, None, False),
+                ("layout", True, False, False, None, False),
+                ("bench", True, False, False, None, False),
+                ("check", True, False, False, None, False),
+                ("build", True, False, False, "address", False),
+                ("run", True, False, False, "thread", False),
+                ("build", True, True, False, "address", True),
+                ("test", True, True, False, None, True),
+                ("build", True, False, True, None, False),
+                ("build", False, False, False, None, False),
+                ("build", False, False, True, None, False)):
+            with self.subTest(command=command, release=release, lto=lto, no_lto=no_lto,
+                              sanitize=sanitize):
+                self.assertEqual(congo.lto_wanted(command, release, lto, no_lto, sanitize), wanted)
+
+
 class Scenarios(unittest.TestCase):
     """Congo run as a command, in a temporary folder."""
 
@@ -1127,14 +1152,9 @@ class Scenarios(unittest.TestCase):
         self.congo("build", "--strip", cwd=pkg)
         self.assertFalse((pkg / "build" / "debug" / "sym.pdb").exists(), "--strip writes no PDB in debug either")
 
-    def test_lto_builds_a_release_program_across_its_packages(self):
-        """'--lto' (with --release) compiles every package to ThinLTO bitcode in
-        a build folder of its own, links them with conec's ThinLTO link, and
-        the program runs as the ordinary build's does: a String's text crosses
-        into collections and a trait object's call through its vtable, which the
-        link must not drop (a symbol only a call out of line or a vtable
-        reaches); the PDB still names the program's functions; without
-        --release it is refused, and without --lto nothing is bitcode."""
+    def lt_package(self) -> Path:
+        """A program whose String crosses into collections and whose trait
+        object is called through its vtable, with an example."""
         self.congo("new", "lt", cwd=self.root)
         pkg = self.root / "lt"
         write(pkg / "src" / "lt.cone", """
@@ -1168,9 +1188,38 @@ class Scenarios(unittest.TestCase):
               0i32
             }
             """)
-        run = self.congo("run", "--release", "--lto", cwd=pkg)
+        write(pkg / "examples" / "shown.cone", """
+            mod shown;
+
+            import stdio use *;
+
+            fn main() i32 {
+              print <- "ran\\n";
+              0i32
+            }
+            """)
+        return pkg
+
+    def built(self, pkg: Path, *args: str) -> tuple[set[str], bool, str]:
+        """Run 'congo <args>' over an empty build folder: the mode folders it
+        wrote, whether any of them holds bitcode, and what it printed."""
+        shutil.rmtree(pkg / "build", ignore_errors=True)
+        run = self.congo(*args, cwd=pkg)
+        folders = {f.name for f in (pkg / "build").iterdir() if f.is_dir()}
+        return folders, any((pkg / "build").rglob("*.bc")), run.stdout
+
+    def test_lto_is_the_default_of_a_release_build_and_run(self):
+        """Covers tools/congo (congo.py, or src/ under CONGO_EXE): 'build' and
+        'run' with --release optimise across the packages (ThinLTO) unless told
+        --no-lto, into build/release; 'test' and 'layout' do only when told
+        --lto; a release build without it goes in build/release-nolto. The
+        program runs as the ordinary build's does (a call only out of line or
+        through a vtable must not be dropped by the link) and the PDB still
+        names its functions. A debug build never has it."""
+        pkg = self.lt_package()
+        run = self.congo("run", "--release", cwd=pkg)
         self.assertEqual(self.program_output(run), "lt 6765 woof\n")
-        folder = pkg / "build" / "release-lto"
+        folder = pkg / "build" / "release"
         self.assertTrue((folder / "lt.bc").is_file(), "an --lto compile writes bitcode")
         self.assertTrue((folder / "core.bc").is_file())
         self.assertFalse((folder / f"lt{congo.OBJ_EXT}").exists(), "and no object")
@@ -1178,14 +1227,81 @@ class Scenarios(unittest.TestCase):
             self.assertTrue(b"fibonacciNumber" in (folder / "lt.pdb").read_bytes(),
                             "the PDB names the program's functions")
         self.assertIn("Optimising", run.stdout)
-        # Not the default: the release build is its own, of objects
-        self.congo("build", "--release", cwd=pkg)
-        self.assertTrue((pkg / "build" / "release" / f"lt{congo.OBJ_EXT}").is_file())
-        self.assertFalse((pkg / "build" / "release" / "lt.bc").exists())
-        # A debug build has no ThinLTO
-        refused = self.congo("build", "--lto", cwd=pkg, ok=False)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("--lto optimises a release build", refused.stderr)
+
+        on, off = ({"release"}, True), ({"release-nolto"}, False)
+        debug = ({"debug"}, False)
+        for expected, args in ((on, ("build", "--release")),
+                               (on, ("run", "--release")),
+                               (on, ("build", "--release", "--lto")),
+                               (off, ("build", "--release", "--no-lto")),
+                               (off, ("run", "--release", "--no-lto")),
+                               (off, ("test", "--release")),
+                               (off, ("test", "--release", "--no-lto")),
+                               (on, ("test", "--release", "--lto")),
+                               (off, ("layout", "--release")),
+                               (on, ("layout", "--release", "--lto")),
+                               (debug, ("build",)),
+                               (debug, ("build", "--no-lto"))):
+            with self.subTest(" ".join(args)):
+                folders, bitcode, out = self.built(pkg, *args)
+                print(f"congo {' '.join(args)}: wrote build/{', build/'.join(sorted(folders))},"
+                      f" bitcode {bitcode}", file=sys.stderr)
+                self.assertEqual((folders, bitcode), expected)
+                self.assertEqual("Optimising" in out, bitcode)
+
+        # An example and a lone file are run as a package is; each builds under
+        # the Congo home, in the same folder names
+        lone = self.root / "lone" / "alone.cone"
+        write(lone, """
+            mod alone;
+
+            import stdio use *;
+
+            fn main() i32 {
+              print <- "alone\\n";
+              0i32
+            }
+            """)
+        builds = self.root / "home" / "lone"
+        for run_args, cwd in ((("--example", "shown"), pkg), (("alone.cone",), lone.parent)):
+            for extra, folder, optimised in (((), "release", True), (("--no-lto",), "release-nolto", False)):
+                with self.subTest(" ".join(("run", "--release", *extra, *run_args))):
+                    shutil.rmtree(builds, ignore_errors=True)
+                    run = self.congo("run", "--release", *extra, *run_args, cwd=cwd)
+                    self.assertEqual({f.name for f in builds.glob("*/*/*") if f.is_dir()}, {folder})
+                    self.assertEqual("Optimising" in run.stdout, optimised)
+
+        for args, said in ((("build", "--lto"), "--lto optimises a release build"),
+                           (("build", "--release", "--lto", "--no-lto"),
+                            "--lto and --no-lto contradict each other")):
+            with self.subTest(" ".join(args)):
+                refused = self.congo(*args, cwd=pkg, ok=False)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(said, refused.stderr)
+                self.assertEqual(len(refused.stderr.strip().splitlines()), 1, refused.stderr)
+
+    def test_cone_llvm_options_reaches_the_thin_lto_link(self):
+        """Covers compiler/c/genllvm (genlLtoLink): the options the environment
+        variable CONE_LLVM_OPTIONS names are read by 'conec --lto-link' as a
+        compile reads them, shown by LLVM's '-version', which prints LLVM's
+        version and ends the run. The bitcode is made without the variable, so
+        only the link sees it. (An option LLVM does not know is ignored without
+        a word: LLVM's C call discards the complaint.)"""
+        pkg = self.lt_package()
+        self.congo("build", "--release", "--lto", cwd=pkg)
+        bitcode = sorted((pkg / "build").rglob("*.bc"))
+        self.assertTrue(bitcode)
+        out = self.root / "linked"
+        out.mkdir()
+        link = [str(congo.find_conec()), "--lto-link", "-o", str(out), *map(str, bitcode)]
+        env = dict(self.env)
+        env.pop("CONE_LLVM_OPTIONS", None)
+        plain = subprocess.run(link, env=env, capture_output=True, text=True)
+        self.assertEqual(plain.returncode, 0, plain.stdout + plain.stderr)
+        self.assertNotIn("LLVM version", plain.stdout + plain.stderr)
+        env["CONE_LLVM_OPTIONS"] = "-version"
+        named = subprocess.run(link, env=env, capture_output=True, text=True)
+        self.assertIn("LLVM version", named.stdout + named.stderr, "the link never read the variable")
 
     @unittest.skipUnless(sys.platform.startswith("linux") and (shutil.which("clang-23") or shutil.which("clang")), "--sanitize links with clang on Linux")
     def test_sanitize_address_instruments_conestd(self):
@@ -3321,6 +3437,8 @@ class Testing(unittest.TestCase):
         return pkg
 
     def test_a_debug_only_test(self):
+        """Covers tools/congo (test.cone under CONGO_EXE): a test marked debug
+        only is not built or run by 'test --release', and runs in a debug one."""
         pkg = self.halver(self.root)
         # Released, it is not built or run, and so --bless writes nothing for
         # it: a release build would not panic, and its status is not the
@@ -3332,7 +3450,7 @@ class Testing(unittest.TestCase):
                       " 0 examples: 0 built, 0 failed to build", run.stdout)
         for suffix in (".out", ".exit", ".err"):
             self.assertFalse((pkg / "tests" / f"odd{suffix}").exists(), suffix)
-        self.assertFalse((pkg / "build" / "release" / "tests" / "odd").exists())
+        self.assertFalse((pkg / "build" / "release-nolto" / "tests" / "odd").exists())
         # In a debug build it runs as any test does: blessed, it panics, so its
         # status is written beside its output
         run = self.congo("test", "--bless", cwd=pkg)

@@ -8,7 +8,7 @@ one copy that mutants.ps1 reads too (what each mutant breaks is described in mut
     python3 packages/cnmalloc/tests/mutants.py [--name a|a2m|...|h1|none|all] [--runs 5] [--scratch DIR] [--race-secs 120]
 
 Everything is built and run under the scratch folder (default /tmp/cnmalloc-mutants); nothing in the tree changes except the
-package's own build folder. Needs cc and the package's release build (congo build --release, done here).
+package's own build folder. Needs cc and the package's release object (congo build --release --no-lto, done here).
 """
 import argparse, json, os, shutil, subprocess, sys
 from pathlib import Path
@@ -57,10 +57,10 @@ def build_mutant(name: str, scratch: Path) -> Path:
                 raise SystemExit(f"mutation anchor for {name} found {count} times in cnmalloc.cone: {old}")
             ctext = ctext.replace(old, new)
         (cp / "src" / "cnmalloc.cone").write_text(ctext)
-        subprocess.run([sys.executable, str(congo), "build", "--release"], cwd=cp, check=True)
+        subprocess.run([sys.executable, str(congo), "build", "--release", "--no-lto"], cwd=cp, check=True)
         archive = out / "libcnpkg.a"
         archive.unlink(missing_ok=True)
-        subprocess.run(["ar", "rcs", str(archive), str(cp / "build" / "release" / "cnmalloc.o")], check=True)
+        subprocess.run(["ar", "rcs", str(archive), str(cp / "build" / "release-nolto" / "cnmalloc.o")], check=True)
     return build_shim(out, out), archive
 
 
@@ -103,10 +103,10 @@ def main() -> int:
     scratch.mkdir(parents=True, exist_ok=True)
 
     # the unmutated build, and the package's release object as an archive
-    subprocess.run([sys.executable, str(congo), "build", "--release"], cwd=pkg, check=True)
+    subprocess.run([sys.executable, str(congo), "build", "--release", "--no-lto"], cwd=pkg, check=True)
     archive = scratch / "libcnpkg.a"
     archive.unlink(missing_ok=True)
-    subprocess.run(["ar", "rcs", str(archive), str(pkg / "build" / "release" / "cnmalloc.o")], check=True)
+    subprocess.run(["ar", "rcs", str(archive), str(pkg / "build" / "release-nolto" / "cnmalloc.o")], check=True)
     plain = scratch / "plain"
     plain.mkdir(exist_ok=True)
     unmutated = build_shim(pkg / "shim", plain)

@@ -65,7 +65,7 @@ $deterministicTests = @($data.deterministic)
 # the unmutated libraries (cn.lib, cnd.lib) and the package's release object
 $alloc = Join-Path $Scratch 'alloc'
 & powershell -NoProfile -File (Join-Path $pkg 'shim\build-cn.ps1') -Out $alloc | Out-Null
-$obj = Join-Path $pkg 'build\release\cnmalloc.obj'
+$obj = Join-Path $pkg 'build\release-nolto\cnmalloc.obj'
 
 function Build-Mutant([string]$m) {
   $out = Join-Path $Scratch "mut-$m"
@@ -97,11 +97,11 @@ function Build-Mutant([string]$m) {
     }
     [IO.File]::WriteAllText("$cp\src\cnmalloc.cone", $c, (New-Object System.Text.UTF8Encoding($false)))
     Push-Location $cp
-    python $congo build --release | Out-Null
+    python $congo build --release --no-lto | Out-Null    # (--no-lto: an object, for lib.exe; an LTO build writes bitcode)
     $code = $LASTEXITCODE
     Pop-Location
     if ($code -ne 0) { throw "congo build failed for mutant $m" }
-    $useObj = Join-Path $cp 'build\release\cnmalloc.obj'
+    $useObj = Join-Path $cp 'build\release-nolto\cnmalloc.obj'
   }
   $bat = "$out\build.bat"
   Set-Content $bat "cd /d $out`r`ncl /nologo /c /O2 /MD /D_ACRTIMP= /Gs999999 /DCN_HOOKS /DCN_DEBUG `"$out\cn_shim.c`" /Fo:cn_shim_d.obj || exit /b 1`r`nlib /nologo /OUT:cnd.lib cn_shim_d.obj `"$useObj`" || exit /b 1"

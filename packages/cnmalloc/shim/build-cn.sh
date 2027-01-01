@@ -16,8 +16,8 @@ pkg="$(dirname "$here")"
 tree="$(dirname "$(dirname "$pkg")")"
 out="${1:-/tmp/cnmalloc-alloc}"
 mkdir -p "$out"
-(cd "$pkg" && python3 "$tree/tools/congo/congo.py" build --release)
-obj="$pkg/build/release/cnmalloc.o"
+(cd "$pkg" && python3 "$tree/tools/congo/congo.py" build --release --no-lto)   # an object, not ThinLTO bitcode
+obj="$pkg/build/release-nolto/cnmalloc.o"
 [ -f "$obj" ] || { echo "no $obj"; exit 1; }
 CF="${CC_FLAGS:--O2 -fPIC -ftls-model=initial-exec -fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc -fno-builtin-free -pthread -Wall -Wno-unused-function}"
 cc $CF -c "$here/cn_shim.c" -o "$out/cn_shim.o"
