@@ -415,6 +415,12 @@ not checked and the optimizer does not see the checks. `leak` runs no pass: it o
 looks for lost blocks at exit, and its link takes `-fsanitize=leak`, which lacks the
 functions a check calls. A GPU target runs none.
 
+A `--lto` pre-link follows the sanitizer's pass with
+`canonicalize-aliases,name-anon-globals,assign-guid`, which LLVM's pre-link pipeline
+runs at its end for the ThinLTO link: the address pass leaves globals unnamed, on which
+that link crashes, and both passes make functions with no GUID, on which the module
+summary's writer does.
+
 **Only what live code reaches is emitted**, in a debug build as in a release
 one. `.preir` is what generation wrote, every function included; the `globaldce`
 that opens the debug pipeline (it is in `default<O3>` already) deletes each
