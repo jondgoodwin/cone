@@ -49,6 +49,10 @@ let zigzag: Array[u8, 80] = [0u8, 1u8, 8u8, 16u8, 9u8, 2u8, 3u8, 10u8, 17u8, 24u
 struct JHuff is Default {
   /// Lookup by the next 9 bits: length * 256 + symbol, 0 if the code is longer
   pub look: List[u16];     // 512 entries by the next 9 bits: length * 256 + symbol, 0 if longer
+  /// For an AC table, by the next 9 bits, a code and the value bits after it when both fit: the
+  /// coefficient * 65536 + the run of zeros before it * 256 + the bits the two take; 0 if they do not
+  /// fit or the code carries no value. Empty for a DC table.
+  pub fast: List[i32];
   /// The largest code of each length 1 to 16 (-1 for none)
   pub maxcode: List[i32];  // the largest code of each length 1 to 16 (-1 for none), 17 entries
   /// Index of the first symbol of a length minus its first code
@@ -58,10 +62,15 @@ struct JHuff is Default {
   /// Whether the file defined this table
   pub present: bool;
 
-  /// From the DHT counts of codes of each length and the symbols. false if the
-  /// counts cannot be a prefix code.
-  pub fn build(self: &uni, counts: &Array[u8], symbols: &Array[u8]) bool {
+  /// From the DHT counts of codes of each length and the symbols, for an AC table or a DC one. false if
+  /// the counts cannot be a prefix code.
+  pub fn build(self: &uni, counts: &Array[u8], symbols: &Array[u8], ac: bool) bool {
     look.clear();
+    fast.clear();
+    if ac {
+      var z = 0usize;
+      while z < 512usize { fast.push(0i32); z += 1usize; }
+    }
     maxcode.clear();
     valoff.clear();
     vals.clear();
@@ -85,10 +94,21 @@ struct JHuff is Default {
             // Fill every 9-bit string that starts with this code
             let shift = 9usize - len;
             let base = usize.from(code) << shift;
+            let sym = *vals[usize.from(k)];
             var f = 0usize;
             while f < (1usize << shift) {
-              look.set(base + f, u16.from(len) * 256u16 + u16.from(*vals[usize.from(k)]));
+              look.set(base + f, u16.from(len) * 256u16 + u16.from(sym));
               f += 1usize;
+            }
+            // An AC symbol's value bits that still lie within the 9
+            let size = usize.from(sym & 15u8);
+            if ac && size != 0usize && size <= shift {
+              f = 0usize;
+              while f < (1usize << shift) {
+                let v = jExtend(i32.from(f >> (shift - size)), i32.from(size));
+                fast.set(base + f, v * 65536i32 + i32.from(sym >> 4u8) * 256i32 + i32.from(len + size));
+                f += 1usize;
+              }
             }
           }
           code += 1i32;
@@ -238,10 +258,17 @@ fn jDecodeHeld(b: &uni JBits, h: &JHuff) i32 inline {
   -1i32
 }
 
-// T.81 F.2.2.1: the value of an s-bit number v, signed by its top bit
-fn jExtend(v: i32, s: i32) i32 {
-  if v < (1i32 << (s - 1i32)) { return v - (1i32 << s) + 1i32; }
-  v
+// T.81 F.2.2.1: the value of an s-bit number v (s from 1), signed by its top bit: a clear top bit means
+// v - 2^s + 1. No branch, since that bit is the coefficient's sign and cannot be predicted
+fn jExtend(v: i32, s: i32) i32 inline {
+  v + (((v >> (s - 1i32)) - 1i32) & (1i32 - (1i32 << s)))
+}
+
+// Takes the bits of a 'fast' entry, which the caller has seen are held
+fn jTake(b: &uni JBits, e: i32) inline {
+  let l = e & 255i32;
+  b.acc = b.acc << u64.from(l);
+  b.n -= u32.from(l);
 }
 
 // One component of the frame
@@ -307,6 +334,16 @@ fn blockBaseline(d: &Array[u8], b: &uni JBits, dc: &JHuff, ac: &JHuff, pred: &un
   var k = 1usize;
   while k < 64usize {
     if b.n < 32u32 { jFill(b, d); }
+    // Most coefficients: the code, the run and the value in one look
+    let e = *ac.fast[usize.from(b.acc >> 55u64)];
+    if e != 0i32 {
+      k += usize.from((e >> 8i32) & 255i32);
+      if k > 63usize { return false; }
+      jTake(b, e);
+      c[off + usize.from(zigzag[k])] = i16.from(e >> 16i32);
+      k += 1usize;
+      continue;
+    }
     let rs = jDecodeHeld(b, ac);
     if rs < 0i32 { return false; }
     let r = usize.from(rs >> 4i32);
@@ -347,7 +384,18 @@ fn blockAcFirst(d: &Array[u8], b: &uni JBits, ac: &JHuff, c: &uni Array[i16], of
   if *eobrun > 0i32 { *eobrun = *eobrun - 1i32; return true; }
   var k = ss;
   while k <= se {
-    let rs = jDecode(b, d, ac);
+    if b.n < 16u32 { jFill(b, d); }
+    // The code, the run and the value in one look, as in a baseline block
+    let e = *ac.fast[usize.from(b.acc >> 55u64)];
+    if e != 0i32 {
+      k += usize.from((e >> 8i32) & 255i32);
+      if k > 63usize { return false; }
+      jTake(b, e);
+      c[off + usize.from(zigzag[k])] = i16.from((e >> 16i32) << al);
+      k += 1usize;
+      continue;
+    }
+    let rs = jDecodeHeld(b, ac);
     if rs < 0i32 { return false; }
     let r = rs >> 4i32;
     let s = rs & 15i32;
@@ -565,7 +613,7 @@ pub fn decodeJpegWith(data: &Array[u8], orient: bool) Result[Raster, DecodeError
           while k < 16usize { total += usize.from(data[p + 1usize + k]); k += 1usize; }
           if total > 256usize || p + 17usize + total > end { return jFail("jpeg: bad Huffman table"); }
           var h = JHuff();
-          if !h.build(&data[p + 1usize..<p + 17usize], &data[p + 17usize..<p + 17usize + total]) {
+          if !h.build(&data[p + 1usize..<p + 17usize], &data[p + 17usize..<p + 17usize + total], tc == 1usize) {
             return jFail("jpeg: a Huffman table is not a prefix code");
           }
           if tc == 0usize { st.dc.set(th, h); } else { st.ac.set(th, h); }
