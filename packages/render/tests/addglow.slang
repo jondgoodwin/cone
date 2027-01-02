@@ -1,9 +1,9 @@
-// render's blend test's custom pipeline: no textures (its material's group
+// render's blend and fogseethrough tests' custom pipeline: no textures (its material's group
 // is the parameters and the sampler alone), see-through, light added: the
 // copy's position from the instances, and the colour the material's
 // parameters times the copy's tint and the exposure, with an alpha of 0, so
 // premultiplied blending adds it to what is behind. Compiled by
-// tools/shaders/shaders.py and embedded in blend.cone.
+// tools/shaders/shaders.py and embedded in blend.cone and fogseethrough.cone.
 
 import renderframe;
 

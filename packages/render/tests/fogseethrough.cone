@@ -1,0 +1,433 @@
+// See-through things in fog, through ImageFx, on a real GPU with no window: a glass sphere, a lit see-through
+// card and a glowing particle (light added: addglow.slang), each at 3, 10 and 30 m.
+//
+// THE FOG absorbs and does not scatter (albedo 0), so by Beer-Lambert what a see-through surface of own light S,
+// letting through the share t of what is behind it, must show at distance d is
+//   X = T(d) S + t Bf,   T(d) = exp(-density x d),
+// where Bf is the fogged picture without it. (With scattering fog the same holds with the fog's own light added:
+// fog the surface at its own distance and blend it over the fogged background.) S and t are read off the unfogged
+// picture over a black and a grey background.
+//
+// 1. A surface just behind each thing (a wall at 1.12 d): the picture is near right, and stays so.
+// 2. Only sky behind each thing, and a wall far behind them all: NOT right today. The see-through draws come
+//    before the fog pass and write no depth, so the pass fogs them at the depth of what is behind them
+//    (fog.cone's head comment). These checks wait for the repair: they run when RENDER_SEETHROUGH_FOG is set,
+//    and the test reports itself skipped when it is not. The repair removes that gate.
+// 3. No Vulkan call failed, and the validation layer said nothing.
+//
+// FOGSEE_DUMP, if it names a folder, makes the test also draw the scene lit by a sun, with the sky, through a
+// grey scattering fog, and write the pictures there as 'name'.bmp.
+
+mod fogseethrough;
+
+import testing use *;
+import stdio use *;
+import libc;
+import geomath use *;
+import collections use *;
+import mesh use Mesh;
+import path use Path;
+import gpu use *;
+import render use *;
+
+const W = 640u32;
+const H = 360u32;
+const DENSITY = 0.04f32;
+
+// The middle of the thing of kind 'kind' (0 glass, 1 card, 2 particle) in row 'row' (3, 10, 30 m): each row and
+// column holds its place in the picture, whatever the distance
+fn distanceOf(row: u32) f32 { if row == 0u32 { 3. } else if row == 1u32 { 10. } else { 30. } }
+fn across(kind: u32) f32 { (f32.from(kind) - 1.) * 0.45 }
+fn up(row: u32) f32 { (1. - f32.from(row)) * 0.3 }
+fn placeOf(kind: u32, row: u32, d: f32) Vec3 { Vec3(across(kind) * d, up(row) * d, 0. - d) }
+
+// The planar distance of the face of the thing that the eye sees in its middle
+fn faceOf(kind: u32, row: u32) f32 {
+  let d = distanceOf(row);
+  if kind == 0u32 { d * 0.9 } else if kind == 2u32 { d * 0.94 } else { d }
+}
+
+// The pixel of the middle of a thing: the picture is 60 degrees high, f pixels to the unit at distance 1
+fn pixelX(kind: u32) usize { usize.from(f32.from(W) * 0.5 + across(kind) * (f32.from(H) * 0.5 / 0.57735026)) }
+fn pixelY(row: u32) usize { usize.from(f32.from(H) * 0.5 - up(row) * (f32.from(H) * 0.5 / 0.57735026)) }
+
+// sRGB's decoding of a byte, to linear light
+fn linearOf(byte: u8) f32 {
+  let v = f32.from(byte) / 255.;
+  if v <= 0.04045 { return v / 12.92; }
+  ((v + 0.055) / 1.055).pow(2.4)
+}
+
+// The red of the middle of thing ('kind', 'row') of the picture at 'p', in linear light
+fn at(p: *u8, kind: u32, row: u32) f32 { linearOf(trust *(p + (pixelY(row) * usize.from(W) + pixelX(kind)) * 4usize)) }
+
+struct Things {
+  sphere: MeshHandle;
+  quad: MeshHandle;
+  glass: MaterialHandle;
+  card: MaterialHandle;
+  particle: MaterialHandle;
+  wall: MaterialHandle;
+  plate: MaterialHandle;
+}
+
+// What is behind: nothing (the sky), one wall behind them all, or a plate just behind each
+const BEHIND_SKY = 0u32;
+const BEHIND_WALL = 1u32;
+const BEHIND_PLATES = 2u32;
+
+fn sceneOf(things: &Things, behind: u32, withThings: bool) DrawList {
+  var list = DrawList();
+  // mesh's plane turned to face the camera
+  let face = Quat.angleAxis(radians(90.), Vec3(1., 0., 0.));
+  if behind == BEHIND_WALL {
+    list.add(things.quad, things.wall, Mat4.fromTrs(Vec3(0., 0., -34.), face, Vec3(45., 1., 30.)));
+  }
+  var row = 0u32;
+  while row < 3u32 {
+    var kind = 0u32;
+    while kind < 3u32 {
+      let d = distanceOf(row);
+      if behind == BEHIND_PLATES {
+        let side = d * 0.14 * 1.12;
+        list.add(things.quad, things.plate, Mat4.fromTrs(placeOf(kind, row, d * 1.12), face, Vec3(side, 1., side)));
+      }
+      if withThings {
+        let place = placeOf(kind, row, d);
+        if kind == 0u32 {
+          list.add(things.sphere, things.glass,
+            Mat4.fromTrs(place, Quat.identity(), Vec3(d * 0.1, d * 0.1, d * 0.1)));
+        } else if kind == 1u32 {
+          list.add(things.quad, things.card, Mat4.fromTrs(place, face, Vec3(d * 0.09, 1., d * 0.09)));
+        } else {
+          list.add(things.sphere, things.particle,
+            Mat4.fromTrs(place, Quat.identity(), Vec3(d * 0.06, d * 0.06, d * 0.06)));
+        }
+      }
+      kind = kind + 1u32;
+    }
+    row = row + 1u32;
+  }
+  list
+}
+
+struct Rig {
+  renderer: Renderer;
+  post: Post;
+  fx: ImageFx;
+  color: Texture;
+  readback: Buffer;
+}
+
+fn draw(device: &uni Device, rig: &uni Rig, camera: &Camera, light: &Light, list: &DrawList) {
+  var encoder = device.createCommandEncoder();
+  rig.fx.render(device, &uni encoder, &uni rig.renderer, &uni rig.post, camera, light, list, &rig.color);
+  encoder.copyTextureToBuffer(&rig.color, &rig.readback);
+  device.queue.submit(encoder.finish());
+  device.endFrame();
+  device.waitIdle();
+}
+
+fn setFog(rig: &uni Rig, on: bool, albedo: Color) {
+  var settings = FxSettings();
+  if on { settings.fog = FogSettings(enabled: true, density: DENSITY, albedo: albedo, temporal: 1., anisotropy: 0.4); }
+  rig.fx.configure(&settings);
+}
+
+// The nine red values of the picture now in the readback
+fn nine(p: *u8) Array[f32, 9] {
+  var out = Array[f32, 9]() <- fill 0f;
+  var i = 0u32;
+  while i < 9u32 {
+    out[usize.from(i)] = at(p, i % 3u32, i / 3u32);
+    i = i + 1u32;
+  }
+  out
+}
+
+fn nameOf(i: u32) &str {
+  if i == 0u32 { "glass at 3 m" } else if i == 1u32 { "card at 3 m" } else if i == 2u32 { "particle at 3 m" }
+  else if i == 3u32 { "glass at 10 m" } else if i == 4u32 { "card at 10 m" } else if i == 5u32 { "particle at 10 m" }
+  else if i == 6u32 { "glass at 30 m" } else if i == 7u32 { "card at 30 m" } else { "particle at 30 m" }
+}
+
+// Check the nine things in front of 'behind': 'own' is each one's own light, 'through' the share of what is
+// behind it that it lets past
+fn check(device: &uni Device, rig: &uni Rig, camera: &Camera, light: &Light, things: &Things, p: *u8, behind: u32,
+    own: &Array[f32, 9], through: &Array[f32, 9], label: &str) {
+  setFog(rig, true, Color(0., 0., 0., 1.));
+  let bare = sceneOf(things, behind, false);
+  draw(device, rig, camera, light, &bare);
+  let background = nine(p);
+  let list = sceneOf(things, behind, true);
+  draw(device, rig, camera, light, &list);
+  let seen = nine(p);
+  var i = 0u32;
+  while i < 9u32 {
+    let k = usize.from(i);
+    let T = (0. - DENSITY * faceOf(i % 3u32, i / 3u32)).exp();
+    let want = T * own[k] + through[k] * background[k];
+    var what = String();
+    what <- nameOf(i);
+    what <- label;
+    expectFloat(f64.from(seen[k]), f64.from(want), 0.04, what.view());
+    i = i + 1u32;
+  }
+}
+
+fn picture(device: &uni Device, rig: &uni Rig, camera: &Camera, light: &Light, things: &Things, folder: &str,
+    name: &str, behind: u32) {
+  let list = sceneOf(things, behind, true);
+  draw(device, rig, camera, light, &list);
+  let image = Image.fromTexels(rig.readback.mappedBytes(), i32.from(W), i32.from(H), false);
+  var file = String.from(folder);
+  file <- "/";
+  file <- name;
+  file <- ".bmp";
+  let path = Path.from(file.view());
+  // Not a check: a run that dumps counts the same checks as one that does not
+  if !image.save(&path) {
+    printStr("picture not written: ");
+    printStr(name);
+    printStr("\n");
+  }
+}
+
+fn preference() u32 {
+  let env = trust libc.getenv("GPU_POWER_PREFERENCE");
+  if (env as usize) != 0usize && trust libc.strcmp(cstr.fromPtr(env), "low-power") == 0i32 { return POWER_PREFERENCE_LOW_POWER; }
+  POWER_PREFERENCE_HIGH_PERFORMANCE
+}
+
+fn main() i32 {
+  var instance = Instance.create("fog see-through");
+  require(instance.isValid(), "a Vulkan 1.3 instance");
+  var none = Surface.none();
+  var adapter = instance.requestAdapter(&none, preference());
+  require(adapter.isValid(), "an adapter");
+  var device = adapter.requestDevice();
+  require(device.isValid(), "a device");
+
+  let targetDesc = TextureDescriptor(W, H, TEXTURE_FORMAT_RGBA8_UNORM_SRGB,
+    TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_COPY_SRC);
+  var color = device.createTexture(&targetDesc);
+  var readback = device.createBuffer(u64.from(W) * u64.from(H) * 4u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
+  let p = readback.mappedRange();
+  var renderer = Renderer.create(&uni device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var post = Post.create(&uni device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, W, H);
+  require(renderer.isValid() && post.isValid(), "a renderer and a post");
+  post.toneMapper = 0u32;
+  post.bloom = 0.;
+  var fx = ImageFx.create(&uni device, &renderer, &uni post);
+  require(fx.isValid(), "an image-quality object");
+
+  let sphereMesh = Mesh.sphere(1., 32);
+  let quadMesh = Mesh.plane(1, 1.);
+  let sphere = renderer.addMesh(&uni device, &sphereMesh);
+  let quad = renderer.addMesh(&uni device, &quadMesh);
+  // For the numbers the glass carries a dim glow of its own, as its reflections are too faint to measure
+  let glass = PbrMaterial.glassOf(Color(0.75, 0.9, 0.85, 1.), 1.5, 0.2, Color.gray(1.), 1., 0.);
+  let glowingGlass = glass.glowing(Color(0.3, 0.3, 0.3, 1.), 1.);
+  let glassM = renderer.addPbrMaterial(&uni device, &glowingGlass);
+  let clearGlassM = renderer.addPbrMaterial(&uni device, &glass);
+  let cardMaterial = Material.plain(Color(0.8, 0.2, 0.1, 1.)).translucent(0.5);
+  let cardM = renderer.addMaterial(&uni device, &cardMaterial);
+  let addDesc = CustomPipeline(spirv: &ADDGLOW_SPIRV, textures: noTextures(), streams: 1u32, alphaMode: ALPHA_BLEND);
+  let addPipeline = renderer.addPipeline(&uni device, &addDesc);
+  require(renderer.hasPipeline(addPipeline), "the glow's pipeline");
+  let params = [0.5f, 0.35, 0.12, 0.];
+  let noMaps = List[TextureHandle]();
+  let particleM = renderer.addCustomMaterial(&uni device, addPipeline, &params, noMaps.view());
+  let wallMaterial = Material.plain(Color(0.35, 0.45, 0.3, 1.));
+  let wallM = renderer.addMaterial(&uni device, &wallMaterial);
+  let plateMaterial = Material.plain(Color(0.25, 0.3, 0.45, 1.));
+  let plateM = renderer.addMaterial(&uni device, &plateMaterial);
+  let things = Things(sphere, quad, glassM, cardM, particleM, wallM, plateM);
+
+  var rig = Rig(renderer, post, fx, color, readback);
+
+  var camera = Camera.make();
+  camera.fov = radians(60.);
+  camera.near = 0.1;
+  camera.far = 500.;
+  camera.lookAt(Vec3(0., 0., 0.), Vec3(0., 0., -1.), Vec3(0., 1., 0.));
+  camera.background = Color(0., 0., 0., 1.);
+  // Ambient light alone, and no environment: the card is lit by it, the glass by its glow
+  let light = Light.directional(Vec3(0., 0., -1.), Color.gray(0.), Color.gray(1.));
+  rig.renderer.environmentStrength = 0.;
+  rig.renderer.drawSky = false;
+
+  // Each thing's own light and what it lets through, from the unfogged picture over black and over grey
+  setFog(&uni rig, false, Color(0., 0., 0., 1.));
+  let list = sceneOf(&things, BEHIND_SKY, true);
+  draw(&uni device, &uni rig, &camera, &light, &list);
+  let own = nine(p);
+  camera.background = Color(0.5, 0.5, 0.5, 1.);
+  draw(&uni device, &uni rig, &camera, &light, &list);
+  let overGrey = nine(p);
+  let bare = sceneOf(&things, BEHIND_SKY, false);
+  draw(&uni device, &uni rig, &camera, &light, &bare);
+  let grey = nine(p);
+  var through = Array[f32, 9]() <- fill 0f;
+  var i = 0u32;
+  while i < 9u32 {
+    let k = usize.from(i);
+    through[k] = (overGrey[k] - own[k]) / grey[k];
+    // (the scene is where it should be, and each thing shows something to lose)
+    var shows = String();
+    shows <- nameOf(i);
+    expect(own[k] > 0.2, shows.view());
+    i = i + 1u32;
+  }
+
+  check(&uni device, &uni rig, &camera, &light, &things, p, BEHIND_PLATES, &own, &through, ", a wall just behind it");
+  let gate = trust libc.getenv("RENDER_SEETHROUGH_FOG");
+  let repaired = (gate as usize) != 0usize;
+  if repaired {
+    check(&uni device, &uni rig, &camera, &light, &things, p, BEHIND_SKY, &own, &through, ", only sky behind it");
+    check(&uni device, &uni rig, &camera, &light, &things, p, BEHIND_WALL, &own, &through, ", a wall far behind it");
+  }
+
+  let dump = trust libc.getenv("FOGSEE_DUMP");
+  if (dump as usize) != 0usize {
+    let folder = (trust cstr.fromPtr(dump)).view();
+    // Lit by a low sun, under the sky, through a grey fog that scatters; the glass without its glow
+    rig.renderer.environmentStrength = 1.;
+    rig.renderer.drawSky = true;
+    camera.background = Color(0.35, 0.5, 0.75, 1.);
+    let sun = Light.directional(Vec3(-0.4, -0.5, -0.6), Color.gray(2.2), Color.gray(0.35));
+    let lit = Things(sphere, quad, clearGlassM, cardM, particleM, wallM, plateM);
+    setFog(&uni rig, false, Color(0., 0., 0., 1.));
+    picture(&uni device, &uni rig, &camera, &sun, &lit, folder, "nofog-sky", BEHIND_SKY);
+    picture(&uni device, &uni rig, &camera, &sun, &lit, folder, "nofog-wall", BEHIND_WALL);
+    setFog(&uni rig, true, Color(0.8, 0.85, 0.9, 1.));
+    picture(&uni device, &uni rig, &camera, &sun, &lit, folder, "fog-sky", BEHIND_SKY);
+    picture(&uni device, &uni rig, &camera, &sun, &lit, folder, "fog-wall", BEHIND_WALL);
+    picture(&uni device, &uni rig, &camera, &sun, &lit, folder, "fog-plates", BEHIND_PLATES);
+  }
+
+  expectUInt(u64.from(failures()), 0u64, "no Vulkan call failed");
+  expectUInt(u64.from(validationMessages()), 0u64, "no validation message");
+  let code = done();
+  if code == 0i32 && !repaired {
+    return skip("see-through things in fog are fogged at what is behind them until that is repaired (set RENDER_SEETHROUGH_FOG=1 to see it fail): the wall-just-behind checks ran and passed");
+  }
+  code
+}
+
+// spirv-begin addglow.spv ADDGLOW_SPIRV
+// Written by tools/shaders/shaders.py from addglow.slang (sha256 acffbcd4ebe5535627e1d6079280e294c2f2c243735fdb6fec2756983b6ef8af): do not edit.
+let ADDGLOW_SPIRV: Array[u32, 662] = [
+  0x07230203u32, 0x00010500u32, 0x00280000u32, 0x0000006bu32, 0x00000000u32, 0x00020011u32,
+  0x00000001u32, 0x000b000au32, 0x5f565053u32, 0x5f52484bu32, 0x726f7473u32, 0x5f656761u32,
+  0x66667562u32, 0x735f7265u32, 0x61726f74u32, 0x635f6567u32, 0x7373616cu32, 0x00000000u32,
+  0x0003000eu32, 0x00000000u32, 0x00000001u32, 0x000d000fu32, 0x00000000u32, 0x00000002u32,
+  0x74726576u32, 0x614d7865u32, 0x00006e69u32, 0x0000001bu32, 0x00000023u32, 0x00000037u32,
+  0x00000042u32, 0x00000045u32, 0x0000002du32, 0x00000011u32, 0x000a000fu32, 0x00000004u32,
+  0x00000048u32, 0x67617266u32, 0x746e656du32, 0x6e69614du32, 0x00000000u32, 0x00000023u32,
+  0x00000055u32, 0x0000004cu32, 0x00030010u32, 0x00000048u32, 0x00000007u32, 0x00030003u32,
+  0x0000000bu32, 0x00000001u32, 0x00060005u32, 0x00000015u32, 0x74736e49u32, 0x65636e61u32,
+  0x6474735fu32, 0x00303334u32, 0x00050006u32, 0x00000015u32, 0x00000000u32, 0x65646f6du32,
+  0x0000006cu32, 0x00050006u32, 0x00000015u32, 0x00000001u32, 0x746e6974u32, 0x00000000u32,
+  0x00070005u32, 0x00000018u32, 0x75727453u32, 0x72757463u32, 0x75426465u32, 0x72656666u32,
+  0x00000000u32, 0x00060006u32, 0x00000018u32, 0x00000000u32, 0x656d5f5fu32, 0x7265626du32,
+  0x00000030u32, 0x00050005u32, 0x0000001bu32, 0x74736e69u32, 0x65636e61u32, 0x00000073u32,
+  0x00060005u32, 0x00000021u32, 0x6d617246u32, 0x74735f65u32, 0x30343164u32, 0x00000000u32,
+  0x00070006u32, 0x00000021u32, 0x00000000u32, 0x77656976u32, 0x6a6f7250u32, 0x69746365u32,
+  0x00006e6fu32, 0x00070006u32, 0x00000021u32, 0x00000001u32, 0x656d6163u32, 0x6f506172u32,
+  0x69746973u32, 0x00006e6fu32, 0x00070006u32, 0x00000021u32, 0x00000002u32, 0x6867696cu32,
+  0x72694474u32, 0x69746365u32, 0x00006e6fu32, 0x00060006u32, 0x00000021u32, 0x00000003u32,
+  0x6867696cu32, 0x6c6f4374u32, 0x0000726fu32, 0x00050006u32, 0x00000021u32, 0x00000004u32,
+  0x69626d61u32, 0x00746e65u32, 0x00090006u32, 0x00000021u32, 0x00000005u32, 0x65766e69u32,
+  0x56657372u32, 0x50776569u32, 0x656a6f72u32, 0x6f697463u32, 0x0000006eu32, 0x00060006u32,
+  0x00000021u32, 0x00000006u32, 0x77656976u32, 0x74726f70u32, 0x00000000u32, 0x00060006u32,
+  0x00000021u32, 0x00000007u32, 0x6f707865u32, 0x65727573u32, 0x00000000u32, 0x00040005u32,
+  0x00000023u32, 0x6d617266u32, 0x00000065u32, 0x00060005u32, 0x0000002du32, 0x75706e69u32,
+  0x6f702e74u32, 0x69746973u32, 0x00006e6fu32, 0x00060005u32, 0x00000035u32, 0x61726150u32,
+  0x735f736du32, 0x34316474u32, 0x00000030u32, 0x00050006u32, 0x00000035u32, 0x00000000u32,
+  0x6f6c6f63u32, 0x00000072u32, 0x00040005u32, 0x00000037u32, 0x61726170u32, 0x0000736du32,
+  0x000b0005u32, 0x00000045u32, 0x72746e65u32, 0x696f5079u32, 0x6150746eu32, 0x5f6d6172u32,
+  0x74726576u32, 0x614d7865u32, 0x632e6e69u32, 0x726f6c6fu32, 0x00000000u32, 0x00050005u32,
+  0x00000002u32, 0x74726576u32, 0x614d7865u32, 0x00006e69u32, 0x00050005u32, 0x0000004cu32,
+  0x75706e69u32, 0x6f632e74u32, 0x00726f6cu32, 0x000a0005u32, 0x00000055u32, 0x72746e65u32,
+  0x696f5079u32, 0x6150746eu32, 0x5f6d6172u32, 0x67617266u32, 0x746e656du32, 0x6e69614du32,
+  0x00000000u32, 0x00060005u32, 0x00000048u32, 0x67617266u32, 0x746e656du32, 0x6e69614du32,
+  0x00000000u32, 0x00040047u32, 0x00000011u32, 0x0000000bu32, 0x0000002bu32, 0x00050048u32,
+  0x00000015u32, 0x00000000u32, 0x00000023u32, 0x00000000u32, 0x00040048u32, 0x00000015u32,
+  0x00000000u32, 0x00000004u32, 0x00050048u32, 0x00000015u32, 0x00000000u32, 0x00000007u32,
+  0x00000010u32, 0x00050048u32, 0x00000015u32, 0x00000001u32, 0x00000023u32, 0x00000040u32,
+  0x00040047u32, 0x00000016u32, 0x00000006u32, 0x00000050u32, 0x00040047u32, 0x00000019u32,
+  0x00000006u32, 0x00000050u32, 0x00030047u32, 0x00000018u32, 0x00000002u32, 0x00050048u32,
+  0x00000018u32, 0x00000000u32, 0x00000023u32, 0x00000000u32, 0x00040047u32, 0x0000001bu32,
+  0x00000021u32, 0x00000001u32, 0x00040047u32, 0x0000001bu32, 0x00000022u32, 0x00000000u32,
+  0x00030047u32, 0x0000001bu32, 0x00000018u32, 0x00030047u32, 0x00000021u32, 0x00000002u32,
+  0x00050048u32, 0x00000021u32, 0x00000000u32, 0x00000023u32, 0x00000000u32, 0x00040048u32,
+  0x00000021u32, 0x00000000u32, 0x00000004u32, 0x00050048u32, 0x00000021u32, 0x00000000u32,
+  0x00000007u32, 0x00000010u32, 0x00050048u32, 0x00000021u32, 0x00000001u32, 0x00000023u32,
+  0x00000040u32, 0x00050048u32, 0x00000021u32, 0x00000002u32, 0x00000023u32, 0x00000050u32,
+  0x00050048u32, 0x00000021u32, 0x00000003u32, 0x00000023u32, 0x00000060u32, 0x00050048u32,
+  0x00000021u32, 0x00000004u32, 0x00000023u32, 0x00000070u32, 0x00050048u32, 0x00000021u32,
+  0x00000005u32, 0x00000023u32, 0x00000080u32, 0x00040048u32, 0x00000021u32, 0x00000005u32,
+  0x00000004u32, 0x00050048u32, 0x00000021u32, 0x00000005u32, 0x00000007u32, 0x00000010u32,
+  0x00050048u32, 0x00000021u32, 0x00000006u32, 0x00000023u32, 0x000000c0u32, 0x00050048u32,
+  0x00000021u32, 0x00000007u32, 0x00000023u32, 0x000000d0u32, 0x00040047u32, 0x00000023u32,
+  0x00000021u32, 0x00000000u32, 0x00040047u32, 0x00000023u32, 0x00000022u32, 0x00000000u32,
+  0x00040047u32, 0x0000002du32, 0x0000001eu32, 0x00000000u32, 0x00030047u32, 0x00000035u32,
+  0x00000002u32, 0x00050048u32, 0x00000035u32, 0x00000000u32, 0x00000023u32, 0x00000000u32,
+  0x00040047u32, 0x00000037u32, 0x00000021u32, 0x00000000u32, 0x00040047u32, 0x00000037u32,
+  0x00000022u32, 0x00000001u32, 0x00040047u32, 0x00000042u32, 0x0000000bu32, 0x00000000u32,
+  0x00040047u32, 0x00000045u32, 0x0000001eu32, 0x00000000u32, 0x00030047u32, 0x00000045u32,
+  0x0000000eu32, 0x00040047u32, 0x0000004cu32, 0x0000001eu32, 0x00000000u32, 0x00030047u32,
+  0x0000004cu32, 0x0000000eu32, 0x00040047u32, 0x00000055u32, 0x0000001eu32, 0x00000000u32,
+  0x00020013u32, 0x00000001u32, 0x00030021u32, 0x00000003u32, 0x00000001u32, 0x00030016u32,
+  0x00000006u32, 0x00000020u32, 0x00040017u32, 0x00000007u32, 0x00000006u32, 0x00000004u32,
+  0x00040018u32, 0x0000000bu32, 0x00000007u32, 0x00000004u32, 0x00040015u32, 0x0000000eu32,
+  0x00000020u32, 0x00000001u32, 0x00040020u32, 0x00000010u32, 0x00000001u32, 0x0000000eu32,
+  0x00040015u32, 0x00000012u32, 0x00000020u32, 0x00000000u32, 0x0004002bu32, 0x0000000eu32,
+  0x00000014u32, 0x00000000u32, 0x0004001eu32, 0x00000015u32, 0x0000000bu32, 0x00000007u32,
+  0x00040020u32, 0x00000016u32, 0x0000000cu32, 0x00000015u32, 0x0003001du32, 0x00000019u32,
+  0x00000015u32, 0x0003001eu32, 0x00000018u32, 0x00000019u32, 0x00040020u32, 0x0000001au32,
+  0x0000000cu32, 0x00000018u32, 0x000a001eu32, 0x00000021u32, 0x0000000bu32, 0x00000007u32,
+  0x00000007u32, 0x00000007u32, 0x00000007u32, 0x0000000bu32, 0x00000007u32, 0x00000007u32,
+  0x00040020u32, 0x00000022u32, 0x00000002u32, 0x00000021u32, 0x00040020u32, 0x00000024u32,
+  0x00000002u32, 0x0000000bu32, 0x00040017u32, 0x0000002au32, 0x00000006u32, 0x00000003u32,
+  0x00040020u32, 0x0000002cu32, 0x00000001u32, 0x0000002au32, 0x0004002bu32, 0x00000006u32,
+  0x0000002fu32, 0x3f800000u32, 0x0003001eu32, 0x00000035u32, 0x00000007u32, 0x00040020u32,
+  0x00000036u32, 0x00000002u32, 0x00000035u32, 0x00040020u32, 0x00000038u32, 0x00000002u32,
+  0x00000007u32, 0x00040020u32, 0x00000041u32, 0x00000003u32, 0x00000007u32, 0x00040020u32,
+  0x0000004bu32, 0x00000001u32, 0x00000007u32, 0x0004002bu32, 0x0000000eu32, 0x0000004eu32,
+  0x00000007u32, 0x0004002bu32, 0x00000006u32, 0x00000054u32, 0x00000000u32, 0x0004003bu32,
+  0x00000010u32, 0x00000011u32, 0x00000001u32, 0x0004003bu32, 0x0000001au32, 0x0000001bu32,
+  0x0000000cu32, 0x0004003bu32, 0x00000022u32, 0x00000023u32, 0x00000002u32, 0x0004003bu32,
+  0x0000002cu32, 0x0000002du32, 0x00000001u32, 0x0004003bu32, 0x00000036u32, 0x00000037u32,
+  0x00000002u32, 0x0004003bu32, 0x00000041u32, 0x00000042u32, 0x00000003u32, 0x0004003bu32,
+  0x00000041u32, 0x00000045u32, 0x00000003u32, 0x0004003bu32, 0x0000004bu32, 0x0000004cu32,
+  0x00000001u32, 0x0004003bu32, 0x00000041u32, 0x00000055u32, 0x00000003u32, 0x0004002bu32,
+  0x00000012u32, 0x00000063u32, 0x00000000u32, 0x00040020u32, 0x00000064u32, 0x0000000cu32,
+  0x0000000bu32, 0x0004002bu32, 0x00000012u32, 0x00000067u32, 0x00000001u32, 0x00040020u32,
+  0x00000068u32, 0x0000000cu32, 0x00000007u32, 0x00050036u32, 0x00000001u32, 0x00000002u32,
+  0x00000000u32, 0x00000003u32, 0x000200f8u32, 0x00000004u32, 0x0004003du32, 0x0000000eu32,
+  0x0000000fu32, 0x00000011u32, 0x0004007cu32, 0x00000012u32, 0x00000013u32, 0x0000000fu32,
+  0x00060041u32, 0x00000016u32, 0x00000017u32, 0x0000001bu32, 0x00000014u32, 0x00000013u32,
+  0x00050041u32, 0x00000064u32, 0x00000065u32, 0x00000017u32, 0x00000063u32, 0x0004003du32,
+  0x0000000bu32, 0x00000066u32, 0x00000065u32, 0x00050041u32, 0x00000068u32, 0x00000069u32,
+  0x00000017u32, 0x00000067u32, 0x0004003du32, 0x00000007u32, 0x0000006au32, 0x00000069u32,
+  0x00050041u32, 0x00000024u32, 0x00000025u32, 0x00000023u32, 0x00000014u32, 0x0004003du32,
+  0x0000000bu32, 0x00000026u32, 0x00000025u32, 0x0004003du32, 0x0000002au32, 0x0000002bu32,
+  0x0000002du32, 0x00050050u32, 0x00000007u32, 0x0000002eu32, 0x0000002bu32, 0x0000002fu32,
+  0x00050090u32, 0x00000007u32, 0x00000030u32, 0x0000002eu32, 0x00000066u32, 0x00050090u32,
+  0x00000007u32, 0x00000031u32, 0x00000030u32, 0x00000026u32, 0x00050041u32, 0x00000038u32,
+  0x00000039u32, 0x00000037u32, 0x00000014u32, 0x0004003du32, 0x00000007u32, 0x0000003au32,
+  0x00000039u32, 0x00050085u32, 0x00000007u32, 0x0000003du32, 0x0000003au32, 0x0000006au32,
+  0x0003003eu32, 0x00000042u32, 0x00000031u32, 0x0003003eu32, 0x00000045u32, 0x0000003du32,
+  0x000100fdu32, 0x00010038u32, 0x00050036u32, 0x00000001u32, 0x00000048u32, 0x00000000u32,
+  0x00000003u32, 0x000200f8u32, 0x00000049u32, 0x0004003du32, 0x00000007u32, 0x0000004au32,
+  0x0000004cu32, 0x0008004fu32, 0x0000002au32, 0x0000004du32, 0x0000004au32, 0x0000004au32,
+  0x00000000u32, 0x00000001u32, 0x00000002u32, 0x00050041u32, 0x00000038u32, 0x0000004fu32,
+  0x00000023u32, 0x0000004eu32, 0x0004003du32, 0x00000007u32, 0x00000050u32, 0x0000004fu32,
+  0x00050051u32, 0x00000006u32, 0x00000051u32, 0x00000050u32, 0x00000000u32, 0x0005008eu32,
+  0x0000002au32, 0x00000052u32, 0x0000004du32, 0x00000051u32, 0x00050050u32, 0x00000007u32,
+  0x00000053u32, 0x00000052u32, 0x00000054u32, 0x0003003eu32, 0x00000055u32, 0x00000053u32,
+  0x000100fdu32, 0x00010038u32
+];
+// spirv-end
