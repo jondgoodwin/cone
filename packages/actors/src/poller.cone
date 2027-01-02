@@ -709,12 +709,18 @@ fn portDeputy(p: *WorkerPort, s: *Sched, w: *Worker) bool trust {
   any
 }
 
+// Whether something waits in the port with nobody in the role to take it: a
+// running worker then looks in itself (busyPoll), and the watcher does not sleep
+fn portUnwatched(p: *WorkerPort) bool {
+  p as usize != 0usize && trust (*p).waiting.loadOrdered(MemOrder.Relaxed) != 0u64 && trust (*p).pollerAt.load() == 0u32
+}
+
 // A busy worker's look at the port (THE PORT'S OTHER ENTRIES): every
 // injectEvery turns, and a spinning worker's on each step of its spin (THE
-// SPIN), while something waits there and nobody holds the role
+// SPIN), while the port is unwatched
 fn busyPoll(w: *Worker) {
   let p = portHere();
-  if p as usize == 0usize || trust (*p).waiting.loadOrdered(MemOrder.Relaxed) == 0u64 || trust (*p).pollerAt.load() != 0u32 {
+  if !portUnwatched(p) {
     return;
   }
   trust (*p).busyPolls.addOrdered(1u64, MemOrder.Relaxed);
@@ -859,7 +865,7 @@ fn pollerPark(s: *Sched, w: *Worker, p: *WorkerPort, parkMs: u32, watch: i64) bo
       leavePark(s, w);
       (*w).woken = 1u32;
       if got == (*p).batch {
-        notify(s);
+        notifyAtOnce(s);
       }
       return (*s).stopping.load() == 0u32;
     }

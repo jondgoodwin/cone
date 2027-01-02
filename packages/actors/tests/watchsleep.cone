@@ -1,0 +1,142 @@
+// On Linux the watcher sleeps between its looks (THE STEAL RULE, in the
+// package's header), and work that a worker could take at once wakes it: the
+// inject queue and a loop piece, which no rate holds back. notify does not: it
+// wakes nobody while a spinner is counted, and the watcher is counted.
+//
+// Two workers, no monitor (its own pushes would wake the watcher), the
+// watcher's sleep made a second long. Holder stays in one turn on one worker
+// and, when asked, sends Behind a message, which waits in that worker's own
+// queue; with wakeOnPush the other worker is woken, watches the queue and
+// sleeps. Then from the main thread, each time with the watcher asleep again:
+//
+// - a send makes an actor runnable: it runs within 100 ms;
+// - a scheduled loop begins (parallelRangeThen, not a blocking one, which its
+//   caller could finish alone): it finishes within 100 ms.
+//
+// Only Linux's watcher sleeps, so the test is skipped elsewhere.
+
+mod watchsleep;
+
+import testing use *;
+import actors;
+import thread;
+import time;
+
+const second = 1000000000u64;
+
+let asked: Atomic[u64];     // the sends main has asked Holder for
+let stop: Atomic[u64];      // Holder's turn ends
+let behind: Atomic[u64];    // Behind's messages handled
+let outside: Atomic[u64];   // Outside's messages handled
+let looped: Atomic[u64];    // the loop's onDone calls
+
+fn @initpure init() {
+  asked = Atomic[u64].of(0u64);
+  stop = Atomic[u64].of(0u64);
+  behind = Atomic[u64].of(0u64);
+  outside = Atomic[u64].of(0u64);
+  looped = Atomic[u64].of(0u64);
+}
+
+actor Behind {
+  pub async fn run(self) {
+    behind.add(1u64);
+  }
+}
+
+actor Holder {
+  other: Behind;
+
+  fn init(self: &new, other: Behind) {
+    *self = Self(other: other);
+  }
+
+  // One turn that lasts until main says stop, sending to 'other' as often as
+  // main has asked, each send onto this worker's own queue
+  pub async fn hold(self) {
+    var sent = 0u64;
+    while stop.load() == 0u64 {
+      if asked.load() > sent {
+        sent = sent + 1u64;
+        other.run();
+      }
+      thread.yieldNow();
+    }
+  }
+}
+
+actor Outside {
+  pub async fn run(self) {
+    outside.add(1u64);
+  }
+}
+
+fn nowNs() u64 {u64.from(time.Instant.now().nanos())}
+
+// Wait until count reaches n, for at most ns nanoseconds: whether it did
+fn reached(count: &Atomic[u64], n: u64, ns: u64) bool {
+  let deadline = nowNs() + ns;
+  while count.load() < n && nowNs() < deadline {
+    thread.yieldNow();
+  }
+  count.load() >= n
+}
+
+// Have Holder leave a message waiting in its worker's queue until the other
+// worker sleeps watching it: whether it came to that. A try in which the
+// message was taken instead (the watcher's look came a stuck bound after the
+// first sight of the queue) is made again
+fn watched() bool {
+  var tries = 0u32;
+  while tries < 100u32 {
+    let before = behind.load();
+    asked.add(1u64);
+    let deadline = nowNs() + second / 5u64;
+    while !actors.watcherAsleep() && behind.load() == before && nowNs() < deadline {
+      thread.yieldNow();
+    }
+    thread.sleep(time.Duration.fromMillis(5i64));
+    if actors.watcherAsleep() && behind.load() == before {
+      return true;
+    }
+    reached(&behind, before + 1u64, second);
+    tries = tries + 1u32;
+  }
+  false
+}
+
+fn onLinux() i32 {
+  actors.configure(actors.Options(workers: 2u32, monitorMicros: 0u32, wakeOnPush: true));
+  actors.setWatcherSleep(second);
+  {
+    let b = Behind();
+    let h = Holder(b);
+    let c = Outside();
+    actors.waitUntilIdle();
+    h.hold();
+
+    if expect(watched(), "the watcher sleeps with a message waiting behind a long turn") {
+      c.run();
+      expect(reached(&outside, 1u64, second / 10u64), "an actor made runnable from a plain thread runs within 100 ms");
+    }
+
+    if expect(watched(), "the watcher sleeps again") {
+      actors.parallelRangeThen(0usize, 2usize, 1usize,
+        fn(lo: usize, hi: usize) {},
+        fn() { looped.add(1u64); });
+      expect(reached(&looped, 1u64, second / 10u64), "a scheduled loop finishes within 100 ms");
+    }
+
+    actors.setWatcherSleep(100000u64);
+    stop.store(1u64);
+  }
+  finalAll();
+  expectUInt(outside.load(), 1u64, "the send from the main thread was handled");
+  expectUInt(looped.load(), 1u64, "the loop finished once");
+  done()
+}
+
+fn main() i32 {
+  initAll();
+  #if #os == .linux {onLinux()} #else {skip("only Linux's watcher sleeps between looks")}
+}

@@ -1024,9 +1024,10 @@
 //     worth more than a steal costs: k * dt > stealCostNanos * heads moved; or
 //   - that a thief so judged by the rate less than stealOpenMicros ago, for any thief, watch or not.
 // - workState is the look: 1 work to take, 2 only work not yet worth taking, 0 none.
-// - spin: the look is workState. At state 2 one worker stays, the lone searcher, and looks again after
-//   a quarter of stealWatchMicros (a wait on the clock, not a sleep); the others leave `spinning` by a
-//   compare that fails when only one is counted, and go to park.
+// - spin: the look is workState. At state 2 one worker stays, the lone searcher (the watcher), and looks
+//   again a quarter of stealWatchMicros later at the soonest; the others leave `spinning` by a compare
+//   that fails when only one is counted, and go to park. Between two looks the watcher sleeps on Linux
+//   (THE WATCHER'S SLEEP, at watcherSleep) and waits on the clock elsewhere.
 // - parkWork is the park's look: anyWork when no worker spins, else workState.
 // What changes in THE SEARCH INVARIANT: before, a worker that saw a queued actor took it; now a
 // worker may see one it does not take yet. The rule keeps the invariant by never refusing a queue
@@ -1038,7 +1039,8 @@
 // 1. A PUSH WHILE ONE WORKER SEARCHES (`spinning` is 1). notify sees `spinning != 0` and wakes
 //    nobody, as before. The spinner's next look sees the queue: ageOk yes, it takes it; ageOk no
 //    (state 2), it stays, being the only one counted (the compare to leave needs 2), and looks again
-//    after a quarter of the bound. The others sleep, but what the spinner takes and leaves behind
+//    after a quarter of the bound, or on Linux after one sleep. The others sleep, but what the spinner
+//    takes and leaves behind
 //    goes through foundAway, which calls notify while any work remains, so a new spinner starts.
 // 2. THE SEARCHER THAT TAKES WORK. `found` leaves with `np.sub` (sequentially consistent), then
 //    foundAway wakes one more if anything is queued, fresh or not: one wake per taking.
@@ -1046,7 +1048,8 @@
 //    ageOk says yes to whoever looks, with nothing done by the owner (test `longturn`: 100 actors
 //    queued behind a 20 ms turn all run within 5 ms; it passes without the rule too, as the monitor
 //    finds the queue in 1 to 2 ms, so it guards the case and does not decide the rule: skew on
-//    Windows does, see stealWatchMicros). Who looks: the lone searcher, or, with
+//    Windows does, see stealWatchMicros). A watcher asleep (Linux) looks up to one sleep after the
+//    bound: no push to a worker's own queue wakes it. Who looks: the lone searcher, or, with
 //    nobody counted, the worker that the owner's push woke (`spinning` was 0 then, so notify woke
 //    one): it spins, sees state 2, stays as the lone searcher. The monitor (monitorMain) is no
 //    longer the only way to find it.
@@ -1066,7 +1069,8 @@
 //    no work is seen, or the counted spinners remain (case 4).
 // And what the rate and the window add, in ageOk's terms (obsAt = at, obsHead = h0, dt = now - at):
 // a. FIRST SIGHT (at 0), the head went back (hd < h0) or the clock did (now < at): the watch starts
-//    and the answer is no. State 2: the lone searcher looks again within a quarter of the bound.
+//    and the answer is no. State 2: the lone searcher looks again (after a quarter of the bound, or a
+//    sleep).
 // b. HEAD UNMOVED (hd == h0): yes iff dt >= the bound (the stuck rule, case 3), whatever the rate
 //    says, and no before: the owner may be between two turns; the looks within the bound see
 //    whether the head moved. The rate (c) is not read for an unmoved head, and the window (d) is
@@ -1090,8 +1094,12 @@
 //    (a 1 GHz clock), so the products stay near 10^14.
 // What was not shown: the rule has one cost, that an actor may wait up to about the stuck bound
 // plus a few looks while idle workers sleep and its owner's queue moves slowly (head moving, rate
-// just under the cost). It is the intended trade, the same bound as case 3, and the lone searcher
-// burns about one core while only such work is queued. Fitted on `many` (one driver, 100 hot cells)
+// just under the cost). It is the intended trade, the same bound as case 3. While only such work is
+// queued the lone searcher burns about one core on Windows and macOS, which wait on the clock (a futex
+// timeout on Windows counts whole milliseconds, far over the bound). On Linux it costs a sleep and its wake
+// every 100 us or so (row 1787, 16-core VM: the pipeline of small pieces on 8 workers went from 11.0 s of
+// CPU to 6.0 at 64 B and from 2.1 s to 1.1 at 1 KiB, at about the same wall time), and the wait above is
+// longer by up to one sleep. Fitted on `many` (one driver, 100 hot cells)
 // and checked on skew, fan-in, burst, parbench and pingpong; not on many producers with long
 // queues. On one CPU (16 workers time-sliced) the watcher costs 3 to 6% in rows with steals (`many`
 // with no work: +5.7%, 0.56 against 0.53 s, 21 rounds); the controller costs nothing that shows there
@@ -1162,7 +1170,7 @@
 // rule for spinning before blocking: spin for as long as blocking costs).
 // The clock is QueryPerformanceCounter on Windows (100 ns ticks) and
 // clock_gettime's CLOCK_MONOTONIC elsewhere, read once every 8 looks (the
-// steal rule's lone searcher reads it to wait); `spinTicks` is the bound in
+// steal rule's lone searcher reads it to wait, where it does not sleep); `spinTicks` is the bound in
 // its ticks, set when the workers start.
 //
 // - The cap: at most `spinCap` workers spin at once, an atomic count in the
@@ -1220,6 +1228,19 @@
 //   worker's own queue is run by that worker in any case, being awake. A
 //   worker that saw work and then found none goes to idle again and looks
 //   again.
+// - The watcher asleep (Linux, THE WATCHER'S SLEEP) is counted in `spinning` and is not looking. A push to a
+//   worker's own queue leaves it asleep: the owner is awake to run it, and if it does not, the watcher
+//   sees it at its next look, every sleep ending by its length (which the stop needs too). Work a worker
+//   could take at once, whatever the rates say (the inject queue, a loop piece, the rest of the worker
+//   port), must not wait that out: whoever brings it makes it visible, reads the Sched's `watcherWord`
+//   and, if it is 1, swaps it to 0 and wakes the word (wakeWatcher, from notifyAtOnce and notifyTree,
+//   before the early returns of notify and notifyTree, which say nothing of a sleeping watcher). The
+//   watcher stores 1, looks once more, and sleeps only while the word is 1. All of it is sequentially
+//   consistent, so either that look sees the work or the one bringing it reads the 1, and a swap between
+//   the look and the futex wait makes the wait return at once. At most one worker sleeps on the word:
+//   only a worker that reads `spinning` as 1, which is itself, sleeps, and one that joins later reads 2
+//   or more.
+//
 // A notify that found a sleeper and no spinner woke that sleeper, not a
 // spinner: one more worker looking, never one fewer. And a spin ends: by
 // its bound when no work comes, or by seeing work; a worker sees work only
@@ -1274,9 +1295,10 @@
 //
 // - Two things THE STEAL RULE leaves unbuilt: a timed sleep for the lone
 //
-// searcher (it waits on the clock now and burns about one core while work
-// not yet worth taking is queued), and `workers: 1` on one core (16 workers
-// time-sliced cost the watcher 3 to 6% in rows with steals).
+// searcher on Windows and macOS (it waits on the clock there and burns about
+// one core while work not yet worth taking is queued; on Linux it sleeps), and
+// `workers: 1` on one core (16 workers time-sliced cost the watcher 3 to 6% in
+// rows with steals).
 //
 // - Muting a sender to an overloaded actor: a mark in the Header that runActor
 //
@@ -5138,8 +5160,11 @@ const parkNotified = 2u32;
 // stopping, spinning, injectLen, extStarted, the test hook's parkHold words,
 // stealRot, liveScheduled), each used with the ordering its site names
 struct Sched {
+  /// THE WATCHER'S SLEEP: 1 while the watcher sleeps on this word, or is about to (watcherSleep); 0 otherwise.
+  /// At the front, a line apart from every field an owner's push reads or writes
+  pub watcherWord: Atomic[u32];
   /// Padding in front of the scheduler, so its fields do not share a cache line with its neighbour's.
-  pub before: Array[u8, 64];
+  pub before: Array[u8, 60];
   /// workers in the idle path, asleep or about to be
   pub sleepers: Atomic[u32];
   /// 1 while a woken worker looks for work
@@ -5540,7 +5565,8 @@ fn queuePop(w: *Worker) *Header {
 // cells), checked on skew, fan-in, burst, parbench and pingpong (rows 1623 and 1645, 16-core VM)
 //
 // The watch's unit of time, in microseconds: how long a queue's head may stand still before the queue is
-// taken whatever its rate says (the stuck rule), and the lone searcher looks again after a quarter of it, and a
+// taken whatever its rate says (the stuck rule), and the lone searcher looks again no sooner than a quarter of
+// it (on Linux after a sleep: THE WATCHER'S SLEEP), and a
 // watch that decided nothing for 4 of it starts afresh. 50 us: `many` with no work at 16 cores 0.43 s, 1.0
 // times the best time anywhere (Tokio on 1 core); of the stuck bounds 8 us gave 1.70 s and 20 us 1.47 s
 // there; with the rate rule on top, 10 us gave 3.7 s and 20 us 3.0 s. Bounds of 12, 24 and 35 us changed
@@ -5558,6 +5584,16 @@ const stealCostNanos = 24000u64;
 // watch each queue afresh never gets that many chances (without it `many` with 1 us work at 8 cores 0.68 s
 // against 0.20 s). 100, 200 and 400 us were all close
 const stealOpenMicros = 200u64;
+// How long the watcher asks to sleep between its looks on Linux, in microseconds (THE WATCHER'S SLEEP); the
+// kernel adds its timer slack to it, 50 us by default. What set it (row 1787, 16-core VM, 8 workers, 3 rounds,
+// medians, the pipeline of small pieces at 64 B and 1 KiB): asking 25, 50 and 100 us slept 83, 106 and 157 us
+// and took 5.65, 5.57 and 5.52 s of CPU at 64 B (10.05 on the clock; 1.2 times one worker's is 5.58) and 1.10,
+// 1.06 and 1.07 s at 1 KiB (1.97; 1.09): 50 is the shortest within 1.2 times at both. 50 with the thread's
+// timer slack at 1 us took more CPU (5.77 and 1.07 s). Those runs counted the sleep as time asleep (see
+// watcherSleep)
+const watcherSleepMicros = 50u64;
+// The same in nanoseconds, as the watcher reads it (setWatcherSleep, a test hook)
+let watcherSleepNanos: Atomic[u64];
 // THE STEAL RULE's check on itself (steerTick): the length of an epoch in microseconds, how many epochs a verdict
 // holds before the other setting is tried again, the fewest messages an epoch must handle for its rate to count,
 // and how much faster (percent) the program must run with every queue open for the rule to be set aside.
@@ -5708,7 +5744,7 @@ fn injectPush(s: *Sched, first: *Header, last: *Header, count: u64) trust {
   (*s).injectTail = last;
   (*s).lock.unlock();
   (*s).injectLen.add(count);
-  notify(s);
+  notifyAtOnce(s);
 }
 
 // Take an actor from the inject queue, and move a few more onto w's own
@@ -5771,6 +5807,26 @@ fn notify(s: *Sched) bool {
   wakeOne(s, 0u32)
 }
 
+// Wake the watcher if it sleeps (THE WATCHER'S SLEEP): true if it did. The work it is woken for is visible
+// already, by a sequentially consistent store
+fn wakeWatcher(s: *Sched) bool {
+  let word = trust &(*s).watcherWord;
+  if word.load() == 0u32 || word.swap(0u32) == 0u32 {
+    return false;
+  }
+  sync.futexWake(word);
+  true
+}
+
+// For work a worker could take at once, whatever the steal rule says of the queues (the inject queue, a loop
+// piece, the rest of the port): wake the watcher if it sleeps, and otherwise notify, which wakes nobody while
+// a spinner is counted, asleep or not
+fn notifyAtOnce(s: *Sched) {
+  if !wakeWatcher(s) {
+    notify(s);
+  }
+}
+
 // THE WAKE TREE. A worker that starts a piece of a 'parallel each' loop, and
 // splits it, wakes up to two sleepers (the loop's caller for its first piece,
 // a thief for a stolen one), so the arrival of workers grows with log2 of their
@@ -5779,8 +5835,11 @@ fn notify(s: *Sched) bool {
 // woke it ('hint': its index + 1, or hintExt for the shared deque). As many as
 // already spin are not woken (they find the pieces themselves). Ordinary sends
 // go through notify and keep the one-searcher rule; each worker so woken is one
-// more searcher, and clears 'searching' as any woken worker does.
+// more searcher, and clears 'searching' as any woken worker does. A sleeping
+// watcher is woken too: it is one of those counted in 'spinning', so it is one of
+// the two.
 fn notifyTree(s: *Sched, hint: u32) {
+  wakeWatcher(s);
   let sp = trust (*s).spinning.load();
   if sp >= 2u32 {
     return;
@@ -5877,8 +5936,9 @@ fn foundAway(w: *Worker) {
   let s = trust (*w).sched;
   trust (*w).woken = 0u32;
   trust (*s).searching.store(0u32);
-  if trust (*s).injectLen.load() != 0u64 || trust (*w).tail.load() != trust (*w).head.load()
-      || taskWork(s) || anyWork(s) {
+  if trust (*s).injectLen.load() != 0u64 || taskWork(s) {
+    notifyAtOnce(s);
+  } else if trust (*w).tail.load() != trust (*w).head.load() || anyWork(s) {
     notify(s);
   }
 }
@@ -6272,12 +6332,24 @@ fn spin(w: *Worker) bool trust {
           break;
         }
       }
-      // The watcher looks again in a quarter of stealWatchMicros, no sooner: a look at
-      // the same queues earlier cannot say more (ageOk), and reads the lines the owners write
-      let until = now + (*s).ageTicks / 4u64;
+      // The watcher looks again no sooner than a quarter of stealWatchMicros: a look at the same
+      // queues earlier cannot say more (ageOk), and reads the lines the owners write. On Linux it
+      // sleeps between the two (THE WATCHER'S SLEEP), elsewhere it waits on the clock
+      var slept = false;
+      #if #os == .linux {
+        // Only a worker alone in 'spinning': the others that see state 2 wait on the clock, and leave
+        // by the compare above. Not while the worker port needs a spinner to look into it (busyPoll)
+        if np.loadOrdered(MemOrder.Relaxed) == 1u32 && !portUnwatched(portHere()) {
+          watcherSleep(w);
+          slept = true;
+        }
+      }
       var c = clockTicks();
-      while c < until {
-        c = clockTicks();
+      if !slept {
+        let until = now + (*s).ageTicks / 4u64;
+        while c < until {
+          c = clockTicks();
+        }
       }
       now = c;
       steerTick(now);
@@ -6296,6 +6368,40 @@ fn spin(w: *Worker) bool trust {
     tally(&(*stat).spinsOut, 1u64);
   }
   found
+}
+
+// THE WATCHER'S SLEEP (Linux): the watcher, still counted in 'spinning', sleeps on the Sched's 'watcherWord'
+// between two looks. It stores 1, looks once more, then sleeps: work made visible before the store is seen by
+// that look, and whoever brings it later reads the 1 (all sequentially consistent). The sleep always ends by
+// its length, which is all that a push to a worker's own queue and the stop need.
+// To steerTick's count of busy workers the sleep is time awake (StatSlot.asleep is not written): the watcher
+// is a spinner still. Counted as asleep, some runs of a chain on 8 workers were up to 36% slower (row 1787,
+// 16-core VM)
+fn watcherSleep(w: *Worker) trust {
+  let s = (*w).sched;
+  let word = &(*s).watcherWord;
+  word.store(1u32);
+  if workState(w, clockTicks()) != 1u32 {
+    let length = time.Duration.fromNanos(i64.from(watcherSleepNanos.loadOrdered(MemOrder.Relaxed)));
+    sync.futexWaitTimeout(word, 1u32, length);
+  }
+  word.store(0u32);
+}
+
+// ---- A TEST HOOK: the watcher's sleep ----
+//
+// Not part of the API (tests/watchsleep.cone)
+
+/// A test hook, not part of the API: how long the watcher asks to sleep between its looks on Linux, in
+/// nanoseconds, from its next sleep on
+pub fn setWatcherSleep(nanos: u64) {
+  watcherSleepNanos.store(nanos);
+}
+
+/// A test hook, not part of the API: whether the watcher is asleep, or on its way (Linux; false elsewhere)
+pub fn watcherAsleep() bool {
+  let s = running.load() as *Sched;
+  s as usize != 0usize && trust (*s).watcherWord.load() != 0u32
 }
 
 // ---- A TEST HOOK: a worker held on its way to park ----
@@ -7294,6 +7400,7 @@ fn @initpure init() {
   portOnce = sync.Once.make();
   portHookAt = Atomic[usize].of(0usize);
   seemWork = Atomic[u32].of(0u32);
+  watcherSleepNanos = Atomic[u64].of(watcherSleepMicros * 1000u64);
   chosenMonitorMicros = Atomic[u32].of(defaultMonitorMicros);
   monitorFindsTotal = Atomic[u64].of(0u64);
   monitorMovedTotal = Atomic[u64].of(0u64);
