@@ -6421,8 +6421,8 @@ pub fn watcherAsleep() bool {
 // test calls them from its main thread before the stop. Called from a plain thread during or after the stop
 // they read the Sched the stop frees; releasePark spins until a worker it has not held goes on.
 //
-// The next worker to leave THE SPIN for the park stops at one of three places
-// ('at'). 1, holdNextPark: after the spin's last look and before it publishes
+// The next worker to reach the armed place ('at') stops there: 1 to 6 are on
+// the way into the park and back, 7 and 8 in the timers. 1, holdNextPark: after the spin's last look and before it publishes
 // itself a sleeper, the one place where a push finds no sleeper and no
 // spinner to wake, so that only the park's own look after publishing takes it
 // (tests/parklook.cone). 2: after it has published itself and looked and
@@ -6446,11 +6446,11 @@ pub fn watcherAsleep() bool {
 // worker held (its index in 'parkHeldIdx'); 3 released; 'parkHoldAt' says
 // where. releaseParkTo releases the held worker and arms the hook again in one
 // step, so that the same worker stops at the next place. Off, it costs a park
-// up to three relaxed loads of a line spin has just read; it is not on any
-// send's path.
+// up to three relaxed loads of a line spin has just read, and a held timer's
+// filing or a deputy's refile one such load; it is not on any send's path.
 
-/// Arm the hook: the next worker going to park stops at `at` (1 to 8,
-/// above). A panic if the workers are not running
+/// Arm the hook: the next worker to reach `at` (1 to 8, above) stops
+/// there. A panic if the workers are not running
 pub fn holdNextPark(at: u32 = 1u32) {
   let s = running.load() as *Sched;
   if s as usize == 0usize {
@@ -6460,7 +6460,7 @@ pub fn holdNextPark(at: u32 = 1u32) {
   trust (*s).parkHold.store(1u32);
 }
 
-/// Whether a worker is held on its way to park
+/// Whether a worker is held at the armed place
 pub fn parkHeld() bool {
   let s = running.load() as *Sched;
   s as usize != 0usize && trust (*s).parkHold.load() == 2u32
