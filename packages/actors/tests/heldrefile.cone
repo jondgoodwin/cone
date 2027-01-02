@@ -1,0 +1,147 @@
+// A held timer filed again while another thread looks at its wheel (timers.cone,
+// THE DEPUTY REFILES and THE WHEEL WORD). Three workers. Two wake-ups were lost
+// so, and in each the actor's next() never answered.
+//
+// Each round: an actor on worker O sets its Timer 50 ms on, moves it to 300 ms
+// (a later move: the entry stays filed at 50 ms) and awaits next(); O parks. At
+// 50 ms the poller P takes the entry out of O's wheel as its deputy and files
+// it again at 300 ms.
+//
+// 1. P is held in the filing, the entry in the wheel and its filer not yet done
+//    with it (holdNextPark(8)). At 300 ms O is woken and takes the due entry out
+//    of its wheel. An entry that can be taken out before its filing ends is then
+//    discarded as dead, and the timer's word says for ever that it is filed.
+//
+// In 2 and 3, P is held before it files, the entry out of the wheel
+// (holdNextPark(7)): O's wheel says there is nothing to wake for, and P is the
+// only thread that knows better.
+//
+// 2. O is woken and parks again: it finds no time of its own, publishes none,
+//    and takes the poller's role with nothing to wake for, while the monitor,
+//    every worker parked and no time in sight, parks too.
+// 3. The third worker Q is woken and parks: it takes the role and bounds its
+//    wait by the parked workers' wheels, O's among them, which says nothing.
+// 4. As 2, but the actor has a second Timer set 20 s on, in the same wheel: O
+//    takes the role with that to wake for, and P, filing an earlier time, is
+//    the only one to tell it (nothing else looks at the poller's own wheel).
+//
+// In every round P is released, and next() must then answer, with true and not
+// before 300 ms. Lost, nothing is left that would wake anyone (in 4, nothing
+// for 20 s): the reply does not come.
+
+mod heldrefile;
+
+import testing use *;
+import actors use Timer;
+import thread;
+import time use Duration, Instant;
+import sync use Channel, Sender, Receiver;
+
+const workers = 3u32;
+const firstMs = 50i64;
+const lastMs = 300i64;
+const farMs = 20000i64;
+
+actor Holder {
+  timer: Timer;
+  other: Timer;
+  out: Sender[u64];
+
+  pub async fn waitFor(self, far: bool) {
+    let t = Instant.now();
+    if far {other.set(Instant.fromNanos(t.nanos() + farMs * 1000000i64));}
+    timer.set(Instant.fromNanos(t.nanos() + firstMs * 1000000i64));
+    timer.set(Instant.fromNanos(t.nanos() + lastMs * 1000000i64));
+    out.send(u64.from(actors.workerIndex()));
+    let ok = await timer.next();
+    out.send(if ok && t.elapsed() >= Duration.fromMillis(lastMs) {1u64} else {0u64});
+  }
+}
+
+fn within(rx: &uni Receiver[u64], ms: i64) u64 {
+  rx.recvTimeout(Duration.fromMillis(ms)) || 99u64
+}
+
+fn nowNs() u64 {u64.from(Instant.now().nanos())}
+
+fn heldWithin(ms: u64) bool {
+  let deadline = nowNs() + ms * 1000000u64;
+  while !actors.parkHeld() && nowNs() < deadline {
+    thread.yieldNow();
+  }
+  actors.parkHeld()
+}
+
+fn monitorParkedWithin(ms: u64) bool {
+  let deadline = nowNs() + ms * 1000000u64;
+  while !actors.monitorParked() && nowNs() < deadline {
+    thread.yieldNow();
+  }
+  actors.monitorParked()
+}
+
+// What an attempt came to, besides an answer (1) or a false one (0)
+const noReply = 99u64;       // next() never answered
+const badSetup = 2u64;       // the actor's own worker held the poller's role, so no deputy
+const monitorUp = 3u64;      // the monitor did not park in the gap
+
+// One attempt at a round: P held at 'place'; 'third' wakes the third worker in
+// the gap, not the owner; 'far' sets the actor's second Timer
+fn attempt(place: u32, third: bool, far: bool) u64 {
+  var tx: Sender[u64];
+  var rx: Receiver[u64];
+  tx, rx = Channel[u64].make();
+  let h = Holder(Timer.make(), Timer.make(), tx);
+  // With a limit: a round before this one that lost its wake-up is never idle
+  actors.waitUntilIdleFor(Duration.fromMillis(200i64));
+  h.waitFor(far);
+  let owner = within(&uni rx, 2000i64);
+  if owner >= u64.from(workers) {return badSetup;}
+  // Armed after the actor's own two sets, which file the entry too
+  actors.holdNextPark(place);
+  if !heldWithin(2000u64) {return badSetup;}
+  let p = actors.parkHeldWorker();
+  if u64.from(p) == owner {
+    actors.releasePark();
+    return badSetup;
+  }
+  var wake = u32.from(owner);
+  if third {
+    wake = 0u32;
+    while wake == p || u64.from(wake) == owner {
+      wake = wake + 1u32;
+    }
+  }
+  // Place 8: past the later deadline, so the entry in the wheel is due
+  if place == 8u32 {thread.sleep(Duration.fromMillis(lastMs + 50i64));}
+  actors.wakeWorker(wake);
+  thread.sleep(Duration.fromMillis(20i64));
+  var parked = true;
+  if place == 7u32 && !third && !far {parked = monitorParkedWithin(2000u64);}
+  actors.releasePark();
+  let answer = within(&uni rx, 3000i64);
+  if parked {answer} else {monitorUp}
+}
+
+// A round: tried again while the actor's worker happens to be the poller, which
+// then files its own entry and there is no deputy to hold
+fn round(place: u32, third: bool, far: bool, what: &str) {
+  var answer = attempt(place, third, far);
+  var tries = 1u32;
+  while answer == badSetup && tries < 5u32 {
+    answer = attempt(place, third, far);
+    tries = tries + 1u32;
+  }
+  expectUInt(answer, 1u64, what);
+}
+
+fn main() i32 {
+  initAll();
+  actors.configure(actors.Options(workers: workers));
+  // The far round first: the timers a round before it lost keep the workers waking
+  round(7u32, false, true, "the owner took the role with a later time to keep: next() answered at its time");
+  round(8u32, false, false, "the wheel looked at while the entry was filed: next() answered at its time");
+  round(7u32, false, false, "the owner parked again before the refile: next() answered at its time");
+  round(7u32, true, false, "another worker took the role before the refile: next() answered at its time");
+  done()
+}

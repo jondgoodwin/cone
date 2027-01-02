@@ -6437,7 +6437,11 @@ pub fn watcherAsleep() bool {
 // go of the role (tests/pollerrole.cone); the role is taken before 1, so 1, 4
 // and 2 are between the role's taking and the wait. 6: the poller back from
 // its wait with a break, the role let go, before the break's flag is cleared
-// (portTake, tests/pollerhandover.cone). The Sched's
+// (portTake, tests/pollerhandover.cone). 7: the poller as the deputy of a
+// parked worker, the wheel let go with that worker's due held entries out of
+// it and not yet filed again (timersDeputy, tests/heldrefile.cone). 8: a
+// worker filing a held timer's entry, the entry in the wheel and its filer not
+// yet done with it (heldInstall, tests/heldrefile.cone). The Sched's
 // 'parkHold': 0 off; 1 armed; 2 a
 // worker held (its index in 'parkHeldIdx'); 3 released; 'parkHoldAt' says
 // where. releaseParkTo releases the held worker and arms the hook again in one
@@ -6445,7 +6449,7 @@ pub fn watcherAsleep() bool {
 // up to three relaxed loads of a line spin has just read; it is not on any
 // send's path.
 
-/// Arm the hook: the next worker going to park stops at `at` (1 to 6,
+/// Arm the hook: the next worker going to park stops at `at` (1 to 8,
 /// above). A panic if the workers are not running
 pub fn holdNextPark(at: u32 = 1u32) {
   let s = running.load() as *Sched;
@@ -6490,6 +6494,15 @@ pub fn releasePark() {
   hp.store(3u32);
   while hp.load() != 0u32 {
     yieldProcessor();
+  }
+}
+
+/// A test hook, not part of the API: worker `i`, if it sleeps, is chosen and woken, as a notify chooses
+/// one, to look once more and sleep again (tests/heldrefile.cone)
+pub fn wakeWorker(i: u32) {
+  let s = running.load() as *Sched;
+  if s as usize != 0usize && i < trust (*s).nworkers {
+    wakeNamed(s, workerAt(s, i));
   }
 }
 
@@ -6658,7 +6671,10 @@ fn idle(w: *Worker) bool trust {
   // A held entry's cancel note (heldCancelAt) is the same: pushed before its wake looks for this worker's bit, so
   // seen here or the wake finds the bit. Not looked for, a note pushed between the step and the publish was left
   // lying (the entry kept in the wheel, counted live, until this worker next ran for another reason)
-  if parkWork(w) || kickWait.load() != 0u32 || (ts as usize != 0usize && ((timersStopped.load() == 0u32 && (*ts).sweep.load() != 0u32)
+  // A deputy filing held entries again in this wheel (THE DEPUTY REFILES, timers.cone) can make 'next' earlier than
+  // the 'due' read above: stored before its look at this worker's bit, so seen here or the deputy finds the bit
+  if parkWork(w) || kickWait.load() != 0u32 || (ts as usize != 0usize && ((timersStopped.load() == 0u32
+      && ((*ts).sweep.load() != 0u32 || (*ts).next.loadOrdered(MemOrder.SeqCst) < due))
       || (*ts).cancelIn.load() != 0usize)) {
     if (*s).parkHold.loadOrdered(MemOrder.Relaxed) != 0u32 {
       parkHoldHere(s, w, 3u32);

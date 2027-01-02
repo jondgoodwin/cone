@@ -50,7 +50,9 @@
 // the wheel and on `next`: the owner takes it uncontended (one compare-and-swap
 // a side, about 10-20 ns), and the monitor takes it only by try-lock, for THE
 // DEPUTY. The owner waits if it finds it held, which is only while the deputy
-// has the wheel's overdue entries out: a bounded pass with no answer inside it.
+// takes the wheel's overdue entries out, or a held entry is being filed in it
+// (heldInstall: the word is held until the filing ends, so that no entry comes
+// out of a wheel while its filer is at it): bounded passes with no answer inside.
 //
 // THE DEPUTY. A worker in a long turn fires nothing, so its cells are late by
 // the rest of the turn, which today's I/O-thread timers never are. The monitor
@@ -65,7 +67,9 @@
 // runs it) and retires them to the owner, which frees them at its next step:
 // only the owner touches the free list. A deputy's fires are counted apart
 // (`deputyFires`) and added to `fires` by timerStats. A stuck worker's cell is
-// late by at most the wheel's tick and the monitor's own (spec section 6).
+// late by at most the wheel's tick and the monitor's own (spec section 6). A
+// deputy that files held entries again tells whoever keeps that wheel's time
+// (THE DEPUTY REFILES, at deputyTells).
 //
 // THE ANSWERS, as aio's sleeps have always given them: due at its time, Done;
 // a deadline (the IoLimits' or its group's, the tighter) before that, TimedOut
@@ -80,7 +84,9 @@
 //
 // THE PARK (row 493, which replaced row 483's interim, the monitor keeping time
 // for parked workers). A worker with armed cells publishes its earliest in
-// `due` before it parks. The worker that holds THE POLLER ROLE (poller.cone)
+// `due` before it parks, and looks at `next` again once it has published PARKED:
+// a deputy filing held entries again may have made it earlier (THE DEPUTY
+// REFILES). The worker that holds THE POLLER ROLE (poller.cone)
 // waits in the runtime's worker port, bounded by its own cells and every
 // parked worker's (its one high-resolution timer: a beat of about 0.5 ms on
 // Windows, the timerfd's nanoseconds on Linux, the kqueue timer's nanoseconds
@@ -817,6 +823,13 @@ fn timersDeputy(ts: *TimerStore, now: time.Instant, sc: &uni DeputyScratch, park
   }
   nextSet(ts);
   wheelUnlock(ts);
+  // The test hook's seventh place (holdNextPark, actors.cone): the poller, its held entries out of the wheel
+  if parked && sc.held.len() > 0usize && me != 0usize {
+    let s = running.loadOrdered(MemOrder.Relaxed) as *Sched;
+    if s as usize != 0usize && (*s).parkHold.loadOrdered(MemOrder.Relaxed) != 0u32 {
+      parkHoldHere(s, me as *Worker, 7u32);
+    }
+  }
   // The lock is let go before any answer: the cells won are this thread's alone
   k = 0usize;
   while k < sc.won.len() {
@@ -840,7 +853,40 @@ fn timersDeputy(ts: *TimerStore, now: time.Instant, sc: &uni DeputyScratch, park
       n = n + 1u64;
     }
   }
+  if sc.held.len() > 0usize {
+    deputyTells(ts);
+  }
   n
+}
+
+// THE DEPUTY REFILES (row 1793). While a deputy has held entries out of a wheel,
+// 'next' says none, or later than the time they are filed again at, and whoever
+// reads it then keeps no time for them: the owner parking (it publishes no 'due',
+// or a later one) and a poller planning its wait. So the deputy, having filed
+// them, stores 'next' and then looks at who may have read the wheel without them;
+// the other side stores what it will sleep on and then looks at 'next' (SeqCst
+// both ways, so one of the two sees the other):
+//   - the owner parked with no 'due', or holding THE POLLER ROLE (nothing but
+//     itself looks at the poller's own wheel), or with no port to keep its time:
+//     it is woken by name, to look again (nothing if it is not parked; its own
+//     look at 'next' once it has published PARKED, in idle, is the other half);
+//   - otherwise the poller: a wait armed past 'next' is broken (KEEPING TIME:
+//     pollPlan stores 'pollUntil' and then looks).
+fn deputyTells(ts: *TimerStore) {
+  wheelLock(ts);
+  let nx = nextOf(ts);
+  trust (*ts).next.storeOrdered(nx, MemOrder.SeqCst);
+  wheelUnlock(ts);
+  if nx == noDue {
+    return;
+  }
+  let i = trust (*ts).index;
+  let p = portHere();
+  if trust (*ts).due.load() == 0i64 || p as usize == 0usize || trust (*p).pollerAt.load() == i + 1u32 {
+    wakeWorkerAt(i);
+  } else if nx < trust (*p).pollUntil.load() {
+    portBreak(p);
+  }
 }
 
 // The monitor's scratch for THE DEPUTY
@@ -1068,7 +1114,8 @@ pub fn timerStats() TimerStats trust {
 // the cell's Wakeup names it). 'hentry' is the filer's entry, written only by
 // whoever holds hBusy: a worker takes hBusy, with the filer's place, by the CAS
 // that makes it the filer or refiles there, and drops it once 'hentry' is
-// written; an earlier move that finds another worker's hBusy sets hMoved
+// written, holding the filing wheel's word from the insert to the drop (a due
+// entry taken out meanwhile would be discarded as dead); an earlier move that finds another worker's hBusy sets hMoved
 // instead, and that filer looks at 'want' again before it lets go. 'want' is
 // written by the holder alone, on the actor's thread; every hand-off of an
 // actor orders those stores before timerArrive's read.
@@ -1203,9 +1250,9 @@ fn heldRelease(c: *TimerCell) {
 // An entry for the cell in this wheel, its token naming the move generation
 // 'gen'. 'fresh': not inside the fire step, so an empty wheel's now may be
 // brought up to date first (as timerStart does; the owner's alone, since it
-// uses the owner's scratch). Under THE WHEEL WORD: the deputy refiles here too
+// uses the owner's scratch). The caller holds THE WHEEL WORD: the deputy refiles
+// here too
 fn heldInsert(ts: *TimerStore, c: *TimerCell, at: i64, gen: u64, fresh: bool) u64 {
-  wheelLock(ts);
   let wh = trust &mut (*ts).wheel as *Wheel as &uni Wheel;
   if fresh && wh.isEmpty() {
     wh.expired(time.Instant.now(), trust &mut (*ts).expiries as *List[Expiry] as &uni List[Expiry]);
@@ -1218,20 +1265,23 @@ fn heldInsert(ts: *TimerStore, c: *TimerCell, at: i64, gen: u64, fresh: bool) u6
       else {trust (*ts).next.storeOrdered(at, MemOrder.Relaxed);}
     }
   }
-  wheelUnlock(ts);
   heldCount(trust &(*ts).heldIn);
   idWord(id)
 }
 
-// A held entry cancelled in this wheel (under THE WHEEL WORD)
-fn heldCancelIn(ts: *TimerStore, idw: u64) {
-  wheelLock(ts);
+// A held entry cancelled in this wheel (the caller holds THE WHEEL WORD)
+fn heldTakeOut(ts: *TimerStore, idw: u64) {
   let wh = trust &mut (*ts).wheel as *Wheel as &uni Wheel;
-  let out = wh.cancel(idOfWord(idw));
-  wheelUnlock(ts);
-  if out {
+  if wh.cancel(idOfWord(idw)) {
     heldCount(trust &(*ts).heldOut);
   }
+}
+
+// The same, the word taken for it
+fn heldCancelIn(ts: *TimerStore, idw: u64) {
+  wheelLock(ts);
+  heldTakeOut(ts, idw);
+  wheelUnlock(ts);
 }
 
 // The entry a held cell's word 'w' names, cancelled in its filer's wheel (the
@@ -1303,12 +1353,24 @@ fn heldCount(n: &Atomic[u64]) {
 
 // The filer's part once it holds hBusy (its CAS made it the filer, or refiled
 // there): the entry inserted at 'at' and written, then hBusy dropped; an
-// earlier move that came meanwhile (hMoved) is looked at first
+// earlier move that came meanwhile (hMoved) is looked at first. The wheel's word
+// is held from the insert until hBusy is dropped, so no entry comes out of a
+// wheel before its filing ends: one that did (a due entry, taken by the deputy's
+// or the owner's fire) found hBusy set and was discarded as dead, the cell's word
+// left saying filed for ever and its next() never answered (row 1793)
 fn heldInstall(ts: *TimerStore, c: *TimerCell, at0: i64, fresh: bool) {
   var at = at0;
   let gen = genOf(trust (*c).hword.load());
+  wheelLock(ts);
   var id = heldInsert(ts, c, at, gen, fresh);
   trust (*c).hentry.store(id);
+  // The test hook's eighth place (holdNextPark, actors.cone): a worker, the entry in the wheel, not yet done with it
+  if me != 0usize {
+    let s = running.loadOrdered(MemOrder.Relaxed) as *Sched;
+    if s as usize != 0usize && trust (*s).parkHold.loadOrdered(MemOrder.Relaxed) != 0u32 {
+      trust parkHoldHere(s, me as *Worker, 8u32);
+    }
+  }
   while true {
     let w = trust (*c).hword.load();
     if (w & hMoved) != 0u64 {
@@ -1316,7 +1378,7 @@ fn heldInstall(ts: *TimerStore, c: *TimerCell, at0: i64, fresh: bool) {
       if ok {
         let nw = trust (*c).want.load();
         if nw < at {
-          heldCancelIn(ts, id);
+          heldTakeOut(ts, id);
           at = nw;
           id = heldInsert(ts, c, at, gen, fresh);
           trust (*c).hentry.store(id);
@@ -1326,9 +1388,10 @@ fn heldInstall(ts: *TimerStore, c: *TimerCell, at0: i64, fresh: bool) {
     }
     let seen, ok = trust (*c).hword.compareSwap(w, w & ~hBusy);
     if ok {
-      return;
+      break;
     }
   }
+  wheelUnlock(ts);
 }
 
 // The deadline filed on this worker, if one is set and nothing is filed or in
