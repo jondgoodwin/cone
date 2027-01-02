@@ -135,7 +135,8 @@ pub struct ImageFx {
   pub motion: MotionList;
   /// Frames drawn: the jitter's index.
   pub frameNumber: u32;
-  /// The view-projection matrix of the previous frame, which temporal anti-aliasing reprojects with.
+  /// The view-projection matrix of the previous frame, which the velocity of moving objects and the
+  /// fog's history reproject with.
   pub previousViewProjection: Mat4;
   /// Whether the previous frame's picture and matrix are there to reproject.
   pub havePrevious: bool;
@@ -164,6 +165,10 @@ pub struct ImageFx {
   pub sceneViewProjection: Mat4;
   /// The camera of the scene as this frame draws it.
   pub sceneCamera: Camera;
+  // The unjittered camera of this frame and of the last, which temporal AA's
+  // 'pixelToLast' is worked out from
+  sceneMatrices: CameraMatrices;
+  previousMatrices: CameraMatrices;
 
   /// The passes for frames of `post`'s size, all off. They are made lazily:
   /// textures only for what `configure` turns on.
@@ -183,7 +188,9 @@ pub struct ImageFx {
     var fog = FogPass.create(device, &renderer.shadow, &frameBuffer, &tinyDepthView);
     var fx = ImageFx(FxSettings(), 0u32, 0u32, post.outputFormat, depth, frameBuffer, taa, fxaa, exposure, ssao,
       decalPass, dof, fog, DecalList(), List[PostSource](), MotionList(), 0u32, Mat4.identity(), false, 0u32, true, true, 0.,
-      sceneViewProjection: Mat4.identity(), sceneCamera: Camera.make());
+      sceneViewProjection: Mat4.identity(), sceneCamera: Camera.make(),
+      sceneMatrices: CameraMatrices(Mat4.identity(), Mat4.identity()),
+      previousMatrices: CameraMatrices(Mat4.identity(), Mat4.identity()));
     fx.remake(device, renderer, post);
     fx
   }
@@ -322,6 +329,12 @@ pub struct ImageFx {
       havePrevious && !cut, jitterPixelsX, jitterPixelsY, previousJitterX, previousJitterY, light, renderer.exposure,
       renderer.time, dt, frameNumber, cut);
     let eye = base.position();
+    // And where temporal AA finds each pixel in the last picture
+    sceneMatrices = CameraMatrices(base.viewMatrix(), base.projectionMatrix(aspect));
+    if taaOn {
+      taa.pixelToLast = pixelToLastOf(&sceneMatrices,
+        if havePrevious && !cut { &previousMatrices } else { &sceneMatrices });
+    }
 
     // The scene, its depth kept for the passes that read it
     let decalsOn = decals.len() > 0usize;
@@ -392,6 +405,7 @@ pub struct ImageFx {
     }
 
     previousViewProjection = sceneViewProjection;
+    previousMatrices = sceneMatrices;
     havePrevious = true;
     cut = false;
     frameNumber = frameNumber + 1u32;
@@ -500,6 +514,131 @@ fn writeFxFrame(device: &uni Device, buffer: &Buffer, camera: &Camera, aspect: f
   data[83] = if camera.clipped { 1. } else { 0. };
   device.queue.writeBuffer(buffer, 0u64, &data as *u8, FX_FRAME_BYTES);
   viewProjection
+}
+
+// A camera's view and projection, without jitter
+struct CameraMatrices {
+  view: Mat4;
+  projection: Mat4;
+}
+
+// A 4 x 4 of 64-bit numbers, column by column as Mat4 holds them
+alias Wide4x4 = Array[f64, 16];
+
+fn widen(m: &Mat4) Wide4x4 {
+  var r = Array[f64, 16]() <- fill 0.;
+  var i = 0usize;
+  while i < 16usize {
+    r[i] = f64.from(m.m[i]);
+    i = i + 1usize;
+  }
+  r
+}
+
+// 'a' times 'b' ('b' applied first)
+fn wideProduct(a: &Wide4x4, b: &Wide4x4) Wide4x4 {
+  var r = Array[f64, 16]() <- fill 0.;
+  var i = 0usize;
+  while i < 16usize {
+    let column = i - i % 4usize;
+    let row = i % 4usize;
+    r[i] = a[row] * b[column] + a[row + 4usize] * b[column + 1usize] + a[row + 8usize] * b[column + 2usize]
+      + a[row + 12usize] * b[column + 3usize];
+    i = i + 1usize;
+  }
+  r
+}
+
+// The inverse, by Gauss-Jordan elimination with partial pivoting. It reads the
+// sixteen as rows: that inverts the transpose, whose inverse is the transpose
+// of the inverse, so the answer comes out column by column too. A matrix with
+// none (no camera's) gives numbers that are not, and the resolve then takes
+// the new picture
+fn wideInverse(m: &Wide4x4) Wide4x4 {
+  var a = *m;
+  var r = Array[f64, 16]() <- fill 0.;
+  var i = 0usize;
+  while i < 4usize {
+    r[5usize * i] = 1.;
+    i = i + 1usize;
+  }
+  var c = 0usize;
+  while c < 4usize {
+    var pivot = c;
+    var row = c + 1usize;
+    while row < 4usize {
+      if a[4usize * row + c].abs() > a[4usize * pivot + c].abs() { pivot = row; }
+      row = row + 1usize;
+    }
+    var k = 0usize;
+    while k < 4usize {
+      let upper = a[4usize * c + k];
+      a[4usize * c + k] = a[4usize * pivot + k];
+      a[4usize * pivot + k] = upper;
+      let other = r[4usize * c + k];
+      r[4usize * c + k] = r[4usize * pivot + k];
+      r[4usize * pivot + k] = other;
+      k = k + 1usize;
+    }
+    let scale = 1. / a[5usize * c];
+    k = 0usize;
+    while k < 4usize {
+      a[4usize * c + k] = a[4usize * c + k] * scale;
+      r[4usize * c + k] = r[4usize * c + k] * scale;
+      k = k + 1usize;
+    }
+    row = 0usize;
+    while row < 4usize {
+      if row != c {
+        let factor = a[4usize * row + c];
+        k = 0usize;
+        while k < 4usize {
+          a[4usize * row + k] = a[4usize * row + k] - factor * a[4usize * c + k];
+          r[4usize * row + k] = r[4usize * row + k] - factor * r[4usize * c + k];
+          k = k + 1usize;
+        }
+      }
+      row = row + 1usize;
+    }
+    c = c + 1usize;
+  }
+  r
+}
+
+// Whether two matrices hold the same numbers
+fn sameMatrix(a: &Mat4, b: &Mat4) bool {
+  var i = 0usize;
+  while i < 16usize {
+    if a.m[i] != b.m[i] { return false; }
+    i = i + 1usize;
+  }
+  true
+}
+
+// The matrix from a pixel of the frame drawn with 'now' (its NDC x and y and
+// its depth) to where that point was in the frame drawn with 'last': 'last's
+// view-projection times the inverse of 'now's, both formed and worked out in
+// 64 bits. Far from the world's origin the trip through world positions in 32
+// bits misses by a fraction of a pixel. A camera that has not moved gives
+// identity exactly, by comparing its numbers: the arithmetic would only come
+// near
+fn pixelToLastOf(now: &CameraMatrices, last: &CameraMatrices) Mat4 {
+  if sameMatrix(&now.view, &last.view) && sameMatrix(&now.projection, &last.projection) { return Mat4.identity(); }
+  let nowView = widen(&now.view);
+  let nowProjection = widen(&now.projection);
+  let lastView = widen(&last.view);
+  let lastProjection = widen(&last.projection);
+  let current = wideProduct(&nowProjection, &nowView);
+  let previous = wideProduct(&lastProjection, &lastView);
+  let back = wideInverse(&current);
+  let across = wideProduct(&previous, &back);
+  var r = Mat4.identity();
+  var i = 0usize;
+  while i < 16usize {
+    r.m[i] = f32.from(across[i]);
+    i = i + 1usize;
+  }
+  r
 }
 
 // A texture cleared to zero now (in a submission of its own)

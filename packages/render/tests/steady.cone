@@ -1,0 +1,254 @@
+// Temporal anti-aliasing holds its place far from the world's origin: a scene
+// of thin bars on black, lit by ambient light alone, drawn with temporal AA
+// and a near plane of 0.1 m twice, at the origin and with everything (the
+// camera too) moved 331 m from it. The two pictures agree, after still pictures
+// and again after the camera has moved slowly over several. The history is
+// looked up by the camera's motion from a pixel's place and depth: worked out
+// in 32 bits through world positions it misses by a fraction of a pixel far
+// from the origin, with the camera still, and smears the bars.
+//
+// The same scene drawn without temporal AA agrees at the two places too (so
+// the drawing is not what differs), and the still picture is near a supersample
+// of itself (so the jitter of the drawing is not taken for motion).
+//
+// It needs a GPU driver with Vulkan 1.3 and SDL3.dll; with the Vulkan SDK,
+// validation and synchronization validation are on, and must say nothing.
+// GPU_POWER_PREFERENCE=low-power runs it on the integrated GPU. Only a failure
+// prints, and the measurements, marked "measured".
+
+mod steady;
+
+import testing use *;
+import stdio use *;
+import libc;
+import geomath use *;
+import collections use *;
+import mesh use Mesh;
+import gpu use *;
+import render use *;
+
+// Large, because the miss is a fraction of a pixel
+const SIDE = 512u32;
+const SIDEZ = 512usize;
+const STILL = 40u32;
+const MOVING = 12u32;
+
+struct Rig {
+  renderer: Renderer;
+  post: Post;
+  fx: ImageFx;
+  color: Texture;
+  readback: Buffer;
+}
+
+fn makeRig(device: &uni Device) Rig {
+  let targetDesc = TextureDescriptor(SIDE, SIDE, TEXTURE_FORMAT_RGBA8_UNORM_SRGB,
+    TEXTURE_USAGE_RENDER_ATTACHMENT | TEXTURE_USAGE_COPY_SRC);
+  var color = device.createTexture(&targetDesc);
+  var readback = device.createBuffer(u64.from(SIDE) * u64.from(SIDE) * 4u64, BUFFER_USAGE_MAP_READ | BUFFER_USAGE_COPY_DST);
+  var renderer = Renderer.create(device, TEXTURE_FORMAT_RGBA16_FLOAT, TEXTURE_FORMAT_DEPTH32_FLOAT);
+  var post = Post.create(device, TEXTURE_FORMAT_RGBA8_UNORM_SRGB, SIDE, SIDE);
+  require(renderer.isValid() && post.isValid(), "a renderer and a post");
+  post.toneMapper = TONE_MAP_NONE;
+  post.bloom = 0.;
+  var fx = ImageFx.create(device, &renderer, &uni post);
+  require(fx.isValid(), "an image-quality object");
+  Rig(renderer, post, fx, color, readback)
+}
+
+fn submit(device: &uni Device, encoder: &uni CommandEncoder) {
+  device.queue.submit(encoder.finish());
+  device.endFrame();
+  device.waitIdle();
+}
+
+// The picture drawn with the image effects as they are set
+fn drawFx(device: &uni Device, rig: &uni Rig, camera: &Camera, light: &Light, list: &DrawList) {
+  var encoder = device.createCommandEncoder();
+  rig.fx.render(device, &uni encoder, &uni rig.renderer, &uni rig.post, camera, light, list, &rig.color);
+  encoder.copyTextureToBuffer(&rig.color, &rig.readback);
+  submit(device, &uni encoder);
+}
+
+// The picture of the renderer and Post alone, the camera jittered by (jx, jy) pixels
+fn drawPlain(device: &uni Device, rig: &uni Rig, camera: &Camera, light: &Light, list: &DrawList, jx: f32, jy: f32) {
+  var jittered = *camera;
+  jittered.jitterX = 2. * jx / f32.from(SIDE);
+  jittered.jitterY = -2. * jy / f32.from(SIDE);
+  var encoder = device.createCommandEncoder();
+  rig.renderer.render(device, &uni encoder, &rig.post.hdr, &rig.fx.depth, &jittered, light, list);
+  rig.post.apply(&uni encoder, &rig.color);
+  encoder.copyTextureToBuffer(&rig.color, &rig.readback);
+  submit(device, &uni encoder);
+}
+
+// sRGB's decoding of a byte, to linear light
+fn linearOf(byte: u8) f32 {
+  let v = f32.from(byte) / 255.;
+  if v <= 0.04045 { return v / 12.92; }
+  ((v + 0.055) / 1.055).pow(2.4)
+}
+
+// The red channel of the picture at 'p' as linear light (the scene is grey)
+fn grab(p: *u8) List[f32] {
+  var out = List[f32].withCapacity(SIDEZ * SIDEZ);
+  var i = 0usize;
+  while i < SIDEZ * SIDEZ {
+    out.push(linearOf(trust *(p + i * 4usize)));
+    i = i + 1usize;
+  }
+  out
+}
+
+// The root mean square difference of two pictures
+fn rms(a: &List[f32], b: &List[f32]) f32 {
+  var sum = 0.f;
+  var i = 0usize;
+  while i < a.len() {
+    let d = *a[i] - *b[i];
+    sum = sum + d * d;
+    i = i + 1usize;
+  }
+  (sum / f32.from(a.len())).sqrt()
+}
+
+// The pixels whose light differs by more than a tenth
+fn differing(a: &List[f32], b: &List[f32]) u32 {
+  var n = 0u32;
+  var i = 0usize;
+  while i < a.len() {
+    if (*a[i] - *b[i]).abs() > 0.1 { n = n + 1u32; }
+    i = i + 1usize;
+  }
+  n
+}
+
+// Bars a few pixels wide or less, at all angles, around 'at'
+fn bars(cube: MeshHandle, material: MaterialHandle, at: Vec3) DrawList {
+  var list = DrawList();
+  var i = 0u32;
+  while i < 24u32 {
+    let turn = 0.131 * f32.from(i);
+    let place = at + Vec3(-1.9 + 0.163 * f32.from(i), 0.31 * (1.7 * f32.from(i)).sin(), 0.4 * (2.3 * f32.from(i)).sin());
+    list.add(cube, material, Mat4.fromTrs(place, Quat.angleAxis(turn, Vec3(0., 0., 1.)), Vec3(0.007, 0.9, 0.007)));
+    i = i + 1u32;
+  }
+  list
+}
+
+// A camera looking at 'at' from up and to one side, moved 'step' steps along
+// its slow path
+fn cameraAt(at: Vec3, step: u32) Camera {
+  var camera = Camera.make();
+  camera.fov = radians(40.);
+  camera.near = 0.1;
+  camera.background = Color(0., 0., 0., 1.);
+  let shift = Vec3(0.0041, 0.0013, -0.0017) * f32.from(step);
+  camera.lookAt(at + Vec3(2.3, 1.7, 5.4) + shift, at + shift, Vec3(0., 1., 0.));
+  camera
+}
+
+// The pictures of one place: drawn plain, drawn with temporal AA after STILL
+// still pictures and after MOVING more with the camera moving, and the
+// supersample of the still one
+struct Pictures {
+  plain: List[f32];
+  reference: List[f32];
+  still: List[f32];
+  moved: List[f32];
+}
+
+fn picturesAt(device: &uni Device, rig: &uni Rig, p: *u8, cube: MeshHandle, material: MaterialHandle, at: Vec3) Pictures {
+  let list = bars(cube, material, at);
+  let light = Light.directional(Vec3(0., -1., 0.), Color(0., 0., 0., 1.), Color(1., 1., 1., 1.));
+  let camera = cameraAt(at, 0u32);
+  drawPlain(device, rig, &camera, &light, &list, 0., 0.);
+  let plain = grab(p);
+  var reference = List[f32]();
+  var i = 0u32;
+  while i < 64u32 {
+    var jx = 0.f;
+    var jy = 0.f;
+    jitterOf(i, 64u32, 1., &uni jx, &uni jy);
+    drawPlain(device, rig, &camera, &light, &list, jx, jy);
+    let g = grab(p);
+    if i == 0u32 { reference = g; } else {
+      var k = 0usize;
+      while k < reference.len() {
+        reference.set(k, *reference[k] + *g[k]);
+        k = k + 1usize;
+      }
+    }
+    i = i + 1u32;
+  }
+  var k = 0usize;
+  while k < reference.len() {
+    reference.set(k, *reference[k] / 64.);
+    k = k + 1usize;
+  }
+  rig.fx.cutHistory();
+  var f = 0u32;
+  while f < STILL {
+    drawFx(device, rig, &camera, &light, &list);
+    f = f + 1u32;
+  }
+  let still = grab(p);
+  f = 0u32;
+  while f < MOVING {
+    let moving = cameraAt(at, f + 1u32);
+    drawFx(device, rig, &moving, &light, &list);
+    f = f + 1u32;
+  }
+  Pictures(plain, reference, still, grab(p))
+}
+
+fn report(what: &str, a: &List[f32], b: &List[f32]) {
+  eprint <- "measured: "; eprintStr(what); eprint <- ": rms "; eprint <- rms(a, b); eprint <- ", pixels differing "; eprint <- differing(a, b); eprint <- "\n";
+}
+
+fn preference() u32 {
+  let env = trust libc.getenv("GPU_POWER_PREFERENCE");
+  if (env as usize) != 0usize && trust libc.strcmp(cstr.fromPtr(env), "low-power") == 0i32 { return POWER_PREFERENCE_LOW_POWER; }
+  POWER_PREFERENCE_HIGH_PERFORMANCE
+}
+
+fn main() i32 {
+  var instance = Instance.create("render steady");
+  require(instance.isValid(), "a Vulkan 1.3 instance");
+  var none = Surface.none();
+  var adapter = instance.requestAdapter(&none, preference());
+  require(adapter.isValid(), "an adapter");
+  var device = adapter.requestDevice();
+  require(device.isValid(), "a device");
+  var rig = makeRig(&uni device);
+  let p = rig.readback.mappedRange();
+  var cubeMesh = Mesh.cube(1.);
+  let cube = rig.renderer.addMesh(&uni device, &cubeMesh);
+  let material = rig.renderer.addMaterial(&uni device, &Material.plain(Color(0.9, 0.9, 0.9, 1.)));
+  var s = FxSettings.off();
+  s.aa = AA_TAA;
+  s.taa.sharpness = 0.;
+  rig.fx.configure(&s);
+
+  let near = picturesAt(&uni device, &uni rig, p, cube, material, Vec3(0., 0., 0.));
+  let far = picturesAt(&uni device, &uni rig, p, cube, material, Vec3(200., 8., 264.));
+  report("drawn plain, origin against 331 m", &near.plain, &far.plain);
+  report("still, origin against 331 m", &near.still, &far.still);
+  report("moved, origin against 331 m", &near.moved, &far.moved);
+  report("plain against supersample, origin", &near.plain, &near.reference);
+  report("still against supersample, origin", &near.still, &near.reference);
+  report("still against supersample, 331 m", &far.still, &far.reference);
+
+  // (a pixel whose centre is on an edge is covered at one place and not at the
+  // other, their numbers rounding differently: a few of them)
+  expect(rms(&near.plain, &far.plain) < 0.015, "without temporal AA the two places draw the same picture");
+  expect(rms(&near.still, &far.still) < 0.015, "still, the two places agree");
+  expect(rms(&near.moved, &far.moved) < 0.015, "and after the camera has moved slowly");
+  let aliased = rms(&near.plain, &near.reference);
+  expect(rms(&near.still, &near.reference) < aliased * 0.4, "at the origin the still picture is near the supersample");
+  expect(rms(&far.still, &far.reference) < aliased * 0.4, "and so it is 331 m away");
+
+  expectUInt(u64.from(failures()), 0u64, "no Vulkan call failed");
+  expectUInt(u64.from(validationMessages()), 0u64, "no validation message");
+  done()
+}

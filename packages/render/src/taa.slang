@@ -9,11 +9,17 @@
 //   Supersampling", SIGGRAPH 2014), so over the sequence every pixel sees the
 //   scene at many positions. taa.cone makes the offsets.
 // - REPROJECTION. The history is looked up where the pixel was last frame: a
-//   static pixel by its depth and the camera's last matrix, a moving object's
-//   by the velocity its own pass wrote (taavelocity.slang). The velocity is
+//   static pixel by its depth and the camera's motion, a moving object's by
+//   the velocity its own pass wrote (taavelocity.slang). The velocity is
 //   taken from the CLOSEST pixel of the 3 x 3 around (Karis 2014; Pedersen,
 //   "Temporal Reprojection Anti-Aliasing in INSIDE", GDC 2016), so an edge's
-//   pixels follow the object in front, not the background behind it.
+//   pixels follow the object in front, not the background behind it. The
+//   camera's motion is one matrix from this frame's pixel (NDC x, y and depth)
+//   to the last's, worked out on the processor in 64 bits (fx.cone) and
+//   exactly identity when the camera has not moved. A trip through world
+//   positions in 32 bits misses by a fraction of a pixel far from the world's
+//   origin with the camera still, and the history is then resampled beside the
+//   pixel every frame.
 // - HISTORY FILTER. The history is read with a Catmull-Rom bicubic filter in
 //   five taps (Jimenez, "Filmic SMAA", SIGGRAPH 2016, after Sousa and
 //   Jarosz), which blurs far less than a bilinear read when it is carried by
@@ -60,6 +66,7 @@ struct TaaImmediates {
     float motionBlend;             // 20: the weight a new frame has at least, at 8 pixels of motion a frame
     float pad0;
     float pad1;
+    float4x4 pixelToLast;          // 32: this frame's (NDC x, y, depth) to the last's, unjittered
 };
 
 [[vk::push_constant]] ConstantBuffer<TaaImmediates> taa;
@@ -173,8 +180,8 @@ float4 resolveMain(FullscreenOutput input) : SV_Target {
     if (written.a > 0.5) {
         velocity = written.xy;
     } else {
-        float3 world = worldPosition(fx, closestUv, closest);
-        float3 before = projectToUv(fx.previousViewProjection, world);
+        float3 ndc = float3(closestUv.x * 2.0 - 1.0, 1.0 - closestUv.y * 2.0, closest);
+        float3 before = projectToUv(taa.pixelToLast, ndc);
         velocity = before.xy - closestUv;
     }
     float2 historyUv = uv + velocity;

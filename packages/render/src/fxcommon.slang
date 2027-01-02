@@ -9,7 +9,10 @@
 // and hands it by value to the functions here. Its matrices are the
 // UNJITTERED ones (the camera without temporal anti-aliasing's sub-pixel
 // shift), current and previous, because a reprojection must not see the
-// shift as motion.
+// shift as motion. Temporal anti-aliasing does not take a still pixel
+// through the world position these give: 32 bits lose a fraction of a pixel
+// there far from the world's origin, even with the camera still. Its resolve
+// goes by one matrix from this frame's pixel to the last's (fx.cone).
 //
 // DEPTH. The renderer's depth is a perspective projection with depth from 0
 // at the near plane to 1 at the far (geomath's Mat4.perspective). Its
