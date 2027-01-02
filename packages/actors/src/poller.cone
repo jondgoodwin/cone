@@ -30,7 +30,10 @@
 // then loads `pollUntil`, and breaks the wait if its due is sooner; the poller
 // stores `pollUntil` then loads every `due`, and again while the earliest
 // moves earlier. Either the poller's look sees the due, or its store came
-// first and the parker breaks it. Back from the wait, the poller lets go of the
+// first and the parker breaks it. A deputy that files held entries again in a
+// wheel is a third side of the pair: it stores `next`, then looks at
+// `pollUntil` and breaks the wait (THE DEPUTY REFILES, timers.cone).
+// Back from the wait, the poller lets go of the
 // role (the first store after the system call), and fires the overdue cells of
 // parked workers as their DEPUTY (timersDeputy, parked), under row 485's wheel
 // word, which is uncontended because their owner sleeps; the answers go to its
@@ -422,8 +425,10 @@ fn wakeMarked(w: *Worker) {
 }
 
 // The earliest cell of every parked worker but w (noDue if none): a parked
-// worker's 'due' says it is parked; its wheel's 'next' is the time, which only
-// a deputy moves while it sleeps, and only later
+// worker's 'due' says it is parked; its wheel's 'next' is the time. While it
+// sleeps only a deputy moves that: later as it takes entries out, and earlier
+// again as it files held ones again, after which it tells the poller (THE
+// DEPUTY REFILES, timers.cone; hence the SeqCst load, after pollPlan's store)
 fn parkedEarliest(s: *Sched, w: *Worker) i64 {
   var m = noDue;
   var i = 0u32;
@@ -431,7 +436,7 @@ fn parkedEarliest(s: *Sched, w: *Worker) i64 {
     if i != trust (*w).index {
       let ts = timerStoreOf(i);
       if ts as usize != 0usize && trust (*ts).due.load() != 0i64 {
-        let nx = nextOf(ts);
+        let nx = trust (*ts).next.loadOrdered(MemOrder.SeqCst);
         if nx < m {
           m = nx;
         }
