@@ -381,9 +381,11 @@
 //! every initializer, and a program with no actor must start no thread (the
 //! initializer only sets the module's own globals). 'actors.configure(
 //! actors.Options(workers: n, batch: b))', called before the first actor
-//! starts, sets n workers (0, the default, is one per logical processor,
-//! thread.parallelism()) and a batch limit b (actors.defaultBatch, 100, by
-//! default; 0 is taken as 1); called once they have started, it is a panic.
+//! starts, sets n workers (0, the default, is one for each logical processor
+//! the program may use (its affinity), as it is when the workers start; a
+//! container's CPU quota (time, not processors) is not counted) and a batch
+//! limit b (actors.defaultBatch, 100, by default; 0 is taken as 1); called
+//! once they have started, it is a panic.
 //! The environment variable CONE_ACTOR_TURN (a count of 1 or more), read when the
 //! workers start, overrides b for the run: a knob for measuring the turn budget.
 //! Options also holds the scheduler's own constants, for trying them per
@@ -6016,7 +6018,7 @@ let seemWork: Atomic[u32];
 // rule does, then the two are tried again. The rule loses only where stealing pays and the rate cannot see it
 // (a pipeline of short turns, chain); a program the rule suits (many) runs at the rule's rate for all but one
 // epoch in steerHoldEpochs + 2
-let steerCpus: Atomic[u32];     // usableCpus, set before the workers start
+let steerCpus: Atomic[u32];     // defaultWorkers, the processors, set before the workers start
 let steerOn: Atomic[u32];       // 1: ageOk says yes to every queue
 let steerAt: Atomic[u64];       // the clock when the epoch ends
 let steerLast: Atomic[u64];     // the clock when it began
@@ -6055,14 +6057,22 @@ fn sumParked(now: u64) u64 trust {
   p
 }
 
-// The CPUs this process may run on (its affinity), read once at the start; `n`, one for each worker, where the
-// system does not say
+// The processors this process may use: how many workers start when the program chooses no number, and the
+// most that can be awake at once (busyWorkers). Read when the workers start (and by splitMinTicks before then),
+// so a later change of affinity changes nothing
+fn defaultWorkers() u32 {
+  usableCpus(thread.parallelism())
+}
+
+// The CPUs this process may run on (its affinity); `n`, the machine's, where the system does not say or, on
+// Windows, puts no limit on the process. A mask describes one processor group at most (zeros, for a process in
+// several), so a mask that is the system's, or zero, is no limit
 fn usableCpus(n: u32) u32 trust {
   var count = 0u32;
   #if #os == .windows {
     var own = 0usize;
     var all = 0usize;
-    if GetProcessAffinityMask(GetCurrentProcess(), &own as *usize, &all as *usize) != 0i32 {
+    if GetProcessAffinityMask(GetCurrentProcess(), &own as *usize, &all as *usize) != 0i32 && own != all {
       var bits = own;
       while bits != 0usize {
         count = count + 1u32;
@@ -7236,10 +7246,12 @@ fn quiescent(s: *Sched) bool {
 // finalizer stops them
 // ---------------------------------------------------------------------------
 
-/// How the workers are to run: how many (0, one per logical processor) and
-/// how many messages an actor may handle at a turn
+/// How the workers are to run: how many (0, one for each logical processor the
+/// program may use (its affinity)) and how many messages an actor may handle
+/// at a turn
 pub struct Options {
-  /// How many workers to start; 0, the default, means one for each logical processor.
+  /// How many workers to start; 0, the default, means one for each logical
+  /// processor the program may use (its affinity).
   pub workers: u32 = 0u32;
   /// How many messages an actor may handle at one turn, 0 meaning the default, [`defaultBatch`].
   pub batch: u32 = defaultBatch;
@@ -7525,7 +7537,8 @@ fn startWorkers() trust {
     die("actors: a stats slot is no longer two cache lines");
   }
   let chosenN = chosenWorkers.load();
-  let n = if chosenN == 0u32 {thread.parallelism()} else {chosenN};
+  let cpus = defaultWorkers();
+  let n = if chosenN == 0u32 {cpus} else {chosenN};
   let s = libc.calloc(1usize, mem.sizeof[Sched]()) as *Sched;
   let ws = libc.calloc(usize.from(n), mem.sizeof[Worker]()) as *Worker;
   // One slot more than workers: the monitor thread's, last
@@ -7597,7 +7610,7 @@ fn startWorkers() trust {
   (*s).threads = ts;
   statSlots.store(slots);
   statWorkers.store(n);
-  steerCpus.store(usableCpus(n));
+  steerCpus.store(cpus);
   running.store(s as usize);
   var i = 0u32;
   while i < n {

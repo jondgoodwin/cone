@@ -1,0 +1,92 @@
+// A process limited to one processor before its first actor starts one worker:
+// with no number chosen, the workers follow the processors the process may use
+// (its affinity), not the machine's. fewercpuschosen.cone is the same limit
+// with a number chosen. macOS has no affinity to set.
+
+mod fewercpus;
+
+import testing use *;
+import libc;
+import actors;
+
+#if #os == .windows {
+  extern {
+    fn @c(system) GetCurrentProcess() usize trust;
+    fn @c(system) GetProcessAffinityMask(process: usize, own: *usize, all: *usize) i32;
+    fn @c(system) SetProcessAffinityMask(process: usize, own: usize) i32;
+  }
+}
+#if #os == .linux {
+  extern fn @c sched_getaffinity(pid: i32, size: usize, set: *u64) i32;
+  extern fn @c sched_setaffinity(pid: i32, size: usize, set: *u64) i32;
+}
+
+struct Results {
+  pub heard: Atomic[u64];
+}
+
+let results: Results;
+
+fn @initpure init() {
+  results = Results(Atomic[u64].of(0u64));
+}
+
+actor Echo {
+  heard: u64 = 0u64;
+
+  pub async fn hear(self, n: u64) {
+    heard = heard + n;
+  }
+
+  fn final(self: &uni) {
+    results.heard.add(heard);
+  }
+}
+
+// Limit this process to the first of the processors it may use
+fn limitToOne() bool trust {
+  var ok = false;
+  #if #os == .windows {
+    var own = 0usize;
+    var all = 0usize;
+    if GetProcessAffinityMask(GetCurrentProcess(), &own as *usize, &all as *usize) != 0i32 && own != 0usize {
+      ok = SetProcessAffinityMask(GetCurrentProcess(), own & (0usize - own)) != 0i32;
+    }
+  }
+  #if #os == .linux {
+    // A cpu_set_t: 1024 bits
+    let set = libc.calloc(16usize, 8usize) as *u64;
+    if set as usize != 0usize && sched_getaffinity(0i32, 128usize, set) == 0i32 {
+      var found = false;
+      var i = 0usize;
+      while i < 16usize {
+        let bits = *(set + i);
+        *(set + i) = if found {0u64} else {bits & (0u64 - bits)};
+        found = found || bits != 0u64;
+        i = i + 1usize;
+      }
+      ok = found && sched_setaffinity(0i32, 128usize, set) == 0i32;
+    }
+    if set as usize != 0usize {
+      libc.free(set as *u8);
+    }
+  }
+  ok
+}
+
+fn main() i32 {
+  initAll();
+  #if #os != .windows && #os != .linux {
+    return skip("no affinity to set on this system");
+  }
+  expect(limitToOne(), "the process is limited to one processor");
+  {
+    let e = Echo();
+    e.hear(1u64);
+  }
+  let workers = actors.stats().workers;
+  finalAll();
+  expectUInt(u64.from(workers), 1u64, "one worker for the one processor the process may use");
+  expectUInt(results.heard.load(), 1u64, "the actor ran");
+  done()
+}
